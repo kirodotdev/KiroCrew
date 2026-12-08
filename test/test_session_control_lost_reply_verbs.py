@@ -368,7 +368,6 @@ def test_a_note_resent_after_its_reply_was_lost_is_left_once(tmp_path) -> None:
 #: A new route that opens or delivers something belongs in the replayed set instead.
 _NOT_REPLAYED = {
     "stop": "a repeat stops a turn already stopping, which the reply says",
-    "retry": "a repeat is refused once the retried turn runs or ends (turn_not_failed)",
     "end_wait": "a repeat finds no wait to end",
     "set_model": "sets the same value again",
     "reload": "relaunches the agent process, keeping the conversation; opens or delivers nothing",
@@ -388,7 +387,7 @@ _NOT_REPLAYED = {
     "run_queued": "a repeat finds the stop already pending (noop) or the entry gone",
 }
 
-_REPLAYED = {"create", "send", "fork", "broadcast", "continue", "set_note"}
+_REPLAYED = {"create", "send", "fork", "broadcast", "continue", "retry", "set_note"}
 
 
 def _routes() -> dict[str, Any]:
