@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -13,10 +14,12 @@ import threading
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew import sandbox as kc_sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.cloud import aws
 from kiro_crew.slack.gateway_runtime import service_boot
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 class TestBuildArgv:
@@ -643,3 +646,78 @@ class TestATimedOutCallReturnsWhileAHelperHoldsThePipes:
         assert rc == 0
         ran_in = os.path.realpath(out)
         assert ran_in == os.path.realpath(tmp_path), f"the CLI ran in {out}, not in {tmp_path}"
+
+
+#: A stand-in ``credential_process`` helper: it writes its pid, then runs until the stop
+#: file appears, at most twice the test's wait for its end, so it outlives that wait.
+_HELPER_SRC = (
+    "import os,sys,time\n"
+    "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+    f"end = time.monotonic() + {2 * FALLBACK_TIMEOUT_SECS}\n"
+    "while not os.path.exists(sys.argv[2]) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+)
+
+#: A stand-in CLI: it starts the helper on its own piped stdout and stderr, as the CLI
+#: hands them to a ``credential_process``, then runs until the same stop file appears.
+_CLI_SRC = (
+    "import os,subprocess,sys,time\n"
+    "subprocess.Popen([sys.executable] + sys.argv[1:], stdout=sys.stdout, stderr=sys.stderr)\n"
+    f"end = time.monotonic() + {2 * FALLBACK_TIMEOUT_SECS}\n"
+    "while not os.path.exists(sys.argv[3]) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+)
+
+
+@pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="Windows process tree")
+class TestATimedOutCallEndsTheHelperTheCliStarted:
+    def test_the_helper_holding_the_pipes_ends_with_the_cli(self, tmp_path, monkeypatch, request):
+        helper = tmp_path / "helper.py"
+        helper.write_text(_HELPER_SRC, encoding="utf-8")
+        pidfile = tmp_path / "helper.pid"
+        stop = tmp_path / "helper.stop"
+
+        def _cleanup() -> None:
+            # The stop file ends whatever the call left running; no pid is signalled.
+            stop.write_text("", encoding="utf-8")
+            with contextlib.suppress(OSError, ValueError, AssertionError):
+                left = int(pidfile.read_text(encoding="utf-8").strip())
+                wait_until(lambda: not platform_compat.pid_exists(left))
+
+        request.addfinalizer(_cleanup)
+        monkeypatch.setattr(aws, "assert_chokepoint_allowed", lambda a: None)
+        monkeypatch.setattr(aws, "_build_argv", lambda a, p, r: list(a))
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+        monkeypatch.setattr(aws, "cgroup_scope_argv", lambda argv: argv)
+        monkeypatch.setattr(aws, "aws_spawn_env", lambda head: dict(os.environ))
+        spawn = aws.popen_limited
+        monkeypatch.setattr(aws, "popen_limited", functools.partial(spawn, cwd=tmp_path))
+        # The base interpreter, not the venv redirector's extra pid, so the spawned
+        # process is the stand-in CLI itself, as it is ``aws.exe``.
+        python = getattr(sys, "_base_executable", sys.executable)
+        args = [python, "-c", _CLI_SRC, str(helper), str(pidfile), str(stop)]
+        procs: list = []
+
+        def _sink(proc) -> None:
+            # ``run_aws`` hands over the live CLI before it waits on it, so the timeout
+            # under test starts only once the helper holds the pipes.
+            procs.append(proc)
+            wait_until(
+                lambda: pidfile.read_text(encoding="utf-8").strip(),
+                ignoring=(FileNotFoundError, PermissionError),
+                describe=lambda: f"{pidfile} was never written",
+            )
+
+        rc, out, err = aws.run_aws(
+            args, timeout=2, proc_sink=_sink  # flake-ok: the timeout under test
+        )
+
+        assert (rc, out) == (124, "")
+        assert "timed out after 2s" in err
+        assert len(procs) == 1
+        helper_pid = int(pidfile.read_text(encoding="utf-8").strip())
+        wait_until(
+            lambda: not platform_compat.pid_exists(helper_pid),
+            timeout=FALLBACK_TIMEOUT_SECS,
+            describe=lambda: "the helper the timed-out CLI started is still running",
+        )
