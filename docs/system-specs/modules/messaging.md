@@ -3576,11 +3576,17 @@ default install no Slack session was ever LLM-titled.
   gets the transcript title. `conv_log` may be `None`.
 - **`pin` is REQUIRED and comes from the CALLER**, which takes it with
   `pin_record(conv_log, session_key)` before the naming task is fired and, when the
-  caller holds a per-session permit, before that permit is RELEASED. It is a `RecordPin(state, identity)`: the record's existence —
+  caller holds a per-session permit, before that permit is RELEASED. It is a `RecordPin(state, identity, titled)`: the record's existence —
   `RECORD_PRESENT`, `RECORD_ABSENT` or `RECORD_UNKNOWN`, read through
   `get_metadata_status` so an unreadable record is not mistaken for a deleted one
   — paired with the record's creation stamp, because a state alone cannot tell
-  the record apart from a replacement. A channel
+  the record apart from a replacement. The pin also carries `titled`, whether the
+  record already has a title (the write guard's own `_record_is_untitled` test): a
+  PRESENT, titled pin returns `""` before the model turn, since the guard would
+  refuse the write, and settles the claim as that refusal does (kept unless
+  `_key_no_longer_names_our_record` reads the key as gone or replaced). After a
+  restart the claim tracker is empty, so without this every named conversation
+  would bill one discarded turn. A channel
   session key is derived from the THREAD rather than from the record, so a
   deletion plus a re-message landing in either window below mints a NEW record
   under the SAME key, pins the replacement, and writes the deleted conversation's
@@ -3618,7 +3624,8 @@ default install no Slack session was ever LLM-titled.
   exception, and when the durable write is refused AND
   `_key_no_longer_names_our_record` reads the key as gone or replaced. The claim
   is KEPT when a title landed, when a manual rename won while the turn streamed,
-  when the refusal was the record already carrying a name, and whenever the state
+  when the refusal was the record already carrying a name (at the write, or on a
+  titled pin before the turn), and whenever the state
   is UNKNOWN — pinned, or on that recheck — because a record that merely could
   not be read would otherwise bill a fresh naming turn on every following
   exchange for as long as it stays damaged.

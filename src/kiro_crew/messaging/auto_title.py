@@ -363,8 +363,9 @@ RECORD_ABSENT = "absent"
 RECORD_UNKNOWN = "unknown"
 
 
-async def _read_record_state(conv_log: Any, session_key: str) -> tuple[str, str]:
-    """Return the record's state, and its creation stamp when it has one.
+async def _read_record_state(conv_log: Any, session_key: str) -> tuple[str, str, bool]:
+    """Return the record's state, its creation stamp when it has one, and
+    whether it already carries a title (the write guard's own test).
 
     One read, answering completely, because every way of collapsing these three
     states into a single value has produced a defect: an absent record reading as
@@ -381,24 +382,27 @@ async def _read_record_state(conv_log: Any, session_key: str) -> tuple[str, str]
         meta, readable = await asyncio.to_thread(conv_log.get_metadata_status, session_key)
     except Exception:
         logger.debug("auto-title: could not read the record for %s", session_key, exc_info=True)
-        return RECORD_UNKNOWN, ""
+        return RECORD_UNKNOWN, "", False
     if not readable:
-        return RECORD_UNKNOWN, ""
+        return RECORD_UNKNOWN, "", False
     if not meta:
-        return RECORD_ABSENT, ""
-    return RECORD_PRESENT, _record_identity(meta)
+        return RECORD_ABSENT, "", False
+    return RECORD_PRESENT, _record_identity(meta), not _record_is_untitled(meta)
 
 
 class RecordPin(NamedTuple):
     """What the record WAS when a naming turn was authorised.
 
-    The two halves travel together because either alone is misleading: a stamp
-    without its state cannot say whether there was a record, and a state without
-    its stamp cannot tell the record apart from a replacement.
+    The state and the stamp travel together because either alone is misleading:
+    a stamp without its state cannot say whether there was a record, and a state
+    without its stamp cannot tell the record apart from a replacement.
     """
 
     state: str
     identity: str
+    #: Whether the record already carried a title when pinned. The write guard
+    #: refuses such a record, so the naming turn is decided before the model.
+    titled: bool = False
 
 
 async def pin_record(conv_log: Any, session_key: str) -> RecordPin:
@@ -426,8 +430,7 @@ async def pin_record(conv_log: Any, session_key: str) -> RecordPin:
     """
     if conv_log is None:
         return RecordPin(RECORD_UNKNOWN, "")
-    state, identity = await _read_record_state(conv_log, session_key)
-    return RecordPin(state, identity)
+    return RecordPin(*await _read_record_state(conv_log, session_key))
 
 
 def _untitled_and_still_ours(state: str, identity: str) -> Callable[[dict], bool]:
@@ -495,7 +498,7 @@ async def _key_no_longer_names_our_record(
     """
     if state != RECORD_PRESENT:
         return True
-    now_state, now_identity = await _read_record_state(conv_log, session_key)
+    now_state, now_identity, _ = await _read_record_state(conv_log, session_key)
     if now_state == RECORD_UNKNOWN:
         return False
     return now_state == RECORD_ABSENT or now_identity != identity
@@ -574,7 +577,20 @@ async def maybe_auto_title(
         # event-loop scheduling tick between the claim and the pin, and that tick
         # is enough for a deletion plus a re-message on the same thread to pin the
         # replacement -- see ``pin_record``.
-        state, identity = pin
+        state, identity, pinned_titled = pin
+        if conv_log is not None and state == RECORD_PRESENT and pinned_titled:
+            # Decided before the model turn for the same reason as the branch
+            # below: the record already carries a name, which the write guard
+            # refuses, so a naming turn would be billed and then discarded. Every
+            # named conversation lands here on its first exchange after a
+            # restart, because the claim tracker starts empty. The claim is
+            # settled as the guard's refusal settles it: kept while the key still
+            # names the pinned record, released when that record was deleted or
+            # replaced after the pin.
+            if await _key_no_longer_names_our_record(conv_log, session_key, state, identity):
+                release_claim(session_key)
+            logger.debug("auto-title: %s is already named; no naming turn", session_key)
+            return ""
         if conv_log is not None and state != RECORD_PRESENT:
             # Decided BEFORE the model turn, because the verdict is already known:
             # a record that was not there to pin cannot be written no matter what
