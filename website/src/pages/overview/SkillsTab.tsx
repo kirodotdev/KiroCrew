@@ -527,7 +527,7 @@ export default function SkillsTab() {
           {usage && <span id={usage.id} className="text-[11px] text-muted whitespace-nowrap shrink-0" title={usage.title}>{usage.text}</span>}
         </div>
         {s.loaded_by_agents && s.loaded_by_agents.length > 0 && (
-          <div className="text-[10px] text-muted/70 truncate" title={i18nT('pages.overview.skillsTab.loaded_by_2', { agents: fmtList(s.loaded_by_agents, { style: 'narrow' }) })}>
+          <div className="text-[10px] text-muted truncate" title={i18nT('pages.overview.skillsTab.loaded_by_2', { agents: fmtList(s.loaded_by_agents, { style: 'narrow' }) })}>
             {i18nT('pages.overview.skillsTab.loaded_by_agents', { count: s.loaded_by_agents.length })}
           </div>
         )}
@@ -714,7 +714,7 @@ export default function SkillsTab() {
                   {packageSkills.map(renderRow)}
                 </div>
               )}
-              {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.skillsTab.no_skills_match_query', { query: skillFilter })}</div>}
+              {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.skillsTab.no_skills_match_query', { query: skillFilter })}</div>}
             </div>
           </div>}
 
