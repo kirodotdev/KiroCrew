@@ -115,6 +115,8 @@ GET /api/artifacts/{slug}/surfaces api_artifact_surfaces
 GET /api/surface/agent/state api_surface_agent_state
 POST /api/surface/agent/status api_surface_agent_status
 POST /api/surface/agent/status/clear api_surface_agent_status_clear
+POST /api/surface/agent/canvas api_surface_agent_canvas
+GET /api/surface/agent/canvas/summary api_surface_agent_canvas_summary
 POST /api/member/self/capabilities api_member_self_capabilities
 GET /api/members/{slug}/goals api_member_goals_get
 DELETE /api/members/{slug}/goals/key-results/{kr_id} api_member_goals_key_result_delete

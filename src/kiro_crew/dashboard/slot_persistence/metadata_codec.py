@@ -63,6 +63,10 @@ from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
 )
+from kiro_crew.dashboard.slot_persistence.artifact_link_fields import (
+    read_artifact,
+    surface_tag_field,
+)
 from kiro_crew.dashboard.slot_queue_repository import (
     queue_persist_signature,
     sanitize_restored_queue,
@@ -70,8 +74,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.messaging.link import is_channel_session_key
-from kiro_crew.surfaces.tag import surface_tag
-from kiro_crew.validation import ARTIFACT_SLUG_RE, normalize_theme_consent_sha
+from kiro_crew.validation import normalize_theme_consent_sha
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -703,22 +706,6 @@ def _read_app(r: _Read) -> None:
         r.slot._app = r.meta["app"]
 
 
-def _read_artifact(r: _Read) -> None:
-    # Re-validated against the slug grammar (the same gate as slot create): the
-    # value flows into to_dict()/WS broadcasts to every connected client.
-    artifact = r.meta.get("artifact")
-    if isinstance(artifact, str) and ARTIFACT_SLUG_RE.match(artifact):
-        r.slot._artifact = artifact
-
-
-def _read_surface_tag(r: _Read) -> None:
-    # Re-validated on read: the line is agent-editable, and the value reaches every
-    # client. A tag never grants anything on its own (``surfaces.tag``).
-    tag = surface_tag(r.meta.get("surface_tag"))
-    if tag is not None:
-        r.slot._surface_tag = tag
-
-
 def _read_pinned(r: _Read) -> None:
     if r.meta.get("pinned"):
         r.slot.pinned = True
@@ -1337,23 +1324,14 @@ FIELDS: tuple[Field, ...] = (
         attr="_artifact",
         line=_truthy(lambda s: s._artifact),
         merge=_or_cleared(lambda s: s._artifact, ""),
-        read=_read_artifact,
+        read=read_artifact,
         why=(
             "RESUME restores the artifact binding (``docs/.../artifacts.md`` says a "
             "resume re-establishes it); a transfer import carries no artifact key "
             "and so lands unbound"
         ),
     ),
-    # The surface tag: set once at creation and never cleared, so the merge carries it
-    # forward like ``backend`` and a line without one stays byte-identical.
-    Field(
-        "surface_tag",
-        _ALL,
-        attr="_surface_tag",
-        line=_truthy(lambda s: s._surface_tag),
-        merge=_truthy(lambda s: s._surface_tag),
-        read=_read_surface_tag,
-    ),
+    surface_tag_field(Field, _truthy, _ALL),
     Field(
         "pinned",
         _ALL,
