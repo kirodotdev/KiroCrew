@@ -438,7 +438,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # no other way to learn where the turn came from.
     self._turn_channel_origin = False
     # The running turn reads the end of a workflow run channel content started,
-    # or of one whose origin the router did not keep (`kas_workflow_turn`). Read
+    # or of one whose origin the router did not keep: an observe turn
+    # (`kas_workflow_turn`), or a turn the run ended during (`handlers/kas_workflows`
+    # `_mark_running_turn`, as Kiro Agent folds the end into that turn). Read
     # only by the `--approval yolo` grant's reach (`yolo_reaches`) and by the
     # origin a run the turn's model starts is kept with (`kas_step_mode`), so the
     # turn keeps that grant away as the run's own steps do and nothing else about

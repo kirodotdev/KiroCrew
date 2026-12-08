@@ -4,8 +4,10 @@ When a run ends, Kiro Agent wakes the run's parent session with a model turn no
 client sent, and the chat reads it as an observe turn. A run channel content
 started keeps the ``gateway --approval yolo`` grant from its steps; its end's turn
 is held to the same: neither that turn's own calls nor the steps of a run its
-model starts take the grant, and so for a run whose origin was not kept. Nothing
-else about that turn changes, and a run a dashboard turn started is unchanged.
+model starts take the grant, and so for a run whose origin was not kept. A run
+that ends while the chat's own turn runs gets no observe turn: Kiro Agent folds
+its end into that turn, which is held to the same. Nothing else about such a turn
+changes, and a run a dashboard turn started is unchanged.
 
 Driven through a real ``_run_chat`` on the chat's slot task, with a scripted
 provider (``chat_runner_coverage_helpers``) and the dashboard's own readers.
@@ -80,8 +82,8 @@ def chat(tmp_path, monkeypatch):
     reset_singleton()
 
 
-def _ended_run(router, slot, *, origin: str) -> FakeRuntime:
-    """Run ``w-old`` ends: started by ``"channel"`` content, by a ``"dashboard"`` turn,
+def _running_run(router, slot, *, origin: str) -> FakeRuntime:
+    """Run ``w-old`` runs: started by ``"channel"`` content, by a ``"dashboard"`` turn,
     or, for ``"no-record"``, read from Kiro Agent's run list after a gateway restart,
     so no start of it was seen."""
     rt = FakeRuntime()
@@ -101,7 +103,12 @@ def _ended_run(router, slot, *, origin: str) -> FakeRuntime:
             wire.NOTIFY_RUN_START,
             {"workflowId": "w-old", "workflowName": "deploy", "parentSessionId": PARENT},
         )
-    sink.on_notification(
+    return rt
+
+
+def _end_run(router, rt: FakeRuntime) -> None:
+    """Run ``w-old`` ends."""
+    router.sink_for(rt).on_notification(
         wire.NOTIFY_RUN_COMPLETE,
         {
             "workflowId": "w-old",
@@ -110,6 +117,12 @@ def _ended_run(router, slot, *, origin: str) -> FakeRuntime:
             "finalState": {"status": "completed", "workflowName": "deploy"},
         },
     )
+
+
+def _ended_run(router, slot, *, origin: str) -> FakeRuntime:
+    """Run ``w-old``, of *origin* (:func:`_running_run`), ends."""
+    rt = _running_run(router, slot, origin=origin)
+    _end_run(router, rt)
     return rt
 
 
@@ -231,3 +244,100 @@ async def test_the_run_end_turn_ends_quietly_whatever_the_runs_origin(chat, orig
         if m.get("role") == "tool" and (m.get("meta") or {}).get("tool_name") == "nothing_to_do"
     ]
     assert rows and all(m["meta"].get("ends_turn") is True for m in rows)
+
+
+async def _turn_the_run_ends_in(state, slot, client, router, rt, then) -> list[bool]:
+    """A dashboard turn of the chat runs; run ``w-old`` ends during it, and Kiro Agent's
+    turn goes on with *then*'s events, as Kiro Agent folds a run's end into the turn
+    its parent session is running. The router hands the end to the dashboard's own
+    observe turn starter; returns what that starter answered."""
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    real_starter = observe_turn_starter(state)
+    answers: list[bool] = []
+
+    def starter(slot_key: str, message: str) -> bool:
+        answers.append(real_starter(slot_key, message))
+        return answers[-1]
+
+    router.set_turn_starter(starter)
+
+    async def events():
+        _end_run(router, rt)
+        # The router calls the starter on the loop's next pass.
+        await async_wait_until(lambda: answers)
+        async for event in then():
+            yield event
+
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: events())
+    client.stream_command = client.stream
+    # A permission request the turn shows is refused, as a person would refuse it.
+    state.push_slots_update.side_effect = lambda: _answer_card(slot, "rejected")
+    slot._empty_response_retries = 2
+    with _quiet_sel():
+        slot.task = asyncio.ensure_future(chat_runner._run_chat(state, slot, "hello"))
+        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+    await _settle(slot)
+    return answers
+
+
+@pytest.mark.parametrize(
+    ("origin", "approved"), [("channel", False), ("no-record", False), ("dashboard", True)]
+)
+@pytest.mark.asyncio
+async def test_a_run_that_ends_during_the_chats_turn_holds_that_turns_later_call(
+    chat, origin, approved
+):
+    # Given: run w-old runs, started by channel content, of no kept origin or by the dashboard
+    state, client, slot, router, _started = chat
+    rt = _running_run(router, slot, origin=origin)
+
+    async def then():
+        yield _permission()
+        yield _complete()
+
+    # When: it ends while a dashboard turn of the chat runs, which then asks for a shell call
+    answers = await _turn_the_run_ends_in(state, slot, client, router, rt, then)
+    # Then: no observe turn is queued behind the busy chat, and the grant approves the
+    # call only when a dashboard turn started w-old
+    assert answers == [False]
+    if approved:
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+    else:
+        client.approve_tool.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"), [("channel", "held"), ("no-record", "held"), ("dashboard", "yes")]
+)
+@pytest.mark.asyncio
+async def test_a_run_started_after_a_run_ended_during_the_chats_turn_inherits_its_origin(
+    chat, origin, expected
+):
+    # Given: run w-old runs, started by channel content, of no kept origin or by the dashboard
+    state, client, slot, router, _started = chat
+    rt = _running_run(router, slot, origin=origin)
+    sink = router.sink_for(rt)
+
+    async def then():
+        # The model of the chat's running turn starts run w-new.
+        sink.on_notification(
+            wire.NOTIFY_RUN_START,
+            {
+                "workflowId": "w-new",
+                "parentSessionId": PARENT,
+                "nodeTree": [{"type": "step", "id": "a", "label": "Do"}],
+            },
+        )
+        yield _complete()
+
+    await _turn_the_run_ends_in(state, slot, client, router, rt, then)
+    # When: a step of w-new asks for a shell call after the turn ended
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w-new", "nodeId": "a", "type": "step", "sessionId": "s0"},
+    )
+    sink.on_step_request(1, "s0", PERM, _shell())
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+    # Then: the grant approves it only when a dashboard turn started w-old
+    assert (_sent(rt) or ["held"])[0] == expected

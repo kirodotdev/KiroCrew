@@ -201,8 +201,11 @@ Every run has a visible parent, the chat it belongs to:
   turn's model starts read that mark; nothing else about the turn changes (a quiet
   end, a directive's producer, the guide routes and the deny-rules override read
   the channel marks of a channel message or steer only). The turn's start and end
-  clear it. A run a dashboard turn or the launch route started leaves the turn as
-  it was. A
+  clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
+  Agent folds the end into that turn, so the observe turn starter
+  (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the
+  running turn the same mark before the token is dropped. A run a dashboard turn
+  or the launch route started leaves the turn as it was. A
   first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
   afresh: the launch route starts a run on a chat's session without its first claim, so

@@ -309,6 +309,23 @@ def cancel_kas_boot_recovery() -> None:
             task.cancel()
 
 
+def _mark_running_turn(slot: Any, message: str) -> None:
+    """Give *slot*'s running turn the origin of the run whose end observe *message* reads.
+
+    Kiro Agent folds a run's end into the turn its parent session is running, so
+    that turn reads it and, as an observe turn does (``kas_workflow_turn``), keeps
+    the ``--approval yolo`` grant from its later calls and from a run its model
+    starts when channel content started the run or its origin was not kept. Read
+    before the router drops the message's token.
+    """
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if getattr(slot, "turn_running", False) is True and router is not None:
+        if router.observe_from_channel(message):
+            slot._turn_run_from_channel = True
+
+
 def observe_turn_starter(state: Any) -> Any:
     """How the KAS router sends a chat the observe turn for a run's end.
 
@@ -325,6 +342,9 @@ def observe_turn_starter(state: Any) -> Any:
     first (``load_window_off_loop``), then the same checks run and the turn is
     queued; when it is not started then, the router's observe token is dropped
     (``take_observe``), as the router drops it for a start refused at once.
+
+    The turn running in a skipped chat reads the run's end, so it inherits the
+    run's origin as an observe turn does (:func:`_mark_running_turn`).
     """
 
     def enqueue(slot: Any, message: str) -> bool:
@@ -348,6 +368,8 @@ def observe_turn_starter(state: Any) -> Any:
                 slot = state.get_slot(slot_key)
             if slot is not None and not _busy_or_paused(slot):
                 started = enqueue(slot, message)
+            elif slot is not None:
+                _mark_running_turn(slot, message)
         except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
             logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
         router = getattr(router_mod, "_ROUTER", None)
@@ -357,7 +379,10 @@ def observe_turn_starter(state: Any) -> Any:
 
     def start(slot_key: str, message: str) -> bool:
         slot = state.get_slot(slot_key)
-        if slot is None or _busy_or_paused(slot):
+        if slot is None:
+            return False
+        if _busy_or_paused(slot):
+            _mark_running_turn(slot, message)
             return False
         if getattr(slot, "window_pending", False) is not True:
             return enqueue(slot, message)
