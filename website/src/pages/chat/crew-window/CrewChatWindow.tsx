@@ -37,6 +37,7 @@ import { useQuoteJump } from '../useQuoteJump'
 import EarlierMessagesBar from '../EarlierMessagesBar'
 import { EMBED_PAGE_LIMIT, EMBED_PAGE_LIMIT_MAX } from '../../../app-sdk/ChatEmbed'
 import { findTranscriptRow } from '../usePinnedPrompt'
+import { msgIdentityKey, rowOfMessage, tailMessage } from '../../../chat-core/transcript/rowKeys'
 import type { DisplayItem } from '../types'
 import ChatFooter from '../ChatFooter'
 import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from '../../../components/QueueStack'
@@ -91,6 +92,10 @@ const CAPS_RETRY_MS = 5000
 /** How far above the bottom a reader can be and still count as at the bottom. */
 const FOLLOW_BOTTOM_SLACK_PX = 48
 const NO_MESSAGES: ChatMessage[] = []
+/** A message's own timestamp identity, or '' for a row that has none. */
+const explicitMessageKey = (m: ChatMessage): string => (m.meta?.clientTs as string | undefined) || m.ts || ''
+/** The held reading row's message identity, told apart by `mid` on a shared timestamp. */
+const readingRowKey = (m: ChatMessage): string => (explicitMessageKey(m) ? msgIdentityKey(m, explicitMessageKey) : '')
 /** The tail a loaded empty transcript gives the announcement hook, so an
  *  approval that lands with a session's first row is still spoken. */
 const LOADED_EMPTY_TAIL: AnnouncementTail = { ts: 'crew-window:loaded-empty' }
@@ -500,14 +505,56 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // Open at the newest message and stay on it as rows land or the dock grows,
   // as the local chat does, unless the reader has scrolled up from the bottom.
   const followBottom = useRef(true)
+  // "Load earlier messages" sits at the top of the scroller, where the browser
+  // keeps no scroll anchor, so the rows a press adds would leave the reader a
+  // page above where they were. Hold the first row they can see by its newest
+  // message (older rows can join a turn's head, never its tail) and put that
+  // row's bottom edge back once the wider window lands.
+  const readingRow = useRef<{ msg: ChatMessage; bottom: number } | null>(null)
+  const widenPendingRef = useRef(widenPending)
+  widenPendingRef.current = widenPending
+  const holdReadingRow = useCallback(() => {
+    const sc = scrollerRef.current
+    readingRow.current = null
+    if (!sc) return
+    const top = sc.getBoundingClientRect().top
+    const items = displayItemsRef.current
+    for (let i = 0; i < items.length; i++) {
+      const bottom = (findTranscriptRow(sc, i)?.getBoundingClientRect().bottom ?? top) - top
+      if (bottom <= 0) continue
+      // A row with no timestamp cannot be found again in the wider read.
+      const msg = tailMessage(items[i])
+      if (!msg || !explicitMessageKey(msg)) continue
+      readingRow.current = { msg, bottom }
+      return
+    }
+  }, [])
   const noteScroll = useCallback(() => {
     const el = scrollerRef.current
     if (el) followBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_BOTTOM_SLACK_PX
-  }, [])
+    // Scrolled while the wider window is still on its way: hold where they are now.
+    if (widenPendingRef.current) holdReadingRow()
+  }, [holdReadingRow])
   useLayoutEffect(() => {
     const el = scrollerRef.current
     if (el && followBottom.current) el.scrollTop = el.scrollHeight
   }, [messages, displayRunning, approval?.request_id, dockH])
+  useLayoutEffect(() => {
+    const held = readingRow.current
+    const sc = scrollerRef.current
+    if (!held || widenPending || !sc) return
+    readingRow.current = null
+    // A reader who went back to the bottom meanwhile keeps following it.
+    if (followBottom.current) return
+    // Found anywhere in its row: a live turn can gain newer messages too.
+    const i = rowOfMessage(displayItemsRef.current, held.msg, readingRowKey)
+    const row = i >= 0 ? findTranscriptRow(sc, i) : null
+    if (row) sc.scrollTop += row.getBoundingClientRect().bottom - sc.getBoundingClientRect().top - held.bottom
+  }, [messages, widenPending])
+  const loadEarlier = useCallback(() => {
+    holdReadingRow()
+    widen()
+  }, [holdReadingRow, widen])
   useLayoutEffect(() => {
     const el = scrollerRef.current
     const content = contentRef.current
@@ -706,10 +753,10 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             machine's terminal. */}
         {/* No hand-off: the composer below may hold an unsent draft. */}
         {/* Out of scroll anchoring, as TranscriptScrollShell keeps its own
-            chrome, so the rows a press adds above keep the reader's place. */}
+            chrome; a press holds the reader's row itself (holdReadingRow). */}
         {canWiden && (
           <div style={{ overflowAnchor: 'none' }}>
-            <EarlierMessagesBar loading={widenPending && !widenFailed} failed={widenFailed} onLoad={widenFailed ? retryWiden : widen} onFocusRelease={revealCrewComposer} handOff={false} />
+            <EarlierMessagesBar loading={widenPending && !widenFailed} failed={widenFailed} onLoad={widenFailed ? retryWiden : loadEarlier} onFocusRelease={revealCrewComposer} handOff={false} />
           </div>
         )}
         <ReadOnlyCodeCtx.Provider value={true}>

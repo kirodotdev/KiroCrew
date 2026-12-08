@@ -4,7 +4,7 @@
  * shows "Load earlier messages", as the app chat embed does, and each press
  * reads a page more, up to the slot-detail handler's ceiling.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -199,6 +199,56 @@ describe('CrewChatWindow loads earlier messages of a long peer session', () => {
     fireEvent.click(bar)
     await screen.findByText(`row ${TOTAL - 20}`, undefined, PEER_ROW_WAIT)
     expect(screen.getByDisplayValue('my unsent rewrite')).toBe(editor)
+  })
+
+  /** The window over a laid-out scroller, opened on 9 rows that the wider
+   *  read extends to 20. happy-dom lays nothing out: every transcript row is
+   *  ROW_H tall, stacked under the bar in display order, and the scroller
+   *  keeps the scrollTop it is given. The reader starts at the top, where the bar is. */
+  const SCROLL_HEIGHT = 1000
+  async function openAtTop() {
+    mocks.crewPeerGet.mockImplementation((_id: string, path: string) => {
+      if (path === 'api/chat/slots?crew=all') return Promise.resolve([{ key: 'k1', title: 'Long peer chat', running: false, interrupted: false }])
+      const shown = Number(new URLSearchParams(path.split('?')[1]).get('limit')) === EMBED_PAGE_LIMIT ? 9 : 20
+      return Promise.resolve({ running: false, messages: Array.from({ length: shown }, (_, i) => row(TOTAL - shown + i)), has_more: true })
+    })
+    const ROW_H = 100
+    const BAR_H = 40
+    const view = { top: 0 }
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const idx = this.getAttribute('data-display-index')
+      const y = idx == null ? 0 : BAR_H + Number(idx) * ROW_H - view.top
+      return { top: y, bottom: idx == null ? 0 : y + ROW_H, height: idx == null ? 0 : ROW_H, left: 0, right: 0, width: 0, x: 0, y, toJSON: () => ({}) } as DOMRect
+    })
+    onTestFinished(() => rect.mockRestore())
+    renderWindow()
+    const bar = await screen.findByTestId('load-earlier-messages', undefined, PEER_ROW_WAIT)
+    const scroller = screen.getByTestId('crew-window-dock').previousElementSibling as HTMLElement
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => SCROLL_HEIGHT })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 400 })
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, get: () => view.top, set: (v: number) => { view.top = v } })
+    view.top = 0
+    fireEvent.scroll(scroller)
+    return { bar, scroller, view }
+  }
+
+  it('keeps the reader on the row they were reading when earlier rows land above it', async () => {
+    const { bar, view } = await openAtTop()
+    const reading = (text: string) => screen.getByText(text).closest('[data-display-index]')!.getBoundingClientRect().bottom
+    const before = reading(`row ${TOTAL - 9}`)
+    fireEvent.click(bar)
+    await screen.findByText(`row ${TOTAL - 20}`, undefined, PEER_ROW_WAIT)
+    expect(view.top).toBeGreaterThan(0)
+    expect(reading(`row ${TOTAL - 9}`)).toBe(before)
+  })
+
+  it('keeps following the bottom when the reader went back there before the earlier rows landed', async () => {
+    const { bar, scroller, view } = await openAtTop()
+    fireEvent.click(bar)
+    view.top = SCROLL_HEIGHT - 400
+    fireEvent.scroll(scroller)
+    await screen.findByText(`row ${TOTAL - 20}`, undefined, PEER_ROW_WAIT)
+    expect(view.top).toBe(SCROLL_HEIGHT)
   })
 
   it('keeps the wider window when the peer pushes a new row', async () => {
