@@ -158,7 +158,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.6.1, driven through
+# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.7.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
@@ -303,13 +303,13 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.6.1, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.7.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13380 -> 25420 -> 37461 -> 49501. A ``/compact`` prompt then answered pi's own
+# 13435 -> 25475 -> 37515 -> 49555. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13443, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13497, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.

@@ -4209,7 +4209,7 @@
       "the_code_expired_body": "এই সাইন-ইন কোডটি আর বৈধ নয়",
       "waiting_for_you_to_approve": "আপনার অনুমোদনের অপেক্ষায়…",
       "continue_with_builder_id": "AWS Builder ID দিয়ে চালিয়ে যান",
-      "continue_with_company_sso": "কোম্পানির SSO দিয়ে চালিয়ে যান",
+      "continue_with_company_sso": "কোম্পানি SSO — আমার কাছে …awsapps.com/start URL আছে",
       "sso_start_url_label": "কোম্পানির সাইন-ইন URL",
       "sso_start_url_placeholder": "https://your-company.awsapps.com/start",
       "sso_helper": "আপনার কোম্পানির দেওয়া AWS অ্যাক্সেস পোর্টাল URL এখানে পেস্ট করুন।",
@@ -4230,6 +4230,13 @@
       "sso_start_url_aws_rejected": "AWS এই URL গ্রহণ করেনি। তোমার কোম্পানির AWS অ্যাক্সেস পোর্টাল URL ব্যবহার করো, যা দেখতে এরকম: https://your-company.awsapps.com/start।",
       "sso_continue": "চালিয়ে যান",
       "sso_cancel": "বাতিল",
+      "continue_with_organization_idp": "কাজের অ্যাকাউন্ট — আমার কাজের ইমেল দিয়ে সাইন ইন করো",
+      "provider_organization_idp": "কাজের অ্যাকাউন্ট",
+      "organization_idp_hint": "সরাসরি তোমার প্রতিষ্ঠানের পরিচয় প্রদানকারী দিয়ে সাইন ইন করে, AWS IAM Identity Center দিয়ে নয়",
+      "org_lookup_label": "কাজের ইমেলের ডোমেন বা Kiro শুরুর URL (ঐচ্ছিক)",
+      "org_helper": "example.com-এর মতো একটি ডোমেন বা https://kiro.dev/start/K-…-এর মতো Kiro শুরুর URL লেখো, অথবা Kiro সাইন-ইন পৃষ্ঠায় তোমার প্রতিষ্ঠান বেছে নিতে এটি খালি রাখো।",
+      "org_browser_note": "এই কম্পিউটারের ব্রাউজারে সাইন-ইন শেষ করো।",
+      "org_region_hint": "শুধু তোমার অ্যাডমিন দিয়ে থাকলে।",
       "loopback_aside_headline": "আপনার ব্রাউজারে শেষ করুন",
       "loopback_aside_body": "আমরা নতুন ট্যাবে Kiro সাইন-ইন খুলেছি। সেখানে অনুমোদন দিন, এই পেজ নিজে থেকেই এগিয়ে যাবে।",
       "loopback_aside_footnote": "কিছু টাইপ করতে হবে না — সাইন-ইন সরাসরি এই কম্পিউটারে ফিরে আসে।",
@@ -10470,6 +10477,7 @@
         "edit_n_of_m": "{{total}}টির মধ্যে {{n}} নং সম্পাদনা",
         "approved_tag": "অনুমোদিত",
         "approved_tag_tip": "একটি অনুমতি অনুরোধে অনুমোদিত, তাই এর আলাদা সারি আছে",
+        "quiet_end_refused": "নীরব সমাপ্তি প্রত্যাখ্যাত",
         "aria_awaiting_approval": "টুলের অনুমোদনের অপেক্ষায়: {{label}}",
         "aria_hide_details": "টুলের বিস্তারিত লুকাও: {{label}}",
         "aria_show_details": "টুলের বিস্তারিত দেখাও: {{label}}",
@@ -11633,6 +11641,7 @@
       "fork_point_open": "{{name}} খোলো"
     },
     "chatSidebar": {
+      "sessions_settings": "সেশন সেটিংস…",
       "sign_in_then_resume": "সাইন ইন করো, তারপর ‘পুনরায় শুরু করো’",
       "needsMeCard": {
         "card_label": "{{title}}: তোমাকে দরকার",
@@ -14892,6 +14901,12 @@
         "add_skill": "স্কিল যোগ করুন",
         "adds_new_requirements_to": "{{target}}-এ নতুন রিকোয়ারমেন্ট যোগ করে — {{description}}",
         "budget_startup_index_hidden": "বাকিগুলো skill_search দিয়ে পাওয়া যায়; পিন করা স্কিল (always: true) প্রতি সেশনে পুরোটা ইনজেক্ট হয়।",
+        "budget_index_allowance_default": "স্টার্টআপ ইনডেক্স সর্বোচ্চ {{chars}} অক্ষর ব্যবহার করতে পারে, যা বিল্ট-ইন ডিফল্ট।",
+        "budget_index_allowance_config": "স্টার্টআপ ইনডেক্স সর্বোচ্চ {{chars}} অক্ষর ব্যবহার করতে পারে, যা তোমার কনফিগে skills.index_budget_chars দিয়ে সেট করা।",
+        "budget_index_allowance_policy": "স্টার্টআপ ইনডেক্স সর্বোচ্চ {{chars}} অক্ষর ব্যবহার করতে পারে, যা তোমার সংস্থার নিরাপত্তা নীতি দিয়ে সেট করা।",
+        "budget_project_allowance_default": "একটি বিশ্বস্ত প্রজেক্টের সবসময়-চালু স্কিলগুলো মিলে সর্বোচ্চ {{chars}} অক্ষর ব্যবহার করতে পারে, যা বিল্ট-ইন ডিফল্ট।",
+        "budget_project_allowance_config": "একটি বিশ্বস্ত প্রজেক্টের সবসময়-চালু স্কিলগুলো মিলে সর্বোচ্চ {{chars}} অক্ষর ব্যবহার করতে পারে, যা তোমার কনফিগে skills.project_always_budget_chars দিয়ে সেট করা।",
+        "budget_project_allowance_policy": "একটি বিশ্বস্ত প্রজেক্টের সবসময়-চালু স্কিলগুলো মিলে সর্বোচ্চ {{chars}} অক্ষর ব্যবহার করতে পারে, যা তোমার সংস্থার নিরাপত্তা নীতি দিয়ে সেট করা।",
         "budget_startup_index_one": "সেশন শুরুতে {{count}}টির মধ্যে {{listed}}টি স্কিল নাম ধরে তালিকাভুক্ত, কোনও প্রোজেক্ট খোলা না থাকা ডিফল্ট এজেন্টের জন্য।",
         "budget_startup_index_other": "সেশন শুরুতে {{count}}টির মধ্যে {{listed}}টি স্কিল নাম ধরে তালিকাভুক্ত, কোনও প্রোজেক্ট খোলা না থাকা ডিফল্ট এজেন্টের জন্য।",
         "loaded_by_agents_one": "{{count}}টি এজেন্ট লোড করেছে",
@@ -15527,9 +15542,7 @@
       "all_systems_running": "সব সিস্টেম চলছে",
       "kiro_sign_in_needed": "Kiro-তে সাইন ইন দরকার: এজেন্টরা উত্তর দিতে পারছে না",
       "open_kiro_sign_in": "সাইন-ইন সেটিংস খোলো",
-      "back_to_overview": "ওভারভিউতে ফিরুন",
       "connecting": "কানেক্ট হচ্ছে…",
-      "overview": "ওভারভিউ",
       "reconnecting": "আবার কানেক্ট হচ্ছে…",
       "stat_cron_jobs": "Cron জব",
       "stat_uptime": "আপটাইম",
@@ -16706,6 +16719,8 @@
         "failed_to_save_title_instructions": "শিরোনামের নির্দেশনা সংরক্ষণ করা যায়নি",
         "title_refresh_default": "ডিফল্ট",
         "failed_to_save_title_refresh": "শিরোনাম রিফ্রেশ সেটিং সংরক্ষণ করা যায়নি",
+        "title_refresh_enabled": "স্বয়ংক্রিয় শিরোনাম রিফ্রেশ",
+        "title_refresh_enabled_desc": "কথোপকথন এগোলে স্বয়ংক্রিয়ভাবে তৈরি শিরোনাম আবার যাচাই করে। বন্ধ থাকলে তোমার প্রথম বার্তা থেকে তৈরি শিরোনামটি থেকে যায়। যে শিরোনাম শুধু একটি লিংক, টিকিট কী বা কাটা প্রথম বার্তা, সেটি তবুও প্রথম টার্নের পরে একবার ঠিক করা হয়।",
         "sessions_per_creator": "প্রতি নির্মাতার সেশন",
         "sessions_per_creator_desc": "একটি Bot বা এজেন্ট একসাথে সর্বোচ্চ কতগুলো সেশন খোলা রাখতে পারে। 10 থেকে 450। ডিফল্ট 50।",
         "sessions_per_creator_hint": "নির্মাতা হলো একটি Bot, অথবা এমন যেকোনো চ্যাট যার এজেন্ট অন্য সেশন খোলে। এই সীমায় পৌঁছানো নির্মাতা একটি সেশন বন্ধ না করা পর্যন্ত নতুন সেশন খুলতে পারে না। তুমি নিজে যে চ্যাট খোলো, সেগুলো গোনা হয় না। সব সেশন মিলিয়ে এখনও 500-এ থামে। পরের নতুন সেশন থেকে কার্যকর হয়।",
@@ -17230,7 +17245,6 @@
         "install_theme": "থিম ইনস্টল করুন",
         "intensity": "তীব্রতা",
         "interface": "ইন্টারফেস",
-        "light_or_dark_appearance_for_the_dashboard": "ড্যাশবোর্ডের জন্য হালকা বা গাঢ় রূপ",
         "installed_theme_could_not_be_loaded": "ইনস্টল করা থিম লোড করা যায়নি। এটি আবার ইনস্টল করো বা অন্য একটি থিম বেছে নাও।",
         "custom_theme_could_not_be_loaded": "এই থিম লোড করা যায়নি। অন্য একটি থিম বেছে নাও বা এটি সম্পাদনা করো।",
         "local_folder": "স্থানীয় ফোল্ডার",
@@ -17245,7 +17259,6 @@
         "palette": "প্যালেট",
         "palette_categorical": "শ্রেণিভিত্তিক",
         "select_a_theme_for_the_dashboard": "ড্যাশবোর্ডের জন্য একটি থিম বেছে নিন",
-        "sidebar_colors": "সাইডবারের রঙ",
         "terminal": "টার্মিনাল",
         "terminal_font_family": "ফন্ট",
         "terminal_font_family_desc": "অন্তর্নির্মিত টার্মিনালের ফন্ট। আপনি যে মেশিন থেকে ড্যাশবোর্ড দেখছেন সেখানে ইনস্টল করা কোনো ফন্ট বেছে নিন, বা যেকোনো ফন্টের নাম টাইপ করুন — Nerd Font ব্যবহার করলে Powerline ও প্রম্পট-থিমের গ্লিফ দেখা যায়।",
@@ -17298,6 +17311,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "ড্যাশবোর্ডের UI ফন্ট ফ্যামিলি। কোড ফন্ট সক্রিয় থিম অনুসরণ করে।",
         "use_your_browser_s_zoom_your_browser_remembers_i": "আপনার ব্রাউজারের জুম ব্যবহার করুন। ব্রাউজার এই সাইটের জন্য তা মনে রাখে।",
         "view": "ভিউ",
+        "general_language": "ভাষা",
+        "general_controls": "নিয়ন্ত্রণ",
+        "session_colors": "সেশনের রঙসমূহ",
+        "dock": "সাইডবার",
+        "appearance": "চেহারা",
         "zoom_font": "জুম ও ফন্ট",
         "zoom_level": "জুম লেভেল",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -17329,7 +17347,6 @@
         "custom_font_ligatures": "লিগ্যাচার সক্ষম করো",
         "custom_font_ligatures_desc": "কাস্টম ফন্টে থাকলে প্রোগ্রামিং লিগ্যাচার (=>, !=, ->) রেন্ডার করে। বার্তার কোড এবং diff অপ্রভাবিত থাকে।",
         "translucent_panels": "আধা-স্বচ্ছ প্যানেল",
-        "translucent_panels_desc": "উপরের বার, ট্যাব বার, মেসেজ বক্স, সাজেশন চিপ আর সার্চ ফিল্ডকে ফ্রস্টেড কাচ হিসেবে দেখাও, যার নিচে স্ক্রল হওয়া বিষয়বস্তু ফুটে ওঠে। বন্ধ থাকলে এগুলো নিরেট কার্ড।",
         "contrast": "কনট্রাস্ট",
         "contrast_desc": "স্বাভাবিক তোমার বেছে নেওয়া থিম বজায় রাখে। সিস্টেম অনুসরণ অপারেটিং সিস্টেম বেশি কনট্রাস্ট চাইলে হাই কনট্রাস্ট থিম দেখায়। সবসময় উচ্চ এটি সব সময় ব্যবহার করে। বন্ধ করলে তোমার বেছে নেওয়া থিম ফিরে আসে।",
         "contrast_normal": "স্বাভাবিক",
@@ -17359,6 +17376,7 @@
         "milestones": "এক্সপ্লোর",
         "milestones_save_failed": "এক্সপ্লোরের সেটিং সেভ করা যায়নি। আবার চেষ্টা করো।",
         "interface_chat": "চ্যাট",
+        "interface_cli": "CLI",
         "theme_mode_auto": "স্বয়ংক্রিয়",
         "theme_mode_light": "লাইট",
         "theme_mode_dark": "ডার্ক",
@@ -20844,9 +20862,9 @@
         "description": "জুম, ফন্ট, এবং রঙের থিম সংক্রান্ত পছন্দ",
         "label": "ডিসপ্লে"
       },
-      "imports": {
-        "description": "অন্য AI এজেন্ট থেকে ডেটা আনুন, এবং {{productName}} কনফিগারেশন ব্যাকআপ বা পুনরুদ্ধার করুন",
-        "label": "ইমপোর্ট / এক্সপোর্ট"
+      "general": {
+        "description": "ভাষা, শর্টকাট, ইমপোর্ট ও এক্সপোর্ট",
+        "label": "সাধারণ"
       },
       "instances": {
         "description": "SSH বা AWS Session Manager-এর মাধ্যমে রিমোট ক্রু পরিচালনা করো; উপরের হেডার থেকে সেগুলোর মধ্যে বদল করো",
@@ -20860,10 +20878,6 @@
         "description": "সাউন্ড ইফেক্ট এবং প্রতিটি সোর্সভিত্তিক অ্যালার্ট পছন্দ",
         "label": "নোটিফিকেশন"
       },
-      "overview": {
-        "description": "এক নজরে সিস্টেমের স্বাস্থ্য, অ্যাক্টিভিটি, এবং ব্যবহার",
-        "label": "ওভারভিউ"
-      },
       "security": {
         "description": "নিরাপত্তার অবস্থা, প্রতিরক্ষা স্তর, এবং সার্টিফিকেশন",
         "label": "নিরাপত্তা"
@@ -20875,6 +20889,10 @@
       "skills": {
         "description": "সেশন থেকে স্বয়ংক্রিয় স্কিল তৈরি এবং অনুমোদনের গেট",
         "label": "স্কিল"
+      },
+      "usage": {
+        "description": "সেশন, বার্তা ও কোডিং সময়",
+        "label": "ব্যবহার"
       },
       "voice": {
         "description": "টেক্সট-টু-স্পিচ এবং স্পিচ-টু-টেক্সট (ডিকটেশন) সেটিংস",

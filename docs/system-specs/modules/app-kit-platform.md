@@ -8865,6 +8865,21 @@ For the same reason `update_status.published_index` gives a `market:` install
 no `update` field: `GET /api/apps/<name>`, the installed list and the App SDK
 never tell such an app that a git version is out.
 
+An installed app's row whose `minKiroCrewVersion` is newer than this build
+carries no `updateAvailable` either (`_enrich_with_install_status`, through
+`version.check_min_version`, the check that refuses the install), so the Updates
+list, its count, Update All, the rail badge and the update notes do not offer an
+update the install would refuse; the app's detail page and Library menu show
+Sync instead, which gets the same refusal. A catalog row reads the minimum from
+the published entry beside its `version` (`official_catalog.list_catalog_rows`)
+and has none while the catalog does not publish one. A row dressed from an
+`app.json` reads that file's, which for an installed app is usually its
+checkout's copy and so names the installed version's minimum. The App SDK
+`update` stamp and the automatic updater compare versions only: they still
+report the newer published version, and an `on` app's updater tries it and notes
+the refusal once. A note announced before the version was hidden stays until the
+installed version catches up.
+
 The `update` stamp reads the cached rows of the apps it stamps, and a registry
 row's cached `app.json` only for those apps, never for every name the caches
 hold: `GET /api/apps/<name>` reads one app's rows, the installed list the
@@ -10910,9 +10925,9 @@ installed under that name is its own app and takes the ordinary path.
 
 | Former app | Switch | Where it is turned on and off |
 |---|---|---|
-| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > Display > View ([command-bar](command-bar.md)) |
-| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > View; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
-| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > View, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
+| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > General > Controls ([command-bar](command-bar.md)) |
+| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > Sidebar; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
+| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > Sidebar, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
 
 On the dashboard the page becomes an ordinary surface (`surfaces/surfaceData.ts`)
 and keeps what its app row had: the nav id (the app's bare name, so the rail's saved

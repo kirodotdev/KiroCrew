@@ -39,6 +39,7 @@ import {
   stubGateway,
   stubHostedProvider,
 } from '../../test/decisionsCardTestUtils'
+import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegistry.gen'
 
 /**
  * Ceiling for the hosted provider's API key field to draw, and for what it shows
@@ -756,6 +757,22 @@ describe('Decisions preview card', () => {
     // on" and its intro says nothing is sent while it is off. Both are beside the point
     // on this lane, so the panel states which lane answers and where the evidence goes.
     expect(panelText).toContain('switch above does not govern it')
+  })
+
+  it('opens the judge point when a link asks for its provider or model', async () => {
+    // Settings search links each select by its config key, All settings by its
+    // search id; both are drawn only in the judge point's panel, so it must open.
+    stubGateway(
+      { enabled: false, points: pointsOf(false, false, false, false, 'llm') },
+      { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
+    )
+    const judge = SETTINGS_REGISTRY.filter(e => e.configKey?.startsWith('decisions.nudge_wake.'))
+    expect(judge.map(e => e.configKey).sort()).toEqual(['decisions.nudge_wake.llm_model', 'decisions.nudge_wake.provider'])
+    for (const target of judge.flatMap(e => [e.id, `key:${e.configKey}`])) {
+      const { unmount } = renderSection(`/settings/developer/feature-previews?highlight=${encodeURIComponent(target)}`)
+      expect(await screen.findByText('Which judge answers', {}, { timeout: 5000 })).toBeInTheDocument()
+      unmount()
+    }
   })
 
   it('leaves the lane note out when Jev is the lane that would answer', async () => {

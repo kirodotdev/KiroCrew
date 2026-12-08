@@ -14,9 +14,10 @@ import { i18next } from '../i18n/all'
 import { LANG_STORAGE_KEY } from '../i18n/detect'
 import * as LanguageModule from '../i18n/LanguageProvider'
 
-// DisplayPanel pulls in the zoom / theme / UI-mode / palette contexts; none of
-// them matter here, so they are stubbed to their quiet defaults. Kept separate
-// from DisplayPanel.test.tsx because the Radix mock above is file-scoped.
+// DisplayPanel (the zoom-description block below) pulls in the zoom / theme /
+// UI-mode / palette contexts; none of them matter here, so they are stubbed to
+// their quiet defaults. Kept separate from DisplayPanel.test.tsx because the
+// Radix mock above is file-scoped.
 vi.mock('../hooks/ZoomProvider', () => ({
   useZoomCtx: () => ({
     zoom: 100,
@@ -64,11 +65,10 @@ vi.mock('../hooks/useSessionPalette', () => ({
 }))
 
 import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { renderGeneralSettings } from './generalSettingsTestHelpers'
 
-// The rail mounts one item at a time; each block renders the panel at the item
-// whose controls it exercises (language lives under View, zoom under Zoom & Font).
-let displaySub = 'view'
-const renderPanel = () => renderWithProviders(<DisplayPanel />, { route: `/settings?tab=display&sub=${displaySub}` })
+// The language picker lives in Settings > General.
+const renderGeneral = () => renderGeneralSettings()
 
 /** Open the Language dropdown and return the Auto row's text,
  *  e.g. "Auto — 简体中文". */
@@ -80,9 +80,8 @@ function autoOptionText(): string {
   return auto as string
 }
 
-describe('DisplayPanel — language picker Auto row', () => {
+describe('GeneralSettings — language picker Auto row', () => {
   beforeEach(() => {
-    displaySub = 'view'
     localStorage.clear()
   })
 
@@ -98,7 +97,7 @@ describe('DisplayPanel — language picker Auto row', () => {
     localStorage.setItem(LANG_STORAGE_KEY, 'en')
     vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['zh-CN', 'en'])
 
-    renderPanel()
+    renderGeneral()
 
     expect(autoOptionText()).toContain('简体中文')
   })
@@ -109,7 +108,7 @@ describe('DisplayPanel — language picker Auto row', () => {
     // would make this assert the opposite of its name when its catalog lands.
     vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['tlh-US'])
 
-    renderPanel()
+    renderGeneral()
 
     const text = autoOptionText()
     expect(text).toContain('English')
@@ -122,7 +121,7 @@ describe('DisplayPanel — language picker Auto row', () => {
   it.each([['Japanese', '日本語'], ['Korean', '한국어']])(
     'offers %s as a display language',
     (_language, endonym) => {
-      renderPanel()
+      renderGeneral()
 
       fireEvent.click(screen.getByRole('combobox', { name: 'Language' }))
       expect(screen.getByRole('option', { name: endonym })).toBeInTheDocument()
@@ -130,9 +129,10 @@ describe('DisplayPanel — language picker Auto row', () => {
   )
 })
 
+// Zoom stays in Settings > Display > Appearance. It rides in this file because
+// it needs the full i18n catalogs imported above.
 describe('DisplayPanel — zoom level description', () => {
   beforeEach(() => {
-    displaySub = 'zoom'
     localStorage.clear()
   })
 
@@ -149,7 +149,7 @@ describe('DisplayPanel — zoom level description', () => {
   it('is translated, and still names the platform modifier key', async () => {
     await i18next.changeLanguage('zh-CN')
 
-    renderPanel()
+    renderWithProviders(<DisplayPanel />, { route: '/settings?tab=display&sub=appearance' })
 
     // The sentence is the row's info tip, carried on `title` while closed.
     const description = screen.getByTitle(/原生窗口缩放/)
@@ -160,7 +160,7 @@ describe('DisplayPanel — zoom level description', () => {
   })
 })
 
-describe('DisplayPanel — catalog load failure', () => {
+describe('GeneralSettings — catalog load failure', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
@@ -175,7 +175,7 @@ describe('DisplayPanel — catalog load failure', () => {
       catalogFailed: true,
     })
 
-    renderWithProviders(<DisplayPanel />)
+    renderGeneral()
 
     expect(screen.getByRole('alert')).toHaveTextContent(/couldn't load the selected language/i)
     expect(screen.queryByRole('button', { name: /ask the agent/i })).not.toBeInTheDocument()
@@ -191,7 +191,7 @@ describe('DisplayPanel — catalog load failure', () => {
       catalogFailed: true,
     })
 
-    renderWithProviders(<DisplayPanel />)
+    renderGeneral()
 
     const alerts = screen.getAllByRole('alert')
     expect(alerts).toHaveLength(2)

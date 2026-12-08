@@ -93,7 +93,10 @@ is defined in an owner module beside it. Import and patch every one as
 The Cross-Platform Portability gate excludes `platform_compat.py` and the
 `platform_compat_*.py` owners by name: they hold the POSIX primitives this layer exists
 to name, so the gate's rules do not apply to them. Every other module directly under
-`src/kiro_crew/` is scanned.
+`src/kiro_crew/` is scanned. Among its rules, an added UNINDENTED `import` of `fcntl`,
+`termios`, `resource` or `pty` fails; an import behind a guard (`if
+platform_compat.IS_POSIX:`, `try`/`except ImportError`, or inside a function) is
+indented, so it passes.
 
 This is the contract. The Windows install and runtime story a user follows is
 [windows-install.md](../../guides/windows-install.md).

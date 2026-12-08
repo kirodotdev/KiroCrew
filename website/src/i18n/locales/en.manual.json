@@ -2155,7 +2155,7 @@
       "the_code_expired_body": "That sign-in code is no longer valid",
       "waiting_for_you_to_approve": "Waiting for you to approve…",
       "continue_with_builder_id": "Continue with AWS Builder ID",
-      "continue_with_company_sso": "Continue with company SSO",
+      "continue_with_company_sso": "Company SSO — I have an …awsapps.com/start URL",
       "sso_start_url_label": "Company sign-in URL",
       "sso_start_url_placeholder": "https://your-company.awsapps.com/start",
       "sso_helper": "Paste the AWS access portal URL your company gave you.",
@@ -2176,6 +2176,13 @@
       "sso_start_url_aws_rejected": "AWS did not accept this URL. Use your company's AWS access portal URL, which looks like https://your-company.awsapps.com/start.",
       "sso_continue": "Continue",
       "sso_cancel": "Cancel",
+      "continue_with_organization_idp": "Work account — sign in with my work email",
+      "provider_organization_idp": "Work account",
+      "organization_idp_hint": "Signs in directly with your organization's identity provider, not through AWS IAM Identity Center",
+      "org_lookup_label": "Work email domain or Kiro start URL (optional)",
+      "org_helper": "Enter a domain like example.com or a Kiro start URL like https://kiro.dev/start/K-…, or leave it empty to choose your organization on the Kiro sign-in page.",
+      "org_browser_note": "Finish the sign-in in a browser on this computer.",
+      "org_region_hint": "Only if your admin gave you one.",
       "loopback_aside_headline": "Finish in your browser",
       "loopback_aside_body": "We opened Kiro sign-in in a new tab. Approve there and this page carries on by itself.",
       "loopback_aside_footnote": "Nothing to type — the sign-in comes straight back to this computer.",
@@ -5815,6 +5822,7 @@
         "edit_n_of_m": "Edit {{n}} of {{total}}",
         "approved_tag": "Approved",
         "approved_tag_tip": "Approved at a prompt, so it has its own row",
+        "quiet_end_refused": "Quiet end refused",
         "aria_awaiting_approval": "Awaiting approval for tool: {{label}}",
         "aria_hide_details": "Hide details for tool: {{label}}",
         "aria_show_details": "Show details for tool: {{label}}",
@@ -8151,6 +8159,12 @@
         "budget_group_frozen_detail": "{{count}} · {{chars}} was being spent",
         "budget_header": "<total>{{total}}</total> chars · last 30 days · top 3 = <pct>{{pct}}</pct>",
         "budget_if_fires": "{{size}} if it fires",
+        "budget_index_allowance_config": "The startup index may use {{chars}} characters, set by skills.index_budget_chars in your config.",
+        "budget_index_allowance_default": "The startup index may use {{chars}} characters, the built-in default.",
+        "budget_index_allowance_policy": "The startup index may use {{chars}} characters, set by your organization's security policy.",
+        "budget_project_allowance_config": "A trusted project's always-on skills share {{chars}} characters, set by skills.project_always_budget_chars in your config.",
+        "budget_project_allowance_default": "A trusted project's always-on skills share {{chars}} characters, the built-in default.",
+        "budget_project_allowance_policy": "A trusted project's always-on skills share {{chars}} characters, set by your organization's security policy.",
         "budget_renamed": "(renamed)",
         "budget_sort": "Sort",
         "budget_sort_cost": "Biggest cost",
@@ -9444,6 +9458,8 @@
         "failed_to_save_title_instructions": "Failed to save the title instructions",
         "title_refresh_default": "Default",
         "failed_to_save_title_refresh": "Failed to save title refresh setting",
+        "title_refresh_enabled": "Refresh auto titles",
+        "title_refresh_enabled_desc": "Re-checks an auto-generated title as the chat goes on. Off keeps the title made from your first message. A title that is only a link, a ticket key or a cut-off first message is still fixed once, after the first turn.",
         "sessions_per_creator": "Sessions per creator",
         "sessions_per_creator_desc": "The most sessions one Bot or agent can keep open at once. 10 to 450. Default 50.",
         "sessions_per_creator_hint": "A creator is a Bot, or any chat whose agent opens other sessions. A creator at this limit cannot open another session until it closes one. Chats you open yourself do not count. All sessions together still stop at 500. Applies from the next new session.",
@@ -9533,7 +9549,6 @@
         "custom_font_ligatures": "Enable ligatures",
         "custom_font_ligatures_desc": "Render programming ligatures (=>, !=, ->) when the custom font has them. Code and diffs in messages are unaffected.",
         "translucent_panels": "Translucent panels",
-        "translucent_panels_desc": "Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them. Off, they are solid cards.",
         "contrast": "Contrast",
         "contrast_desc": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
         "contrast_normal": "Normal",
@@ -11431,10 +11446,6 @@
         "description": "Zoom, font, and color theme preferences",
         "label": "Display"
       },
-      "imports": {
-        "description": "Bring data from another AI agent, and back up or restore {{productName}} configuration",
-        "label": "Import / Export"
-      },
       "kiroAccount": {
         "description": "Sign in to Kiro, switch account or sign out",
         "go_to": "Go to Kiro account",
@@ -11452,9 +11463,13 @@
         "description": "Sound effects and per-source alert preferences",
         "label": "Notifications"
       },
-      "overview": {
-        "description": "System health, activity, and usage at a glance",
-        "label": "Overview"
+      "usage": {
+        "label": "Usage",
+        "description": "Sessions, messages and coding time"
+      },
+      "general": {
+        "label": "General",
+        "description": "Language, shortcuts, import and export"
       },
       "security": {
         "description": "Security posture, defense layers, and certifications",

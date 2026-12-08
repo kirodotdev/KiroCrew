@@ -44,6 +44,7 @@ export type {
   Skill,
   SkillBudgetRow,
   SkillBudgetResponse,
+  SkillAllowanceSource,
   SkillTreeEntry,
   SteeringFile,
   SteeringList,

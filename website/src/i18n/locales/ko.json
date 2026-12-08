@@ -4124,7 +4124,7 @@
       "the_code_expired_body": "이 로그인 코드는 더 이상 유효하지 않습니다",
       "waiting_for_you_to_approve": "승인을 기다리고 있습니다…",
       "continue_with_builder_id": "AWS Builder ID로 계속",
-      "continue_with_company_sso": "회사 SSO로 계속",
+      "continue_with_company_sso": "회사 SSO — …awsapps.com/start URL이 있어요",
       "sso_start_url_label": "회사 로그인 URL",
       "sso_start_url_placeholder": "https://your-company.awsapps.com/start",
       "sso_helper": "회사에서 제공한 AWS 액세스 포털 URL을 붙여넣으세요.",
@@ -4145,6 +4145,13 @@
       "sso_start_url_aws_rejected": "AWS가 이 URL을 받아들이지 않았습니다. 회사의 AWS 액세스 포털 URL을 사용하세요. https://your-company.awsapps.com/start와 같은 형식입니다.",
       "sso_continue": "계속",
       "sso_cancel": "취소",
+      "continue_with_organization_idp": "회사 계정 — 업무용 이메일로 로그인",
+      "provider_organization_idp": "회사 계정",
+      "organization_idp_hint": "AWS IAM Identity Center를 거치지 않고 조직의 ID 공급자로 직접 로그인합니다",
+      "org_lookup_label": "회사 이메일 도메인 또는 Kiro 시작 URL(선택 사항)",
+      "org_helper": "example.com 같은 도메인이나 https://kiro.dev/start/K-… 같은 Kiro 시작 URL을 입력하거나, 비워 두고 Kiro 로그인 페이지에서 조직을 선택하세요.",
+      "org_browser_note": "로그인은 이 컴퓨터의 브라우저에서 완료하세요.",
+      "org_region_hint": "관리자가 알려 준 경우에만 입력하세요.",
       "loopback_aside_headline": "브라우저에서 완료하세요",
       "loopback_aside_body": "새 탭에서 Kiro 로그인을 열었습니다. 그곳에서 승인하면 이 페이지가 자동으로 이어집니다.",
       "loopback_aside_footnote": "입력할 것은 없습니다. 로그인 결과가 이 컴퓨터로 바로 돌아옵니다.",
@@ -10236,6 +10243,7 @@
         "edit_n_of_m": "편집 {{n}}/{{total}}",
         "approved_tag": "승인됨",
         "approved_tag_tip": "권한 요청에서 승인되어 별도의 행으로 표시됩니다",
+        "quiet_end_refused": "조용한 종료가 거부됨",
         "aria_awaiting_approval": "도구 승인 대기 중: {{label}}",
         "aria_hide_details": "도구 세부 정보 숨기기: {{label}}",
         "aria_show_details": "도구 세부 정보 표시: {{label}}",
@@ -11372,6 +11380,7 @@
       "fork_point_open": "{{name}} 열기"
     },
     "chatSidebar": {
+      "sessions_settings": "세션 설정…",
       "sign_in_then_resume": "로그인한 다음 ‘재개’",
       "needsMeCard": {
         "card_label": "{{title}}: 처리가 필요합니다",
@@ -14508,6 +14517,12 @@
         "add_skill": "스킬 추가",
         "adds_new_requirements_to": "{{target}}에 새 요구 사항 추가 — {{description}}",
         "budget_startup_index_hidden": "나머지는 skill_search로 찾을 수 있습니다. 고정(always: true)된 스킬은 매 세션 전체가 주입됩니다.",
+        "budget_index_allowance_default": "시작 인덱스는 최대 {{chars}}자를 사용할 수 있습니다(기본 제공 기본값).",
+        "budget_index_allowance_config": "시작 인덱스는 최대 {{chars}}자를 사용할 수 있습니다. 구성의 skills.index_budget_chars로 설정되었습니다.",
+        "budget_index_allowance_policy": "시작 인덱스는 최대 {{chars}}자를 사용할 수 있습니다. 조직의 보안 정책으로 설정되었습니다.",
+        "budget_project_allowance_default": "신뢰할 수 있는 프로젝트의 상시 사용 스킬은 합쳐서 {{chars}}자를 사용할 수 있습니다(기본 제공 기본값).",
+        "budget_project_allowance_config": "신뢰할 수 있는 프로젝트의 상시 사용 스킬은 합쳐서 {{chars}}자를 사용할 수 있습니다. 구성의 skills.project_always_budget_chars로 설정되었습니다.",
+        "budget_project_allowance_policy": "신뢰할 수 있는 프로젝트의 상시 사용 스킬은 합쳐서 {{chars}}자를 사용할 수 있습니다. 조직의 보안 정책으로 설정되었습니다.",
         "budget_startup_index_other": "세션 시작 시 {{count}}개 중 {{listed}}개의 스킬이 이름으로 나열됩니다(프로젝트를 열지 않은 기본 에이전트 기준).",
         "loaded_by_agents_other": "에이전트 {{count}}개가 로드함",
         "approval_required_hint": "후보는 여기서 승인을 기다립니다. <settingRef/>가 꺼져 있으면 스크립트가 없는 새 스킬은 자동으로 게시될 수 있습니다 — 스크립트가 포함된 스킬과 기존 스킬의 업데이트는 항상 검토가 필요합니다(skills.auto_refine_on_deviation이 켜져 있는 경우 제외).",
@@ -15122,9 +15137,7 @@
       "all_systems_running": "모든 시스템 실행 중",
       "kiro_sign_in_needed": "Kiro 로그인이 필요합니다. 에이전트가 응답할 수 없습니다",
       "open_kiro_sign_in": "로그인 설정 열기",
-      "back_to_overview": "개요로 돌아가기",
       "connecting": "연결 중…",
-      "overview": "개요",
       "reconnecting": "다시 연결하는 중…",
       "stat_cron_jobs": "cron 작업",
       "stat_uptime": "가동 시간",
@@ -16266,6 +16279,8 @@
         "failed_to_save_title_instructions": "제목 지침을 저장하지 못했습니다",
         "title_refresh_default": "기본값",
         "failed_to_save_title_refresh": "제목 새로 고침 설정을 저장하지 못했습니다",
+        "title_refresh_enabled": "자동 제목 새로 고침",
+        "title_refresh_enabled_desc": "대화가 진행되면서 자동 생성된 제목을 다시 확인합니다. 끄면 첫 메시지로 만든 제목이 유지됩니다. 다만 링크나 티켓 키뿐인 제목, 또는 잘린 첫 메시지인 제목은 첫 턴 후에 한 번 고쳐집니다.",
         "sessions_per_creator": "생성자당 세션 수",
         "sessions_per_creator_desc": "Bot 또는 에이전트 하나가 동시에 열어 둘 수 있는 최대 세션 수입니다. 10~450. 기본값 50.",
         "sessions_per_creator_hint": "생성자는 Bot이거나, 에이전트가 다른 세션을 여는 채팅입니다. 이 한도에 도달한 생성자는 세션 하나를 닫기 전까지 새 세션을 열 수 없습니다. 직접 연 채팅은 세지 않습니다. 모든 세션의 합계는 여전히 500개까지입니다. 다음 새 세션부터 적용됩니다.",
@@ -16786,7 +16801,6 @@
         "install_theme": "테마 설치",
         "intensity": "강도",
         "interface": "인터페이스",
-        "light_or_dark_appearance_for_the_dashboard": "대시보드의 라이트 또는 다크 외형",
         "installed_theme_could_not_be_loaded": "설치된 테마를 불러올 수 없습니다. 다시 설치하거나 다른 테마를 선택하세요.",
         "custom_theme_could_not_be_loaded": "이 테마를 불러올 수 없습니다. 다른 테마를 선택하거나 이 테마를 편집하세요.",
         "local_folder": "로컬 폴더",
@@ -16801,7 +16815,6 @@
         "palette": "팔레트",
         "palette_categorical": "범주형",
         "select_a_theme_for_the_dashboard": "대시보드에 사용할 테마 선택",
-        "sidebar_colors": "사이드바 색상",
         "terminal": "터미널",
         "terminal_font_family": "글꼴",
         "terminal_font_family_desc": "내장 터미널의 글꼴입니다. 대시보드를 보고 있는 컴퓨터에 설치된 글꼴에서 선택하거나 원하는 글꼴 이름을 직접 입력하세요. Nerd Font를 사용하면 Powerline과 프롬프트 테마 글리프가 표시됩니다.",
@@ -16854,6 +16867,11 @@
         "ui_font_family_for_the_dashboard_code_font_follo": "대시보드의 UI 글꼴. 코드 글꼴은 활성 테마를 따릅니다.",
         "use_your_browser_s_zoom_your_browser_remembers_i": "브라우저의 확대/축소를 사용하세요. 브라우저가 이 사이트의 값을 기억합니다.",
         "view": "보기",
+        "general_language": "언어",
+        "general_controls": "조작",
+        "session_colors": "세션 색상",
+        "dock": "사이드바",
+        "appearance": "외형",
         "zoom_font": "확대/축소 및 글꼴",
         "zoom_level": "확대/축소 수준",
         "font_family_option_opendyslexic": "OpenDyslexic",
@@ -16885,7 +16903,6 @@
         "custom_font_ligatures": "합자 사용",
         "custom_font_ligatures_desc": "사용자 지정 글꼴에 합자가 있으면 프로그래밍 합자(=>, !=, ->)를 렌더링합니다. 메시지의 코드와 diff는 영향을 받지 않습니다.",
         "translucent_panels": "반투명 패널",
-        "translucent_panels_desc": "상단 바, 탭 바, 메시지 입력란, 제안 칩, 검색란을 아래로 스크롤되는 내용이 비치는 반투명 유리로 표시합니다. 끄면 불투명한 카드가 됩니다.",
         "contrast": "대비",
         "contrast_desc": "‘보통’은 선택한 테마를 그대로 사용합니다. ‘시스템 따라가기’는 운영 체제가 더 높은 대비를 요청하는 동안 고대비 테마를 표시합니다. ‘항상 높게’는 항상 고대비 테마를 사용합니다. 끄면 선택한 테마로 돌아옵니다.",
         "contrast_normal": "보통",
@@ -16915,6 +16932,7 @@
         "milestones_save_failed": "탐색 설정을 저장하지 못했습니다. 다시 시도하세요.",
         "milestones": "탐색",
         "interface_chat": "채팅",
+        "interface_cli": "CLI",
         "theme_mode_auto": "자동",
         "theme_mode_light": "라이트",
         "theme_mode_dark": "다크",
@@ -20343,9 +20361,9 @@
         "description": "확대/축소, 글꼴, 색상 테마 환경 설정",
         "label": "표시"
       },
-      "imports": {
-        "description": "다른 AI 에이전트에서 데이터 가져오기, {{productName}} 설정 백업 및 복원",
-        "label": "가져오기 / 내보내기"
+      "general": {
+        "description": "언어, 단축키, 가져오기 및 내보내기",
+        "label": "일반"
       },
       "instances": {
         "description": "SSH 또는 AWS Session Manager로 원격 크루 관리, 상단 헤더에서 전환",
@@ -20359,10 +20377,6 @@
         "description": "효과음 및 소스별 알림 환경 설정",
         "label": "알림"
       },
-      "overview": {
-        "description": "시스템 상태, 활동, 사용량을 한눈에 확인",
-        "label": "개요"
-      },
       "security": {
         "description": "보안 태세, 방어 계층, 인증",
         "label": "보안"
@@ -20374,6 +20388,10 @@
       "skills": {
         "description": "세션 기반 자동 스킬 생성 및 승인 게이트",
         "label": "스킬"
+      },
+      "usage": {
+        "description": "세션, 메시지 및 코딩 시간",
+        "label": "사용량"
       },
       "voice": {
         "description": "음성 합성 및 음성 인식(받아쓰기) 설정",

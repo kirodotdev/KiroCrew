@@ -787,6 +787,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    # A terminal directive the applier REFUSED this turn (a quiet end a person's
+    # turn may not take). The empty-response continuation then names the
+    # refusal, so the model replies in text instead of repeating the call.
+    turn._terminal_directive_refused = False
     turn._terminal_directive_kind = ""
     # The applied quiet end's outcome line (``Nothing new to report.`` plus the
     # model's note). A linked Slack thread has no tool card to read it from, so

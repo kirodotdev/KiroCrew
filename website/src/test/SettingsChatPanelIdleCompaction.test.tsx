@@ -63,6 +63,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { idleCompactionPct } from '../pages/settings/useIdleCompactionFields'
 import { i18next } from '../i18n/all'
 import { i18nT } from '../i18n/t'
@@ -96,7 +97,7 @@ function tree(qc: QueryClient) {
     <MemoryRouter initialEntries={['/settings?tab=chat&sub=advanced']}>
       <Provider store={createTestStore()}>
         <QueryClientProvider client={qc}>
-          <ChatPanel />
+          <UIModeProvider><ChatPanel /></UIModeProvider>
         </QueryClientProvider>
       </Provider>
     </MemoryRouter>

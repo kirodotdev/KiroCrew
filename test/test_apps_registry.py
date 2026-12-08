@@ -1341,6 +1341,37 @@ class TestMergeManifestProjectsRegistryKeys:
         assert "iconUrlDark" not in out
 
 
+class TestCatalogUpdateThatNeedsANewerKiroCrew:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("min_version", "offered"), [("0.16.0", False), ("0.15.0", True)])
+    async def test_the_listing_offers_only_an_update_this_kiro_crew_can_install(
+        self, monkeypatch, min_version, offered
+    ):
+        """The catalog publishes the new version's minimum beside its version, and
+        an update the install would refuse is not offered."""
+        monkeypatch.setattr("kiro_crew.__version__", "0.15.0-rc.6")
+        entry = {**_pinned_catalog_entry("ops-app"), "version": "0.2.5"}
+        entry["minKiroCrewVersion"] = min_version
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry])
+        seed = [{"name": "ops-app", "repo": entry["source"]["url"]}]
+        monkeypatch.setattr(registry, "_load_registry_file", lambda: seed)
+        installed = {"name": "ops-app", "version": "0.1.2", "enabled": True, "lifecycle": "gateway"}
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [installed])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["ops-app"]["installed"] is True
+        assert rows["ops-app"]["updateAvailable"] is offered
+        # The update note reads the same field.
+        from kiro_crew.apps import update_notify
+
+        assert bool(update_notify._pending([rows["ops-app"]])) is offered
+
+
 class TestCatalogFailureNeverBreaksTheStore:
     """`list_registry` runs inside `GET /api/apps/registry` with no try/except
     above it, so anything escaping the catalog step is a 500 for the whole store.

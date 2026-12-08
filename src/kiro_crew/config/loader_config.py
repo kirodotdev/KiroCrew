@@ -652,6 +652,11 @@ class KiroCrewConfig:
             return ChannelConfig(activation=self.slack_dm_activation)
         return ChannelConfig(activation=ACTIVATION_MENTION)
 
+    def slack_show_thinking(self, channel_id: str) -> bool:
+        """``slack.channels.<id>.show_thinking`` when set, else ``slack.show_thinking``."""
+        override = self.channel_config(channel_id).show_thinking
+        return self.slack.show_thinking if override is None else override
+
     @property
     def slack_enterprise_ids(self) -> set[str]:
         """Extra allowed enterprise IDs from ``slack.allowed_enterprise_ids``."""

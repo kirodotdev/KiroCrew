@@ -50,6 +50,7 @@ from kiro_crew.mcp_core_parts.identity import (
 )
 from kiro_crew.mcp_cron_chat_folder import (
     move_job_tab,
+    note_removed_jobs,
     resolve_chat_folder,
     write_holding_chat_folder,
 )
@@ -1315,6 +1316,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         except CronStoreUnreadable as exc:
             return f"Error: {exc}"
         if removed:
+            note_removed_jobs([jid])
             return f"Removed job: {jid}"
         return f"Error: job not found: {jid}"
 
@@ -1349,6 +1351,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return f"Error: {exc}"
         # main's count, not len(jobs): remove_jobs_sync reports what it actually
         # removed, so a requested id that was already gone is not counted.
+        note_removed_jobs(removed_ids)
         return f"Removed {len(removed_ids)} job(s)."
 
     if name == "cron_pause":
@@ -1586,6 +1589,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NEEDS_GATEWAY,
         _ROUTE_CALL,
         _T,
+        REMOVED_JOB_IDS,
         _error_text,
         _on_route_loop,
         reset_route_call,

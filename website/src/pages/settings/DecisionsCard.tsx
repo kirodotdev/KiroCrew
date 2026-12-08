@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -173,6 +173,18 @@ const DISCLOSED_SETTING_IDS = new Set([
   'developer.earlier-conversation-one-decision-may-carry-in-characters',
 ])
 
+/**
+ * The judge point's two controls, as links name them: by config key (Settings
+ * search) or by search id (All settings). Both are drawn only in that point's
+ * panel, so a link to either opens it.
+ */
+const JUDGE_SETTING_TARGETS = new Set([
+  `key:${DECISIONS_NUDGE_WAKE_PROVIDER_PATH}`,
+  `key:${DECISIONS_NUDGE_WAKE_MODEL_PATH}`,
+  'developer.which-judge-answers',
+  'developer.model-for-the-small-model-judge',
+])
+
 /** The one notice any failed write on this card renders into. */
 const SAVE_ERROR_TESTID = 'decisions-save-error'
 
@@ -226,6 +238,10 @@ export function DecisionsCard() {
   // the highlight to a guess. `null` resolves to the first row below, and the
   // derived value cannot outlive a row the gateway stopped shipping.
   const [highlighted, setHighlighted] = useState<string | null>(null)
+  const judgeTargeted = highlightTarget !== null && JUDGE_SETTING_TARGETS.has(highlightTarget)
+  useEffect(() => {
+    if (judgeTargeted) setHighlighted(DECISIONS_NUDGE_WAKE_POINT)
+  }, [judgeTargeted])
   const rows = view.points
   const ids = rows.map(r => r.id)
   const shown = highlighted !== null && ids.includes(highlighted) ? highlighted : (ids[0] ?? '')

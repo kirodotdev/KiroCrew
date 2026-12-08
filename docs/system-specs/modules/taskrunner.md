@@ -911,8 +911,8 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
 Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
-Settings > Display > View): `POST /api/taskrunner` answers 409 `app_disabled`
-("Task Runner is turned off. Turn it on in Settings > Display > View to start
+Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
+("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
 answer these starts gave while Task Runner was the built-in app `projects`, whose
 record's off state the boot cleanup carried into the setting
@@ -1032,8 +1032,9 @@ never runs for it, and this covers the review-rejected retry too: the step retur
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
 Runner page shows on the step; a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
-names the question. No failure notice or lesson follows, and the
-workflow service is told the step failed, as for a denied approval. `_try_replan` plans
+names the question. No failure notice or lesson follows, and, as for a denied approval,
+the workflow run gets no finish for the step: Resume runs it again under the same agent
+id, so it reads as a step a pause cut (`workflows.md`). `_try_replan` plans
 nothing for a `paused` run (a denied approval's pause included), so the steps after it
 never start, and a sibling still queued behind `taskrunner.max_parallel_steps`, or still
 waiting for its runner-lane slot, does not start once the run has left `running`
@@ -1129,7 +1130,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
-| Process died | Error: Task N: process died | Recovery count |
+| Process died | Error: Task N: process died | Recovery count; for the death that fails the step, the give-up reason |
 | Resumed after a restart | Resumed after a gateway restart | The run continues from its checkpoint |
 | Lesson learned | Lesson learned | Rule text |
 | Replan started | Re-planning (attempt N/2) | Failed step title + error |
@@ -1209,6 +1210,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 `git_coord.py`; a non-git folder runs in place without initializing a repository:
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
+- **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry.
@@ -1515,7 +1517,8 @@ task entry carries its `resume_hint` (see Step Prompt Context) and its declared
 `status_file` (see Declared step status), restored on load so they survive a
 gateway restart; the `/api/taskrunner` status payload does not expose them. Each
 task entry also carries its `verification` verdict (see Test verification), which
-the status payload does return. There is
+the status payload does return, and its `created_at`, `started_at` and
+`finished_at` step times (a row written before them loads as never stamped). There is
 no private sidecar, hidden directory or separate public projection. Incognito and
 Temporary runs are omitted according to their captured mode; cron runs are also
 excluded from this registry. Restored records reuse their captured identity,

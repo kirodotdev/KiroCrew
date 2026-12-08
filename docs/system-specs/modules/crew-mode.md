@@ -3193,9 +3193,11 @@ Sessions tab counts it, and All Dashboards shows a card on the Bot thread that
 opens the Bot's Profile on Sessions (`mateWaitingThreads`, `MateChatNotice`), and
 the Command Bar's Needs You lifts the Bot thread with the Answer pill and a row
 that opens the Bot on the Bots page (`useCommandBarOverlayRootRows`); a Bot
-thread's own approval or question reads as any session's. The
-session's own alerts are unchanged, and its unread stays on its own key, out of
-the counts; the Bot thread's unread mark is the Bot's own messages. The tab keeps its name (a recorded decision), but its empty
+thread's own approval or question reads as any session's. A Bot
+thread's All Dashboards card links Open session to the Bot on the Bots page, as
+its Sessions row does (`opensElsewhereOf`), since the chat page does not render
+a Bot thread. The session's own alerts are unchanged, and its unread stays on
+its own key, out of the counts; the Bot thread's unread mark is the Bot's own messages. The tab keeps its name (a recorded decision), but its empty
 box speaks the reader's words, not the mechanism's: a first-time user has no
 model for why a Bot would "drive sessions", so the box says session, chat or
 driving nowhere. The
@@ -3240,13 +3242,37 @@ kept per Bot (`openSessionBy` in `useMembersPageSidePanel`), so it survives a
 switch to Dashboard and back. A session that is not open offers **Reopen
 session**, through the resume route (`POST .../resume`) without making it the
 chat page's active session; a session
-on another crew says where it runs.
+on another crew says where it runs. A row whose session's browser is live
+(`isBrowsingNow` over the live-browser store) shows **Live**, which opens that
+session's browser big in the panel's Preview tab. Its accessible name is the
+visible "Live" and then the row's title (`aria-labelledby`), so several Live
+buttons read apart.
 Child subagent runs remain presence for the roster but are not dashboard
 sessions. Every page-level request to open Profile — including a second use of
 the quiet-chat Sessions link after the reader changed card tabs or pushed a
 page — advances the Profile open nonce and remounts the card at the requested
 initial tab. The nonce advances only inside the action admitted by the schedule
 draft guard, so a veto neither remounts the card nor loses its pushed form.
+
+The Bot's thread draws no card for a worker's browsing, so the panel's Preview
+tab follows the Bot's sessions as well as its thread (`SidePanel.browserFollowKeys`,
+every open session stamped with the Bot's `mate_root`): its Agent browser switch
+appears once any of them has browsed and opens on the one browsing now, else the
+turn that started last. A worker's big view names that session in its header
+(`SidePanel.browserFollowTitles`, `BrowserLiveStage`'s `sessionTitle`). The page
+registers as the browser stage host (`registerBrowserStageHost`) while its thread
+is confirmed, so a worker's stage opens in the Preview tab. The host hands the
+thread's own key back to the store as a sheet: Expand or Replay on the Bot's own
+browser card in its thread opens the full-screen sheet that card hosts, as on a
+page with no host. A worker's pane in the Sessions tab draws no browser card (a
+`ChatPane` names no session to `TurnBlock`), so the panel's Preview tab and Live
+are where this page shows a worker's browser. While the thread is not confirmed
+(it re-confirms on every reconnect, or its open failed) the Preview tab is
+withheld and the page is no host: a shown stage closes and Live is not offered.
+When a docked Profile keeps its schedule draft, the worker's stage is dropped, so
+no card says it is showing in the side panel, and an open reply thread stays; the
+reply thread steps aside only once the Preview tab opens. The tab shows one big
+view: a stage opened for another of its sessions closes the older one.
 
 **Goals** (`CrewGoals.tsx`, `CrewGoalsPane`) is the Bot's goal record
 (`member_goals.py`), shared by the user and the Bot, never written to
@@ -5385,6 +5411,9 @@ parts:
   Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
+  The job is one worker whatever its session keys: a stateless job's runs
+  (`cron:<id>:<run>`) replace one pending report under `cron:<id>`, as a
+  persistent job's do, and the report names the newest run's key.
   Its built-in tools are the default template's (the shell, the file writer and
   `code` included): it may run a quick command or make a small edit itself, and
   hands longer work to the worker. Its own notes go through `save_notes`. The spawn admission gate
@@ -5926,7 +5955,14 @@ things here and leaves every other git step to the worker's prompt
 
 Git runs through the follow-up card's sandboxed runner
 (`handlers/worktree._run_git`): no hooks, no fsmonitor, and a repository
-declaring a checkout filter is refused. The folders sit in the agent-writable
+declaring a checkout filter is refused. On Windows it also sets
+`core.longpaths=true` (`_git_long_paths`, which the code channel's capped
+reader `git_ops.run_git_capped` passes too), so a worktree holding a tracked
+path past 260 characters is made, read and removed whatever the user's git
+config says, and a run worktree's flagged-file check (`_in_folder`) reads such
+a file by its extended-length spelling. A failed git call is reported with git's first
+`error:` or `fatal:` line (`_git_error`), not the progress line `worktree add`
+prints before it. The folders sit in the agent-writable
 workspace, so the gateway makes a new worktree's folder through no-follow
 descriptors (`pinned_fs.open_pinned_descendant_dir`) and, after a failed
 `worktree add`, removes it only by descriptor and only while it is still the
@@ -6000,7 +6036,10 @@ records no report and wakes nobody, and a report already pending for that worker
 stays as it was. The check reads the turn's whole reply, because a tool call
 flushes the text before it out of the trailing segment: a worker that writes and
 then calls `nothing_to_do` still reports, as does an empty reply without
-`nothing_to_do` (`worker_report.no_reply`). The wake ends on one Dashboard line
+`nothing_to_do` (`worker_report.no_reply`). For the same reason the report
+carries the turn's newest reply row that holds text (`_TurnOutcome.last_answer`)
+when the text after its last tool call is empty or only a steering ack, so a
+worker that writes its answer and then calls one more tool reports that answer. The wake ends on one Dashboard line
 (`page_line`, read off the loop just before the turn starts), because a worker
 report is where a dispatched job's state changes and the check-ins that
 otherwise ask for the page run only with a goal and a switch on: a page in force
@@ -7157,10 +7196,11 @@ new worker is opened. Only an idle one is reloaded; a busy one (a turn in flight
 a queued message, attached sub-agents, or a turn that starts inside the teardown)
 is recorded as owed on the state and reloaded after its next top-level turn end
 (`note_turn_end`, from `chat_turn.queue_cycle._end_turn_tail`, a few short tries
-each re-checking idle). The busy check runs before the no-provider check, so a
-worker still cold-starting (its turn dispatched, its provider not yet
-registered, spawning on the kit it already projected) stays owed too. One not
-running reads the new spec at its next spawn.
+each re-checking idle and that the reload is still owed, so one owed reload runs
+once however many turn ends start a try). The busy check runs before the
+no-provider check, so a worker still cold-starting (its turn dispatched, its
+provider not yet registered, spawning on the kit it already projected) stays owed
+too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
 
