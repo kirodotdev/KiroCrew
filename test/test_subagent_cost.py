@@ -487,3 +487,16 @@ def test_median_is_statistics_median(values: list[float]) -> None:
     """``_median`` gives ``statistics.median``'s value and type, without importing it."""
     got, want = sc._median(iter(values)), statistics.median(values)
     assert got == want and type(got) is type(want)
+
+
+@pytest.mark.parametrize("key", ["mem_gb", "settled_gb"])
+@pytest.mark.parametrize("bad", ["Infinity", "1e999", "1" + "0" * 400])
+def test_a_non_finite_reading_in_the_log_is_not_a_cost(cost_log, monkeypatch, key, bad):
+    # The log is agent-writable and json.loads reads Infinity: one such reading
+    # made the memory-sized cap floor a NaN.
+    _seed(cost_log, [{"agent": "a", key: 1.0, "ts": 1}] * 3)
+    with cost_log.open("a", encoding="utf-8") as fh:
+        fh.write('{"agent": "a", "%s": %s, "ts": 1}\n' % (key, bad))
+    assert sc.read_cap_costs(key) == (1.0, 1.0)
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 64.0)
+    assert subagent.compute_memory_sized_parallel_cap(_floor_off_cfg(), settled=True) == 32
