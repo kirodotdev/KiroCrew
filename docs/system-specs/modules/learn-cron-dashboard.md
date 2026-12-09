@@ -2147,7 +2147,10 @@ fire time:
 Auto-pause is not script/command-only. An `agent` cron's turn signals failure in
 two ways. It raises, or it ends on a `failed` stop reason
 (`classify_stop_reason`: the request cap `max_turn_requests`, `max_tokens`,
-`refusal`, the `error:` family, an unknown reason). A turn of the second kind
+`refusal`, the `error:` family, an unknown reason), or on the tool-stall
+watchdog's `error: tool stall`. The classifier classes the stall `stalled`, a
+recoverable class, but a cron turn has no continue-nudge of its own, so the stall
+is as final there as a `failed` stop. A turn of the second kind
 returns its text like a finished one, so the run reads the stop reason itself
 (`_cron_stopped_early`) and records it through `_apply_stopped_early_verdict`.
 The run is `error`, alerted, and its text stays the result behind the reason.
