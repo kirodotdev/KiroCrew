@@ -388,7 +388,7 @@ async def _redrive(
     that answer, the resumed turn's own, finds them ended (``router_answers._settle_redrives``).
     A Stop marked meanwhile has a newer value and stays.
     """
-    future: asyncio.Future[dict[str, Any]] | None = None
+    future: Any = None
 
     def hold(answer: asyncio.Future[dict[str, Any]]) -> None:
         self._redrives[answer] = stops
