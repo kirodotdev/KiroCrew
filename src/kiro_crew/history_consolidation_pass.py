@@ -761,7 +761,7 @@ async def _consolidate(
             keys.append(
                 '"history_entry": A concise paragraph (2-5 sentences) summarizing '
                 "what happened. Use local time [YYYY-MM-DD HH:MM]. Focus on "
-                "decisions, outcomes, facts. Use user's real name if known. "
+                "decisions, outcomes, facts. "
                 "If nothing worth remembering happened (no decision, outcome or "
                 'fact), return an empty string "" and never a placeholder such as '
                 '"No substantive conversation occurred". A scheduled or automated '
@@ -967,12 +967,14 @@ async def _consolidate(
         # whole session is judged as a unit. It is therefore intentionally
         # absent from this consolidation prompt's keys.
 
+        from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
         prompt_parts = [
             "You are a memory consolidation agent. Process this conversation "
             f"and return a JSON object with these keys:\n\n{numbered}",
+            f"\n\n## The Person\n{PERSON_FACTS_RULE}",
         ]
         if has_vector:
             prompt_parts.append(f"\n\n## Current Semantic Memory\n{semantic_json}")
@@ -1060,7 +1062,10 @@ async def _consolidate(
         # to the V1 (_write_structured_memory / _save_lessons) and V2
         # (apply_consolidation) write paths -- so a misfiled lesson gets the
         # lessons path's dedup and checks instead of a duplicate semantic row.
+        # A new name fact no user turn of the span holds is dropped for both paths.
         result = _reroute_lesson_semantic_keys(result, self._logger)
+        held = frozenset(semantic_snapshot) if has_vector else frozenset()
+        result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
 
         # Kind routing's enforce labels: one label call on the fenced items,
         # before the writes and before the write-boundary check below, so a
@@ -1420,7 +1425,7 @@ async def _consolidate(
 
             def _record_origin() -> None:
                 with self._publication_hold_checked(key, commit_state) as publication:
-                    if record_origin_gate(origin_store, origin, session_key=key):
+                    if record_origin_gate(origin_store, origin):
                         publication.mark_committed()
 
             await _run_in_memory_background_pool(_record_origin)

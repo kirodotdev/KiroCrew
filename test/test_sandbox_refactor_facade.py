@@ -177,6 +177,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         carveout_shadowed_by_foreign_mask _STRICT_DIRS _STANDARD_DIRS _CC_DIRS _resolves_to
         _crew_home_alias_roots _relocated_crew_targets _POD_OS_HOME_GRANT_STORE_LEAVES
         _POD_OS_HOME_MASKED_SUBLEAVES _pod_os_home_targets _relocated_policy_cache_dirs
+        _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
         _CC_EXPOSE_FILES _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
@@ -228,6 +229,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _materialize_refresh_chains_mask_target _create_absent_mask_target
         _materialize_signing_key_mask_target
         _sweep_one_md_notebook_state_dir _materialize_md_notebook_mask_targets
+        _materialize_pod_host_secret_mask_targets
         """.split()),
     "kiro_crew.sandbox_workspace": tuple("""
         _voice_runtime_paths_lock _voice_runtime_paths_cache _ensure_voice_runtime_directory

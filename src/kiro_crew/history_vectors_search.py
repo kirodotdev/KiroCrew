@@ -27,7 +27,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
@@ -500,6 +500,7 @@ def meaning_route(
     scored: Sequence[tuple[Any, ...]],
     limit: int,
     accept: Callable[[dict], bool] | None = None,
+    rowids: Mapping[str, Any] | None = None,
 ) -> tuple[list[Routed], dict[str, bool]] | None:
     """The routed rows of one search and their ``semantic`` flag, or ``None``.
 
@@ -507,7 +508,10 @@ def meaning_route(
     or the query holds an excluded term or a quoted phrase, which the vector leg
     cannot honour. *window* is the keyword search's own window, *scored* its ranked
     ``(..., meta, needs_snippet)`` tuples, and *accept* the caller's own filter on a
-    window row, which :meth:`VectorLeg.rank` asks before its cap.
+    window row, which :meth:`VectorLeg.rank` asks before its cap. *rowids* are the
+    search's fresh index rows: the keyword top's folded text is read from the index
+    when a row vouches for it, as scoring read it, since the search has already
+    dropped that session's fold memo.
 
     Coverage is counted over the window's visible sessions, the ones the chunk pass
     indexes, so a store holding more sessions than the window can still reach
@@ -546,7 +550,7 @@ def meaning_route(
     private = [
         Routed(entry[-2], TEXT, None) for entry in scored[:limit] if entry[-2]["key"] not in visible
     ]
-    top_folded = projection._log._folded_content(keyword[0]["key"])[1] if keyword else None
+    top_folded = projection._folded_for(keyword[0]["key"], rowids or {})[1] if keyword else None
     routed = route(keyword, hits, metas, literal=is_literal(query, top_folded), coverage=coverage)
     return routed[: limit - len(private)] + private, {
         "complete": bool(visible) and indexed >= len(visible)

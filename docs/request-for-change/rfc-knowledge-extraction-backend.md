@@ -1,12 +1,12 @@
 ---
 title: Knowledge Library extraction gets its own harness choice, read by the extraction pool only
-status: accepted
+status: implemented
 author: bolichen97
 created: 2026-11-24
 last-audited: 2026-11-28
 audited-at: 0d3a44b4770
 doc-pr: 41919
-implementation-prs: []
+implementation-prs: [46562]
 tracking-issues: [39494]
 supersedes: []
 superseded-by: []
@@ -16,7 +16,9 @@ superseded-by: []
 
 Status: accepted 2026-11-28 by maintainer bolichen97 in
 [#39494](https://github.com/kirodotdev/KiroCrew/issues/39494#issuecomment-7237623577),
-with both open questions answered yes (section 10). Nothing is built yet. It
+with both open questions answered yes (section 10). Phase 1 is on main from
+[#46562](https://github.com/kirodotdev/KiroCrew/pull/46562), and Phase 2 (D7)
+is the pool-owned KAS runtime in `knowledge/llm_pool_runtime.py`. It
 answers the first ask of
 [#39494](https://github.com/kirodotdev/KiroCrew/issues/39494), the follow-up to
 [#39087](https://github.com/kirodotdev/KiroCrew/issues/39087), where a

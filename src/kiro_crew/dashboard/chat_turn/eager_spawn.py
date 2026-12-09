@@ -873,6 +873,7 @@ async def _slot_session_start(
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         ),
         channel_id=None,
         session_key=session_key,

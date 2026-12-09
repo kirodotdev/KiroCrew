@@ -457,6 +457,7 @@ class CancellationCoordinator(ManagerComponent):
             id=str(params.get("_preassigned_id") or ""),
             task=str(params.get("task") or "(stopped before start)"),
             parent_session_key=str(params.get("parent_session_key") or ""),
+            root_session_key=str(params.get("_root_session_key") or ""),
             agent=str(params.get("agent") or ""),
             app=str(params.get("app") or ""),
             user_stopped=not error,
@@ -576,11 +577,9 @@ class CancellationCoordinator(ManagerComponent):
         """
         if not parent_session_key:
             return ()
-        mine = [
-            info
-            for info in self._manager._agents.values()
-            if info.parent_session_key == parent_session_key
-        ]
+        # A dismissed card the wave digest still holds left ``_agents`` undelivered.
+        records = [*self._manager._agents.values(), *self._manager._dismissed_held_infos.values()]
+        mine = [info for info in records if info.parent_session_key == parent_session_key]
 
         # Parked on a spawn-approval prompt and never started: NOT this teardown's to
         # stop, which is the rule ``cancel_for_parent_impl`` already applies one method
@@ -964,9 +963,8 @@ class CancellationCoordinator(ManagerComponent):
         a spawn-approval prompt remain pending because that prompt has its own
         explicit reject action. The running sweep also takes this parent's rows
         whose start is in flight (``starting_claim_ids_for``) and stops each
-        through ``cancel``, which joins the start before it stops the run, and a
-        running nested run whose ``root_session_key`` is this key, which this
-        chat's Subagents panel draws.
+        through ``cancel``, which joins the start before it stops the run. The window pass and
+        the running sweep also take a nested row or run whose root is this key, as the panel shows.
         """
         if not parent_session_key:
             return (0, 0)
@@ -989,21 +987,22 @@ class CancellationCoordinator(ManagerComponent):
         # rows meanwhile (``_refill_apply``), so a fetch queued on the writer
         # thread before this stop can neither put back a row it is cancelling
         # nor window a store-only row the pending read below would then skip.
-        self._hold_parent_refill(parent_session_key)
+        # A nested row (taken by its root) is fenced under its own parent's key.
+        window = [
+            params
+            for params in [*self._manager._queue, *self._manager._undurable_in_dispatch.values()]
+            if parent_session_key
+            in (params.get("parent_session_key"), params.get("_root_session_key"))
+            and not params.get("_resume_id")
+        ]
+        fenced = {parent_session_key, *(str(p.get("parent_session_key") or "") for p in window)}
+        for key in fenced - {""}:
+            self._hold_parent_refill(key)
         try:
             # ``_stop_queued`` drops these window entries before its first await,
             # so a stagger timer cannot start a queued agent once the stop began.
             queued_stopped, held = await self._stop_queued(
-                [
-                    str(params.get("_preassigned_id") or "")
-                    for params in [
-                        *self._manager._queue,
-                        *self._manager._undurable_in_dispatch.values(),
-                    ]
-                    if params.get("parent_session_key", "") == parent_session_key
-                    and not params.get("_resume_id")
-                ],
-                parent_session_key,
+                [str(params.get("_preassigned_id") or "") for params in window], parent_session_key
             )
             # This parent's rows waiting outside the in-memory window, read after
             # the window pass. A row started from disk meanwhile is caught by the
@@ -1018,7 +1017,8 @@ class CancellationCoordinator(ManagerComponent):
             # The pump pass this schedules runs on the next loop turn: after the
             # running sweep below has taken its ids, so a row it starts is not
             # reaped with them.
-            self._release_parent_refill(parent_session_key)
+            for key in fenced - {""}:
+                self._release_parent_refill(key)
             # Each row the pass stopped asked for the depth in its queued-stop
             # report. A pass that stopped none -- nothing was left, or it failed
             # or was cancelled first -- asks here, so a card whose count went
@@ -1399,9 +1399,8 @@ class CancellationCoordinator(ManagerComponent):
         for the row needs no join: its start is one generation-fenced
         ``admitted -> starting`` write (``claim_and_start``), so whichever of
         the two lands first refuses the other, and a run the start registered
-        is a live one the running sweep reaps. Each id's parent
-        (*parent_session_key*, whose rows the ids
-        are) is filed beside it in ``_batched_stop_parents``, for a third
+        is a live one the running sweep reaps. Each id's own parent (its entry's, a nested
+        row's sub-agent; else *parent_session_key*) sits in ``_batched_stop_parents``, for a third
         reader: a parent-end teardown's snapshot
         (``snapshot_teardown_children``), which reads ``_queue`` and
         ``_agents`` and would otherwise leave the batch's report of each row
@@ -1442,7 +1441,10 @@ class CancellationCoordinator(ManagerComponent):
         joins = {agent_id: loop.create_future() for agent_id in ids}
         batched.update(joins)
         parents: dict[str, str] = self._manager.__dict__.setdefault("_batched_stop_parents", {})
-        parents.update(dict.fromkeys(ids, parent_session_key))
+        own = {**entries, **undurable}
+        parents.update(
+            {i: (own[i] or {}).get("parent_session_key") or parent_session_key for i in ids}
+        )
 
         held: list[str] = []
 

@@ -701,6 +701,7 @@ def _chat_harness_name(session_key: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - the row must still be written
         logger.debug("Reading %s's harness failed", session_key, exc_info=True)

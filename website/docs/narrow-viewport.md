@@ -168,7 +168,7 @@ the desktop form from 768px and keeps the phone form below it: the desktop top b
 collapse ladder (`.tb-measured`) only has rungs from 768px, so an iPad Split View or
 Slide Over window must not get the desktop form. Every other device, touch laptops
 included, keeps the 768px breakpoint. A home-screen web app or an in-app browser has no
-desktop-site toggle, so Settings > Display > View > Touch screen layout
+desktop-site toggle, so Settings > General > Controls > Touch screen layout
 (`TouchLayoutSetting.tsx`) overrides the browser's mode on a touch-first device:
 Automatic (the default) is the rule above, Phone layout is the phone form at any width,
 and Desktop layout on wide screens is the desktop-mode result (desktop form from 768px,
@@ -902,7 +902,7 @@ has no back action of its own.
 A named member's Memory view is Settings → Memory with its store in the URL
 (`/settings/memory?store=<named-store>`). Settings draws its back row and the
 Memory title as it does for any other tab: `SettingsPage` sets
-`SidePanelLayout.paneOwnsHeader` only for Overview's Usage and WakaTime drill-ins.
+`SidePanelLayout.paneOwnsHeader` only for the Usage tab's Usage and WakaTime drill-ins.
 The picker updates router search parameters, so the view follows selection and
 reload. The member workspace uses separate Memories, Profile and Recovery
 sections; profile drafts remain mounted while hidden. `MemoryTab` publishes

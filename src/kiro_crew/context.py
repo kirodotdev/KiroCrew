@@ -1010,14 +1010,19 @@ _PROMPT_BUILD_EMBED_TIMEOUT_SECS = 5.0
 def _resolve_caps(window_tokens: int | None) -> _ResolvedCaps:
     """Fixed activity/discovery caps with separate window-scaled thread caps.
 
-    No character count is converted to a model token or cost estimate here.
+    No character count is converted to a model token or cost estimate here. The
+    skill index and project always-on allowances carry the operator's setting
+    (``_budgets.with_skill_allowances``), read at call time.
     """
-    return _resolve_caps_cached(_effective_window(window_tokens))
+    caps = _resolve_caps_cached(_effective_window(window_tokens))
+    return _budgets.with_skill_allowances(caps, window_tokens)
 
 
 # Global ceiling at the reference (1M) window, DERIVED from the single section-sum
 # in ``_ResolvedCaps.max_context`` so it can never drift from the per-section caps.
-_MAX_CONTEXT_CHARS = _resolve_caps(_REFERENCE_WINDOW_TOKENS).max_context
+# Read from the cached derivation: the operator's skill allowances do not change it,
+# and the config is not read while the facade imports.
+_MAX_CONTEXT_CHARS = _resolve_caps_cached(_REFERENCE_WINDOW_TOKENS).max_context
 
 
 def _build_stop_event_notes(conversation_log: "ConversationLog", session_key: str) -> str:

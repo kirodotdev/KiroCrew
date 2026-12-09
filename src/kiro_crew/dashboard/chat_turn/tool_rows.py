@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
         _record_turn_snapshot,
+        _settle_unwritten,
     )
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
         _arm_mirror_stream_renewal,
@@ -325,6 +326,53 @@ def _withdraw_read_path_arg(state: Any, slot: Any, tcid: str, keep_mids: frozens
             # The stored row is already unmarked; a client reconciles from slot
             # detail on its next fetch.
             logger.debug("read mark withdrawal broadcast failed", exc_info=True)
+
+
+def _refine_approved_call_row(
+    state: Any,
+    slot: Any,
+    tcid: str,
+    title: str,
+    meta_patch: dict[str, str],
+    before: frozenset[str],
+) -> None:
+    """Write a refinement of approved call *tcid* to its drawn ``Tool:`` row, stored and live.
+
+    An approval appends a hidden ``Approved:`` row under the same id, so that row is
+    the newest match the id-keyed patch reaches, while the pill a reload draws reads
+    its title, arguments and purpose from the ``Tool:`` row before it. A backend can
+    send the arguments only after the answer, so the refinement is copied there too,
+    and the live patch names the row by its ``ts``: the open tab applies an id-keyed
+    patch to the newest row holding the id. Only this turn's row is touched (*before*
+    holds the ``ts`` of the rows the turn started with); an id an earlier turn's row
+    holds names another call.
+    """
+    for row in reversed(slot.messages):
+        meta = row.get("meta") if row.get("role") == "tool" else None
+        if not isinstance(meta, dict) or meta.get("tool_call_id") != tcid:
+            continue
+        if tool_row_kind(row.get("content", "") or "") != "call":
+            continue
+        ts = str(row.get("ts") or "")
+        if not ts or ts in before:
+            return
+        patch: dict[str, Any] = {"slot": slot.key, "ts": ts}
+        if isinstance(meta.get("mid"), str) and meta["mid"]:
+            patch["mid"] = meta["mid"]
+        if title:
+            row["content"] = patch["content"] = tool_row("call", title)
+            slot.invalidate_source_links()
+        if meta_patch:
+            meta.update(meta_patch)
+            patch["meta"] = dict(meta_patch)
+        slot._dirty = True
+        try:
+            state.broadcast_ws("chat_message_update", patch)
+        except Exception:
+            # The stored row is refined; a client reconciles from slot detail on
+            # its next fetch.
+            logger.debug("approved-call refinement broadcast failed", exc_info=True)
+        return
 
 
 def _stamp_recorded_call_row(state: Any, slot: Any, tcid: str) -> None:
@@ -970,8 +1018,11 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
             # names one call.
             _refined_writer = _tcid_identity_key(event.tool_call_id)
             if _refined_writer in _failed_write_calls and _refined_writer not in _tcid_collapsed:
-                for _held in _failed_write_entries(slot, _refined_writer):
+                _refined_failed = _failed_write_entries(slot, _refined_writer)
+                for _held in _refined_failed:
                     _held["unverified_write"] = True
+                # kiro-cli v3 sends a failed call's whole-file block after its result.
+                await _settle_unwritten(slot, _refined_failed)
         # Refresh the toolLog entry (sseToolActivity merges by id).
         state.broadcast_ws(
             "tool_call",
@@ -1026,6 +1077,8 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
         # with the same tool_call_id, and we don't want to
         # overwrite that post-approval marker. Preserve whatever
         # lead (Tool:/Approved:/Refused:) the existing message has.
+        # When that match is an approval row, the drawn Tool: row is
+        # refined too (_refine_approved_call_row).
         _meta_patch: dict[str, str] = {}
         if _input_upd:
             _meta_patch["input"] = _input_upd
@@ -1038,11 +1091,13 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
             _meta_patch["purpose"] = _purpose_upd
         _patched = False
         _patched_content: str | None = None
+        _patched_approval = False
         for m in reversed(slot.messages):
             if m.get("role") != "tool":
                 continue
             if m.get("meta", {}).get("tool_call_id") != _tcid_upd:
                 continue
+            _patched_approval = tool_row_kind(m.get("content", "") or "") == "approved"
             if _title_upd:
                 _refined = _refined_tool_row_content(m.get("content", "") or "", _title_upd)
                 # None == a refusal row: keep its reason (see the
@@ -1067,6 +1122,10 @@ async def _on_tool_call_update(turn: _ChatTurn, event) -> None:
                     **({"content": _patched_content} if _patched_content else {}),
                     **({"meta": _meta_patch} if _meta_patch else {}),
                 },
+            )
+        if _patched_approval and (_title_upd or _meta_patch):
+            _refine_approved_call_row(
+                state, slot, _tcid_upd, _title_upd, _meta_patch, turn._rows_before_turn
             )
         # A refinement is often the first event naming the file, so its
         # snapshot is the one that lets the call row's diff card fold.

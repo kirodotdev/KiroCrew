@@ -640,6 +640,7 @@ class TestAbortModule:
 
     def test_build_abort_frame(self):
         frame = abort_mod.build_abort_frame([100, 200], "test stop")
+        frame.pop("control_proof", None)
         assert frame == {
             "type": "abort",
             "pids": [100, 200],

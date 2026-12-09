@@ -406,6 +406,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The refined call title a Crew subagent's card shows, redacted before
         # ``run_turn`` fires it through the same subagent output boundary.
         "subagent_manager/card_tool_titles.py",
+        # The partial a limit stop keeps, redacted before ``run_turn`` reports it
+        # through the same subagent output boundary.
+        "subagent_manager/limit_bail.py",
         "subagent_manager/run_yields.py",
         "subagent_manager/stop_hooks.py",
         "subagent_manager/terminal.py",

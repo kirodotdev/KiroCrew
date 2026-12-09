@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils import (
     reject_if_slot_under_construction,
     slot_history_key,
 )
+from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -365,6 +366,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # notes from the live hold for rows a refused rewind then throws away. A
         # refused rewind leaves the notes delivered here, as the next seam would.
         rewound_row = msgs[index]
+        refusal = app_row_replay_refusal(slot, rewound_row)
+        if refusal is not None:
+            return refusal
         pre_flush_rows = list(slot.messages)
         pre_flush_ids = {id(row) for row in pre_flush_rows}
         flush_restored_hold(slot, logger=logger)

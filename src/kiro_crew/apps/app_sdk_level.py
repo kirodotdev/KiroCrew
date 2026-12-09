@@ -380,6 +380,14 @@ only); an agent that is not the app's own, an add the worker cannot carry exactl
 add that would grant anything (an approval, or a setting that lets a tool run without a
 prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
 and no context seam.
+
+Level 64 adds ``require=`` on ``ctx.spawn.run`` and ``ctx.spawn.can_require``: a run that
+names a harness guarantee (``tools_allowlist``, granted through the manifest's
+``permissions.harnessRequirements``) starts only on a harness that enforces it, is never
+moved to one that does not, and is re-checked at every cold start and continue. A refusal
+starts nothing and raises ``SpawnError`` whose ``code`` is ``unknown_requirement``,
+``requirement_not_enabled``, ``spec_not_bounded`` or ``no_enforcing_harness``. It adds no
+backend SDK name.
 """
 
-APP_SDK_LEVEL = 63
+APP_SDK_LEVEL = 64

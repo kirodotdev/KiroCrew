@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import http.cookies
 import json
+import math
 import os
 import sys
 import time
@@ -205,6 +206,9 @@ def options_from_args(args: argparse.Namespace) -> Options:
             raise UsageError("--cwd must be an absolute path to an existing directory")
     for flag in ("timeout", "budget", "idle_grace"):
         value = getattr(args, flag, None)
+        # A NaN cap never fires (`x >= nan` is always False) and an infinite one never ends.
+        if value is not None and not math.isfinite(value):
+            raise UsageError(f"--{flag.replace('_', '-')} must be a finite number")
         if value is not None and value < 0:
             raise UsageError(f"--{flag.replace('_', '-')} must not be negative")
     continue_slot = getattr(args, "continue_slot", None) or ""

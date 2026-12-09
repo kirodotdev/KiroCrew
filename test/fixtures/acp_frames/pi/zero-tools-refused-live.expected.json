@@ -187,7 +187,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1490,
+      1544,
       128000
     ],
     "usage_cost": null
@@ -196,41 +196,6 @@
     "frame": "response",
     "id": 3,
     "stop_reason": "end_turn"
-  },
-  {
-    "action": "permission",
-    "events": [
-      {
-        "is_shell": true,
-        "kind": "permission_request",
-        "options": [
-          {
-            "id": "yes",
-            "label": "Yes"
-          },
-          {
-            "id": "no",
-            "label": "No"
-          }
-        ],
-        "raw_params_trusted": true,
-        "raw_tool_params": {
-          "command": "touch zt-touched.txt"
-        },
-        "request_id": 1,
-        "shell_classified": true,
-        "title": "bash",
-        "tool_call_id": "call_bash_6",
-        "tool_input": "{\n  \"command\": \"touch zt-touched.txt\"\n}",
-        "tool_kind": "execute"
-      }
-    ],
-    "frame": "session/request_permission",
-    "recorded_options": {
-      "always": "yes",
-      "once": "yes",
-      "reject": "no"
-    }
   },
   {
     "action": "update",
@@ -261,6 +226,42 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "yes",
+            "label": "Yes"
+          },
+          {
+            "id": "no",
+            "label": "No"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "touch zt-touched.txt"
+        },
+        "request_id": 1,
+        "shell_classified": true,
+        "title": "bash",
+        "tool_call_id": "call_bash_6",
+        "tool_input": "{\n  \"command\": \"touch zt-touched.txt\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "yes",
+      "once": "yes",
+      "reject": "no"
+    }
   },
   {
     "action": "update",
@@ -295,7 +296,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1594,
+      1649,
       128000
     ],
     "usage_cost": null
@@ -409,7 +410,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1711,
+      1765,
       128000
     ],
     "usage_cost": null
@@ -475,7 +476,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1810,
+      1865,
       128000
     ],
     "usage_cost": null

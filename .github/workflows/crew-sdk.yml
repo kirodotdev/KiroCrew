@@ -1,0 +1,64 @@
+name: Crew SDK
+
+# The TypeScript Crew API client in packages/crew-sdk is generated from the
+# OpenAPI in docs/request-for-change/assets/crew-api/. This run regenerates it
+# with the pinned generator and fails when the checked-in code differs (the spec
+# changed and nobody regenerated, or generated code was edited by hand), then
+# type-checks it and runs its offline tests. test/test_crew_sdk_spec.py is the
+# part of the same check that runs in the backend suite of every PR.
+# Path-scoped: a change that touches neither the package, the OpenAPI nor this
+# file cannot change its result. Nothing here publishes the package.
+
+on:
+  pull_request:
+    paths:
+      - "packages/crew-sdk/**"
+      - "docs/request-for-change/assets/crew-api/**"
+      - ".github/workflows/crew-sdk.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/crew-sdk/**"
+      - "docs/request-for-change/assets/crew-api/**"
+      - ".github/workflows/crew-sdk.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-sdk-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's superseded revision is cancelled; a push to main is not.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typescript:
+    name: crew-sdk (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/crew-sdk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Install the bundler's one dependency
+        run: python -m pip install --disable-pip-version-check 'pyyaml==6.0.2'
+      - name: Generated code matches the OpenAPI
+        run: tools/regenerate.sh --check
+      - name: Install
+        working-directory: packages/crew-sdk/typescript
+        run: npm ci --no-audit --no-fund
+      - name: Type-check
+        working-directory: packages/crew-sdk/typescript
+        run: npm run typecheck
+      - name: Offline tests
+        working-directory: packages/crew-sdk/typescript
+        run: npm test

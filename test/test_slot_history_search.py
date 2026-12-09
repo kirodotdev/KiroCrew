@@ -79,6 +79,17 @@ def test_hits_come_newest_first_with_their_row_index():
     assert body["next_before"] is None
 
 
+def test_a_text_hit_names_the_spans_of_its_excerpt_the_query_matched():
+    log = _PagedRows([_row(0, "git push --force to main"), _row(1, "wir mögen die STRASSE nicht")])
+
+    flag = _search(log, query=shs.message_query("--force"))["hits"][0]
+    word = _search(log, query=shs.message_query("strasse"))["hits"][0]
+
+    assert flag.get("marks") == [[9, 16]]
+    assert word.get("marks") == [[14, 21]]
+    assert _search(log)["hits"][0].get("marks") is None
+
+
 def test_search_retries_the_whole_response_when_rotation_lands_between_pages(monkeypatch):
     monkeypatch.setattr(shs, "SCAN_PAGE_ROWS", 2)
     log = _PagedRows([_row(i, f"plum {i}") for i in range(6)])

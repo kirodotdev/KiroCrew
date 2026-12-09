@@ -53,7 +53,7 @@ export function PushSection() {
       <SettingsCard>
         <SettingsToggle
           label={i18nT('pages.settings.notificationsPanel.push_toggle_label')}
-          description={i18nT('pages.settings.notificationsPanel.push_toggle_description')}
+          hint={i18nT('pages.settings.notificationsPanel.push_toggle_description')}
           checked={push.busy ? !push.subscribed : push.subscribed}
           disabled={push.busy || blocked}
           describedBy={blocked ? blockedHintId : undefined}

@@ -29,6 +29,7 @@ import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionCo
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** After a reconnect, re-read the owner's credential-redaction switch and purge
  *  this document's file bodies when that could matter (the
@@ -44,6 +45,7 @@ import type { FrameData } from './frames'
 let redactionSwitchUnreadable = false
 /** Test seam: forget a latched refusal. */
 export function __resetRedactionHealForTests(): void { redactionSwitchUnreadable = false }
+registerModuleStateReset(__resetRedactionHealForTests)
 
 export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promise<void> {
   // A document the owner gate refused once (a Slack allow-listed non-owner's
@@ -222,6 +224,7 @@ export function __resetTurnEndCronRefreshForTests(): void {
   turnEndOthersPending = false
   turnEndOthersNotify = undefined
 }
+registerModuleStateReset(__resetTurnEndCronRefreshForTests)
 
 /** Re-read the cron caches once the window ends. Later frames inside the
  *  window join the pending refresh rather than restart it, so a steady stream
@@ -534,6 +537,8 @@ export function handleArtifactUpdate(queryClient: QueryClient, data: FrameData):
       // and a genuine refetch 404s on its own because the artifact is
       // gone server-side.
       emitArtifactDeleted(slug)
+      // The folder cards' counts come from the folder list.
+      queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
     } else if (isArtifactEditing(slug)) {
       // A human has an unsaved buffer open on this artifact. Refetching
       // would move the editor's baseline while the buffer keeps the older

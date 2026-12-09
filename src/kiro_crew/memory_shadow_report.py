@@ -1,7 +1,7 @@
 """``kirocrew memory shadow report``: what each memory stage's new policy would change.
 
 Read-only. It reads only what the stages already record and writes nothing:
-the write stages (origin gate, tier policy, fact origin gate, private dedup,
+the write stages (tier policy, fact origin gate, private dedup,
 Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
 and window keys (``rules_changed_at``, ``rules_version``), through a
 ``mode=ro`` connection, and the session-start and outcome lines of the
@@ -92,7 +92,6 @@ class Stage:
 
 
 STAGES: Final[tuple[Stage, ...]] = (
-    Stage("lesson_origin_gate", "memory_origin_log:", _modes.lesson_origin_gate_mode_from),
     Stage(
         "lesson_tier_policy",
         "memory_tier_log:",
@@ -555,7 +554,7 @@ def _day_tally(stage: Stage, counts: dict) -> dict[str, int]:
 
 def _base_and_changed(stage: Stage, total: dict[str, int]) -> tuple[int, int | None]:
     """Checks or rows seen, and changes where the counters measure them."""
-    if stage.name in ("lesson_origin_gate", "lesson_tier_policy"):
+    if stage.name == "lesson_tier_policy":
         return total.get("lessons", 0), total.get("demoted", 0)
     if stage.name == "fact_origin_gate":
         return total.get("facts", 0), total.get("gated", 0)
@@ -598,8 +597,8 @@ def _quote_summary(stage: Stage, total: dict[str, int], policy: int | None) -> d
 
 def _meta_stage(stage: Stage, meta: dict[str, str], lines: list[dict], store: str, since) -> dict:
     # The window opens on the first day with shadow counters, or later at the
-    # stage's rules-change instant. ``shadow_started_at`` is not read: the origin,
-    # tier and dedup stages stamp it only on the first pass that keeps an id, after
+    # stage's rules-change instant. ``shadow_started_at`` is not read: the tier
+    # and dedup stages stamp it only on the first pass that keeps an id, after
     # their counters have already started.
     # Only the tier policy stamps ``rules_changed_at``, with its first counter
     # write under a new rules version, so the window skips older days.

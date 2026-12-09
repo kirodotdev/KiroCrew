@@ -546,6 +546,7 @@ def _recheck_runner(
     fork_rows_attempt: int = 1,
     fast_gate_attempt: int = 1,
     ci_cancelled_twin: bool = False,
+    ci_queued_twin: bool = False,
     fail_fork_checks: bool = False,
     codeql_pr_runs: tuple[dict[str, object], ...] = (),
     sensitive_status: str = "completed",
@@ -601,6 +602,24 @@ def _recheck_runner(
                 "status": "completed",
                 "conclusion": "cancelled",
                 "run_started_at": "2026-08-07T19:00:05Z",
+                "head_repository": {"full_name": head_repo},
+                "head_branch": "feat/x",
+            }
+        )
+    if ci_queued_twin:
+        # Runs of one event burst can enter their concurrency group out of id
+        # order: the max-id twin, started later, was cancelled while it waited
+        # for the lower-id run that went on to pass.
+        workflow_runs[0]["updated_at"] = "2026-08-07T19:03:00Z"
+        workflow_runs.append(
+            {
+                "id": 6,
+                "name": "CI",
+                "path": ".github/workflows/ci.yml",
+                "status": "completed",
+                "conclusion": "cancelled",
+                "run_started_at": "2026-08-07T19:00:12Z",
+                "updated_at": "2026-08-07T19:00:14Z",
                 "head_repository": {"full_name": head_repo},
                 "head_branch": "feat/x",
             }
@@ -924,6 +943,14 @@ def test_a_cancelled_max_id_twin_on_a_fork_head_does_not_red_a_green_lane(runner
     lane green; this re-check collapses it the same way, or it would publish
     failure over a verdict the evaluation scored green, on every recompute."""
     result = _recheck_runner(runner, "completed", fork=True, ci_cancelled_twin=True).run()
+    assert result.published is not None
+    assert result.published["state"] == "success"
+
+
+def test_a_cancelled_max_id_twin_yields_to_the_run_it_waited_for(runner: Runner) -> None:
+    """The verdict step reads a max-id run cancelled while an earlier-started
+    twin was still in flight as that twin; this re-check reads it the same way."""
+    result = _recheck_runner(runner, "completed", ci_queued_twin=True).run()
     assert result.published is not None
     assert result.published["state"] == "success"
 
@@ -1324,6 +1351,28 @@ def test_the_checked_in_codeql_run_is_re_checked_when_default_setup_is_off(
     assert result.published["state"] == state
     if state != "success":
         assert "CodeQL" in result.published["description"]
+
+
+def test_a_cancelled_checked_in_twin_yields_to_a_twin_in_flight_at_the_cancel(
+    runner: Runner,
+) -> None:
+    result = _recheck_runner(
+        runner,
+        "completed",
+        codeql_runs_present=False,
+        codeql_pr_runs=(
+            {
+                **_checked_in_codeql(31, conclusion="cancelled", started="2026-08-07T19:00:20Z"),
+                "updated_at": "2026-08-07T19:00:22Z",
+            },
+            {
+                **_checked_in_codeql(30, started="2026-08-07T19:00:18Z"),
+                "updated_at": "2026-08-07T19:04:00Z",
+            },
+        ),
+    ).run()
+    assert result.published is not None
+    assert result.published["state"] == "success"
 
 
 def test_a_cancelled_checked_in_twin_yields_to_the_later_started_run(runner: Runner) -> None:

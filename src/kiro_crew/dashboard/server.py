@@ -1712,6 +1712,12 @@ async def start_dashboard(
     kas_model_catalog.on_hidden_models_changed(
         functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
     )
+    # A per-chat session's capture filled or changed a harness's list.
+    from kiro_crew import model_registry
+
+    model_registry.on_advertised_models_changed(
+        functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
+    )
 
     await _notify_restart_dropped_grant(state)
 
