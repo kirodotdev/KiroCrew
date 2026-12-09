@@ -26,8 +26,9 @@ from `backend/accounts.py`. It also registers `crew_runtime` and `transfer_stagi
 core's own runtime (`kiro_crew.crew_image.RUNTIME_DIR`), and the MicroVM lane cuts its
 staging directory under core's own root (`deploy/transfer_staging.py`), the generic
 `transfer-staging` leaf. Once the copy is
-deleted, the adopted tree's `backend.seams:register` hook registers the same providers in every
-process, under pin trust (`app-kit-platform.md` § 33, row 5). Each provider method looks its target up on the owning module at
+deleted, the adopted tree's `backend.seams:register` hook registers its `aws_account_policy`
+provider in every process, under pin trust (`app-kit-platform.md` § 33, row 5). The pinned tree
+registers no `crew_runtime` or `transfer_staging` provider, so those two leave with the copy. Each provider method looks its target up on the owning module at
 call time, so a patch of that module reaches core's callers. The package `__init__`
 serves `register_routes` lazily, so importing `seams.py` does not load the backend.
 
@@ -41,15 +42,18 @@ posture tables are core's audit of the app's code.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-aws-control` with `minAppSdkLevel` 51, so a host whose record is
+`KiroCrewCaptain/kirocrew-app-aws-control` with `minAppSdkLevel` 61, so a host whose record is
 builtin-owned swaps it in place onto that tree at a restart, keeping `data/` (the drive, the library and the
 backup state), `.app_secret`, the approved grants and `enabled`; the rail keeps
-`/aws-control` and the `Cloud` glyph. The level is the pinned tree's `ctx.aws_cli.harden_bucket`:
-where the gateway offers it, Create drive has the gateway harden the new bucket, and on an
-older gateway the tree keeps the host path, but a pin is held to the highest seam its tree
-names, so a host below level 51 keeps the wheel copy. Both copies declare
-`minKiroCrewVersion` 0.15.0, the first release that carries level 51, so the store does not
-offer the repository's release to a 0.13 or 0.14 host either. Every route still checks the
+`/aws-control` and the `Cloud` glyph. The level is the highest seam the pinned tree names: the
+backend SDK's error classes the AWS CLI and host-data seams raise (`AWSError`,
+`ArtifactNotFoundError`, level 61), above `ctx.aws_cli.harden_bucket` (level 51), with which
+Create drive has the gateway harden the new bucket. A pin is held to the highest seam its tree
+names, so a host below level 61 keeps the wheel copy. The pinned tree declares
+`minKiroCrewVersion` 0.16.0, the first release line that carries level 61 (release 0.15.0 stops
+at 59), so the store does not offer the repository's release to an older host either. The wheel
+copy still declares 0.15.0: only the build that ships it loads it, and adoption checks the
+pinned tree's floor, not the copy's. Every route still checks the
 `ctx.lifecycle` enabled switch (level 2) first. The repository's `app.json` declares the same
 `permissions` as the wheel copy (its own namespace, the `=/api/aws/consent` exact entry,
 `storage`, `network`, `jobs`, `awsCli` and `hostData`), so E9 holds nothing back. `hostData` lists `awsProfiles.read`,
@@ -62,7 +66,7 @@ the app's own folder, through `ctx.aws_profiles`, `ctx.artifact_library` and
 ([app-kit-platform.md § 55](app-kit-platform.md#55-the-gateways-own-records-an-app-reads-or-edits-the-profile-registry-and-the-artifact-library-seam-level-39)),
 in place of `deploy.profiles`, `deploy.iam`, `artifacts`, `snapshot`, the session paths and the
 conversation store reader by private name. The exports always redact, so a backup made through
-them no longer carries the unredacted bundle the operator's upload switch allowed. The adopted tree's own seams module fills the three seams above while
+them no longer carries the unredacted bundle the operator's upload switch allowed. The adopted tree's own seams module fills `aws_account_policy` while
 it is loaded, and an unload (disable, update, uninstall) hands each back to the provider
 the wheel copy registered (`seams.release_app`). A fix to the app lands in that
 repository first; a change to the wheel copy needs its `App repo:` line.
