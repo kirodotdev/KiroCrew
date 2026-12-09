@@ -272,10 +272,7 @@ an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
 same store). Every other local KAS session states `disabled` for itself, and
 while the setting is off that is every local KAS session. Other
-harnesses carry no native memory setting. Kiro Cloud Sessions are excluded: their relay does not forward this
-policy, so the toggle grants nothing and rotates no cloud SID, and the Kiro
-Cloud harness (`acp/harness/kas_cloud.py`) removes the memory setting from its
-own requests, so the runtime validates no acknowledgement for them. A remote
+harnesses carry no native memory setting. A remote
 workspace whose KAS engine still runs locally is distinct and remains eligible.
 Crew global memory, consolidation and Bot/V2 store selection are unchanged.
 

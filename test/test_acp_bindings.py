@@ -219,7 +219,6 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "tool_search_settings": ("property", False, "da838953900b", "acp"),
     "telemetry_unconfirmed_notice": ("property", False, "bb418bb7ece8", "acp"),
     "touch_activity": ("function", False, "b60c5fea256e", "acp"),
-    "turn_survives_disconnect": ("property", False, "a6632a57e602", "acp"),
     "ultracode_enabled": ("function", False, "16180c63d5e6", "acp_model_effort"),
     "uses_kiro_identity_store": ("property", False, "a6632a57e602", "acp"),
     "wait_for_compaction": ("function", True, "1d8ef804d52e", "acp_turns"),

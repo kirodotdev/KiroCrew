@@ -4807,12 +4807,7 @@
 6 test/test_kiro_cli_probe_sandbox.py
 6 test/test_kiro_cli_tested_version_notice.py
 3 test/test_kiro_cli_too_old_auth_method.py
-4 test/test_kiro_cloud_early_pin.py
-2 test/test_kiro_cloud_profile_rules.py
-8 test/test_kiro_cloud_sandbox_notice.py
-3 test/test_kiro_cloud_session.py
 2 test/test_kiro_cloud_skills.py
-1 test/test_kiro_cloud_turn_governance.py
 2 test/test_kiro_crew.py
 4 test/test_kiro_hooks_header_linear.py
 6 test/test_kiro_hooks_mcp_matcher.py

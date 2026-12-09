@@ -1387,8 +1387,8 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     ): "the KAS engine that registered a member's agent loads the operator's global "
     "~/.kiro/steering tree itself, with no switch for it "
     "(kas_steering.inheritance_off_notice), so that session records the load as "
-    "native; kiro-cli's launch record already carries it, a Kiro Cloud sandbox "
-    "registers no agent, and no other harness reads that tree",
+    "native; kiro-cli's launch record already carries it, and no other harness "
+    "reads that tree",
     (
         "src/kiro_crew/acp/runtime_session_create.py",
         "_finish_create_session",

@@ -760,6 +760,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_default_profile_is_saved,
         _ConfigKeyAlreadySet,
         _drop_dangling_default_profile,
+        _drop_retired_keys,
         _keep_omitted_session_environment_keys,
         _keep_saved_profiles,
         _profile_ids,
