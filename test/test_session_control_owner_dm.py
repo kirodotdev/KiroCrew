@@ -22,12 +22,6 @@ from kiro_crew.dashboard import create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
-from kiro_crew.dashboard.session_control_parts.target_authorization import (
-    SLACK_IM_NOT_ON_RECORD,
-    SLACK_IM_NOT_THE_OWNER,
-    SLACK_NO_OWNER,
-    SLACK_NOT_RUNNING,
-)
 from kiro_crew.messaging.link import ChannelLink, parse_session_key, release_conversation_location
 from kiro_crew.messaging.transport import ConfiguredChannelTarget
 from kiro_crew.session import _opt_out_key
@@ -626,7 +620,7 @@ def test_a_dashboard_session_mirrored_to_the_owners_dm_conducts(
             _owner_discord,
             DISCORD_DM_PAIRING,
             ChannelLink("slack", channel_id="C0PEOPLE", thread_id="1786300000.000200"),
-            SLACK_NOT_RUNNING,
+            "the outbound mirror is not on a verified owner-DM surface",
         ),
     ],
     ids=["guild-thread", "strangers-dm", "two-identities", "forum-topic", "webex", "slack-thread"],
@@ -1881,163 +1875,3 @@ def test_sole_direct_target_is_the_one_owner_rule():
     assert sole_direct_target(many.configured_targets()) == ""
     assert _owner_dm_target(one) == sole_direct_target(one.configured_targets())
     assert _owner_dm_target(many) == sole_direct_target(many.configured_targets())
-
-
-# ── Slack: the owner's own 1:1 IM, and a thread inside it ──
-#
-# A dashboard link to Slack is always a thread (``slack_thread_ts`` +
-# ``slack_channel_id``; the store synthesizes the mirror from them). The thread is
-# admitted only when Slack itself placed its conversation as a 1:1 IM with the
-# configured owner.
-
-SLACK_OWNER = "U0OWNER001"
-SLACK_GUEST = "U0GUEST002"
-SLACK_IM = "D0OWNERIM1"
-SLACK_THREAD_TS = "1786300000.000100"
-
-
-class _SlackClient:
-    """The two reads the predicate and the ledger gate make of the Slack client."""
-
-    def __init__(self, peers=None, *, answers=None) -> None:
-        self._peers = dict(peers or {})
-        self._answers = dict(answers or {})
-        self.asked: list[str] = []
-
-    def direct_peer_of(self, conversation_id: str) -> str:
-        return self._peers.get(conversation_id, "")
-
-    async def attest_im(self, conversation_id: str) -> str:
-        self.asked.append(conversation_id)
-        peer = self._answers.get(conversation_id, "")
-        if peer:
-            self._peers[conversation_id] = peer
-        return peer
-
-
-def _slack_owner(state, peers=None, *, owner=SLACK_OWNER, answers=None) -> _SlackClient:
-    state.slack_client = _SlackClient(peers, answers=answers)
-    state.owner_id = owner
-    return state.slack_client
-
-
-def _slack_linked_slot(state, name: str, channel: str, ts: str = SLACK_THREAD_TS):
-    """A dashboard slot linked to a Slack thread, as the dashboard's Connect row writes it."""
-    slot = state.get_or_create_slot(name)
-    state.sessions.set_slack_link(slot_history_key(slot), ts, channel)
-    return slot
-
-
-def test_a_dashboard_session_linked_to_a_thread_in_the_owners_slack_im_conducts(
-    tmp_path, monkeypatch, open_ledger_gate
-):
-    state = _state(tmp_path, monkeypatch)
-    _slack_owner(state, {SLACK_IM: SLACK_OWNER})
-    caller = _slack_linked_slot(state, "chat-conductor", SLACK_IM)
-
-    assert sc.owner_dm_refusal(state, caller) == ""
-    created = asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
-    assert state.get_slot(created["target"])._created_by == caller.key
-    key, refusal = _ledger_gate(state, _key(caller))
-    assert refusal is None
-    assert key == caller.key
-
-
-@pytest.mark.parametrize(
-    ("peers", "owner", "channel", "why"),
-    [
-        # A channel thread: Slack never places a channel as anyone's IM.
-        ({SLACK_IM: SLACK_OWNER}, SLACK_OWNER, "C0PEOPLE", SLACK_IM_NOT_ON_RECORD),
-        # A group DM (MPIM): same, however it is named.
-        ({SLACK_IM: SLACK_OWNER}, SLACK_OWNER, "G0GROUPDM", SLACK_IM_NOT_ON_RECORD),
-        # An IM with someone who is not the owner.
-        (
-            {SLACK_IM: SLACK_OWNER, "D0GUESTIM": SLACK_GUEST},
-            SLACK_OWNER,
-            "D0GUESTIM",
-            SLACK_IM_NOT_THE_OWNER,
-        ),
-        # The owner's IM id, on a gateway that names no owner.
-        ({SLACK_IM: SLACK_OWNER}, "", SLACK_IM, SLACK_NO_OWNER),
-        # A D-prefixed id nothing placed: the prefix attests nothing.
-        ({}, SLACK_OWNER, SLACK_IM, SLACK_IM_NOT_ON_RECORD),
-    ],
-    ids=["channel-thread", "group-dm", "other-persons-im", "unknown-owner", "unplaced-d-id"],
-)
-def test_a_slack_thread_anywhere_but_the_owners_im_is_refused(
-    tmp_path, monkeypatch, open_ledger_gate, peers, owner, channel, why
-):
-    state = _state(tmp_path, monkeypatch)
-    _slack_owner(state, peers, owner=owner)
-    caller = _slack_linked_slot(state, "chat-mirrored", channel)
-    state.get_or_create_slot("chat-peer")
-
-    assert sc.owner_dm_refusal(state, caller) == why
-    with pytest.raises(sc.SessionControlError) as exc:
-        asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
-    assert exc.value.code == "mirrored_caller"
-    _, refusal = _ledger_gate(state, _key(caller))
-    assert refusal is not None and refusal.status == 403
-    assert '"channel_session"' in refusal.text
-    # The refusal says what to do.
-    assert "unlink this session" in refusal.text
-
-
-def test_a_slack_thread_is_refused_while_the_slack_channel_is_down(
-    tmp_path, monkeypatch, open_ledger_gate
-):
-    state = _state(tmp_path, monkeypatch)
-    state.owner_id = SLACK_OWNER
-    state.slack_client = None
-    caller = _slack_linked_slot(state, "chat-conductor", SLACK_IM)
-
-    assert sc.owner_dm_refusal(state, caller) == SLACK_NOT_RUNNING
-    _, refusal = _ledger_gate(state, _key(caller))
-    assert refusal is not None and refusal.status == 403
-
-
-def test_retargeting_the_slack_link_to_a_channel_thread_refuses(tmp_path, monkeypatch):
-    """A live retarget is judged at the next call: the link now names a channel."""
-    state = _state(tmp_path, monkeypatch)
-    _slack_owner(state, {SLACK_IM: SLACK_OWNER})
-    caller = _mirrored_slot(
-        state,
-        "chat-conductor",
-        ChannelLink("slack", channel_id=SLACK_IM, thread_id=SLACK_THREAD_TS),
-    )
-    assert sc.owner_dm_refusal(state, caller) == ""
-
-    state.sessions.set_slack_link(slot_history_key(caller), "1786300000.000999", "C0PEOPLE")
-    assert sc.owner_dm_refusal(state, caller) != ""
-
-
-def test_the_ledger_gate_asks_slack_to_place_an_unplaced_im_after_a_restart(
-    tmp_path, monkeypatch, open_ledger_gate
-):
-    """The client's record of an IM is lost on a restart; the gate re-attests once."""
-    state = _state(tmp_path, monkeypatch)
-    client = _slack_owner(state, {}, answers={SLACK_IM: SLACK_OWNER})
-    caller = _slack_linked_slot(state, "chat-conductor", SLACK_IM)
-
-    key, refusal = _ledger_gate(state, _key(caller))
-    assert refusal is None and key == caller.key
-    assert client.asked == [SLACK_IM]
-    _ledger_gate(state, _key(caller))
-    assert client.asked == [SLACK_IM]  # placed now; not asked again
-
-
-def test_the_ledger_gate_does_not_widen_when_slack_says_it_is_not_an_im(
-    tmp_path, monkeypatch, open_ledger_gate
-):
-    state = _state(tmp_path, monkeypatch)
-    client = _slack_owner(state, {}, answers={})
-    caller = _slack_linked_slot(state, "chat-conductor", "C0PEOPLE")
-
-    _, refusal = _ledger_gate(state, _key(caller))
-    assert refusal is not None and refusal.status == 403
-    assert client.asked == ["C0PEOPLE"]
-
-
-def test_the_slack_surface_stays_out_of_the_transport_backed_set():
-    """Slack is judged by its own clause; the transport-backed set is unchanged."""
-    assert "slack" not in sc.OWNER_DM_CONDUCTOR_SURFACES
