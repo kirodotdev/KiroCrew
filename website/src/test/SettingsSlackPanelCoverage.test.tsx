@@ -592,7 +592,7 @@ describe('SlackPanel save payload', () => {
     expect(within(bar).queryByText(/Saved\./)).toBeNull()
     // The bar says which changes wait for Save, furthest from the button.
     expect(bar.lastElementChild).toBe(within(bar).getByTestId('slack-save-how'))
-    expect(within(bar).getByTestId('slack-save-how')).toHaveTextContent('Switches are saved when you flip them. This button saves everything else.')
+    expect(within(within(bar).getByTestId('slack-save-how')).getByTitle('Switches are saved when you flip them. This button saves everything else.')).toBeInTheDocument()
     expect(saveBtn()).toBeEnabled()
   })
 
@@ -865,7 +865,6 @@ describe('SlackPanel save payload', () => {
     const toggle = screen.getByRole('switch', { name: 'Show Slack conversations in the session list' })
     // A gateway that sends no value reads as off, the gateway's own default.
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByText('Lists conversations that start in Slack with your other sessions.')).toBeInTheDocument()
     fireEvent.click(toggle)
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))

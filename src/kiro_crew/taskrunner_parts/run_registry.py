@@ -242,6 +242,9 @@ def _serialize_runs(self: TaskRunner) -> str:
                             "error": t.error or "",
                             "result": (t.result or "")[:2000],
                             "attempts": t.attempts,
+                            "created_at": t.created_at,
+                            "started_at": t.started_at,
+                            "finished_at": t.finished_at,
                             # Durable so an ambiguous-delivery resume hint set
                             # on a crash-recovery retry survives a gateway
                             # restart; without it a restart in that window
@@ -471,6 +474,10 @@ def _load_runs(self: TaskRunner) -> None:
                     requires_approval=t.get("requires_approval", False),
                     force_approval=t.get("force_approval", False),
                     status_file=str(t.get("status_file") or ""),
+                    # A row written before the step times loads as never stamped.
+                    created_at=t.get("created_at", 0.0),
+                    started_at=t.get("started_at", 0.0),
+                    finished_at=t.get("finished_at", 0.0),
                 )
                 for t in item.get("task_details", item.get("tasks", []))
             ]

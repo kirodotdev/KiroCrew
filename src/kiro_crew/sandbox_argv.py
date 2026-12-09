@@ -69,6 +69,7 @@ from kiro_crew.sandbox_staging import (
     _materialize_live_target_mask_target,
     _materialize_maskable_dirs,
     _materialize_md_notebook_mask_targets,
+    _materialize_pod_host_secret_mask_targets,
     _materialize_refresh_chains_mask_target,
     _materialize_signing_key_mask_target,
     _md_notebook_degraded_mask_dirs,
@@ -90,6 +91,7 @@ from kiro_crew.sandbox_tiers import (
     _SENSITIVE_ENV_PREFIXES,
     _STANDARD_DIRS,
     _crew_home_alias_roots,
+    _pod_host_crew_secret_targets,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
     _resolved_install_root_targets,
@@ -443,7 +445,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     )
     tier_dirs = (*tier_dirs, *app_hidden)
     relocated_crew_hidden = tuple(
-        _relocated_crew_targets((*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves))
+        (
+            *_relocated_crew_targets(
+                (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves)
+            ),
+            # Inside a pod, the host's gateway secret, SEL key and local secret.
+            *_pod_host_crew_secret_targets(request.crew_home_aliases),
+        )
     )
     # The spellings of the data home a window is allocated under and a spawn writes
     # through: both ``$HOME`` spellings and the relocated data home. The pod's remapped
@@ -511,10 +519,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
+    from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
+        # kiro-cli's internal-sandbox switch, a protected settings file. macOS only: on
+        # Linux nothing reads it, and the name is writable from the sandbox.
+        *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
     )
@@ -1046,6 +1058,8 @@ def namespace_argv(
     _materialize_env_mask_target(_required_targets)
     _materialize_refresh_chains_mask_target(_required_targets)
     _materialize_signing_key_mask_target(_required_targets)
+    # In a pod, the host data home's secret leaves are masked too, so they need targets too.
+    _materialize_pod_host_secret_mask_targets(_required_targets)
     # The directories apps declare read-only to agents: a linked one refuses the spawn, and
     # an absent one is created so its seal is never vacuous.
     _establish_app_readonly_dirs(_required_targets)

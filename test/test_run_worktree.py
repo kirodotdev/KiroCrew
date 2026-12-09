@@ -202,6 +202,35 @@ def test_a_flagged_file_with_a_name_that_is_not_utf8_keeps_the_worktree(projects
         assert fh.read() == b"unsaved work\n"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the 260-character path limit is Windows'")
+def test_a_flagged_file_past_the_windows_path_limit_keeps_the_worktree(tmp_path, monkeypatch):
+    """Spelled plainly, a file past 260 characters cannot be seen on Windows, so a flagged
+    deep file read as absent and `git worktree remove` would delete its unsaved edit."""
+    from test_worktree_create import _passthrough_spawn
+
+    monkeypatch.setattr(cw._wt(), "sandboxed_spawn_argv", _passthrough_spawn)
+    root = tmp_path / "projects"
+    repo = root / "tasklog"
+    if len(str(repo)) > 200:
+        pytest.skip("the temp folder leaves no room for a deep name under 260 characters")
+    _init(repo)
+    name = "d/" + "x" * (250 - len(str(repo)) - 3)  # fits in the repository, not beside it
+    (repo / "d").mkdir()
+    (repo / name).write_text("deep\n", encoding="utf-8")
+    _git(repo, "add", name)
+    _git(repo, "commit", "-q", "-m", "deep")
+    dest = _dest(str(repo), RUN_A)
+    _git(repo, "-c", "core.longpaths=true", "worktree", "add", "-q", "--detach", dest, "HEAD")
+    _git(dest, "-c", "core.longpaths=true", "update-index", "--skip-worktree", name)
+    deep = "\\\\?\\" + os.path.join(dest, *name.split("/"))
+    with open(deep, "w", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+    report = cw.remove_run_worktree(dest, _git(repo, "rev-parse", "HEAD"), RUN_A)
+    assert not report.removed and name in report.kept_because
+    with open(deep, encoding="utf-8") as fh:
+        assert fh.read() == "unsaved work\n"
+
+
 def test_a_path_that_is_not_this_runs_folder_is_never_removed(projects):
     root, repo = projects
     made = cw.make_run_worktree(repo, RUN_A, [root])

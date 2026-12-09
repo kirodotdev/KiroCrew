@@ -1541,7 +1541,11 @@ nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
 poll of the MCP declaration watch, which takes the same digest, rebuilds for
 it. The key itself, every other `env` value and the rest of the file still
-count. A server added to
+count. The launch digest the watch keeps per declared stdio server
+(`mcp_gateway.folder_use._launch_digest`, compared through
+`auto_share.changed_launch_names` and `edited_launch_names`) leaves that value
+out too, through the same helper, so a re-stamped nonce in an agent spec is not
+a changed launch and restarts no broker. A server added to
 `~/.kiro/settings/mcp.json` by hand or with `kiro-cli mcp add` while the gateway
 runs therefore reaches the next new chat without a sync or a restart; on KAS the
 projection would otherwise exclude it, because a stale spec does not declare it.
@@ -1713,7 +1717,26 @@ stored record -- the conversation the apply exists to keep -- and inside the
 scope that call is the record-keeping `evict_session` instead. A failed load
 restores the mark and refuses that turn with the restart remedy, so the next
 boundary retries; a close of an id the host does not hold is an error the evict
-ignores, which is what makes a half-done apply converge. The warm pool is marked too: a pre-spawned KAS session applies the
+ignores, which is what makes a half-done apply converge. The close drops the
+engine's last hold on each of the session's MCP connections, so every server the
+session has restarts, and most marks change nothing the session carries (an app
+update that rewrites an identical entry, a server toggled on another agent). So
+each start records on its handle a digest of the MCP set its request carried
+(`acp/mcp_projection_fingerprint.py`: the request's session-level `mcpServers`
+and its `_meta.kiro.customAgents`, plus the Crew-side state only a sent load
+applies: the projection before its Crew-only keys are stripped, the agent spec,
+the confidential clients' secrets by their secret-free digests, the vault
+identity and the member mount, and through the projection's settings stamp a
+digest of the mcp.json entries KAS reads itself on load; the per-session stub token and the stub start
+priority are normalized out, since both differ on every start without changing
+what a server runs). The apply composes its load first and hands `load_session`
+a `before_send` hook: an equal digest sends nothing, closes nothing and spends the
+mark (the composition's launch-snapshot holds pass to the kept handle and its
+stub claim is pushed again); a different one clears the old handle's digest,
+evicts the session and sends the load, and from then on the hook sends on every
+call, a fallback retry's recompose included. A handle with no recorded digest is evicted before the load, as it always
+was. Comparing the whole of both carriers rather than a list of fields means a
+field the digest does not know about makes it differ and reloads the session. The warm pool is marked too: a pre-spawned KAS session applies the
 change at its first turn rather than being drained -- and a fill IN FLIGHT,
 whose provider sits between its `start()` and its enqueue in neither snapshot,
 is reached through `SessionManager.mark_mcp_config_changed`, a generation
@@ -2330,8 +2353,9 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   the daemon when it sends the rejection and released when that connection
   reaches EOF (a new stub keeps the socket inheritable across its exec so EOF is
   the backend exiting). Ceilings come from `mcp_gateway.host_budget_max_*`; `0`
-  derives processes from the available-memory sample the supervising gateway
-  passes on argv (never below `max_backends`) and descriptors from the daemon's
+  derives processes from the memory the supervising gateway passes on argv
+  (host total RAM clamped to a container memory limit, so the ceiling is the
+  same on every start; never below `max_backends`) and descriptors from the daemon's
   own `RLIMIT_NOFILE`, and leaves memory unbounded.
 - **`SpawnGate`** is one daemon-wide count of spawn+initialize windows in
   flight, in start order past that (`kiro_crew.start_priority.StartOrder`, the order the gateway's own start queues follow: a spawn a person's session start is waiting on first, FIFO within a priority, a background spawn passed at most four times).
@@ -3258,7 +3282,10 @@ Tool Search like any other MCP server. The conductor and background templates
 (`agent_materialization/conductor_agents.py`, the knowledge, research and
 heartbeat agents) keep their own narrow server sets and do not mount it: they
 are driven by patrols and dispatch, not by a person at the dashboard, so they
-have no one to show a guide or card to. It is its own server because the server
+have no one to show a guide or card to. For the same reason a `subagent:` run on the
+KAS engine does not start it, nor `kirocrew-mate`
+(`kas_agents_session_hoist.SUBAGENT_REFUSED_SERVERS`): a sub-agent never talks to the
+person, and its guide and card tools refuse that caller. It is its own server because the server
 is the unit of assignment, authorization and governance: an operator or a policy
 can withhold the whole set at once. A fresh build references it from the shipped
 defaults; an existing default spec gains the `@kirocrew-guide` ref and the grants
@@ -3948,7 +3975,12 @@ answers `tools/list` from):
 
 - **Subagents:** `spawn_status`, `spawn_continue`, `spawn_steer`,
   `spawn_release`, `spawn_sub_agents`, `wait`
-- **Lessons:** `learn_update`
+- **Lessons:** `learn_update`, `pinned_memory` (the calling session's pinned
+  memory, sent whole after every compaction: `list`, `add`, `remove`; a
+  stateless shim over the strict internal `POST /api/pinned-memory`, which
+  answers only for the attested caller resolved by `require_strict_session_key`;
+  see [memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md),
+  "Pinned memory")
 - **Questions:** `ask_question`
 - **The session's own MCP servers:** `mcp_server_wait` (one parked call that
   returns when a named server of the calling session has connected, or says why
@@ -5125,7 +5157,7 @@ Selection and gate conditions become steps of their own, outermost first
 (after the page): one `gate` step per gate the path needs, then one `select`
 step per selection, then the reveal and menu steps, then the location. A gate
 is a condition in `UI_GATES` (`terminal_enabled` with no setting to name,
-`topbar_search_shown` turned on by `display.show-search-in-the-top-bar`) or a
+`topbar_search_shown` turned on by `general.show-search-in-the-top-bar`) or a
 preview flag, compiled to `preview_flag:<flag>` with the enabler from
 `PREVIEW_FLAG_ENABLERS`; its step is `{id, kind: "gate", gate, setting_id?}`
 and points at nothing. A selection is a condition in `UI_SELECTION_SCOPES`
@@ -5364,6 +5396,36 @@ zh-CN fit the cap and list each member once.
 Beyond pages, tabs, settings (`tier: "generated"`) and registered controls
 (`tier: "curated"`), find_ui knows `tier: "auto"` entries: unregistered controls
 whose one static label key and pages the generator proves from the module graph.
+That graph counts only the imports that can draw their module
+(`resolveReexports`, `drawingEdges` in `scripts/lib/ui-index-auto.mjs`): a
+barrel's named re-exports are followed by the names a file imports from it, so
+a page that takes one tab from `./overview` does not draw the others it lists
+(a name an `export *` may forward counts every star module, never for
+`default`); a lazy
+`import('./x').then(m => m.Name)` takes only the names it reads off `m`; and
+an import of only a helper or constant from a `.ts` module draws none of the
+components that module imports (a `.tsx` module, a component name, a lazy or
+namespace binding and a bare import still draw). The known limit is a component
+a `.ts` loader helper imports and a page renders (`terminalSessions.ts` loading
+`CliPanel`): that control gets no page and is left out, which never sends a guide
+to the wrong place. `src/uiLocations/autoGuide.test.ts` checks the real
+tree with the TypeScript compiler's own name resolution: every guidable auto
+placement's route (or, for the shell, what `main.tsx` and App.tsx outside its
+routes reach) must reach the site's file.
+
+A guide walks only to a place shown on arrival. On a page with tab panels each
+file gets the one tab that alone reaches it, for a shared control too
+(`placeOn`); a file two tabs reach, or none, has no proven place. A component
+used only inside content that opens later (a closed container, an entry of a
+keyed panel map such as `MemoryPageShell`'s `panels`) hides everything it
+draws (`shownOnArrival`). Reaching a file is not reaching every component in
+it, so a site is walked to only when its file exports one component
+(`exportedComponent`) and an import that takes it (or the whole module) is on
+the path; a page that takes `StatusBadge` from `InstancesPanel.tsx` does not
+draw `InstancesPanel`. A page whose tab host the map cannot resolve proves no
+place. Such a site stays searchable with its page, and is search-only. The
+rule is cautious on purpose: every `TabsContent` counts as closed, so a
+control on a default tab (Discover's Featured) loses its guide too.
 A file drawn by one page's route and no other (an app or an unindexed route
 aside) is that page's (or, when proven, one tab's); a file only the app shell
 draws (the rail, the top bar, shell dialogs) is `surface_id: "shell"` with no
@@ -5459,15 +5521,19 @@ a site or location in `GUIDE_DENY_IDS` (which may name `auto:` ids; the script
 fails on one this tree does not have), a site under a `TRUST_ROOT_PARENTS` tab
 (Security, Computer Use, Secrets: the tabs `settings.show` refuses too;
 Instances, the user's own Remote Crew setup, is an ordinary tab), or a site in a file one of those tabs' panels reaches, whoever else draws
-it (`buildPageMap`'s `tabFiles`). A site is guidable only when drawn by a
+it (`trustRootFileSet`, from the full import graph as written: the narrowed graph that places controls could drop an edge, and a dropped edge here would lose a deny). A site is guidable only when drawn by a
 REVIEWED PRIMITIVE (`AUDITED_PRIMITIVES`: `Btn`, `SendBtn`, `IconButton`,
 `Toggle` from `src/components/ui.tsx`, `TabsTrigger` from
 `src/components/ui/tabs.tsx`, `DropdownMenuItem` from
 `src/components/ui/dropdown-menu.tsx`, each imported under that name and each
 forwarding a stamped `data-ui-auto` to the element pointed at, pinned by
 `guide/autoTargets.test.tsx`), with no prop spread, outside every closed
-container (a menu, popover, dialog, sheet, disclosure, tab panel; so a menu item
-stays search-only until its menu is registered) and with a well-formed id. A
+container (a menu, popover, dialog, sheet, disclosure, tab panel, or one entry
+of a keyed map of content handed to a component, such as `MemoryPageShell`'s
+`panels={{ settings: … }}`, which shows only the entry its own tab picks; so a
+menu item stays search-only until its menu is registered, and a control in a
+page's inner tab until it is registered under that tab, as
+`memory.summarize-now` is under `memory.settings-tab`) and with a well-formed id. A
 guidable site is `caution` only when it removes something: an English label
 `CAUTION_LABEL_RE` matches (delete, remove, uninstall, erase, reset, wipe,
 purge, destroy, clear all / data / history / ...), or a site or location in
@@ -7447,8 +7513,10 @@ or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
 digest closes without the stuck-wave sweep.
 The loop registers it
-and, from its own 100 ms tick, runs the deferred's short `step()` whenever its
-`due_at()` has passed; the call is answered by the step that returns text. A
+and runs the deferred's short `step()` whenever its `due_at()` has passed. On
+POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
+100 ms, and a finished step wakes it at once; Windows has no wake pipe and
+keeps a 100 ms tick. The call is answered by the step that returns text. A
 `step` is one loopback round-trip (a keepalive POST, one pass over a wave's
 children, one wait slice), never a sleep, and runs with the call's caller
 identity installed as the worker had it. A `spawn_sub_agents` pass asks the

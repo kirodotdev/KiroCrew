@@ -11,6 +11,7 @@
  * `DriveFilesPane`.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useImeGuard } from '../../hooks/useImeGuard'
 import {
   useInfiniteQuery, useMutation, useQueryClient, keepPreviousData,
 } from '@tanstack/react-query'
@@ -73,6 +74,9 @@ const DRIVE_VIEW: ViewStateDecl<{ path: string }> = {
  */
 export function useDrivePageFiles(account: string) {
   const qc = useQueryClient()
+  // One guard for the pane's in-place editors (the folder name and the three
+  // rename rows); the views call no hooks, so they read it from the pane.
+  const ime = useImeGuard()
   const appKey = useAppQueryKey()
   const [mode, setMode] = useViewMode('drive', 'list')
   // The current folder is the app's view state, restored on mount from the host's
@@ -779,7 +783,7 @@ export function useDrivePageFiles(account: string) {
     openConfirmDelete, deleteFailedFor, folderCreateMut, folderDeleteMut, onCreateFolder, onPick,
     dropTarget, moveError, setMoveError, pageError, moveMut, moveBusy, movingKey, renameMut,
     openRename, closeRename, commitRename, searching, searchQ, dropProps, inertDropProps, dragProps,
-    download, crumbs,
+    download, crumbs, ime,
   }
 }
 

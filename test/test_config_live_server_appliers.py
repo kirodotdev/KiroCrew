@@ -111,6 +111,43 @@ class TestServerAppliers:
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
+    async def test_the_update_reminders_switch_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """`kirocrew config set dashboard.update_reminders false`, the same edit made in
+        $EDITOR, or the switch flipped in another dashboard reaches every open one. The
+        update popup, the top-bar pill and Settings -> About read the key through the
+        dashboard's config query, which only a `config` refresh frame invalidates."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            # The watcher's tear reporter clears the config-syntax bell after a clean parse.
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert KiroCrewConfig.load().dashboard.update_reminders is True
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "dashboard": {"update_reminders": False},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None
+        assert change.changed == frozenset({"dashboard.update_reminders"})
+        assert change.new.dashboard.update_reminders is False
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        sub = subs["dashboard.update_reminders"]
+        assert sub.prefixes == ("dashboard.update_reminders",)
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("key", "value"),
         [

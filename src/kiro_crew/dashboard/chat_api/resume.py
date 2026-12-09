@@ -1595,7 +1595,11 @@ async def _resume_slot_from_history_noted(
             # refuses the linked build discards the slot and the mark with it.
             note_crew_log_class(state, slot)
             relinked = True
-        if fresh_link or post_read_meta.get("channel_origin"):
+        # A job's tab (its own ``cron:`` link) is never a channel's, whatever the line says.
+        from kiro_crew.dashboard.slot_persistence.restore_inputs import is_cron_link
+
+        cron_tab = is_cron_link(getattr(slot, "linked_session_key", "") or "")
+        if not cron_tab and (fresh_link or post_read_meta.get("channel_origin")):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)

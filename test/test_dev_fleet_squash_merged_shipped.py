@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock
 import pytest
 from test_dev_fleet_app_context import _fleet_with
 
-from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime, worktree_ops
+from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REAL_PR_STATUS_CACHED = fleet_state._pr_status_cached
 MERGED = {"number": 7, "state": "MERGED", "url": "u", "title": "T", "_base": repository.BASE_BRANCH}
@@ -53,6 +54,7 @@ def _git(cwd, *args):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -219,4 +221,4 @@ class TestShippedNeedsTheDefaultBase:
         assert row["shipped"] is False
 
     def test_the_prune_batch_asks_for_the_base_branch(self):
-        assert "baseRefName" in worktree_ops._PR_BATCH_FIELD.split()
+        assert "baseRefName" in fleet_state._PR_BATCH_FIELD.split()

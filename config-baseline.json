@@ -3249,11 +3249,12 @@
         "repeated_failures_notice": false,
         "kind_routing": "enforce",
         "extraction_instructions": "",
-        "lesson_origin_gate": "off",
+        "lesson_origin_gate": "enforce",
         "fact_origin_gate": "off",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
+        "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
@@ -3889,14 +3890,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Lesson Origin Gate",
-      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
+      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'enforce' (default) stores such a lesson as an on_topic finding, never dropping it, and gives an agent-triggered learn_add its own source. 'off' lets such a lesson keep the tier it was given. A stored 'shadow' reads as 'enforce'. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.fact_origin_gate",
@@ -3925,7 +3925,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -3966,6 +3966,23 @@
       "defaultValue": "enforce"
     },
     {
+      "path": "memory.pinned_memory",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pinned Memory",
+      "help": "Keeps the memories pinned to a chat in front of its agent for the whole chat; ask the agent in a chat to pin one. 'off' (default) sends and changes none; the pins already kept in each chat stay. 'enforce' keeps and sends them.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "enforce"
+      ],
+      "defaultValue": "off"
+    },
+    {
       "path": "memory.lesson_topic_index",
       "kind": "core",
       "type": "string",
@@ -3992,7 +4009,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Rule Authority Order",
-      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. Set memory.lesson_origin_gate to 'enforce' too, or a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
+      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. With memory.lesson_origin_gate at 'off', a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -4044,7 +4061,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Dreaming",
-      "help": "Whether an offline pass looks over stored lessons and facts for copies, near-copies, work status and old untagged rules while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' runs at most once a day per store, 200 rows and 10 minutes at a time, and writes an approval list (kirocrew memory dream list); nothing in it is applied, and lessons you taught are never proposed for change.",
+      "help": "Whether an offline pass looks over stored lessons and facts for copies, near-copies, work status, old untagged rules and experiences no chat used for 30 days, while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' runs at most once a day per store, 200 rows and 10 minutes at a time, and writes an approval list (kirocrew memory dream list); nothing in it is applied, and lessons you taught are never proposed for change.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -4629,6 +4646,8 @@
       "defaultValue": {
         "max_triggered": 0,
         "lazy_load": true,
+        "index_budget_chars": 0,
+        "project_always_budget_chars": 0,
         "auto_create_from_sessions": false,
         "auto_refine_on_deviation": false,
         "auto_min_tool_calls": 5,
@@ -4671,6 +4690,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "skills.index_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Skill Index Budget",
+      "help": "Characters the startup skill index may use to name on-demand skills with their descriptions. 0 (the default) keeps the built-in 24,750. A larger value lists more skills at session start, up to a ceiling of 5% of the model window (200,000 characters on a 1M window), never below 24,750. The security policy's skill_budgets.index_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
+    },
+    {
+      "path": "skills.project_always_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Project Always-On Skill Budget",
+      "help": "Characters a trusted project's always: true skill bodies share at session start. 0 (the default) keeps the built-in 24,750; a body that does not fit is left out and named with a pointer. Each body is still read up to 24,750 bytes, so a larger one is left out at any value. Clamped like index_budget_chars. The security policy's skill_budgets.project_always_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
     },
     {
       "path": "skills.auto_create_from_sessions",
@@ -6344,7 +6391,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Host Budget: Processes",
-      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from available memory at broker start, never below max_backends.",
+      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from this machine's memory (total RAM, or a container's memory limit when lower) at about 150 MB per backend, never below max_backends.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0,
@@ -11310,6 +11357,7 @@
         "bot_name": "",
         "avatar": "",
         "merge_queued_messages": false,
+        "title_refresh_enabled": true,
         "title_refresh_every_turns": 0,
         "title_ticket_prefix": false,
         "title_instructions": "",
@@ -11372,6 +11420,7 @@
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
+        "update_reminders": true,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -12284,6 +12333,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.title_refresh_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Refresh Auto Titles",
+      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is the one after the first turn for a title that began as a bare link, a ticket key or the truncated first message. Takes effect on the next turn; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.title_refresh_every_turns",
@@ -13335,6 +13398,20 @@
       "defaultValue": {}
     },
     {
+      "path": "dashboard.update_reminders",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remind Me About Updates",
+      "help": "Show update reminders in the dashboard and the desktop app: the update popup, the desktop app's system notification and the update pill in the top bar. Off hides all three; Settings > About still shows that an update exists and every update action. An update the install requires (it is below the minimum version) is shown either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "dashboard.translucent_panels",
       "kind": "core",
       "type": "string",
@@ -14372,6 +14449,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "slack_channels.*.show_thinking",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Thinking",
+      "help": "Post the model's thinking as a thread reply in this channel. true or false wins over slack.show_thinking here; unset follows it.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
     },
     {
       "path": "slack_dm_activation",

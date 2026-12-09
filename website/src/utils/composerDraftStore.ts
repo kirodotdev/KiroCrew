@@ -1,4 +1,5 @@
 import { safeSetSessionItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * Where a comment composer's typed-but-unsent text lives between teardowns the
@@ -129,3 +130,4 @@ export function __resetComposerDraftsForTests(): void {
   composerDraftMemory.clear()
   pendingPosts.clear()
 }
+registerModuleStateReset(__resetComposerDraftsForTests)

@@ -14,8 +14,10 @@ import { SCOPE_UNUSABLE, facetLabel, lessonFacts, recordTags, sourceGroup } from
 import { FilterChip, fmtScore, type ChipFilter } from './MemoryListParts'
 import { StrengthDetail } from './MemoryStrength'
 
-export function MemoryRecordDetail({ store, row, phone, chip, fadeLine, onSaveAsLesson, onClose, onEdit, onForget, onRestore, onKeepCurrent, onProposal }: {
+export function MemoryRecordDetail({ store, row, phone, topic, chip, fadeLine, onSaveAsLesson, onClose, onEdit, onForget, onRestore, onKeepCurrent, onProposal }: {
   store: string; row: MemoryRecord; phone: boolean
+  /** Opened from the graph: the topic it is drawn in, with that topic's count. */
+  topic?: string | null
   /** The store's fade line (`memory_decay.FADE_LINE`); a store that does not fade has none. */
   fadeLine?: number
   onSaveAsLesson?: () => void
@@ -29,6 +31,7 @@ export function MemoryRecordDetail({ store, row, phone, chip, fadeLine, onSaveAs
   const score = typeof row.importance === 'number' ? row.importance : null
   const title = lesson ? t('memoryPage.lesson_category', { kind: t(MEMORY_RECORD_LABELS.directive), category: facetLabel('category', lesson.category) }) : t(MEMORY_RECORD_LABELS[row.kind])
   const fields: [string, ReactNode][] = []
+  if (topic) fields.push([t('memoryPage.field_topic'), topic])
   if (row.key) fields.push([t('memoryV2.memory_key'), <code className="break-all text-[12px]">{row.key}</code>])
   if (lesson) {
     fields.push([t('memoryPage.facet_applies'), facetLabel('applies', lesson.applies)])

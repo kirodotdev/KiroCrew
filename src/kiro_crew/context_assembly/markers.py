@@ -488,6 +488,24 @@ def neutralize_memory_frame(text: str) -> str:
     return _apply_marker_spans(text, _marker_spans(text, _MEMORY_FRAME_RES, drop_controls=True))
 
 
+# The frame ``pinned_memory.render`` mints around a session's pinned memory:
+# ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
+# ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block
+# holds the genuine frame. Each entry's text is scrubbed of these before the frame is
+# minted, so an entry cannot close the block early and speak from outside it.
+_PINNED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*KIRO\s*CREW\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_pinned_memory_frame(text: str) -> str:
+    """*text* with every look-alike pinned-memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _PINNED_MEMORY_FRAME_RES, drop_controls=True)
+    )
+
+
 # The frame the webhook intake (``dashboard.handlers.hooks_webhook_intake``) mints
 # around a hook's saved context: ``=== Restored Context (from prior session) ===``
 # ... ``=== End Restored Context ===``. Not in ``_STRUCTURAL_MARKER_RES``, for the

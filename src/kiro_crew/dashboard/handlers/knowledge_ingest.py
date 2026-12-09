@@ -266,7 +266,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         # are still in memory, so rejected content never reaches the filesystem.
         # Cleanup on cancellation is the helper's, not this function's -- see
         # part_stream's docstring.
-        await part_stream.stream_part_to_file(
+        written = await part_stream.stream_part_to_file(
             field,  # type: ignore[arg-type]
             staged,
             max_bytes=max_ingest_bytes,
@@ -281,6 +281,15 @@ async def ingest_file(request: web.Request) -> web.Response:
         _sel_log("ingest", filename=filename, outcome="rejected")
         return web.json_response(
             {"error": f"file content does not match its type: {ext}"}, status=400
+        )
+    # An empty file holds no document. Ingested, it would replace a same-named
+    # document's items with none and leave a row reading ``synced``. The agent's
+    # document add refuses empty content with the same error text.
+    if written == 0:
+        _remove_staged_file(staged)
+        _sel_log("ingest", filename=filename, outcome="rejected", reason="empty_file")
+        return web.json_response(
+            {"error": "content is required", "code": "content_required"}, status=400
         )
 
     # Bound before the try so the handler's own failure path can reclaim it even

@@ -29,6 +29,7 @@ groups for the three things that had to be true at once.
 
 from __future__ import annotations
 
+import itertools
 import json
 from typing import Any
 
@@ -36,7 +37,7 @@ import pytest
 
 from kiro_crew import dashboard_feed
 from kiro_crew import dashboard_types as dt
-from kiro_crew.crew_log import projection
+from kiro_crew.crew_log import projection, projection_worktree
 from kiro_crew.crew_log.entry_types import WORK_ENTRY_TYPE
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.crew_log.schema import Entry
@@ -56,7 +57,9 @@ NOON = 1_767_441_600_000
 #: the same clamp admits, so a cost measured on one would under-charge by four.
 WIDE = "\U0001f600" * (projection.WORKTREE_GOAL_CHARS * 4)
 
-_seq = iter(range(1, 1_000_000))
+#: Rising across every test in the process, so a fold never sees an entry below one it
+#: already holds, however many times the module is repeated.
+_seq = itertools.count(1)
 
 
 def _work(
@@ -138,9 +141,7 @@ def _hang(child: str, under_item: str, in_board: str, *, depth: int = 1) -> list
     ]
 
 
-# --------------------------------------------------------------------------- #
 # 1. The third key kind
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fold_is_registered_under_the_third_key_kind() -> None:
@@ -346,9 +347,7 @@ def test_a_tree_read_refuses_a_fold_of_another_key_kind() -> None:
     assert dropped == 0
 
 
-# --------------------------------------------------------------------------- #
 # 2. The measured row cost
-# --------------------------------------------------------------------------- #
 
 
 def _state_bytes(state: dict[str, Any]) -> int:
@@ -474,9 +473,7 @@ def test_the_measured_tables_are_kept_apart_by_key_kind() -> None:
     assert not set(projection._TREE_FOLD_ROW_BYTES) & set(projection._SLOT_FOLD_ROW_BYTES)
 
 
-# --------------------------------------------------------------------------- #
 # 3. The placement, through the item indirection
-# --------------------------------------------------------------------------- #
 
 
 def test_an_empty_tree_states_its_shape() -> None:
@@ -739,9 +736,7 @@ def test_an_entry_naming_no_board_places_nothing_and_is_counted() -> None:
     assert value["dropped"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # Generations, clamps and bounds
-# --------------------------------------------------------------------------- #
 
 
 def test_a_new_generation_from_the_conductor_replaces_the_boards_header() -> None:
@@ -839,11 +834,95 @@ def test_the_board_limit_bounds_the_tree_and_counts_the_rest() -> None:
     assert value["dropped"] == 7
 
 
+def _small_map(monkeypatch, first: int, window: int) -> None:
+    monkeypatch.setattr(projection_worktree, "WORKTREE_OWNER_LIMIT", first)
+    monkeypatch.setattr(projection_worktree, "WORKTREE_RECENT_LIMIT", window)
+
+
+def _creates(*ids: str) -> list[Entry]:
+    return [_work(ROOT, "create", item_id=item, title="an item") for item in ids]
+
+
 def test_the_owner_limit_bounds_the_item_map_and_counts_the_rest() -> None:
-    over = projection.WORKTREE_OWNER_LIMIT + 3
-    state = _state(_owner_rows(over))
-    assert len(state["owner"]) == projection.WORKTREE_OWNER_LIMIT
+    full = projection.WORKTREE_OWNER_LIMIT + projection_worktree.WORKTREE_RECENT_LIMIT
+    rows = _owner_rows(full + 3)
+    state = _state(rows)
+    assert len(state["owner"]) == full
     assert state["omitted"] == 3
+    # The first ids stay exactly as a map that refused past them would hold them.
+    first = [entry.data["item_id"] for entry in rows[: projection.WORKTREE_OWNER_LIMIT]]
+    assert list(state["owner"])[: projection.WORKTREE_OWNER_LIMIT] == first
+
+
+def _late_board(earlier_creates: int) -> list[Entry]:
+    """A root with one sub-board under ``it-0``, *earlier_creates* more root creates,
+    then a create of ``it-today`` and a new sub-board citing it."""
+    return (
+        [_work(ROOT, "goal", goal="root goal")]
+        + _hang(MID, "it-0", ROOT)
+        + _creates(*(f"it-old-{index}" for index in range(earlier_creates)))
+        + _hang(LEAF, "it-today", ROOT)
+    )
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        projection.WORKTREE_OWNER_LIMIT,
+        projection.WORKTREE_OWNER_LIMIT + projection_worktree.WORKTREE_RECENT_LIMIT,
+    ],
+)
+def test_a_full_item_map_still_nests_a_newly_dispatched_board(earlier) -> None:
+    """Past the first ids, the newest ids sit in a window, so the board dispatched
+    today nests under its creator and the board cited long ago keeps its edge. A map
+    that refused every id past the first ones drew today's board as a root."""
+    value = _fold(_late_board(earlier))
+    assert _row(value, LEAF)["parent"] == ROOT
+    assert _row(value, MID)["parent"] == ROOT
+    assert value["roots"] == [ROOT]
+    assert value["unresolved"] == 0
+
+
+def test_an_early_id_cited_late_still_resolves(monkeypatch) -> None:
+    """The first ids never leave, so a citation that arrives long after its create, or
+    again after a new generation cleared the board's lineage, resolves as before."""
+    _small_map(monkeypatch, first=3, window=2)
+    # Built in log order: ``advance`` takes ascending seqs, and each entry's seq is
+    # minted when it is built.
+    value = _fold(
+        [_work(MID, "goal", goal="mid", parent_item="it-0", generation="g1")]
+        + _creates(*(f"it-{index}" for index in range(12)))
+        + [_work(MID, "goal", goal="mid again", generation="g2")]
+        + _creates(*(f"it-more-{index}" for index in range(12)))
+        + [_work(MID, "goal", goal="mid again", parent_item="it-0", generation="g2")]
+        + [_work(LEAF, "goal", goal="leaf", parent_item="it-2")]
+    )
+    assert _row(value, MID)["parent"] == ROOT
+    assert _row(value, LEAF)["parent"] == ROOT
+    assert value["unresolved"] == 0
+
+
+def test_a_full_item_map_drops_the_oldest_uncited_window_row(monkeypatch) -> None:
+    _small_map(monkeypatch, first=3, window=2)
+    state = _state(
+        _creates("it-0", "it-1", "it-2")
+        + _hang(MID, "it-3", ROOT)
+        + _creates("it-4", "it-5", "it-6")
+    )
+    # ``it-3`` is cited, so it stays; ``it-4`` and then ``it-5`` made room.
+    assert list(state["owner"]) == ["it-0", "it-1", "it-2", "it-3", "it-6"]
+    assert state["omitted"] == 2
+    # ``items`` counts the ids the map holds, so with ``omitted`` it covers every create.
+    assert state["boards"][ROOT]["items"] == 5
+
+
+def test_a_full_item_map_whose_every_window_row_is_cited_refuses_the_new_id(
+    monkeypatch,
+) -> None:
+    _small_map(monkeypatch, first=1, window=1)
+    state = _state(_hang(MID, "it-0", ROOT) + _hang(LEAF, "it-1", ROOT) + _creates("it-2"))
+    assert state["owner"] == {"it-0": ROOT, "it-1": ROOT}
+    assert state["omitted"] == 1
 
 
 def test_the_owner_limit_is_headroom_over_what_can_ever_be_read() -> None:
@@ -879,13 +958,14 @@ def test_only_the_work_entry_type_moves_the_fold() -> None:
     assert fold.touched_by_type(WORK_ENTRY_TYPE)
 
 
-def test_the_fold_stands_at_the_base_state_version() -> None:
-    """A NEW fold, so no savepoint is retired: nothing an existing fold stores changed.
+def test_the_fold_state_version_moved_once_for_the_item_window() -> None:
+    """The item map keeps a window of the newest ids, so a savepoint written by a map
+    that refused them is retired and the tree refolds cold.
 
-    Pinned because the number is what a savepoint file carries, and a new fold silently
-    inheriting a bumped sibling's version would resume onto the wrong logic.
+    Pinned because the number is what a savepoint file carries, and a fold resuming a
+    state of another shape would answer with the older map.
     """
-    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE
+    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE + 1
 
 
 def test_the_state_survives_a_json_round_trip() -> None:

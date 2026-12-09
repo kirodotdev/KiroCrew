@@ -53,7 +53,7 @@
  */
 import { useRef, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, focusManager } from '@tanstack/react-query'
-import { Info, Loader2, Paperclip } from 'lucide-react'
+import { Info, Loader2, Paperclip, X } from 'lucide-react'
 import ChatMessageList, { type VirtualTranscriptHandle } from './ChatMessageList'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../pages/chat/shared-crew/MessageByline'
@@ -1812,13 +1812,27 @@ function ChatEmbed({
           like nothing happened. */}
       {attachments.uploadingNames.length > 0 && (
         <div
-          role="status"
           data-testid="chat-embed-uploading"
           className="shrink-0 flex items-center gap-2 px-3 pt-2 text-[12px] text-muted min-w-0"
         >
-          <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
-          <span className="shrink-0">{i18nT('appSdk.chatEmbed.uploading_files')}</span>
-          <span className="truncate" title={fmtList(attachments.uploadingNames)}>{fmtList(attachments.uploadingNames)}</span>
+          <span role="status" className="flex items-center gap-2 min-w-0">
+            <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />
+            <span className="shrink-0">{i18nT('appSdk.chatEmbed.uploading_files')}</span>
+            <span className="truncate" title={fmtList(attachments.uploadingNames)}>{fmtList(attachments.uploadingNames)}</span>
+          </span>
+          {/* The line unmounts with this button once the aborts settle, so a
+              keyboard user's focus moves to the draft first, not to <body>. */}
+          <button
+            type="button"
+            className="shrink-0 grid place-items-center size-5 rounded hover:bg-bg-hover"
+            aria-label={i18nT('components.chatInput.cancel_uploading_name', { name: fmtList(attachments.uploadingNames) })}
+            onClick={e => {
+              if (document.activeElement === e.currentTarget) textareaRef.current?.focus()
+              attachments.cancelUploads()
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
         </div>
       )}
 

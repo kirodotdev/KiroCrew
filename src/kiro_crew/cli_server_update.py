@@ -1028,8 +1028,9 @@ def _refresh_agent_config(proj: str) -> None:
       so any prompt it asks is invisible — and with an inherited terminal it
       would block silently until the timeout. EOF on stdin makes a prompt
       return immediately instead of hanging (``_input_or_skip`` takes its
-      ``_SetupAborted`` path, which setup treats as a clean skip; a bare
-      ``input()`` gets ``EOFError``), structurally, without relying on every
+      ``_SetupAborted`` path, which exits 1 and lands on the failed-refresh
+      warning below; a bare ``input()`` gets ``EOFError``), structurally,
+      without relying on every
       prompt in setup to guard itself with an isatty check.
     * ``TimeoutExpired`` is caught. It is raised, not returned, so without a
       handler a slow refresh would traceback out of ``kirocrew update`` right

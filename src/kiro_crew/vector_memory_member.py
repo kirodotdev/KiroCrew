@@ -216,7 +216,8 @@ def open_member_database(
 ) -> "VectorMemoryStore":
     """Open a canonically admitted member store without creating or migrating it.
 
-    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index once.
+    A store made before ``memory_schema.MEMBER_FTS_PATH_INDEX_SQL`` gains that index
+    once, and one made before incarnation tokens gains their table once.
     """
     store = _member_store(path, member_id=member_id, store_id=store_id, **vector_options)
     store.init()

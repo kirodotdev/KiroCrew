@@ -112,6 +112,7 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
 import { i18nT } from '../i18n/t'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
+import { openPinnedMemory, PinnedMemoryRevealContext } from './chat/PinnedMemoryTab'
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -1076,17 +1077,18 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
     embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
-    isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
+    isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
     renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply,
   })
   // The banner's jump. A prompt older than the loaded rows (PROMPT_ABOVE_IDX)
   // has no row to glide to, so the pinned-message jump pages older history in
-  // until it lands, with the "earlier messages" copy if the history is gone.
+  // until it lands, under the card as a loaded prompt lands, with the "earlier
+  // messages" copy if the history is gone.
   const jumpToBannerPrompt = useCallback((target: number) => {
     if (target !== PROMPT_ABOVE_IDX) { scrollToPinnedPrompt(target); return }
     const mid = pinned?.meta?.mid
     // The jump resolves by `mid` when there is one, else by `ts`.
-    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier' })
+    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier', landUnderCard: true })
   }, [scrollToPinnedPrompt, handleJumpToPinnedMessage, pinned?.ts, pinned?.meta])
   // The approval bar's "Show in chat", ?msg= deep links and Search all chats.
   useTranscriptJumps({
@@ -1224,10 +1226,15 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     </>
   ), [composerAbove, deliveryStrip.show, deliveryStrip.onDismiss])
 
+  // A pin line opens this page's side panel at its pin, switching to the line's chat first.
+  const revealPinnedMemory = useCallback((slot: string, pin: { kind: string; id: string }) => {
+    openPinnedMemory(dispatch, slot, activeSlot ?? null, pin)
+  }, [dispatch, activeSlot])
   // Split View's "show this session in that pane", for the sidebar's drop on a pane.
   const paneDropRef = useRef<((leafId: string, slot: string) => void) | null>(null)
   const showSessionInPane = useCallback((leafId: string, slot: string) => paneDropRef.current?.(leafId, slot), [])
   return (
+    <PinnedMemoryRevealContext.Provider value={revealPinnedMemory}>
     <ChatPageFrame
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
@@ -1423,5 +1430,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
         pinSummary={sidePanelPinSummary} trackpad={panelTrackpad}
       />
     </ChatPageFrame>
+    </PinnedMemoryRevealContext.Provider>
   )
 }

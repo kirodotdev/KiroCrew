@@ -79,9 +79,7 @@ class TestReviewReviseModal:
         assert modal["private_metadata"] == "C1|ts1|abc"
 
 
-# ---------------------------------------------------------------------------
 # Draft storage helpers
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(autouse=True)
@@ -151,9 +149,7 @@ class TestReviewDraftStorage:
         assert _review_drafts_get("overflow") == ("new", REQUESTER)
 
 
-# ---------------------------------------------------------------------------
 # Client post_ephemeral
-# ---------------------------------------------------------------------------
 class TestPostEphemeral:
     @pytest.mark.asyncio
     async def test_post_ephemeral_with_blocks_and_thread(
@@ -183,9 +179,7 @@ class TestPostEphemeral:
         ]
 
 
-# ---------------------------------------------------------------------------
 # Org-wide install team_id injection
-# ---------------------------------------------------------------------------
 class TestTeamIdInjection:
     """Cover RealSlackClient channel→team_id cache + outbound auto-inject."""
 
@@ -562,9 +556,7 @@ class TestTeamIdInjection:
         assert body["team_id"] == "TWORK"
 
 
-# ---------------------------------------------------------------------------
 # Interaction handlers
-# ---------------------------------------------------------------------------
 
 OWNER_ID = "UOWNER"
 REQUESTER_ID = "UREQ"  # the user who @mentioned the bot to produce the draft

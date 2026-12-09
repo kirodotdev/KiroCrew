@@ -616,6 +616,78 @@ class TestCaching:
         assert cached["user_turns"] == 3
 
 
+def _rewrite_transcript(log, hkey, rows):
+    """Replace the transcript the way a Regenerate, edit or rewind save does.
+
+    The save rewrites the rows and advances the content generation
+    (``metadata_line``: a rewrite save bumps ``rotation_generation``); the
+    mtime is pinned past the old signature so the cache cannot match.
+    """
+    sig = log.session_mtime(hkey)
+    log.rewrite_session(hkey, rows)
+    log.update_metadata(hkey, {"rotation_generation": log.rotation_generation(hkey) + 1})
+    move_transcript_past(log, hkey, sig)
+
+
+async def _rewrite_like_a_dashboard_save(state, slot, rows):
+    """Run the session-file writes on a worker thread, where the rename retries."""
+    await asyncio.to_thread(_rewrite_transcript, state.conversation_log, state.hkey, rows)
+    slot.messages = [{"role": r["role"], "content": r["content"]} for r in rows]
+
+
+class TestCadenceAfterARewrite:
+    """The cadence counts turns of one transcript; a rewrite starts a new count."""
+
+    pytestmark = pytest.mark.asyncio
+
+    async def test_a_regenerated_last_reply_is_summarized(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is True
+        rows = state.conversation_log._read_messages(state.hkey)
+        rows[-1] = {**rows[-1], "content": "a different reply"}
+        await _rewrite_like_a_dashboard_save(state, slot, rows)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is True
+        assert len(called) == 2
+
+    async def test_a_rewind_is_summarized_on_its_next_turn(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        cfg = _cfg(min_user_turns=2)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert slot._summary_turn_mark == 3
+        kept = state.conversation_log._read_messages(state.hkey)[:2]
+        new_turn = [
+            {**kept[0], "content": "a new direction"},
+            {**kept[1], "content": "new reply"},
+        ]
+        await _rewrite_like_a_dashboard_save(state, slot, kept + new_turn)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        assert len(called) == 2
+        assert slot._summary_turn_mark == 2
+
+    async def test_plain_appends_keep_the_cadence(self, env, monkeypatch):
+        state, slot = env
+        called = []
+        _stub_llm(monkeypatch, _GOOD_REPLY, called)
+        cfg = _cfg(regenerate_after_turns=2)
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+        log = state.conversation_log
+        sig = log.session_mtime(state.hkey)
+        log.append(state.hkey, "user", "another")
+        log.append(state.hkey, "assistant", "another reply")
+        move_transcript_past(log, state.hkey, sig)
+        slot.messages = slot.messages + [
+            {"role": "user", "content": "another"},
+            {"role": "assistant", "content": "another reply"},
+        ]
+        assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is False
+        assert len(called) == 1
+        assert slot._summary_turn_mark == 3
+
+
 class TestFailureContainment:
     pytestmark = pytest.mark.asyncio
 

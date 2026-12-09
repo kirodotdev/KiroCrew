@@ -697,6 +697,23 @@ def _resolve_prompt_templates(
         available = _live_browser_gate() if browser is None else browser
         prompt = _sections.browser_section(prompt, available)
 
+    if _sections.PINNED_MEMORY_TOKEN in prompt:
+        from kiro_crew import pinned_memory, pinned_memory_upkeep
+
+        # Read live, not snapshotted per session like the host-derived tokens: it is
+        # what carries the line to a running chat after the switch flips. A prompt
+        # the harness holds then differs from it, so a compaction re-sends it whole.
+        told = False
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            try:
+                told = pinned_memory.may_pin(session_key)
+            except Exception:
+                # Unreadable now: the next turn's intro asks again.
+                logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        prompt = _sections.resolve_pinned_memory(prompt, told)
+        if told:
+            pinned_memory_upkeep.told(session_key)
+
     # The per-agent choice is made in ``_resolve_agent_prompt``, which knows the
     # agent. A caller that reaches here without it keeps the section.
     if _sections.SUBAGENTS_BEGIN in prompt or _sections.SUBAGENTS_END in prompt:

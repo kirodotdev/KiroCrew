@@ -27,6 +27,7 @@ from typing import Any
 from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -52,6 +53,8 @@ KIND_CREWMATE_CHECK_INS = "crewmate.check_ins"
 KIND_CREWMATE_DASHBOARD_PAGE = "crewmate.dashboard_page"
 #: A bot's own batch of memory deletes and edits (:mod:`kiro_crew.change_card_memory`).
 KIND_CREWMATE_MEMORY = _memory_kind.KIND_CREWMATE_MEMORY
+#: A set of this chat's memories proposed for another bot (:mod:`kiro_crew.change_card_memory_send`).
+KIND_MEMORY_SEND = _memory_send_kind.KIND_MEMORY_SEND
 KIND_TEMPLATE_UPDATE = "template.update"
 #: One MCP server added to an agent template's additions record
 #: (:mod:`kiro_crew.template_mcp_additions`), raised only by ``request_server``.
@@ -233,6 +236,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
+    # On, an agent may pin memories to its chat and onto the workers it starts
+    # (``pinned_memory``), and each pin is sent again after every compaction.
+    "memory.pinned_memory": ("off", "enforce"),
     # Fair admission on holds each person to their limit; off lets one person
     # take the whole host.
     "dashboard.shared_crew.admission_enabled": (True, False),
@@ -351,9 +357,11 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Text for the tool-free title turns only (a dashboard chat's, and a Slack or
         # Telegram conversation's name): it shapes a name and reaches no other prompt.
         "dashboard.title_instructions",
+        "dashboard.title_refresh_enabled",
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",
         "dashboard.update_nudge",
+        "dashboard.update_reminders",
         "dashboard.user_role",
         "dashboard.user_role_other",
         "dashboard.user_technical_level",
@@ -771,6 +779,14 @@ KINDS: dict[str, KindDef] = {
             "only by that Bot's propose_memory_changes.",
             _memory_kind.params_schema(),
             _memory_kind.EDITABLE,
+        ),
+        KindDef(
+            KIND_MEMORY_SEND,
+            "Send some of this chat's memories (facts and lessons by key, experiences by "
+            "id) to another bot's memory; the user unticks rows and presses Send. On "
+            "card_too_large, send the set on several cards.",
+            _memory_send_kind.params_schema(),
+            _memory_send_kind.EDITABLE,
         ),
         KindDef(
             KIND_MCP_SERVER,
@@ -1786,6 +1802,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return _project_mcp_kind.clean_params(p)
     if kind == KIND_CREWMATE_MEMORY:
         return _memory_kind.clean_params(p)
+    if kind == KIND_MEMORY_SEND:
+        return _memory_send_kind.clean_params(p)
     if kind == KIND_MCP_TOGGLE:
         _only(p, {"name", "server", "tool", "enabled"})
         enabled = _clean_bool(p, "enabled")

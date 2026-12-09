@@ -25,6 +25,7 @@ Dependency direction is ``imessage -> messaging`` (allowed).
 from __future__ import annotations
 
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_switch_command import LiveDefaultAgent
@@ -45,6 +46,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -331,6 +333,7 @@ class IMessageDispatcher:
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
         )
+        self._conv.record_turn_end(handle, time.time())
 
     async def _handle_busy(self, inbound: Any, session_key: str) -> None:
         """Mid-turn message: fold into the running turn via steer.
@@ -514,7 +517,7 @@ class IMessageDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(handle)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -571,7 +574,7 @@ class IMessageDispatcher:
             if unsupported:
                 await self._notify(handle, _compact_refusal_text(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

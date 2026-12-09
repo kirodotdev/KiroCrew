@@ -246,7 +246,7 @@ class BenchRun:
 
     @classmethod
     def from_record(cls, raw: object) -> BenchRun | None:
-        if not isinstance(raw, dict) or not _RUN_ID.match(str(raw.get("id") or "")):
+        if not isinstance(raw, dict) or not _RUN_ID.fullmatch(str(raw.get("id") or "")):
             return None
         try:
             options = RunOptions.from_request(dict(raw.get("options") or {}))
@@ -312,7 +312,7 @@ def _append(run_id: str, suffix: str, lines: Iterable[dict[str, Any]]) -> None:
 def _read_lines(run_id: str, suffix: str) -> list[dict[str, Any]]:
     """A run's JSONL file. Only a missing file is empty: a damaged or unreadable one
     raises, so cleanup never reads "nothing created" from it."""
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         return []
     try:
         raw = (_dir() / f"{run_id}{suffix}").read_text(encoding="utf-8")
@@ -345,7 +345,7 @@ def read_results(run_id: str) -> list[dict[str, Any]]:
 
 
 def load(run_id: str) -> BenchRun | None:
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         return None
     try:
         raw = json.loads((_dir() / f"{run_id}.json").read_text(encoding="utf-8"))
@@ -394,7 +394,7 @@ def get(run_id: str) -> BenchRun | None:
 
 def list_runs() -> list[BenchRun]:
     try:
-        names = [p.stem for p in _dir().glob("r_*.json") if _RUN_ID.match(p.stem)]
+        names = [p.stem for p in _dir().glob("r_*.json") if _RUN_ID.fullmatch(p.stem)]
     except OSError:
         return []
     runs = [r for r in (get(n) for n in names) if r is not None]
@@ -418,7 +418,7 @@ def save_report(run_id: str, report: dict[str, Any]) -> None:
 
 
 def read_report(run_id: str) -> dict[str, Any] | None:
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         return None
     try:
         raw = json.loads((_dir() / f"{run_id}.report.json").read_text(encoding="utf-8"))

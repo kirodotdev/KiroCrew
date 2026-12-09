@@ -363,6 +363,86 @@ class TestSameItem:
         ]
 
 
+def _fold_sample(dim: int) -> list[tuple[dict, str]]:
+    """Rule rows that exercise every branch of the fold at once.
+
+    Forty prototypes with noisy copies near and just under the bar, some exactly at
+    the bar up to float32 rounding, repeated texts in two spellings, two scopes,
+    NOT-clauses, legacy string rows, user-taught rows, rows without a vector, and
+    rows the fold skips.
+    """
+    import random
+
+    rng = random.Random(29)
+
+    def unit(vec: list[float]) -> list[float]:
+        norm = math.sqrt(sum(x * x for x in vec))
+        return [x / norm for x in vec]
+
+    protos = [unit([rng.gauss(0, 1) for _ in range(dim)]) for _ in range(40)]
+    rows: list[tuple[dict, str]] = [
+        ({"key": "", "value_json": json.dumps({"rule": "Lint first"})}, "Lint first"),
+        ({"key": "lesson.bad", "value_json": "{"}, "Lint first"),
+    ]
+    for i in range(300):
+        proto = protos[rng.randrange(len(protos))]
+        if i % 11 == 0:
+            side = [rng.gauss(0, 1) for _ in range(dim)]
+            dot = sum(a * b for a, b in zip(side, proto, strict=True))
+            side = unit([a - dot * b for a, b in zip(side, proto, strict=True)])
+            cos = 0.95 + rng.choice([-1e-9, 0.0, 1e-9])
+            sin = math.sqrt(1 - cos * cos)
+            vec = [cos * a + sin * b for a, b in zip(proto, side, strict=True)]
+        else:
+            vec = [x + rng.gauss(0, 0.06) for x in proto]
+        rule = rng.choice(["Lint first", "lint  FIRST", "Test first", f"rule {i}", f"rule {i}"])
+        fields = {"rule": rule}
+        if i % 3 == 0:
+            fields["repo_scope"] = "/work/a"
+        if i % 5 == 0:
+            fields["negative"] = rng.choice(["on a release branch", "in CI"])
+        row = {
+            "key": f"lesson.{i:04d}",
+            # Every 29th row is in the legacy string form, its clause in-band.
+            "value_json": json.dumps(f"{rule} — NOT: in CI" if i % 29 == 0 else fields),
+            "embedding": None if i % 23 == 0 else struct.pack(f"{dim}f", *vec),
+            "source": "user_explicit" if i % 17 == 0 else "consolidation",
+        }
+        rows.append((row, rule))
+    return rows
+
+
+def _one_leader_of_call_per_row(entries, newest_first, *, space, dim) -> list[tuple[str, str]]:
+    """The fold as one :func:`leader_of` call per row over every leader kept so far."""
+    from kiro_crew import memory_item_identity as mii
+    from kiro_crew.memory_rule_authority import authority
+
+    position = {id(row): index for index, (row, _) in enumerate(newest_first)}
+    visit = sorted(entries, key=lambda e: (authority(e[0]), position.get(id(e[0]), len(position))))
+    leaders: list = []
+    values: dict = {}
+    pairs = []
+    for row, _ in visit:
+        try:
+            value = json.loads(row["value_json"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        item = memory_lesson_fold._item(row, value, space, dim)
+        if item is None or not item.key:
+            continue
+        leader = mii.leader_of(item, leaders)
+        clause = memory_lesson_fold._clause(value, item.key)
+        if leader is None or clause not in (
+            "",
+            memory_lesson_fold._clause(values[leader.key], leader.key),
+        ):
+            leaders.append(item)
+            values[item.key] = value
+            continue
+        pairs.append((leader.key, item.key))
+    return pairs
+
+
 class TestLeaders:
     def test_the_stacked_leaders_answer_what_leader_of_answers(self):
         """The matrix shortcut picks the same leader as one same_item call per pair."""
@@ -409,6 +489,33 @@ class TestLeaders:
                 want.append((leader.key, item.key))
         assert want, "the sample should hold near copies"
         assert got == want
+
+    @pytest.mark.parametrize("space", ["s", None])
+    @pytest.mark.parametrize("block", [1, 2, 3, 7, memory_lesson_fold._BLOCK, 10_000])
+    def test_the_block_fold_folds_what_one_leader_of_call_per_row_folds(
+        self, monkeypatch, block, space
+    ):
+        """The same pairs, in the same order, at every block size.
+
+        Small blocks put a rule's leaders on both sides of a block edge, and its
+        leaders kept inside its own block include NOT-clause and user-taught rows.
+        """
+        from kiro_crew.memory_item_identity import normalize_text
+
+        monkeypatch.setattr(memory_lesson_fold, "_BLOCK", block)
+        dim = 8
+        rows = _fold_sample(dim)
+        newest_first = rows[::-1]
+        want = _one_leader_of_call_per_row(rows, newest_first, space=space, dim=dim)
+        got = memory_lesson_fold.fold_pairs(rows, newest_first, space=space, dim=dim)
+        assert got == want
+        text = {row["key"]: rule for row, rule in rows}
+        by_text = [normalize_text(text[a]) == normalize_text(text[b]) for a, b in want]
+        assert any(by_text), "the sample should fold textual copies"
+        if space is None:
+            assert all(by_text)
+        else:
+            assert not all(by_text), "the sample should fold copies by vector alone"
 
     def test_no_chaining(self, store):
         # Written oldest first: C, B, A. Visited newest first: A leads, B is near A

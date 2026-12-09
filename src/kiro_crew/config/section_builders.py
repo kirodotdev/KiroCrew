@@ -84,6 +84,7 @@ from kiro_crew.config.memory_sections import (
     lesson_tier_policy_mode_from,
     lesson_topic_index_mode_from,
     member_lesson_dedup_mode_from,
+    pinned_memory_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -421,6 +422,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
             section.get("extraction_instructions")
         ),
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
+        pinned_memory=pinned_memory_mode_from(section.get("pinned_memory")),
         lesson_topic_index=lesson_topic_index_mode_from(section.get("lesson_topic_index")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
@@ -503,6 +505,8 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
     return SkillsConfig(
         max_triggered=section.read("max_triggered", _safe_int),
         lazy_load=section.read("lazy_load", _safe_bool),
+        index_budget_chars=section.read("index_budget_chars", _safe_int),
+        project_always_budget_chars=section.read("project_always_budget_chars", _safe_int),
         auto_create_from_sessions=section.read("auto_create_from_sessions", _safe_bool),
         auto_refine_on_deviation=section.read("auto_refine_on_deviation", _safe_bool),
         auto_min_tool_calls=section.read("auto_min_tool_calls", _safe_int),

@@ -160,6 +160,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._sound_automation is not None
         else _crew_log_actor in TURN_SOUND_AUTOMATION_ACTORS
     )
+    turn._turn_is_automation = _turn_is_automation
     slot._run_automation_started = (
         getattr(slot, "_run_automation_started", True) and _turn_is_automation
     )
@@ -508,10 +509,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # construct was open (see open_construct_at_end). While `assistant_text`
     # still starts with it, the pending segment holds text a cut was held back
     # over, even if the construct has closed since, so a compaction reset must
-    # finalize it rather than clear it. Any reset of the accumulator breaks the
-    # prefix, which retires the marker without each reset site clearing it.
-    _deferred_cut_text = ""
-    turn._deferred_cut_text = _deferred_cut_text
+    # finalize it rather than clear it. The tool-call and approval cut that
+    # saves the pending segment (_cut_segment) clears it: left set, it would
+    # make a compaction reset the text streamed after that cut, which does not
+    # start with it.
+    turn._deferred_cut_text = ""
     # Initialized HERE (not with the other turn-state flags below) because
     # _steer_segment_cut writes it from the steer handler's task, and the turn
     # object must hold it before the cut is published on the slot. Nothing touches it
@@ -787,6 +789,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    # A terminal directive the applier REFUSED this turn (a quiet end a person's
+    # turn may not take). The empty-response continuation then names the
+    # refusal, so the model replies in text instead of repeating the call.
+    turn._terminal_directive_refused = False
     turn._terminal_directive_kind = ""
     # The applied quiet end's outcome line (``Nothing new to report.`` plus the
     # model's note). A linked Slack thread has no tool card to read it from, so

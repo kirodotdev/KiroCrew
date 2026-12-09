@@ -37,8 +37,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
-        _forget_entries,
-        _settle_failed_write,
+        _settle_unwritten,
     )
     from kiro_crew.dashboard.chat_turn.native_cards import (
         _append_native_output,
@@ -65,7 +64,6 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     _compact_after_turn_noticed = turn._compact_after_turn_noticed
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
-    _deferred_cut_text = turn._deferred_cut_text
     _dir_consumed_out = turn._dir_consumed_out
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
@@ -225,16 +223,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # arrive, instead of reading the silence as a stall.
         if turn._undelivered_watch is not None:
             await turn._undelivered_watch.on_result(event)
-        _digest_backed = [
-            held
-            for held in _not_written
-            if held.get("pre_call_digest") or held.get("before_missing")
-        ]
-        if _digest_backed:
-            _same, _changed = await asyncio.to_thread(_settle_failed_write, _digest_backed)
-            _forget_entries(slot, _same)
-            for _held in _changed:
-                _held.pop("unverified_write", None)
+        await _settle_unwritten(slot, _not_written)
     # MCP Apps (flag-independent on this side): if gatewayd spooled a
     # UI payload it injected an opaque marker into the result text.
     # Load it, push an mcp_app_render event to this slot, and strip
@@ -1021,7 +1010,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         and not _compact_after_turn_noticed
         and not is_slash
         and not turn.assistant_text
-        and not _deferred_cut_text
+        and not turn._deferred_cut_text
     ):
         # The context crossed the threshold while this turn is still
         # working. Compaction waits for the turn to end, so say so to

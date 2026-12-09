@@ -14,6 +14,7 @@ import { api, ApiError, type AddInstanceBody, type InstanceView } from '../../ap
 import SimpleSelect from '../../components/SimpleSelect'
 import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { Trans } from 'react-i18next'
@@ -591,7 +592,17 @@ export function InstanceFormFields({
           at no form control. The caption text stays put and the accessible name
           moves to the trigger's aria-label (same key). */}
       <div className="flex flex-col gap-1 text-[13px] text-muted">
-        {i18nT('pages.settings.instancesPanel.connection_method')}
+        <span className="inline-flex items-center gap-1.5">
+          {i18nT('pages.settings.instancesPanel.connection_method')}
+          <InfoTip
+            placement="top"
+            text={isFargate
+              ? i18nT('pages.settings.instancesPanel.fargate_method_hint')
+              : isSsm
+                ? i18nT('pages.settings.instancesPanel.tunnels_via_aws_ssm_start_session_no_inbound_ssh')
+                : i18nT('pages.settings.instancesPanel.opens_ssh_n_l_to_the_host_requires_non_interacti')}
+          />
+        </span>
         <SimpleSelect
           options={['ssh', 'ssm', 'fargate']}
           optionLabels={[
@@ -605,22 +616,30 @@ export function InstanceFormFields({
           aria-label={i18nT('pages.settings.instancesPanel.connection_method')}
           disabled={identityFrozen}
         />
-        <span className="text-[12px] text-muted leading-snug">
-          {isFargate
-            ? i18nT('pages.settings.instancesPanel.fargate_method_hint')
-            : isSsm
-              ? i18nT('pages.settings.instancesPanel.tunnels_via_aws_ssm_start_session_no_inbound_ssh')
-              : sshUnsupported
-                ? i18nT('pages.settings.instancesPanel.ssh_tunnel_not_supported_windows_hint')
-                : i18nT('pages.settings.instancesPanel.opens_ssh_n_l_to_the_host_requires_non_interacti')}
-        </span>
+        {/* A warning, so it stays on the page: the tip beside the caption says how the method works. */}
+        {!isFargate && !isSsm && sshUnsupported && (
+          <span className="text-[12px] text-muted leading-snug">
+            {i18nT('pages.settings.instancesPanel.ssh_tunnel_not_supported_windows_hint')}
+          </span>
+        )}
       </div>
       {ssmFields ? (
         <>
-          <label htmlFor={`${idPrefix}-ssm-target`} className="flex flex-col gap-1 text-[13px] text-muted">
-            {isFargate
-              ? i18nT('pages.settings.instancesPanel.ecs_task_target')
-              : i18nT('pages.settings.instancesPanel.ssm_target_instance_id')}
+          {/* A div, not a <label>: the tip's button must not sit inside the label. */}
+          <div className="flex flex-col gap-1 text-[13px] text-muted">
+            <span className="inline-flex items-center gap-1.5">
+              <label htmlFor={`${idPrefix}-ssm-target`}>
+                {isFargate
+                  ? i18nT('pages.settings.instancesPanel.ecs_task_target')
+                  : i18nT('pages.settings.instancesPanel.ssm_target_instance_id')}
+              </label>
+              <InfoTip
+                placement="top"
+                text={isFargate
+                  ? i18nT('pages.settings.instancesPanel.ecs_task_target_hint')
+                  : i18nT('pages.settings.instancesPanel.ec2_instance_id_i_or_ssm_managed_instance_id_mi')}
+              />
+            </span>
             <input
               id={`${idPrefix}-ssm-target`}
               aria-label={
@@ -635,12 +654,7 @@ export function InstanceFormFields({
               placeholder={isFargate ? ECS_TARGET_EXAMPLE : SSM_TARGET_EXAMPLE}
               readOnly={identityFrozen}
             />
-            <span className="text-[12px] text-muted leading-snug">
-              {isFargate
-                ? i18nT('pages.settings.instancesPanel.ecs_task_target_hint')
-                : i18nT('pages.settings.instancesPanel.ec2_instance_id_i_or_ssm_managed_instance_id_mi')}
-            </span>
-          </label>
+          </div>
           <label htmlFor={`${idPrefix}-aws-profile`} className="flex flex-col gap-1 text-[13px] text-muted">
             {i18nT('pages.settings.instancesPanel.aws_profile')} <span className="text-muted-strong">{i18nT('pages.settings.instancesPanel.optional')}</span>
             <input id={`${idPrefix}-aws-profile`} aria-label={i18nT('pages.settings.instancesPanel.aws_profile')} className={identityFrozen ? readOnlyCls : inputCls} aria-readonly={identityFrozen || undefined} value={values.awsProfile} onChange={e => set('awsProfile', e.target.value)} placeholder={i18nT('pages.settings.instancesPanel.default_credential_chain')} readOnly={identityFrozen} />
@@ -650,26 +664,34 @@ export function InstanceFormFields({
             <input id={`${idPrefix}-aws-region`} aria-label={i18nT('pages.settings.instancesPanel.aws_region')} className={identityFrozen ? readOnlyCls : inputCls} aria-readonly={identityFrozen || undefined} value={values.awsRegion} onChange={e => set('awsRegion', e.target.value)} placeholder={i18nT('pages.settings.remoteCrewPanel.region_placeholder')} readOnly={identityFrozen} />
           </label>
           {isSsm ? (
-            <label htmlFor={`${idPrefix}-ssm-run-as`} className="flex flex-col gap-1 text-[13px] text-muted">
-              {i18nT('pages.settings.instancesPanel.remote_user')} <span className="text-muted-strong">{i18nT('pages.settings.instancesPanel.optional')}</span>
-              <input id={`${idPrefix}-ssm-run-as`} aria-label={i18nT('pages.settings.instancesPanel.remote_user')} className={inputCls} value={values.ssmRunAs} onChange={e => set('ssmRunAs', e.target.value)} placeholder="ec2-user" />
-              <span className="text-[12px] text-muted leading-snug">
-                {i18nT('pages.settings.instancesPanel.the_user_the_remote_gateway_runs_as_sudo_u_for_s')}
+            <div className="flex flex-col gap-1 text-[13px] text-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <label htmlFor={`${idPrefix}-ssm-run-as`}>{i18nT('pages.settings.instancesPanel.remote_user')} <span className="text-muted-strong">{i18nT('pages.settings.instancesPanel.optional')}</span></label>
+                <InfoTip placement="top" text={i18nT('pages.settings.instancesPanel.the_user_the_remote_gateway_runs_as_sudo_u_for_s')} />
               </span>
-            </label>
+              <input id={`${idPrefix}-ssm-run-as`} aria-label={i18nT('pages.settings.instancesPanel.remote_user')} className={inputCls} value={values.ssmRunAs} onChange={e => set('ssmRunAs', e.target.value)} placeholder="ec2-user" />
+            </div>
           ) : null}
         </>
       ) : (
-        <label htmlFor={`${idPrefix}-ssh-host`} className="flex flex-col gap-1 text-[13px] text-muted">
-          {i18nT('pages.settings.instancesPanel.ssh_host_alias')}
-          <input id={`${idPrefix}-ssh-host`} aria-label={i18nT('pages.settings.instancesPanel.ssh_host_alias')} className={inputCls} value={values.sshHost} onChange={e => set('sshHost', e.target.value)} placeholder={i18nT('pages.settings.instancesPanel.host_1_alias')} />
-          <span className="text-[12px] text-muted leading-snug">
-            {i18nT('pages.settings.instancesPanel.ssh_host_alias_hint')}
+        <div className="flex flex-col gap-1 text-[13px] text-muted">
+          <span className="inline-flex items-center gap-1.5">
+            <label htmlFor={`${idPrefix}-ssh-host`}>{i18nT('pages.settings.instancesPanel.ssh_host_alias')}</label>
+            <InfoTip placement="top" text={i18nT('pages.settings.instancesPanel.ssh_host_alias_hint')} />
           </span>
-        </label>
+          <input id={`${idPrefix}-ssh-host`} aria-label={i18nT('pages.settings.instancesPanel.ssh_host_alias')} className={inputCls} value={values.sshHost} onChange={e => set('sshHost', e.target.value)} placeholder={i18nT('pages.settings.instancesPanel.host_1_alias')} />
+        </div>
       )}
-      <label htmlFor={`${idPrefix}-remote-port`} className="flex flex-col gap-1 text-[13px] text-muted">
-        {i18nT('pages.settings.instancesPanel.remote_port')}
+      <div className="flex flex-col gap-1 text-[13px] text-muted">
+        <span className="inline-flex items-center gap-1.5">
+          <label htmlFor={`${idPrefix}-remote-port`}>{i18nT('pages.settings.instancesPanel.remote_port')}</label>
+          <InfoTip
+            placement="top"
+            text={isFargate
+              ? i18nT('pages.settings.instancesPanel.front_port_hint', { port: DEFAULT_FARGATE_REMOTE_PORT })
+              : i18nT('pages.settings.instancesPanel.must_match_the_port_the_remote_gateway_serves_on')}
+          />
+        </span>
         <input
           id={`${idPrefix}-remote-port`}
           aria-label={i18nT('pages.settings.instancesPanel.remote_port')}
@@ -682,17 +704,12 @@ export function InstanceFormFields({
           placeholder={isFargate ? DEFAULT_FARGATE_REMOTE_PORT : DEFAULT_REMOTE_PORT}
           inputMode="numeric"
         />
-        <span className="text-[12px] text-muted leading-snug">
-          {isFargate
-            ? i18nT('pages.settings.instancesPanel.front_port_hint', { port: DEFAULT_FARGATE_REMOTE_PORT })
-            : i18nT('pages.settings.instancesPanel.must_match_the_port_the_remote_gateway_serves_on')}
-        </span>
         {!portValid ? (
           <span className="text-[12px] text-danger leading-snug">
             {i18nT('pages.settings.remoteCrewPanel.port_must_be_in_range')}
           </span>
         ) : null}
-      </label>
+      </div>
       {/* A fargate forward mints no token and runs no kirocrew binary, so the
           token TTL and the remote path have nothing to configure there. */}
       {isFargate ? null : (

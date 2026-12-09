@@ -102,7 +102,7 @@ def _require_item_id(item_id: str) -> str:
     each caller, because a caller-level check protects only the callers someone
     remembered.
     """
-    if not _ITEM_ID_RE.match(item_id or ""):
+    if not _ITEM_ID_RE.fullmatch(item_id or ""):
         raise WorkLedgerError(f"invalid item id {item_id!r}", code=CODE_INVALID_VALUE)
     return item_id
 
@@ -533,7 +533,12 @@ def forget_undelivered_for_item(
 _READ_MEMO: OrderedDict[str, tuple[tuple[int, int, int], Callable[[bytes], Any], Any]] = (
     OrderedDict()
 )
-_READ_MEMO_MAX = 4096
+#: Sized like :data:`_LISTING_MEMO_ITEMS`, so an unchanged board the listing memo keeps
+#: has its event logs kept between polls too. The Crew board reads every log in listing
+#: order, and an LRU walked in order past its size never hits. A listing that misses the
+#: listing memo also keeps each item record here, so a board over half this size can
+#: re-read its logs once before polls settle.
+_READ_MEMO_MAX = 10_000
 _READ_MEMO_LOCK = threading.Lock()
 
 _Parsed = TypeVar("_Parsed")
@@ -789,7 +794,7 @@ def _walk_items(directory: Path) -> list[WorkItem]:
         # The glob is a prefix match; only a full ``it_<8 hex>`` stem is an item.
         # A stray ``it_bad.json`` is corruption in the directory, and corruption
         # reads as absent here too rather than crashing every listing.
-        if not _ITEM_ID_RE.match(stem):
+        if not _ITEM_ID_RE.fullmatch(stem):
             continue
         path = os.path.join(key, name)
         try:

@@ -1,7 +1,8 @@
 """The public backend SDK: the host controls an app's own Python may call.
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
-check, the file path gate, a no-follow read of a whole file or its first bytes, outbound
+check, the file path gate, a no-follow read of a whole file or its first bytes or a
+no-follow copy of it into a private file, outbound
 and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
@@ -16,7 +17,8 @@ fenced-code scan, the sandbox tier, a publish verdict, the exceptions its contex
 raises (its Slack seam's included), the dashboard's UI language, the model picker's id
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
-asks) otherwise looks
+asks, the write-side sensitive-path gate, the ``aws`` CLI's location and the classes its
+AWS CLI and artifact library seams raise) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -41,8 +43,9 @@ no-replace rename only repeats or refuses a call the app could make itself, an
 owner-only or lock-file helper only decides how a file the app could create anyway is
 born, a tier, policy or settings read only answers, an MCP server serves only the
 app's own handlers, the sealed record read answers only for the app the gateway named, a
-venv check only answers about the venv the caller names, and an audit row is attributed
-to the app the gateway named.
+venv check only answers about the venv the caller names, an exception class only names
+what a context seam already raises, and an audit row is attributed to the app the gateway
+named.
 
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
@@ -64,6 +67,7 @@ from kiro_crew.apps.app_sdk_level import APP_SDK_LEVEL
 
 if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.audit import audit_log  # noqa: F401
+    from kiro_crew.apps.backend_sdk.aws_errors import AWSError  # noqa: F401
     from kiro_crew.apps.backend_sdk.children import (  # noqa: F401
         SandboxedChild,
         SandboxedChildRefused,
@@ -98,6 +102,7 @@ if TYPE_CHECKING:
         FileTooLargeError,
         atomic_write,
         canonical_file_path,
+        copy_file_nofollow,
         ensure_owner_only_dir,
         mkdirs_owner_only,
         owner_only_opener_for,
@@ -121,6 +126,10 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
     )
+    from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
+        ArtifactNotFoundError,
+        ArtifactValidationError,
+    )
     from kiro_crew.apps.backend_sdk.host_policy import (  # noqa: F401
         gitlab_ambient_token_allowed,
         gitlab_hosts,
@@ -138,6 +147,7 @@ if TYPE_CHECKING:
         WINDOWS_DEVICE_STEMS,
         contains_sensitive_path,
         is_sensitive_path,
+        is_sensitive_write_path,
     )
     from kiro_crew.apps.backend_sdk.pinned import (  # noqa: F401
         PinnedPathRefusal,
@@ -192,6 +202,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.tools import (  # noqa: F401
         agent_template_host_values,
         apply_session_bus_address,
+        aws_executable,
         find_node_tool,
         isolated_python_argv,
         node_bin_dirs,
@@ -224,6 +235,7 @@ BACKEND_SDK_LEVEL = 7
 #: Public name -> the submodule that binds it.
 _LAZY_EXPORTS: dict[str, str] = {
     "audit_log": "audit",
+    "AWSError": "aws_errors",
     "is_model_picker_id": "config_view",
     "normalize_ui_language_tag": "config_view",
     "ui_language": "config_view",
@@ -247,6 +259,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "FileTooLargeError": "files",
     "atomic_write": "files",
     "canonical_file_path": "files",
+    "copy_file_nofollow": "files",
     "ensure_owner_only_dir": "files",
     "mkdirs_owner_only": "files",
     "owner_only_opener_for": "files",
@@ -265,6 +278,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "git_hook_disable_args_async": "git_hooks",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "ArtifactNotFoundError": "host_data_errors",
+    "ArtifactValidationError": "host_data_errors",
     "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
@@ -278,6 +293,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "WINDOWS_DEVICE_STEMS": "paths",
     "contains_sensitive_path": "paths",
     "is_sensitive_path": "paths",
+    "is_sensitive_write_path": "paths",
     "PinnedPathRefusal": "pinned",
     "copy_file_pinned": "pinned",
     "fd_real_path": "pinned",
@@ -316,6 +332,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "stricter_sandbox_mode": "spawn",
     "agent_template_host_values": "tools",
     "apply_session_bus_address": "tools",
+    "aws_executable": "tools",
     "find_node_tool": "tools",
     "isolated_python_argv": "tools",
     "node_bin_dirs": "tools",
@@ -431,6 +448,12 @@ _EXPORT_LEVELS: dict[str, int] = {
     "installed_package_origin": 55,
     "locked_console_scripts": 55,
     "venv_not_mapped_to": 55,
+    "aws_executable": 60,
+    "is_sensitive_write_path": 60,
+    "AWSError": 61,
+    "ArtifactNotFoundError": 61,
+    "ArtifactValidationError": 61,
+    "copy_file_nofollow": 62,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

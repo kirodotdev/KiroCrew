@@ -746,6 +746,19 @@ Actions runs that step on Linux but the test does not. A shell script outside
 `.github/` uses the portable form. `test/test_gnu_only_shell_usage.py` enforces both
 and holds the reviewed exceptions.
 
+A shell pipe that reads raw bytes (a blob, an image, a `head -c` slice) through
+`tr`, `sed`, `grep`, `awk`, `cut` or `wc -m` runs that tool under `LC_ALL=C`.
+GNU tools read bytes in any locale, so Linux CI is green. The macOS tools read
+input as the locale's charset, and the macOS runners use `en_US.UTF-8`. At the
+first byte that is not valid UTF-8 (a PNG's leading `0x89`), macOS `tr` prints
+`Illegal byte sequence` and stops. An `|| true` or an unchecked pipe then turns
+that into an empty result. `added-text-lines.sh` counted NUL bytes this way, so
+on macOS every binary read as text and four tests in
+`test/test_added_text_lines.py` failed on every PR the macOS suite ran on
+(#48253, fixed in #48597). A test for such a script also runs it under a UTF-8
+locale with a stand-in that fails like the BSD tool, so Linux CI catches the
+missing `LC_ALL=C` too.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its
@@ -1052,7 +1065,7 @@ def test_the_ssh_floor_refuses_at_its_reading_bound():
 `is_denied` returns a verdict or `None`, so the plain call is the "no exception"
 check: pytest fails the test on anything it raises. Do not wrap it in a
 `try`/`except` that turns an exception into a pass. Review flags this through
-`tests-are-deterministic` item 16 in `AUTOSDE.yaml`.
+`tests-are-deterministic` item 17 in `AUTOSDE.yaml`.
 
 ### No change-detector tests
 
@@ -1205,6 +1218,26 @@ over budget.
   regenerate the snapshot and let CI run again before merging. When that window was
   missed, the late members get the real fix (a label, a rule), not a baseline row
   ([route access § The baseline](../modules/route-access.md#the-baseline)).
+- **A change to what a generator reads regenerates on current `main` right before
+  it merges.** A settings control, a route, a UI location or anything else
+  `website/scripts/gen-settings-registry.mjs` or `website/scripts/gen-ui-index.mjs`
+  reads moves a committed file (`src/kiro_crew/docs/settings-registry.generated.json`,
+  `src/kiro_crew/docs/ui-index.generated.json`, `website/src/**/*.gen.ts`). The same
+  holds for a reader an inventory test counts (`test/test_typed_words_readers.py`).
+  `main` has no merge queue and does not require a branch to be up to date, so a
+  `--check` that passed on a base from days ago still merges. Before merging, rebase
+  onto the latest `main`, run `npm run gen:settings` then `npm run gen:ui` in
+  `website/`, commit what changed, and let CI run again. In the week of 2026-11-30
+  this broke `main` three times:
+  [#42608](https://github.com/kirodotdev/KiroCrew/pull/42608) and
+  [#37658](https://github.com/kirodotdev/KiroCrew/pull/37658) were cut before
+  [#47580](https://github.com/kirodotdev/KiroCrew/pull/47580) added a field to every
+  setting, and each left the settings registry stale (fixed in
+  [#47844](https://github.com/kirodotdev/KiroCrew/pull/47844) and
+  [#48059](https://github.com/kirodotdev/KiroCrew/pull/48059)); the typed-words
+  inventory landed while a change adding three readers was open (fixed in
+  [cf5a3845d5](https://github.com/kirodotdev/KiroCrew/commit/cf5a3845d5036b6d7a932dc58dccfac63622afc1)).
+  Review notes it through AutoSDE `a-cross-file-check-reruns-on-latest-main`.
 - **Prove it with a two-branch merge.** In a scratch clone, cut two branches from one
   base, make one change of the counted class on each (different files) and update the
   record exactly as the failure message says, then merge both and run the test. It is
@@ -5535,6 +5568,36 @@ Two rules close it:
   before it merges: locally (`-n0` on one file is seconds) or by reading the
   `Backend Tests (Windows)` shards of its own round. A recorder or spy that asserts it
   saw a call is the shape to watch for: on a host that refuses early it sees nothing.
+
+### A path a Windows helper hands to a fake
+
+On Windows `platform_compat.rmtree_force` calls `shutil.rmtree`, and the `os` calls
+its error hook makes, with the extended-length spelling of the tree
+(`\\?\C:\...`), and `Path.resolve()` can return that spelling too. A fake or an
+assert that compares such a path with `==`, `in` or `startswith` against a plain
+path never matches it. The fake then does nothing, and the test fails on the
+Windows shards alone. `test/test_snapshot_replace_db_sidecars.py` reddened main
+that way ([#48088](https://github.com/kirodotdev/KiroCrew/pull/48088)).
+
+Compare a path a fake receives, or one the code under test recorded, with
+`same_path(a, b)` from `test/path_identity.py`. On Windows it folds the `\\?\` and
+`\\?\UNC\` prefixes, then compares as `Path` does (case-insensitive there); on
+POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
+place with `platform_compat.strip_extended_length_prefix(str(path))` instead,
+which the ratchet below accepts too. Inside product code the rule is
+`strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
+`shutil` is one module for the whole process, so a fake installed for a plain
+`shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
+fake, not only in the ones whose caller uses `rmtree_force` today.
+
+`test/test_rmtree_fake_path_fold_ratchet.py` fails on a function installed as
+`rmtree` (`monkeypatch.setattr`, `mock.patch`, `mock.patch.object`) that compares
+its path argument without `same_path` or `strip_extended_length_prefix`. A
+comparison that cannot meet the prefix says so with `# path-fold-ok: <reason>` on
+one of its lines. The ratchet reads only the fake's own body: a path the fake
+records and the test asserts afterwards (`seen == [tree]`), a fake bound through
+`functools.partial` and a module swapped whole (`SimpleNamespace(rmtree=f)`) are
+held to this rule by review.
 
 ### A fixture written as text and compared as bytes
 

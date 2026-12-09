@@ -43,6 +43,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
     refused_durable_ids,
@@ -55,7 +56,7 @@ from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's im
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.shared_crew.attribution import message_author
+from kiro_crew.shared_crew.attribution import author_stamp, message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 from kiro_crew.slack.turn_requester import forget_turn_requester
 
@@ -1857,12 +1858,13 @@ def queue_author_meta(meta: Any) -> dict[str, Any]:
     A surface that draws a waiting send as a message bubble (a crewmate's chat)
     reads it to tell a teammate's send from the reader's own. Never a client
     claim: the entry's author is stamped by the server when the send is accepted.
-    Read through ``message_author`` as the drain's ``queue_pop`` reads it, so the
-    waiting card and the drained row name the same public, bounded principal.
+    Read through ``message_author`` as the drain's ``queue_pop`` reads it and
+    written in the row's stamp shape (``author_stamp``), so the waiting card and
+    the drained row name the same public, bounded principal.
     """
     if not isinstance(meta, dict) or not isinstance(meta.get(MESSAGE_AUTHOR_META_KEY), dict):
         return {}
-    return {MESSAGE_AUTHOR_META_KEY: message_author(meta).to_public_dict()}
+    return {MESSAGE_AUTHOR_META_KEY: author_stamp(message_author(meta))}
 
 
 def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
@@ -1960,14 +1962,17 @@ def queue_view(
     ``written`` holds the ids whose user row is already in the transcript
     (``responsive_chat.row_already_written``, read off the live slot): each gets
     ``meta.written: true``, because the cancel and edit endpoints refuse such an
-    entry and the card must not offer either."""
+    entry and the card must not offer either. A put-back entry among them also gets
+    ``meta.withdrawable: true``: its cancel is allowed, its edit still refused."""
     snapshot = list(queue)
     if refused is None:
         refused = refused_durable_ids(snapshot)
     views = [queue_entry_view(item) for item in snapshot]
-    for view in views:
+    for item, view in zip(snapshot, views):
         if view["id"] in refused:
             view.setdefault("meta", {})["durable"] = False
         if written and view["id"] in written:
             view.setdefault("meta", {})["written"] = True
+            if item.get(PUT_BACK_KEY):
+                view["meta"]["withdrawable"] = True
     return views

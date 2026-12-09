@@ -20,7 +20,8 @@ paused its grant it is refused ``grant_paused`` there too, except on
 :data:`OWNER_ONLY_PUBLIC_ROUTES` names the Public routes (``/v1/models``,
 ``/v1/responses``, the two that read a response back and the one that cancels it,
 the two conversation routes, the two read-only approval routes,
-``/v1/crew/capabilities``, ``/v1/crew/info``) served through
+``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes and the chat
+list) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -35,7 +36,7 @@ from typing import Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_scopes, local_authorization
+from kiro_crew.dashboard import crew_api_chat_names, crew_api_scopes, local_authorization
 from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
@@ -100,6 +101,7 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # Not a ``.read``: the handler opens a report through ``ArtifactStore.get``,
     # which can write to the artifact's record.
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
+    crew_api_chat_names.PATH: "crew_api.chats.list",
     # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
     "/v1/crew/artifacts": "crew_api.artifacts.create",
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
@@ -116,10 +118,21 @@ OWNER_ONLY_PUBLIC_ROUTES = {
 APP_SERVED_ROUTES: Final = frozenset(
     {
         ("GET", "/v1/models"),
+        ("POST", "/v1/responses"),
+        ("GET", "/v1/responses/{response_id}"),
+        ("GET", "/v1/responses/{response_id}/input_items"),
+        ("POST", "/v1/responses/{response_id}/cancel"),
+        ("POST", "/v1/conversations"),
+        ("GET", "/v1/conversations"),
+        ("GET", "/v1/conversations/{conversation_id}"),
+        ("POST", "/v1/conversations/{conversation_id}"),
+        ("DELETE", "/v1/conversations/{conversation_id}"),
+        ("GET", "/v1/conversations/{conversation_id}/items"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("GET", crew_api_chat_names.PATH),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
         ("GET", "/v1/crew/artifacts"),
@@ -315,7 +328,9 @@ async def judge_app_credential(
     request["is_dashboard_user"] = False
     request[crew_api_scopes.CREDENTIAL_KEY] = found
     key = crew_api_scopes.route_key(request)
-    refusal = crew_api_scopes.refusal_for(key, found.scopes, app_owner_only_routes())
+    refusal = crew_api_scopes.refusal_for(
+        key, found.scopes, app_owner_only_routes(), found.entitlements
+    )
     if refusal is None and key not in APP_SERVED_ROUTES:
         refusal = crew_api_scopes.Refusal("owner_only", APP_CREDENTIAL_REFUSED, NO_APP_ROUTE)
     # Last, so a paused grant is told grant_paused only where it would be let in, and

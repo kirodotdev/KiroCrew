@@ -328,7 +328,23 @@ frames for about a second, and a remote server that runs OAuth discovery and
 client registration first (Atlassian) asks for sign-in after that. So the kiro-cli
 route drains the session until the spec's server reports, inside the same
 `_MINT_READY_TIMEOUT_SECONDS` deadline, and only a server that reports ready
-counts as an open endpoint. A server that reports a failure, or asks for sign-in
+counts as an open endpoint, and only for a provider that may be one: a registry
+provider that needs an operator-registered OAuth client (`registry.is_preregistered`)
+never is, so its server reporting ready without asking for a sign-in (a server that
+challenges only at its first tool call) ends `failed` with
+`reason=mint_no_sign_in_request` and audits as an error instead of `granted`. An
+owner-added server (a `pinned` entry) keeps the open-endpoint reading. The card's
+line for that reason names the MCP sign-in by Kiro Crew switch, with a link to it,
+only on a row that turning the switch on would serve: the status feed sets
+`crewSignInOffered` beside `backendLacksOauth` when the preview is off, this build
+does not lock feature previews (`edition_locks.local_enable_locked`), chats run on a
+backend the gateway bridge reaches (`crew_oauth.serves_backend`), Crew's
+sign-in holds that provider's kind of grant, and the provider's configured entry,
+when there is one, is one the bridge would serve (`crew_oauth.bridge_serves_entry`:
+no credential header of its own). Elsewhere it says the server did not ask
+for a sign-in and that connecting again will not change that, with no link; like every
+Connect failure line it is the card's one feedback line, replaced by the next
+Connect. A server that reports a failure, or asks for sign-in
 with no usable URL, ends `failed` with `reason=mint_server_failed`; a kiro-cli
 process that exits first ends `mint_process_gone`; a server that never reports
 ends `mint_timeouterror`. When a check has disproved the stored grant, each of
@@ -1716,7 +1732,12 @@ is a mismatch). A pre-registered provider's callback `iss` is checked the same w
 callback without `iss` is refused, and an entry with no `issuer` (GitHub, Asana, Slack) is not checked.
 All DCR card sign-ins share
 the loopback port `registry.DCR_CALLBACK_PORT` (48100, which no pre-registered
-entry may use) and `state` picks the pending sign-in. A gateway with a public
+entry may use) and `state` picks the pending sign-in. A loopback callback bind that
+fails, this shared one (`crew_oauth_dcr.listen`) or a consent's own port
+(`SignIn._bind`), logs one warning with the provider slug, the port and the OS
+`errno` (10013, WSAEACCES, or 13, EACCES: the OS refused the port, as a Windows
+excluded range does; 10048: another
+program holds it), then fails with `callback_port_busy` either way. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
 (`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a

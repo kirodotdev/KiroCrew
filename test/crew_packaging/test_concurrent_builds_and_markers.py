@@ -38,9 +38,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # U1
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_junction_at_the_agents_directory_is_refused(tmp_path: pathlib.Path) -> None:
     """The PARENT, not the spec file. A final-component check cannot see this."""
@@ -83,9 +81,7 @@ def test_an_ordinary_crew_directory_still_reads(tmp_path: pathlib.Path) -> None:
     _build(mod, home, tmp_path / "work", {"skills": {"faq"}})
 
 
-# ---------------------------------------------------------------------------
 # U2
-# ---------------------------------------------------------------------------
 def test_another_runs_marker_does_not_authorise_the_delete(tmp_path: pathlib.Path) -> None:
     """A marker with this builder's token but a different run id is NOT ours.
 

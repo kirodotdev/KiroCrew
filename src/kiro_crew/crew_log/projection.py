@@ -429,6 +429,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PRIMING_POLL_SECONDS,
         _UNCUT,
         _UNPROVEN,
+        OLDER_SAVEPOINT_PROBES,
         OVERSIZE_SLOT_CELL_LIMIT,
         SAVE_DURING_FOLD_ENTRIES,
         SlotFoldNotReady,
@@ -496,6 +497,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         fold_slot_warm_revised,
         forget_slot_folds,
         seal_slot_fold,
+        slot_fold_held,
         slot_fold_over_ceiling,
     )
     from kiro_crew.crew_log.projection_slot_share import (  # noqa: F401
@@ -753,6 +755,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORKTREE_BOARD_LIMIT,
         WORKTREE_GOAL_CHARS,
         WORKTREE_OWNER_LIMIT,
+        WORKTREE_RECENT_LIMIT,
         _worktree_bind_slot,
         _worktree_copy,
         _worktree_new_board,
@@ -906,4 +909,5 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         coerce_ask,
         coerce_discussion,
         coerce_retired_bindings,
+        verdict_after_report,
     )

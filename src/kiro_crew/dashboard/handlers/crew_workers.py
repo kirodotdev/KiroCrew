@@ -58,6 +58,7 @@ from kiro_crew.dashboard.handlers.crew_worker_status import (  # noqa: F401
     _group,
     _looping,
     _progress_of,
+    _report_answered,
     _status,
 )
 from kiro_crew.dashboard.handlers.members import _deny_app_caller
@@ -575,13 +576,14 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
         value = work_ledger_board._redact_deep({"line": _markdown_line(text)}).get("line")
         return value[:WORKER_LINE_MAX] if isinstance(value, str) else ""
 
+    board = session_ledger.ledger_key(root)
     out: dict[str, LedgerFacts] = {}
     remote: list[Any] = []
     for worker, item in _ledger_work_items(root, remote).items():
         out[worker] = LedgerFacts(
             item.item_id,
             redacted(item.summary or item.title),
-            _progress_of(item),
+            _progress_of(item, _report_answered(board, item)),
             terminal=bool(getattr(item, "is_terminal", False)),
         )
     for item in remote:
@@ -590,9 +592,9 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
         out[REMOTE_KEY_PREFIX + item.item_id] = LedgerFacts(
             item.item_id,
             redacted(item.summary or item.title),
-            _progress_of(item),
+            _progress_of(item, _report_answered(board, item)),
             crew=str(item.worker_instance_id),
-            board=session_ledger.ledger_key(root),
+            board=board,
             title=redacted(item.title),
             work_item=item,
             terminal=bool(getattr(item, "is_terminal", False)),

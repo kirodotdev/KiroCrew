@@ -76,7 +76,9 @@ def _hermetic_git(monkeypatch) -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 def _seed_repo(repo: Path) -> None:
@@ -86,9 +88,7 @@ def _seed_repo(repo: Path) -> None:
     _git(repo, "config", "user.name", "Test")
 
 
-# --------------------------------------------------------------------------
 # resolve_profile.py
-# --------------------------------------------------------------------------
 def test_generic_fallback_on_empty_repo(tmp_path):
     prof = resolve_profile.resolve(str(tmp_path))
     assert prof["source"] == "generic"
@@ -737,6 +737,18 @@ def test_setup_installs_the_electron_shell_packages_its_gate_requires():
     ), "the install must leave an existing node_modules alone"
 
 
+def test_the_website_install_is_checked_before_the_first_website_gate():
+    """A worktree installed before main added a package fails every website gate on
+    that import, which reads as a defect in the branch. The install check names the
+    real cause, so it has to come first."""
+    gates = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))["gates"]
+    check = gates.index("python3 scripts/check_website_install.py")
+    website_gates = [
+        i for i, gate in enumerate(gates) if re.search(r"\bwebsite\b|--surface frontend", gate)
+    ]
+    assert website_gates and check < min(website_gates)
+
+
 # A whole-tree scan: CI's surface selector and the related-set checks read every
 # test file, about 37 s of CPU alone and 86-90 s on a loaded shard, so the
 # suite-wide 120 s is no margin. The tree_scan group gives it that group's 300 s.
@@ -1241,9 +1253,7 @@ def test_symlinked_config_is_refused(tmp_path):
     assert prof["source"] != "config"
 
 
-# --------------------------------------------------------------------------
 # TreeReader interface parity
-# --------------------------------------------------------------------------
 def test_tree_reader_worktree_and_pinned_parity(tmp_path, monkeypatch):
     """WorktreeReader and PinnedTreeReader share the TreeReader contract."""
     _hermetic_git(monkeypatch)
@@ -1301,9 +1311,7 @@ def test_unreadable_prepare_pr_toml_raises(tmp_path):
         resolve_profile.resolve(str(tmp_path))
 
 
-# --------------------------------------------------------------------------
 # pr_status.py readiness-context override
-# --------------------------------------------------------------------------
 def test_readiness_context_default():
     ctx = pr_status.resolve_readiness_context(["pr_status.py", "662"], {})
     assert ctx == "PR Readiness"

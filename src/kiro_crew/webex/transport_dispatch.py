@@ -127,7 +127,9 @@ from kiro_crew.messaging.queue_drain import (
     register_drain,
     tag_entry,
 )
+from kiro_crew.messaging.queue_receipt import MAX_COLLAPSE as _MAX_COLLAPSE
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, receipt_address_key
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.mirror_admission import sign_mirror_admission
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
 from kiro_crew.sel import sel
@@ -180,12 +182,6 @@ if TYPE_CHECKING:
     from kiro_crew.webex.transport import WebexTransport
 
 logger = logging.getLogger(__name__)
-
-# How many queued messages collapse into one drained turn, so a burst gets one
-# coherent answer. The surplus waits in order (never dropped), keeping the
-# combined prompt bounded. Same value as the Telegram and Discord drains: one
-# person will not burst past it mid-turn.
-_MAX_COLLAPSE = 50
 
 # Bound on an in-place compaction so a backend that streams text without ever
 # reporting a compaction result cannot hold the session semaphore for the
@@ -276,6 +272,7 @@ class WebexDispatcher:
         # Per-conversation agent picked with /agent. Keyed by ROUTE (a DM or a
         # space), because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[str] = ChannelAgentPicks()
+        self._turn_rooms = TurnPlaces()  # the room a held turn answers in
 
     # ── Turn dispatch (transport's dispatch callback) ──────────────────────
 
@@ -631,6 +628,23 @@ class WebexDispatcher:
 
             await surface_dispatcher_session(self)
 
+        def _answering() -> bool:  # this turn's token for the room record
+            return renderer._started and not renderer._finalized
+
+        def _bind_provider(provider: Any) -> None:
+            self._turn_rooms.hold(session_key, _answering, room_id, provider)
+            # The upload root has to be the provider's OWN resolved cwd, so extraction is
+            # confined to the directory this session actually works in. Read through the
+            # pipeline's hook rather than from the session map up here: on the FIRST turn of
+            # a generation no session exists yet, so reading it early leaves uploads off for
+            # exactly that turn. Without a root they stay off. The runtime's own
+            # `$KIROCREW_SCRATCH` goes beside it: that is where the agent is told to stage
+            # screenshots.
+            renderer.authorize_upload_root(
+                getattr(provider, "cwd", "") or "",
+                scratch_root=str(getattr(provider, "work_scratch_dir", None) or ""),
+            )
+
         _pick_before = self._model_pref.get(email)
         try:
             await drive_turn(
@@ -668,19 +682,10 @@ class WebexDispatcher:
                     # Read per request, not captured here, so a grant taken or
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound.person_email),
                     origin_conversation=self._origin_mirror_link(room_id),
-                    # The upload root has to be the provider's OWN resolved cwd, so
-                    # extraction is confined to the directory this session actually
-                    # works in. Read through the pipeline's hook rather than from
-                    # the session map up here: on the FIRST turn of a generation no
-                    # session exists yet, so reading it early leaves uploads off
-                    # for exactly that turn. Without a root they stay off. The
-                    # runtime's own `$KIROCREW_SCRATCH` goes beside it: that is
-                    # where the agent is told to stage screenshots.
-                    bind_provider=lambda p: renderer.authorize_upload_root(
-                        getattr(p, "cwd", "") or "",
-                        scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
-                    ),
+                    bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
@@ -705,6 +710,8 @@ class WebexDispatcher:
                 before=_pick_before,
             )
         finally:
+            self._conv.record_turn_end(route, time.time())
+            self._turn_rooms.release(session_key, _answering)
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and
             # be resolved by a stray answer to a later prompt.
@@ -753,13 +760,17 @@ class WebexDispatcher:
         # agent one turn later rather than never.
         if inbound.file_urls:
             mode = "queue"
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if not self._is_owner(inbound.person_email):
+            mode = "queue"
         if mode != "queue":
             provider = self.sessions.get_provider(session_key)
             steer = getattr(provider, "steer", None)
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
             steered = bool(
-                live
+                (live and self._turn_rooms.steers(session_key, inbound.room_id, provider))
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
                 and await steer(text)

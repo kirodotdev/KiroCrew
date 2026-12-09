@@ -357,6 +357,21 @@ async def test_a_chain_that_keeps_coming_back_stops_being_answered() -> None:
     assert {"requestId": f"S{sign_in_guard_hop.HOPS_MAX}"} in relay.methods("Fetch.continueRequest")
 
 
+@pytest.mark.asyncio
+async def test_a_hop_cap_hit_writes_one_rate_cap_row_a_window(rows: list[dict[str, Any]]) -> None:
+    relay, provider = Relay(), HopProvider()
+    guard = _guard(relay, provider)
+    for n in range(sign_in_guard_hop.HOPS_MAX + 2):
+        guard._hopped.pop(TAB, None)  # a fresh callback each round, as a new nonce makes
+        await guard.on_event(TAB, SID, _service_redirect())
+        await asyncio.wait_for(guard.on_event(TAB, SID, _step(request_id=f"S{n}")), _HANG)
+    capped = [r for r in rows if "reason=rate_cap" in r["resources"]]
+    assert len(capped) == 1, capped
+    row = capped[0]
+    assert row["outcome"] == sign_in_guard.OUTCOME_NOT_SIGNED
+    assert f"host={STEP_HOST}" in row["resources"] and row["resources"].endswith("via=hop")
+
+
 SITE = "https://app.example.com/x"
 SITE_STEP = f"https://{STEP_HOST}/SSO/redirect?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb"
 LOGIN = f"https://{STEP_HOST}/login?next=%2FSSO%2Fredirect%3Fredirect_uri%3Dapp"
@@ -423,3 +438,37 @@ async def test_the_chain_a_callback_may_return_to_ends_with_the_page_shown() -> 
     after = set(guard._callback_hosts(TAB))
     assert not after & {"app.example.com"}
     assert {"next.example.org"} <= after
+
+
+def _bumping_may_act(guard: SignInGuard, *, bump: bool) -> list[int]:
+    """Replace ``guard._may_act`` with one that allows the tab and, on its first call
+    only, applies new settings (the generation moves) while it is awaited."""
+    calls: list[int] = []
+
+    async def may_act(_target_id: str) -> bool:
+        calls.append(guard.generation)
+        if bump and len(calls) == 1:
+            guard.generation += 1  # a reconcile lands inside the first check
+        return True
+
+    guard._may_act = may_act  # type: ignore[method-assign]
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bump", [False, True])
+async def test_settings_applied_during_the_first_check_void_the_steps_answer(bump: bool) -> None:
+    relay, provider = Relay(), HopProvider()
+    guard = _guard(relay, provider)
+    guard.active = True
+    calls = _bumping_may_act(guard, bump=bump)
+    answered: list[bool] = []
+    await asyncio.wait_for(
+        sign_in_guard_hop.hop(guard, TAB, SID, "R2", STEP_URL, (IDP,), answered), _HANG
+    )
+    assert len(calls) == 2 and provider.steps == [STEP_URL]
+    if bump:
+        assert _fulfilled(relay) == []
+        assert {"requestId": "R2"} in relay.methods("Fetch.continueRequest")
+    else:
+        assert _fulfilled(relay)[0]["responseHeaders"][0]["value"] == CALLBACK

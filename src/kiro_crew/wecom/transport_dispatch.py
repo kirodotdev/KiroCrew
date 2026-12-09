@@ -47,6 +47,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -394,6 +395,7 @@ class WeComDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._conv.record_turn_end(userid, time.time())
             if media_temp_paths:
                 # The ingest pipeline hands ownership of the DECRYPTED temp
                 # files to us. In a finally because a cancelled turn (gateway
@@ -598,7 +600,7 @@ class WeComDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(userid)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -866,7 +868,7 @@ class WeComDispatcher:
                     compact_unsupported_reply_zh(unsupported),
                 )
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

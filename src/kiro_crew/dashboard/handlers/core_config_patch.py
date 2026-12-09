@@ -386,11 +386,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     # ``unset`` removes the stored value so the field reads its default again,
     # including a later release's default. Only a schema-derived rule allows it: a
     # curated key may carry guards (an enable refused under policy) that a removal
-    # would step around.
+    # would step around, unless its entry says ``resettable``.
     unset = body.get("unset", False)
     if not isinstance(unset, bool):
         return _deny("unset must be a boolean")
-    if unset and (if_unset or not spec.get("generic")):
+    if unset and (if_unset or not (spec.get("generic") or spec.get("resettable"))):
         return _deny(f"unset is not allowed for {path_key}", path_key)
     if spec.get("generic") and not unset:
         reason = await asyncio.to_thread(generic_value_error, path_key, value)
@@ -753,6 +753,7 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     cfg_path = config_path()
     from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
+    unreadable = False
     async with _get_config_lock():
         parts = path_key.split(".")
 
@@ -856,7 +857,7 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
             )
         except ConfigReadError:
             _log_sel("error", f"{path_key}=read_failed")
-            return web.json_response({"error": "failed to read config file"}, status=500)
+            unreadable = True
         except ConfigWriteRefused as exc:
             # A ``ValueError`` too, so it must be caught before the arm below: the
             # publish floor refusing a plaintext ``agent.deepseek_env`` value is the
@@ -876,6 +877,15 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
         except OSError:
             _log_sel("error", f"{path_key}=write_failed")
             return web.json_response({"error": "failed to write config file"}, status=500)
+    if unreadable:
+        # Rung after the config lock is released, as dashboard_config.py does, so
+        # other saves do not wait behind a refusal while the note is stored.
+        from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+        await ring_for_refused_save(request.app.get("state"))
+        return web.json_response(
+            {"error": "failed to read config file", "code": "config_unreadable"}, status=500
+        )
 
     # A structured value is audited by path only; a whole record would bloat each line.
     if unset:

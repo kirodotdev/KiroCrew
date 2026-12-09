@@ -258,9 +258,9 @@ SHIPPED_PINS = [
                     "GRAPHQL mutation disablePullRequestAutoMerge",
                 ],
                 "agentTools": [
-                    "issue_radar_record_investigation@81390e307611",
-                    "issue_radar_crew_read@2f3f1cfbcf3c",
-                    "issue_radar_crew_record@aaec88986d42",
+                    "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+                    "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+                    "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f",
                 ],
             },
             "agentTools": {
@@ -522,11 +522,11 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "0e1a22d2e10b49cef904d5839e9bb6d3ad2a4ab2",
-        "version": "1.0.3",
-        "treeSha256": "5b8647bce56b26c5fe7e440c85c42d30013168d45f04d28bbc3908bd417ef457",
-        "archiveSha256": "624d2681fc0ba9ac8edbe9791e03da3b4247f04cdcd2b0ee9f0958e760d02355",
-        "minAppSdkLevel": 2,
+        "commit": "7078677df2b6958fbb81064087ad50ad88fa6f31",
+        "version": "1.0.12",
+        "treeSha256": "4030f516fcf2b2693942156dd123f6d20a28cc53c27a694c03b3a0f3ffca02ee",
+        "archiveSha256": "2ff998b1ba043f41edeb6266365efcf2df5b24f62a412e27495048a3b8f35674",
+        "minAppSdkLevel": 36,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
     },
     {
@@ -557,7 +557,9 @@ SHIPPED_PINS = [
                     "=/api/chat",
                     "/api/chat/slots",
                 ],
-                "agentTools": ["design_tweak_update_thread@5a64bf635d64"],
+                "agentTools": [
+                    "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e"
+                ],
             },
             "agentTools": {
                 "route": "agent-tools",
@@ -708,21 +710,21 @@ SHIPPED_PINS = [
     {
         "name": "aws-control",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-        "commit": "8382917ef0eac04d349fed4f4ad5d90329226ae7",
-        "version": "0.1.2",
-        "treeSha256": "4c51069de5b7b08b66d1ad86ff3556e05ca5ffae6a0b38fc65da453b72845c68",
-        "archiveSha256": "7218e3482b0af62ed170ed13e51a289e21a6ddbeaaec84aa696956bc4f3ebda6",
-        "minAppSdkLevel": 2,
+        "commit": "ad399a6397ff39a7988967a414a71f173fc20eb6",
+        "version": "0.1.7",
+        "treeSha256": "72defe115404493f22e4e1c506b35ba524edb705b729fe2ec0d3eb4bc3f9866f",
+        "archiveSha256": "b322c72183f06700708b93d7131104ea1daac45cbdf1c4583a168a0691876b6d",
+        "minAppSdkLevel": 51,
         "legacyNav": {"route": "/aws-control", "icon": "Cloud"},
     },
     {
         "name": "dev-fleet",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-        "commit": "9eb46b5fa9ce4409a9de87027b02620588cecef3",
-        "version": "1.0.1",
-        "treeSha256": "d23805a2bb02bd372e45f14cfeb0b8cc9cf6857ba82e8eea1a84d25699ff76ce",
-        "archiveSha256": "03a7a476e1d52a3fc58819d9489d77eb42147efb08c99187255c6e217ec5c7d6",
-        "minAppSdkLevel": 7,
+        "commit": "03dd8a8162b23c4696d781bed3161f2fc756022a",
+        "version": "1.0.3",
+        "treeSha256": "44851bebf6d84fc21334f86911dc4d9d1c2d0947e7cdfd6f1fdcd0da3f3ff6a6",
+        "archiveSha256": "e35b9af1d576fe1e58d74d2298f4f5929d42db172f914edc812afbdebf396586",
+        "minAppSdkLevel": 62,
         "legacyNav": {"route": "/dev-fleet", "icon": "Server"},
     },
     {
@@ -782,10 +784,10 @@ SHIPPED_PINS = [
     {
         "name": "md-notebook",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-        "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
-        "version": "1.0.3",
-        "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
-        "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+        "commit": "2125c49f867db2902c2e15a52aa1c0f901aa4c65",
+        "version": "1.0.5",
+        "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
+        "archiveSha256": "10494185c45ffe2b76c1b610a4ccaebbe8d1132d6e5c44c8a909879654a322da",
         "minAppSdkLevel": 21,
         "legacyNav": {"route": "/md-notebook", "icon": "NotebookPen"},
         # ``adoption_pin.py freeze md-notebook``: the copy at the parent of the commit
@@ -949,7 +951,9 @@ SHIPPED_PINS = [
                 ],
                 "events": ["slots", "notification"],
                 "slack": ["configuredChannels"],
-                "agentTools": ["ops_mission_control_api@f9ca1fe71886"],
+                "agentTools": [
+                    "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c"
+                ],
             },
             "agentNames": ["ops-mission-control-heartbeat", "ops-mission-control-dispatch"],
             "agentTools": {

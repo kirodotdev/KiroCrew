@@ -6,9 +6,11 @@ Size rotation moves a transcript's oldest rows into ``sessions/archive/`` as
 moved rows hold still ranks its chat (:func:`iter_rotated_texts`).
 
 Every search cache is keyed on the LIVE file, which rotation rewrites, so a
-rotation already invalidates them. Retention is the one writer that removes a
-segment without touching the live file, so it tells search to forget that
-text (:func:`remove_expired_segments`).
+rotation already invalidates them. Two writers change a chat's archive text
+without touching the live file, so each tells search to forget the chat
+first: retention removing a segment (:func:`remove_expired_segments`), and the
+same sweep putting back the staged segments of a chat delete that stopped
+before the transcript went (:func:`finish_staged_archives`).
 """
 
 from __future__ import annotations
@@ -21,12 +23,26 @@ import os
 from collections.abc import Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.history_cache import _LRUCache
+from kiro_crew.history_files import (
+    STAGED_ARCHIVE_OWNER,
+    STAGED_ARCHIVE_PREFIX,
+    STAGED_PURGE_HINT,
+    path_present,
+)
+from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
 from kiro_crew.jsonl_util import RECORD_CAP, bounded_records
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
+from kiro_crew.platform_compat import is_link_or_junction, remove_with_retry
 from kiro_crew.transcript_count import message_row
+
+if TYPE_CHECKING:
+    from kiro_crew.history import ConversationLog
+    from kiro_crew.history_index import SessionSearchIndex
+    from kiro_crew.history_vectors import SessionVectorStore
 
 _LOGGER = logging.getLogger("kiro_crew.history")
 
@@ -469,18 +485,11 @@ def remove_expired_segments(
     shortcut: a long-lived second process keeps its own warm fold memo of a
     purged chat until its next write to that chat.
     """
-    from kiro_crew import chat_search_cache
     from kiro_crew.history import ConversationLog, HistoryLockTimeout
-    from kiro_crew.history_index import INDEX_FILENAME, SessionSearchIndex
-    from kiro_crew.history_vectors_index import vector_store_for
 
     removed = 0
     log = ConversationLog(sessions_dir)
-    db_path = sessions_dir / ".index" / INDEX_FILENAME
-    # Opening an index that is not there would create it.
-    index = SessionSearchIndex(db_path) if db_path.exists() else None
-    vectors = vector_store_for(sessions_dir)
-    try:
+    with _search_stores(sessions_dir) as (index, vectors):
         for stem, paths in sorted(expired.items()):
             if not stem:
                 # Not a segment of any chat: no derived row names it.
@@ -491,29 +500,160 @@ def remove_expired_segments(
                     due = _still_older(paths, cutoff)
                     if not due:
                         continue
-                    names = sorted(set(log._cache_key_identities(stem)) | {stem})
-                    if not vectors.drop(names):
-                        _LOGGER.warning("Expired archive of %s kept: chunk rows not dropped", stem)
-                        continue
-                    if index is not None and not index.drop(names):
-                        _LOGGER.warning("Expired archive of %s kept: index row not dropped", stem)
-                        continue
-                    # A cache built before a rotation still holds the rows the
-                    # rotation moved into these segments.
-                    if not chat_search_cache.drop(sessions_dir, names):
-                        _LOGGER.warning(
-                            "Expired archive of %s kept: search cache not dropped", stem
-                        )
+                    kept = _search_rows_kept(log, stem, index, vectors)
+                    if kept is not None:
+                        _LOGGER.warning("Expired archive of %s kept: %s not dropped", stem, kept)
                         continue
                     removed += _unlink_all(due)
                     log._invalidate_cache(stem)
             except HistoryLockTimeout:
                 _LOGGER.info("Expired archive of %s kept until the next sweep: chat busy", stem)
+    return removed
+
+
+#: Age past which :func:`finish_staged_archives` takes a staged folder over. The
+#: delete that made one holds the chat's lock and removes it, or moves it back,
+#: within the same call, so an older folder is one that delete left behind.
+STAGED_ARCHIVE_GRACE_SECONDS = 3600
+
+
+def finish_staged_archives(adir: Path, now: float) -> None:
+    """Finish the deletes that left a ``stage_archive_removal`` folder behind.
+
+    Takes over each such folder in *adir* older than
+    :data:`STAGED_ARCHIVE_GRACE_SECONDS`. While the transcript it names is
+    there with the ``created_at`` the folder recorded (or with none), its delete
+    stopped before the transcript went, or was refused and could not move every
+    segment back: under the lock the delete held, the chat's search rows are
+    dropped as :func:`remove_expired_segments` drops them, then the segments go
+    back under their own names, as a refused delete leaves them; a drop that
+    fails leaves the folder for the next pass. Otherwise the folder is
+    removed: its transcript is gone, or a new chat under the same key holds the
+    name with its own ``created_at``, and a new chat never reads the deleted
+    one's text. A folder that recorded no ``created_at`` while the transcript
+    now has one is left as it is, since that chat may be the one kept. A bare
+    ``.deleting-*`` file, which names no chat, is removed. A folder that cannot
+    be finished waits for the next pass. A linked *adir* is left alone, as
+    ``delete_session`` leaves it.
+
+    The caller must hold no transcript lock, as for :func:`remove_expired_segments`.
+    """
+    from kiro_crew.history import ConversationLog
+
+    # Never followed: a link would carry the removal outside the store.
+    if is_link_or_junction(adir):
+        return
+    try:
+        with os.scandir(adir) as entries:
+            asides = [Path(e.path) for e in entries if e.name.startswith(STAGED_ARCHIVE_PREFIX)]
+    except FileNotFoundError:
+        return
+    except OSError:
+        _LOGGER.warning("Staged archive folders in %s could not be listed", adir, exc_info=True)
+        return
+    log = ConversationLog(adir.parent)
+    for aside in asides:
+        try:
+            if is_link_or_junction(aside):
+                continue
+            if now - aside.stat().st_mtime < STAGED_ARCHIVE_GRACE_SECONDS:
+                continue
+            if aside.is_dir() and not _put_back_when_kept(log, aside):
+                continue
+            remove_with_retry(aside, retry_hint=STAGED_PURGE_HINT)
+        except OSError:
+            # HistoryLockTimeout is an OSError too: a busy chat waits for the next pass.
+            _LOGGER.warning("Staged archive folder %s left for the next pass", aside, exc_info=True)
+
+
+def _put_back_when_kept(log: ConversationLog, aside: Path) -> bool:
+    """Move *aside*'s segments back when its chat was kept; ``False`` while that is unknown.
+
+    ``True`` means what is left in *aside* can be removed. The chat's search
+    rows go first: built while the segments were away, they still match the live
+    file's stat, which the put-back leaves as it is. A drop that fails moves
+    nothing back and answers ``False``.
+    """
+    try:
+        owner = json.loads((aside / STAGED_ARCHIVE_OWNER).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except ValueError:
+        # Cut short by an exit while it was written, before any segment moved.
+        return True
+    name = owner.get("transcript") if isinstance(owner, dict) else None
+    if not isinstance(name, str) or Path(name).name != name or not name.endswith(".jsonl"):
+        return True
+    transcript = log._dir / name
+    with log._locked(transcript.stem):
+        if not path_present(transcript):
+            return True
+        metadata, state = read_metadata_state(log._dir, [transcript.stem])
+        if state == METADATA_LINE_TRANSIENT:
+            return False
+        created = metadata.get("created_at")
+        created = created if isinstance(created, str) and created else None
+        recorded = owner.get("created_at")
+        if created is not None and created != recorded:
+            # Every new chat mints its own, so another one is not the chat the
+            # delete was for. Unless none was recorded: a kept chat may have
+            # been given one since, so the folder stays as it is.
+            return recorded is not None
+        # Looked for under the lock, so an index an indexer just made is not missed.
+        with _search_stores(log._dir) as (index, vectors):
+            kept = _search_rows_kept(log, transcript.stem, index, vectors)
+        if kept is not None:
+            _LOGGER.warning("Staged archive of %s kept: %s not dropped", transcript.stem, kept)
+            return False
+        for staged in aside.iterdir():
+            if staged.name != STAGED_ARCHIVE_OWNER:
+                rename_with_retry(staged, aside.parent / staged.name)
+        log._invalidate_cache(transcript.stem)
+    return True
+
+
+@contextlib.contextmanager
+def _search_stores(
+    sessions_dir: Path,
+) -> Iterator[tuple[SessionSearchIndex | None, SessionVectorStore]]:
+    """The search index (``None`` when not on disk) and chunk store, closed after."""
+    from kiro_crew.history_index import INDEX_FILENAME, SessionSearchIndex
+    from kiro_crew.history_vectors_index import vector_store_for
+
+    db_path = sessions_dir / ".index" / INDEX_FILENAME
+    # Opening an index that is not there would create it.
+    index = SessionSearchIndex(db_path) if db_path.exists() else None
+    vectors = vector_store_for(sessions_dir)
+    try:
+        yield index, vectors
     finally:
         vectors.close()
         if index is not None:
             index.close()
-    return removed
+
+
+def _search_rows_kept(
+    log: ConversationLog,
+    stem: str,
+    index: SessionSearchIndex | None,
+    vectors: SessionVectorStore,
+) -> str | None:
+    """Drop *stem*'s chunk rows, index rows and search cache; what was kept, else ``None``.
+
+    Under every spelling the chat's caches know it by, as ``delete_session``
+    drops them. The caller holds *stem*'s lock.
+    """
+    from kiro_crew import chat_search_cache
+
+    names = sorted(set(log._cache_key_identities(stem)) | {stem})
+    if not vectors.drop(names):
+        return "chunk rows"
+    if index is not None and not index.drop(names):
+        return "index row"
+    # A cache built before a size rotation still holds the rows it moved into the archive.
+    if not chat_search_cache.drop(log._dir, names):
+        return "search cache"
+    return None
 
 
 def _still_older(paths: Sequence[Path], cutoff: float) -> list[Path]:

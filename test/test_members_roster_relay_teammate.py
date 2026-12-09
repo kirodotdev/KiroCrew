@@ -286,7 +286,9 @@ async def test_a_relay_teammates_export_carries_what_the_owners_does(tmp_path) -
     body = {"member": MADE, "preview": True, "rules": True, "crons": True}
     path = f"/api/members/{_slug(MADE)}/export"
     app = _create_app(tmp_path)
-    app["state"].crons = SimpleNamespace(list_jobs_async=_no_jobs)
+    app["state"].crons = SimpleNamespace(
+        list_jobs_async=_no_jobs, raise_if_store_unreadable=lambda: None
+    )
     with (
         patch.object(members_mod, "read_member_rules", return_value="OWNER RULE"),
         patch.object(export_mod, "plan_export", side_effect=_plan),

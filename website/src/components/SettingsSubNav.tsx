@@ -392,6 +392,7 @@ export function SettingsSubNav<K extends string>({
     // scroll. The scroller is a child of the nav in both layouts so a width
     // change never remounts the list. Overflow is set only while capped.
     <nav
+      aria-label={listLabel}
       ref={twoPane ? navRef : undefined}
       className={twoPane ? 'shrink-0 -ml-2.5 sticky flex flex-col' : 'w-full'}
       style={twoPane ? { width: railWidth, top: RAIL_PIN_INSET_PX, ...(railCap != null && { maxHeight: railCap }) } : undefined}

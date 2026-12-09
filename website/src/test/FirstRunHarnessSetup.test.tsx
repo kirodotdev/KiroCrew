@@ -40,6 +40,9 @@ vi.mock('../components/settingRef/useConfigSchema', () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 
 const WAIT = { timeout: 10_000 }
 const signedOut = { authenticated: false, provider: null, identity: null, transport: 'loopback' as const }
@@ -257,6 +260,32 @@ describe('FirstRunHarnessSetup', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: /Kiro CLI/ })).toBeChecked(), WAIT)
     expect((await screen.findAllByText(/cli\.kiro\.dev\/install/, {}, WAIT)).length).toBeGreaterThan(0)
     expect(screen.getByTestId('harness-setup-continue')).toBeDisabled()
+  })
+
+  // Harness setup is drawn before the app (FirstRunSignInHold hides the app
+  // while it shows), so a new tab would open this step again: no in-app link.
+  it.each([
+    ['config_unreadable', unreadable, "config.json can't be read, so nothing was saved. Fix the file, then try again."],
+    // "Set up later" is on this screen and opens the app without the save, so the
+    // way to the review names it.
+    ['file_pending_review', pendingReview, 'nothing was saved. Press Set up later, review the change in Settings → Security, then try again.'],
+  ] as const)('a %s refusal of Continue says why, with no link the setup step would cover', async (_code, refusal, sentence) => {
+    backends(kiroInstalled, strands)
+    vi.mocked(api.patchConfig).mockRejectedValueOnce(refusal())
+    renderWithProviders(
+      <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} />,
+      { outsideApp: true },
+    )
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    const notice = await screen.findByTestId('harness-setup-save-error', {}, WAIT)
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent("Couldn't save Kiro CLI")
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // Continue stays the retry, and the control the sentence names is on the screen.
+    expect(screen.getByTestId('harness-setup-continue')).toBeEnabled()
+    expect(screen.getByTestId('harness-setup-later')).toHaveTextContent('Set up later')
   })
 
   it('says Couldn\'t save for a Kiro CLI pick whose second key a first-run setup 503 never wrote', async () => {

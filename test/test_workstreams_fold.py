@@ -656,8 +656,9 @@ def test_a_closed_item_no_longer_needs_me() -> None:
 
 def test_a_savepoint_from_before_reason_and_answered_rebuilds() -> None:
     """Items in an older savepoint carry no ``reason``/``answered``/``asked``, so
-    resuming one would miscount ``needs_you``. The bumped version retires it."""
-    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 4
+    resuming one would miscount ``needs_you``; one at the spender cap refused bound
+    workers' charges. The bumped version retires it."""
+    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 5
 
 
 def _asked(item_id: str, status: str, reason: str | None) -> list[Entry]:
@@ -1504,3 +1505,27 @@ def test_a_person_wait_counts_only_once_the_conductor_relays_it() -> None:
     waits = {t["item_id"]: t["awaits_person"] for t in board["tasks"]}
     assert waits == {"unrelayed": False, "relayed": True, "superseded": False}
     assert board["needs_you"] == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "board_copy", "kept"),
+    [("done", True, None), ("progress", True, "fail"), ("done", False, "fail")],
+)
+def test_a_retry_done_clears_the_fail_only_on_the_boards_copy(status, board_copy, kept) -> None:
+    """A retry's ``done`` after a ``fail`` clears it, as the ``work`` fold does. A
+    worker-log copy (a mirror) folds after the board's units, so after a newer
+    verdict too, and never clears one."""
+    report: dict[str, Any] = {"item_id": "it_1", "actor": "worker", "status": status}
+    if board_copy:
+        report["board_copy"] = True
+    value = _fold(
+        [
+            _opened(CONDUCTOR),
+            _work("goal", goal="ship it", round=1),
+            _work("create", item_id="it_1", title="the fold", round=1),
+            _work("report", item_id="it_1", actor="worker", status="done", board_copy=True),
+            _work("verdict", item_id="it_1", verdict="fail"),
+            _work("report", **report),
+        ]
+    )
+    assert _task(_board(value, "ship it"), "the fold")["verdict"] == kept
