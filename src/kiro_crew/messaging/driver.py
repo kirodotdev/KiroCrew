@@ -812,6 +812,9 @@ class TurnDriver:
         tail_fed_at = 0
         pending_steer_events = 0
         unmatched_marker_events = 0
+        # The last compaction status this turn was ``started``, and its notice
+        # went out: the end that follows it is the same compaction.
+        compaction_started = False
         # Monotonic start of this turn, compared with the provider's stamp of
         # its last steer write (``last_steer_monotonic``, 0.0 when the provider
         # has none) to tell whether a steer entered THIS turn.
@@ -1545,9 +1548,15 @@ class TurnDriver:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
                     self.compaction_completed = True
-                await self.renderer.dispatch(
-                    OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
-                )
+                # One COMPACTION per compaction: a backend reports a start and
+                # then its end, and Telegram and Discord post a notice for each
+                # COMPACTION. An end with no start before it keeps its notice.
+                same_compaction = compaction_started and event.text in ("completed", "failed")
+                compaction_started = event.text == "started"
+                if not same_compaction:
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
+                    )
             elif kind == EVENT_COMPLETE:
                 # Exposed for the dispatcher's post-turn bookkeeping: a
                 # COMPACTION_FAILED terminal is synthetic (the backend never
