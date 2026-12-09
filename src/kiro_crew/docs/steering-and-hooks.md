@@ -774,6 +774,15 @@ hyphens. A name some surface already uses as a command (`/help`, `/new`,
 `/review`, a channel's own commands) is not turned into one, so the command
 means the same thing everywhere.
 
+Save the file as UTF-8, with or without a byte-order mark. A file saved as
+UTF-16 (what Windows PowerShell 5.1's `>` and `Out-File` and Notepad's
+"Unicode" option write), or as UTF-32 with a byte-order mark, is not read as a
+command. When the file sets `slash_command: true` and Kiro Crew would open it
+for its command (its name in lowercase letters, digits and hyphens is not a
+built-in command, and the file is the one `/<name>` reads), `kirocrew doctor`
+names it under **Saved prompts**, and the log names it once, and again after it
+is saved wide again. Re-save it as UTF-8 to get the command.
+
 Built-in names win, including ones added after you saved the prompt. When an
 update makes a built-in command of a name you already use, such as `/fork`, the
 file stays where it is but stops answering to that name: its row leaves the `/`
