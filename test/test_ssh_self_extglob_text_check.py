@@ -164,6 +164,19 @@ _BRACKET_RANGES = (
     "shopt -s extglob\nssh*?(q)!(x)z %s id" % _L,
     "shopt -s extglob\nscp*!(a|b).bak %s:/etc/hostname ." % _L,
     "bash -O extglob -c 'ssh!(x)*!(x)q %s id'" % _L,
+    # A quoted or escaped character in a class makes the word anything from its [.
+    "shopt -s extglob\nss[h\\-.]*(x) %s id" % _L,
+    "shopt -s extglob\nss[h'-'.]?(x) -p 22 %s id" % _L,
+    'shopt -s extglob\nss["h-0"]@(|x) %s id' % _L,
+    "shopt -s extglob\nsc[p\\-.]?(x) %s:/etc/hostname /tmp/x" % _L,
+    "shopt -s extglob\n@(s)s[h\\-.] %s id" % _L,
+    "shopt -s extglob\nss[h\\-.]>ou@(t) %s id" % _L,
+    # A range is read only between two letters or two digits in order.
+    "shopt -s extglob\nss[_-c]@(|x) %s id" % _L,
+    "shopt -s extglob\ns@([--z])h %s id" % _L,
+    "shopt -s extglob\nss[z-a]@(|x) %s id" % _L,
+    # An opener after a [ that starts no plain class makes the whole word anything.
+    "shopt -s extglob\ns[s@(q|z)]h -p 22 %s id" % _L,
 )
 
 

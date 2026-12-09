@@ -17,7 +17,10 @@ rather than passes:
   would end the group early, so a group is read only when the text from its opener to its
   ``)`` held no quote or backslash; otherwise the rest of the word is "anything".
 - Before the opener. Name characters are literal, ``?`` is one character, ``*`` anything, a
-  plain ``[..]`` one character of its class (a range such as ``[r-t]`` in character order).
+  plain ``[..]`` one character of its class (a range only between two letters or two digits
+  in order, such as ``[r-t]``; any other range is any one character). A class whose span held
+  a quote or backslash, a ``[`` that starts no plain class or a stray ``]`` makes
+  the rest of the word anything, and the whole word when it comes before the opener.
   A blank or ``; & | < > ( = /`` starts the word (``/`` starts the base name). Any other character (``$ ` ) } { , : ~ #``) may end an
   expansion, so everything before it is "anything".
 - The group. ``!(..)`` is anything. ``@( ?( +( *(`` are read alternative by alternative with
@@ -56,6 +59,7 @@ _LITERAL = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_.-+%^@!")
 _WORD_START = frozenset(" \t\r\n;&|<>(=/")
 _WORD_END = frozenset(" \t\r\n;&|<>(=:/")
 _GROUP_ANY = frozenset("()$`{}~/")
+_BLANK_OR_BREAK = frozenset(" \t\r\n;&|<>")
 _BRACKET = re.compile(r"\[(!|\^)?([a-z0-9_.-]+)\]")
 #: Past this many chained groups or word pieces the rest of a word is read as anything (wider).
 _GROUP_CAP = 6
@@ -75,7 +79,7 @@ _NO_NAME: _Word = (("N",),)
 class _View:
     """One view of the text and the indexes read once over it."""
 
-    __slots__ = ("text", "form", "index", "close", "quotes", "openers")
+    __slots__ = ("text", "form", "index", "close", "quotes", "openers", "bad", "unsure")
 
     def __init__(self, text: str, form: str, index: "list[int]") -> None:
         self.text = text
@@ -103,6 +107,44 @@ class _View:
         starts = {m.start() for m in _OPENER.finditer(text)}
         for j in range(len(text)):
             self.openers[j + 1] = self.openers[j] + (j in starts)
+        # ``[`` that do not start a plain class (no ``]``, a character not modelled, or a quote
+        # or backslash from the ``[`` to its ``]``, which may move the ``]`` or make a ``-``
+        # literal), counted before each offset; and, at each offset, whether such a ``[`` or a
+        # stray ``]`` came earlier in the same word. A separator ends the word only when no
+        # quote or backslash lies between that bracket and it.
+        self.bad = [0] * (len(text) + 1)
+        self.unsure = [False] * (len(text) + 1)
+        since = -1
+        j = 0
+        while j < len(text):
+            ch = text[j]
+            self.unsure[j] = since >= 0
+            self.bad[j + 1] = self.bad[j]
+            if ch in _BLANK_OR_BREAK and since >= 0 and self._plain(since, j):
+                since = -1
+            elif ch == "[":
+                m = _BRACKET.match(text, j)
+                if m and self._plain(j, m.end() - 1):
+                    for k in range(j + 1, m.end()):
+                        self.unsure[k] = since >= 0
+                        self.bad[k + 1] = self.bad[k]
+                    j = m.end()
+                    continue
+                self.bad[j + 1] += 1
+                since = j if since < 0 else since
+            elif ch == "]" and since < 0:
+                since = j
+            j += 1
+        self.unsure[len(text)] = since >= 0
+
+    def _plain(self, start: int, end: int) -> bool:
+        """Whether the form span of *start*..*end* holds no quote or backslash."""
+        a, b = self.index[start], self.index[end]
+        return self.quotes[b + 1] == self.quotes[a]
+
+    def bad_between(self, start: int, end: int) -> bool:
+        """Whether a ``[`` that starts no plain class lies in *start*..*end*."""
+        return self.bad[end] - self.bad[start] > 0
 
     def group_end(self, k: int) -> int:
         return self.close.get(k, -1)
@@ -143,10 +185,11 @@ def _views(text: str) -> "list[_View]":
     return list(seen.values())
 
 
-def _class_chars(body: str, negated: bool) -> "frozenset[str]":
+def _class_chars(body: str, negated: bool) -> "frozenset[str] | None":
     """The name characters a bracket class body can match (*negated* False) or surely
-    excludes (*negated* True). Ranges (``r-t``) run in character order as bash reads them
-    with ``globasciiranges`` (its default since 5.0); one out of order names nothing.
+    excludes (*negated* True). A range is read only between two letters or two digits in
+    order (``r-t``, ``0-9``); any other range, whose meaning hangs on the locale, gives None,
+    read as any one character.
 
     The view is lowered, so each lower-case letter of *body* may have been upper case: a
     plain class takes the union over those spellings, lowered (``[T-z]`` names every
@@ -158,6 +201,9 @@ def _class_chars(body: str, negated: bool) -> "frozenset[str]":
         first = body[j]
         if j + 2 < len(body) and body[j + 1] == "-":
             last = body[j + 2]
+            pair = first + last
+            if not (pair.isascii() and (pair.isalpha() or pair.isdigit()) and first <= last):
+                return None
             spellings = [
                 frozenset(chr(c) for c in range(ord(low), ord(high) + 1))
                 for low in {first, first.upper()}
@@ -185,7 +231,8 @@ def _glob_word(text: str) -> "_Word | None":
             if not m:
                 return None
             negated = bool(m.group(1))
-            out.append(("C", _class_chars(m.group(2), negated), negated))
+            chars = _class_chars(m.group(2), negated)
+            out.append(("Q",) if chars is None else ("C", chars, negated))
             j = m.end()
             continue
         if ch == "*":
@@ -246,10 +293,11 @@ def _closes_a_group_no_name_holds(text: str, j: int) -> bool:
     return False
 
 
-def _glued_redirect_word(text: str, i: int) -> "_Word | None":
+def _glued_redirect_word(view: _View, i: int) -> "_Word | None":
     """When the opener's word at *i* starts right after a ``<`` / ``>`` glued to an earlier
     word (``s?h>ou@(t)``), that earlier word's base name; else None. The opener makes the
     line's words read differently, so that word is read as a program name too."""
+    text = view.text
     j = i - 1
     while j >= 0 and text[j] not in _WORD_START:
         if i - j > _WORD_CAP:
@@ -265,6 +313,8 @@ def _glued_redirect_word(text: str, i: int) -> "_Word | None":
         if k - start > _WORD_CAP:
             return _ANY
         start -= 1
+    if view.bad_between(start + 1, k + 1):
+        return _ANY
     return _glob_word(text[start + 1 : k + 1]) or _ANY
 
 
@@ -272,7 +322,7 @@ def _group(view: _View, op: str, start: int, end: int) -> "_Word":
     """The group whose opener is at *start* and whose ``)`` is at *end*."""
     if op == "!":
         return (("X",),)
-    if view.nested(start, end):
+    if view.nested(start, end) or view.bad_between(start, end):
         return _ANY
     alternatives = []
     for alternative in view.text[start + 2 : end].split("|"):
@@ -302,7 +352,7 @@ def _suffix(view: _View, j: int, close_clean: bool) -> "_Word":
             out.extend(_group(view, ch, j, end))
             j = end + 1
             continue
-        if ch == "[":
+        if ch == "[" and not view.bad_between(j, j + 1):
             m = _BRACKET.match(text, j)
             if m:
                 out.extend(_glob_word(m.group(0)) or (("Q",),))
@@ -377,7 +427,11 @@ def extglob_could_name_ssh_verb(text: str) -> bool:
     for view in _views(text):
         for m in _OPENER.finditer(view.text):
             i = m.start()
-            glued = _glued_redirect_word(view.text, i)
+            if view.unsure[i]:
+                # A ``[`` or ``]`` earlier in the word that is no plain class: the opener may
+                # sit inside a class, so the whole word is anything.
+                return True
+            glued = _glued_redirect_word(view, i)
             if glued is not None and _can_name(glued):
                 return True
             end = view.group_end(i + 1)

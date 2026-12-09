@@ -508,6 +508,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_ssh_extglob import (  # noqa: F401
         _ANY,
         _ASSEMBLED,
+        _BLANK_OR_BREAK,
         _BRACKET,
         _FAMILY,
         _FOLD,
