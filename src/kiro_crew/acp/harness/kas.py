@@ -768,8 +768,9 @@ class KasHarness(MembershipHarness):
         (``apply_node_system_ca_env`` in its ``launch.rs``), so the relay needs
         nothing from Crew.
 
-        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` on Linux, unless
-        the operator already set it or a ``glibc.malloc.arena_max`` tunable
+        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` and
+        ``MALLOC_MMAP_THRESHOLD_=32768`` on Linux, each unless the operator
+        already set it or its ``glibc.malloc.*`` tunable
         (:func:`kiro_crew.platform_compat_metrics.engine_malloc_arena_env`). The
         relay is a kiro-cli, so its route is left to it.
 
