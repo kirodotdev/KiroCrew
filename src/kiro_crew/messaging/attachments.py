@@ -313,6 +313,28 @@ _INLINEABLE_IMAGE_SUFFIXES = frozenset(_IMAGE_MIME_BY_SUFFIX)
 INLINEABLE_IMAGE_SUFFIXES = _INLINEABLE_IMAGE_SUFFIXES
 
 
+#: The signature of an OLE2 compound file: every Word, Excel and PowerPoint
+#: 97-2003 file starts with it.
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _is_ole2(path: str) -> bool:
+    """Whether *path* starts with the OLE2 signature (blocking; call offloaded).
+
+    ``doc_parser`` maps ``application/msword`` and ``application/vnd.ms-powerpoint``
+    onto its .docx/.pptx ZIP readers so a mislabelled .docx still parses, but a
+    real Word or PowerPoint 97-2003 file is an OLE2 compound file no parser here
+    reads. Such a file is an unknown format, kept whole like an ``.xls``, rather
+    than refused as a document with no text. Any other unparseable document is
+    still refused: its bytes may be text the redacting parse never saw.
+    """
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(_OLE2_MAGIC)) == _OLE2_MAGIC
+    except OSError:
+        return False
+
+
 def _audit(source: str, operation: str, outcome: str, name: str, error: str = "") -> None:
     sel().log_api_access(
         caller="attachment_ingest",
@@ -567,6 +589,9 @@ async def ingest_attachments(
                         f"too large after download: {actual}",
                     )
                     continue
+
+                if kind == DOCUMENT and await asyncio.to_thread(_is_ole2, dest):
+                    kind = OTHER  # kept whole for the agent's tools, as an .xls is
 
                 if kind == IMAGE:
                     # Offloaded: opens and reads the file header.

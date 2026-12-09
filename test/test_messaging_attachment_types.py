@@ -5,12 +5,18 @@ HOST's table: CPython 3.12 on a host with no ``/etc/mime.types`` has no ``.webp`
 row, so the channel hands the shared ingest an empty type. The same picture then
 has to be ingested the same way as when the host table named it.
 
-These tests run the real byte sniff.
+A Word or PowerPoint 97-2003 file is an OLE2 compound file, not the ZIP its
+declared type sends it to, so it is an unknown format: it reaches the agent
+whole, as an ``.xls`` does, instead of being deleted as "could not extract text".
+
+These tests run the real parser and the real byte sniff.
 """
 
 from __future__ import annotations
 
+import io
 import os
+import zipfile
 
 import pytest
 
@@ -31,12 +37,29 @@ _AVIF = b"\x00\x00\x00\x1cftypavif" + b"\x00" * 16
 _HEIC = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 16
 
 
+#: The OLE2 compound-file signature every Word, Excel and PowerPoint 97-2003
+#: file starts with, then a header's worth of zeros.
+_OLE2 = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 504
+
+
 def _writer(content: bytes):
     async def _download(url: str, dest: str) -> None:
         with open(dest, "wb") as fh:
             fh.write(content)
 
     return _download
+
+
+def _docx(text: str) -> bytes:
+    body = (
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", body)
+    return buf.getvalue()
 
 
 async def _ingest(
@@ -102,3 +125,94 @@ async def test_an_untyped_picture_over_the_image_limit_is_refused_as_a_typed_one
         assert "too large" in without_table.rejections[0]
     finally:
         cleanup([p for r in results for p in r.temp_paths])
+
+
+@pytest.mark.parametrize(
+    ("name", "mimetype"),
+    [
+        ("report.doc", "application/msword"),
+        ("deck.ppt", "application/vnd.ms-powerpoint"),
+        ("sheet.xls", "application/vnd.ms-excel"),
+        ("report.doc", ""),
+    ],
+)
+async def test_a_legacy_office_file_is_handed_over_whole(name, mimetype):
+    result = await _ingest(name, mimetype, _OLE2)
+    try:
+        assert result.rejections == []
+        [kept] = result.file_paths
+        with open(kept, "rb") as fh:
+            assert fh.read() == _OLE2
+        assert os.path.splitext(kept)[1] == os.path.splitext(name)[1]
+        assert result.text_blocks == [
+            f"[Attached file: {name}]\nType: {mimetype or 'unknown'}\n"
+            f"Size: {len(_OLE2)} bytes\n[End of attached file]"
+        ]
+    finally:
+        cleanup(result.temp_paths)
+
+
+@pytest.mark.parametrize(
+    ("name", "mimetype"),
+    [
+        ("new.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("new.docx", ""),
+        # A .docx saved under the legacy name or type is still parsed.
+        ("new.doc", "application/msword"),
+    ],
+)
+async def test_a_docx_is_still_parsed_as_text(name, mimetype):
+    result = await _ingest(name, mimetype, _docx("quarterly figures"))
+    try:
+        assert result.rejections == [] and result.file_paths == []
+        [block] = result.text_blocks
+        assert block.startswith(f"[Document: {name}]\n") and "quarterly figures" in block
+    finally:
+        cleanup(result.temp_paths)
+
+
+async def test_an_ole2_file_named_as_a_newer_office_file_is_handed_over_whole():
+    result = await _ingest("deck.pptx", "", _OLE2)
+    try:
+        assert result.rejections == []
+        [kept] = result.file_paths
+        with open(kept, "rb") as fh:
+            assert fh.read() == _OLE2
+    finally:
+        cleanup(result.temp_paths)
+
+
+async def test_ole2_bytes_typed_as_a_picture_are_still_refused_as_one():
+    """Only a document is handed over for its OLE2 bytes; a picture is sniffed."""
+    result = await _ingest("photo.png", "image/png", _OLE2)
+    try:
+        assert result.file_paths == [] and result.image_paths == []
+        [rejection] = result.rejections
+        assert "not a readable image" in rejection
+    finally:
+        cleanup(result.temp_paths)
+
+
+@pytest.mark.parametrize(
+    ("name", "mimetype"),
+    [("notes.pdf", "application/pdf"), ("notes.docx", ""), ("notes.doc", "application/msword")],
+)
+async def test_text_named_as_a_document_is_still_refused_not_handed_over_raw(name, mimetype):
+    """Only an OLE2 file is kept whole: these bytes may be text the redacting parse never saw."""
+    result = await _ingest(name, mimetype, b"token=plain text saved as a document\n")
+    try:
+        assert result.file_paths == [] and result.text_blocks == []
+        assert result.rejections == [f"[Attached document: {name} \u2014 could not extract text]"]
+    finally:
+        cleanup(result.temp_paths)
+
+
+async def test_a_legacy_office_file_over_the_document_limit_is_still_refused():
+    limits = IngestLimits(max_document_bytes=len(_OLE2) - 1)
+    result = await _ingest("report.doc", "application/msword", _OLE2, limits)
+    try:
+        assert result.file_paths == [] and result.text_blocks == []
+        [rejection] = result.rejections
+        assert "too large" in rejection
+    finally:
+        cleanup(result.temp_paths)
