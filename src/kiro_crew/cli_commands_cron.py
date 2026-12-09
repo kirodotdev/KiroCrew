@@ -72,7 +72,11 @@ _CHANNEL_ID_HINT = (
 
 
 def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
-    """Human-readable schedule description (CLI shows full date for 'at' jobs)."""
+    """Human-readable schedule description (CLI shows full date for 'at' jobs).
+
+    The zone reads as its IANA name (``Asia/Seoul``), as the Schedule page names
+    it, not as an abbreviation (``KST``).
+    """
     from kiro_crew.cron import resolve_timezone_name
 
     if not isinstance(schedule, CronSchedule):
@@ -80,13 +84,12 @@ def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
     if schedule.kind == "at" and schedule.at_ts:
         try:
             if tz_name:
-                dt = datetime.fromtimestamp(
-                    schedule.at_ts, ZoneInfo(resolve_timezone_name(tz_name) or "UTC")
-                )
-                return f"at {dt:%Y-%m-%d %H:%M %Z}"
-            _, configured_tz = get_local_tz()
+                zone_name = resolve_timezone_name(tz_name) or "UTC"
+                dt = datetime.fromtimestamp(schedule.at_ts, ZoneInfo(zone_name))
+                return f"at {dt:%Y-%m-%d %H:%M} {zone_name}"
+            zone_name, configured_tz = get_local_tz()
             dt = datetime.fromtimestamp(schedule.at_ts, configured_tz)
-            return f"at {dt:%Y-%m-%d %H:%M %Z}"
+            return f"at {dt:%Y-%m-%d %H:%M} {zone_name}"
         except Exception:
             # Same degrade-on-render posture as cron.format_schedule: an
             # extreme stored at_ts (beyond year 9999, epoch milliseconds)
@@ -94,8 +97,8 @@ def _format_schedule(schedule: object, *, tz_name: str = "") -> str:
             # shared renderer, whose own fallback string covers it.
             pass
     if tz_name:
-        return format_schedule(schedule, tz_name=tz_name)
-    return format_schedule(schedule)
+        return format_schedule(schedule, tz_name=tz_name, name_zone=True)
+    return format_schedule(schedule, name_zone=True)
 
 
 def _cron_list_cell(value: str) -> str:
