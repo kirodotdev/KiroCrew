@@ -901,6 +901,15 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
     d = mcp_core._post(
         "/api/pinned-memory", {"op": "pin", "kind": "directive", "id": key}, session_key=sk
     )
+    if saved.get("outcome") == "unchanged":
+        # The store already held this exact rule and the key is that row's: nothing was
+        # written, so the pin's own answer (already pinned, no room) is told as it is,
+        # never as a fresh save to remove.
+        if isinstance(d, dict) and d.get("ok") is True:
+            return _pin_answer("pin", {**d, "existing": True}) + lost
+        return f"Already saved as directive {key}, so nothing new was saved. " + (
+            _pin_answer("pin", d) + lost
+        )
     if not isinstance(d, dict) or d.get("ok") is not True:
         # The lesson is saved whatever this answer is, so its key is never lost to an
         # error from the pin request.
