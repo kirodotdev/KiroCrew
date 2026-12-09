@@ -6,7 +6,7 @@ import { api, ApiError, type SkillScriptValidation } from '../../api/client'
 import ProjectSkillsPlatformHint from '../../components/ProjectSkillsPlatformHint'
 import ProjectSkillsTrustList from '../../components/ProjectSkillsTrustList'
 import AskAgentButton from '../../components/AskAgentButton'
-import { Badge, Card, Btn, Checkbox, SearchInput, EmptyState, Toggle } from '../../components/ui'
+import { Badge, Card, Btn, Checkbox, SearchInput, EmptyState } from '../../components/ui'
 import InfoTip from '../../components/InfoTip'
 import HoverTip from '../../components/HoverTip'
 import Modal from '../../components/Modal'
@@ -23,6 +23,7 @@ import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import { useProvider } from '../../providers'
 import type { Skill } from '../../types'
 import SkillContextBudget from './SkillContextBudget'
+import InjectionRow from './SkillInjectionRow'
 import { SKILL_SORTS, pendingCreatedAt, siblingUpdates, sortByCreated, sortSkills, type SkillSort } from './skillSort'
 import { bestFilterMatch } from '../../utils/filterSelection'
 import SimpleSelect from '../../components/SimpleSelect'
@@ -31,7 +32,7 @@ import { EMPTY_FORM, useSkillDraftGuard } from './useSkillDraftGuard'
 
 import { Trans } from 'react-i18next'
 
-import { fmtBytes, fmtCompact, fmtDateTime, fmtList, fmtNumber, fmtRelative } from '../../i18n/format'
+import { fmtDateTime, fmtList, fmtNumber, fmtRelative } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorReport'
@@ -73,18 +74,6 @@ function skillUsage(s: Skill): { id: string; text: string; title: string } | nul
     title: i18nT('pages.overview.skillsTab.usage_title', { uses, when: fmtDateTime(s.last_used_at) }),
   }
 }
-
-/** A skill only carries injection cost when a trigger can fire it, so the
- *  control is meaningless for a pinned (`always: true`) skill — the matcher
- *  skips those entirely — and for sources the dashboard cannot write.
- *
- *  `owned === false` is the backend's own write predicate: a skill reached
- *  through `skills.extra_paths` still reports `source: 'kirocrew'`, but
- *  `set_inject_on_trigger` refuses to rewrite it. Gating on the reported
- *  writability, not on source alone, is what keeps the UI from offering a
- *  toggle that always fails. */
-const canControlInjection = (s: Skill) =>
-  s.source === 'kirocrew' && !s.always && s.owned !== false
 
 /** Edit and Delete write into the Kiro Crew skills folder, so only a row
  *  from that folder gets them. A `kirocrew` row reached through
@@ -865,85 +854,6 @@ export default function SkillsTab() {
 }
 
 
-/** The full-content-vs-pointer control for one skill, with the cost that makes
- *  the choice informed.
- *
- *  Applies immediately on flip and refetches, matching the poolable-MCP-server
- *  row rather than the surrounding Edit/Save flow: it is a single boolean whose
- *  new state is visible at once and whose undo is one more click.
- *
- *  Rendered only for a skill the matcher can actually fire and the dashboard can
- *  write — see `canControlInjection`. */
-function InjectionRow({ skill }: { skill: Skill }) {
-  const qc = useQueryClient()
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  if (!canControlInjection(skill)) return null
-
-  const inject = skill.inject_on_trigger !== false
-  const size = skill.size_bytes ?? 0
-  const deliveries = skill.deliveries ?? null
-  const spent = deliveries !== null && size ? deliveries * size : null
-
-  const flip = async (next: boolean) => {
-    setError(null)
-    setPending(true)
-    try {
-      await api.setSkillInjectOnTrigger(skill.key, next)
-    } catch {
-      setError(i18nT('pages.overview.skillsTab.injection_update_failed'))
-      setPending(false)
-      return
-    }
-    // Await the refetch before clearing pending: invalidateQueries resolves once
-    // the active query has refetched, and releasing the control earlier would
-    // briefly render the stale value as interactive.
-    await qc.invalidateQueries({ queryKey: ['skills'] })
-    setPending(false)
-  }
-
-  return (
-    <div className="px-4 py-2.5 border-b border-border shrink-0">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[13px] text-text">
-            {i18nT('pages.overview.skillsTab.inject_full_content_on_match')}
-          </div>
-          <div className="text-[11px] text-muted mt-0.5">
-            {inject
-              ? i18nT('pages.overview.skillsTab.injection_on_help')
-              : i18nT('pages.overview.skillsTab.injection_off_help')}
-          </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {pending && <Loader2 size={14} className="animate-spin text-accent" />}
-          <Toggle
-            checked={inject}
-            onChange={flip}
-            disabled={pending}
-            label={i18nT('pages.overview.skillsTab.inject_full_content_on_match')}
-          />
-        </div>
-      </div>
-      <div className="mt-2 text-[11px] text-muted font-mono">
-        {deliveries === null
-          ? i18nT('pages.overview.skillsTab.size_no_deliveries', { size: fmtBytes(size) })
-          : i18nT(
-              inject
-                ? 'pages.overview.skillsTab.cost_line'
-                : 'pages.overview.skillsTab.cost_line_frozen',
-              {
-                size: fmtBytes(size),
-                deliveries: String(deliveries),
-                chars: fmtCompact(spent ?? 0),
-              },
-            )}
-      </div>
-      {error && <div className="text-[11px] text-danger mt-1.5">{error}</div>}
-    </div>
-  )
-}
 
 /** Pending review queue for auto-generated skill candidates. *  Self-contained: its own query + approve/dismiss mutations, so it can be
  *  dropped into the Skills tab without touching the main list logic. Renders
