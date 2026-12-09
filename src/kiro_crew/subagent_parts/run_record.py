@@ -969,6 +969,23 @@ class SubagentInfo:
         )
 
     @property
+    def served_model_downgrade(self) -> str:
+        """``model <served> (asked for <requested>)`` when they are different models, else ``""``.
+
+        Decided by :func:`kiro_crew.model_registry.is_model_downgrade`, the rule the
+        dashboard card's downgrade chip uses. The ids are NOT redacted here: the
+        requested one comes from the caller, so each egress that shows this text
+        (``subagent_report`` and ``run_views``) redacts it, as it does the served id.
+        """
+        from kiro_crew.model_registry import is_model_downgrade
+
+        requested = self.requested_model or self.model or ""
+        served = self.resolved_model or ""
+        if not is_model_downgrade(requested, served):
+            return ""
+        return f"model {served.strip()} (asked for {requested.strip()})"
+
+    @property
     def ending(self) -> SubagentEnding:
         """The fine-grained ending of this run (see :class:`SubagentEnding`)."""
         return classify_ending(
