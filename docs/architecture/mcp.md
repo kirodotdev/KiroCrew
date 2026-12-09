@@ -1077,6 +1077,47 @@ is stdio.
   secret row links to the server's MCP Servers row
   (`/capabilities?tab=mcp-servers&server=<name>`), which opens its client secret
   field.
+  The organization sign-in row links to the organization sign-in row at the top
+  of MCP Servers (`/capabilities?tab=mcp-servers`).
+
+  The organization sign-in row (`McpOrgSignInRow`, `handlers/mcp_org_sign_in.py`,
+  all owner-only) serves KAS Enterprise-Managed Authorization, one sign-in per
+  gateway. `GET /api/mcp/org-sign-in` reads the top-level `identityProvider`
+  block (`issuer`, `clientId`, optional `name`) of the Kiro-global `mcp.json`,
+  the file the engine reads it from, and answers `not_configured`,
+  `invalid_config`, `unavailable` (MCP sign-in saving is off, so no engine keeps
+  the sign-in), `signing_in` (with `oauthUrl` once the link is out), or
+  `signed_in`/`signed_out` by whether the vault holds that block's
+  `kiro.mcp.idp.*.session` entry. `POST .../setup` writes the block under the
+  mcp.json lock after checking the issuer is an `https` URL with a host and no
+  credentials, query or fragment, keeps the block's other fields (such as
+  `authorizationEndpoint`) while the issuer is unchanged, and ends a sign-in
+  running for the old block.
+  `POST .../start` runs the sign-in on a KAS engine of its own
+  (`connections/mint_kas_idp.py`): a mint spec that mounts no server
+  (`mint.write_serverless_mint_spec`), spawned with MCP kept on
+  (`AcpRuntime.keep_mcp_on_for_identity_provider`; a tool-less spawn is
+  otherwise switched off, and the engine reads the `identityProvider` block only
+  while MCP is on) and with no session, since the engine starts MCP servers only
+  for a session: none of the user's `mcp.json` or Powers servers runs for it.
+  `AcpRuntime.begin_identity_provider_sign_in` sends
+  `_kiro/mcp/identityProvider/signIn` and holds the runtime's one link slot (a
+  server sign-in waits for it, and it waits for one). The engine's
+  `_kiro/openExternalUrl` with `identityProviderSignIn: true` is held on the
+  runtime only while that sign-in runs (`runtime_identity_provider.deliver_link`);
+  one the engine opens by itself is refused. The link passes the banner gate once
+  `mcp_oauth_discovery.approve_identity_provider_endpoint` finds its exact host
+  and path advertised by the configured issuer's own RFC 8414 or OpenID Connect
+  metadata (scoped to `organization-sign-in`). The engine answers the sign-in
+  `success` only after it stored the sign-in, so that answer turns the row
+  signed in; any other answer, the process ending, or the mint TTL ends it, and
+  the engine is released like any mint. A second
+  start while one runs returns the running one. `POST .../sign-out` ends a running
+  sign-in and deletes the vault entry; an engine already running keeps the
+  sign-in it holds in memory until it restarts (a known limit, marked in
+  `mint_kas_idp.forget_session`). The callback listens on the gateway host
+  (`localhost:3128`, KAS's own), so a browser elsewhere cannot finish it; the
+  row offers no relay. The row says both limits in its own text.
 
   A remote server whose `oauth` block names a `clientId` carries `clientSecret`
   on its `/api/mcp/servers` row: `config` when its own block names one (that
@@ -1165,8 +1206,9 @@ is stdio.
   `<data_home>/kas/mcp-grants/.vault/secrets.enc` for its plain-text entry NAMES
   only, looking for `kiro.mcp.<sha256(url.trim().toLowerCase() + "|")>.tokens`.
   The vault also holds the engine's organization (identity provider) sign-in,
-  `kiro.mcp.idp.<sha256 hex>.session` (`acp/kas_secret_storage.py`), which no
-  server row's check reads. The key file is never opened and nothing is decrypted, so only a boolean
+  `kiro.mcp.idp.<sha256(issuer|clientId)>.session` (`acp/kas_secret_storage.py`,
+  `mcp_grant_kas.kas_idp_session_entry_name`), which no server row's check
+  reads; the organization sign-in row reads it instead (below). The key file is never opened and nothing is decrypted, so only a boolean
   leaves the module. Both stores are consulted whatever the configured backend,
   since the backend can differ per agent and per route. `_runtime_grant_present`
   combines them: kiro-cli `true` decides it without reading the vault (so no

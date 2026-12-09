@@ -438,6 +438,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # body only and is never echoed.
     ("POST", "/api/mcp/client-secret"): RouteAccess("mcp.client_secret.set", UNSTABLE),
     ("POST", "/api/mcp/client-secret/clear"): RouteAccess("mcp.client_secret.clear", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_org_sign_in.py): the organization sign-in
+    # row of MCP Servers. Setup writes the Kiro-global mcp.json's identityProvider
+    # block; start runs the sign-in on an engine of its own; sign-out removes the
+    # saved sign-in from the MCP sign-in vault.
+    ("GET", "/api/mcp/org-sign-in"): RouteAccess("mcp.org_sign_in.read", UNSTABLE),
+    ("POST", "/api/mcp/org-sign-in/start"): RouteAccess("mcp.org_sign_in.start", UNSTABLE),
+    ("POST", "/api/mcp/org-sign-in/sign-out"): RouteAccess("mcp.org_sign_in.sign_out", UNSTABLE),
+    ("POST", "/api/mcp/org-sign-in/setup"): RouteAccess("mcp.org_sign_in.setup", UNSTABLE),
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),

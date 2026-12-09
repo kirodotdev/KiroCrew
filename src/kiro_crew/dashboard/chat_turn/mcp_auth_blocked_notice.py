@@ -133,11 +133,8 @@ def _organization_sign_in_needed_notice(names: list[str], more: int, idp: str) -
     via = f" ({idp})" if idp else ""
     return (
         f"⚠ {subject} not connected{tail}. "
-        f"{'It uses' if one else 'They use'} your organization's sign-in{via}, which a Kiro "
-        "Crew chat cannot start. To use "
-        f"{'it' if one else 'them'} here, remove oauth.mode from "
-        f"{'the' if one else 'each'} server's entry in your MCP config and sign in to "
-        f"{'the server' if one else 'each server'} instead."
+        f"{'It uses' if one else 'They use'} your organization's sign-in{via}, and you are "
+        "not signed in. Sign in to your organization under MCP Servers, then start a new chat."
     )
 
 

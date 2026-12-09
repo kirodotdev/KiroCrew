@@ -64,7 +64,8 @@ describe('MCP client secret and organization sign-in rows', () => {
     const named = text('mcp_organization_sign_in_needed_single', { servers: '["linear"]', more: 0, idp: 'Example SSO' })
     expect(named).toContain("your organization's sign-in (Example SSO)")
     const bare = text('mcp_organization_sign_in_needed_several', { servers: '["linear","aws"]', more: 0, idp: '' })
-    expect(bare).toContain("your organization's sign-in, which")
+    expect(bare).toContain("your organization's sign-in, and you are not signed in")
+    expect(bare).toContain('Sign in to your organization under MCP Servers')
     expect(bare).toContain('linear and aws')
   })
 

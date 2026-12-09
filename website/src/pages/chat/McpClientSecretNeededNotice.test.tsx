@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 
-import McpClientSecretNeededNotice, { clientSecretNeededServer } from './McpClientSecretNeededNotice'
+import McpClientSecretNeededNotice, { clientSecretNeededServer, McpOrganizationSignInNeededNotice } from './McpClientSecretNeededNotice'
 import { createTranscriptRenderers } from './transcriptRenderers'
 import { mergeRenderers } from '../../app-sdk/messageRenderers'
 import type { ChatMessage } from '../../types'
@@ -48,5 +48,37 @@ describe('McpClientSecretNeededNotice', () => {
     const renderers = mergeRenderers(createTranscriptRenderers({}))
     const claimed = renderers.find(r => r.roles.includes('notice') && (r.match ? r.match(ROW) : true))
     expect(claimed?.id).toBe('mcp_client_secret_needed')
+  })
+})
+
+const ORG_ROW: ChatMessage = {
+  role: 'notice',
+  content: "⚠ notes (an MCP server you added) is not connected. It uses your organization's sign-in, and you are not signed in.",
+  meta: { kind: 'mcp_organization_sign_in_needed', servers: ['notes'], more: 0 },
+}
+
+describe('McpOrganizationSignInNeededNotice', () => {
+  it('links to the organization sign-in row of MCP Servers', () => {
+    render(
+      <MemoryRouter initialEntries={['/chat']}>
+        <Routes>
+          <Route path="/chat" element={<McpOrganizationSignInNeededNotice content={ORG_ROW.content} />} />
+          <Route path="/capabilities" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByTestId('mcp-org-sign-in-open'))
+    expect(screen.getByTestId('where').textContent).toBe('/capabilities?tab=mcp-servers')
+  })
+
+  it('draws the copy alone in a host with no router', () => {
+    render(<McpOrganizationSignInNeededNotice content={ORG_ROW.content} />)
+    expect(screen.queryByTestId('mcp-org-sign-in-open')).toBeNull()
+  })
+
+  it('is the renderer that claims the row in the dashboard transcript', () => {
+    const renderers = mergeRenderers(createTranscriptRenderers({}))
+    const claimed = renderers.find(r => r.roles.includes('notice') && (r.match ? r.match(ORG_ROW) : true))
+    expect(claimed?.id).toBe('mcp_organization_sign_in_needed')
   })
 })

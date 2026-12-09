@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Zap, X, Download, Braces, Lock, ToggleLeft, ToggleRight } from 'lucide-react'
+import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Download, Braces, Lock, ToggleLeft, ToggleRight } from 'lucide-react'
 import { AnimatePresence } from 'framer-motion'
 import { Trans } from 'react-i18next'
 import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
@@ -38,6 +38,8 @@ import { connectionsOAuthClientEntryId } from '../../components/commandPalette/s
 import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
 import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
 import McpRowClientSecret, { CLIENT_SECRET_SERVER_PARAM, useSecretDrafts } from './McpRowClientSecret'
+import McpOrgSignInRow from './McpOrgSignInRow'
+import McpPendingChangesBanner from './McpPendingChangesBanner'
 import { kasCannotSignIn } from './mcpKasSignIn'
 import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
 import McpLastFailure from './McpLastFailure'
@@ -933,6 +935,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
       </span>
     </h4>
     <Card>
+      <McpOrgSignInRow />
       {apply.error && <div className="mb-3 text-[13px] text-danger">{(apply.error as Error).message}</div>}
       {applyMsg && <div className="mb-3 text-[13px] text-ok animate-rise"><Check className="lucide-inline" /> {applyMsg}</div>}
       {/* No hand-off while changes are staged: they are not applied yet, so an
@@ -943,22 +946,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
       <McpShareRefusedNotice className="mb-3" stagedChanges={pendingCount > 0} />
       <McpUnreadableFilesNotice className="mb-3" stagedChanges={pendingCount > 0} listReadAt={serversReadAt} />
 
-      {/* Pending-changes banner */}
-      {pendingCount > 0 && (
-        <div className="mb-3 p-3 rounded border border-[var(--warn)] bg-warn/20 flex items-center justify-between">
-          <div className="text-[13px] text-[var(--warn)]">
-            <AlertTriangle className="lucide-inline" /> {i18nT('pages.overview.mcpTab.pending_change', { count: pendingCount })}
-            <span className="ml-2 text-muted">{i18nT('pages.overview.mcpTab.apply_commits_to_kirocrew_mcp_json_provider_glob')}</span>
-          </div>
-          {/* The stock Btn is transparent, so on the warn tint it has no edge until hovered. */}
-          <div className="flex gap-2">
-            <Btn onClick={() => apply.mutate()} disabled={apply.isPending} className="border-border-strong bg-bg-elevated">
-              {apply.isPending ? <><Zap className="lucide-inline animate-pulse" /> {i18nT('pages.overview.mcpTab.applying')}</> : <><Zap className="lucide-inline" /> {i18nT('pages.overview.mcpTab.apply')}</>}
-            </Btn>
-            <Btn onClick={discard} disabled={apply.isPending} className="border-border-strong bg-bg-elevated"><X className="lucide-inline" /> {i18nT('pages.overview.mcpTab.discard')}</Btn>
-          </div>
-        </div>
-      )}
+      {pendingCount > 0 && <McpPendingChangesBanner count={pendingCount} applying={apply.isPending} onApply={() => apply.mutate()} onDiscard={discard} />}
 
       <div className="flex items-center gap-2 mb-3">
         <div className="relative max-w-[480px] flex-1">

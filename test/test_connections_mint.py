@@ -565,6 +565,8 @@ def test_no_coroutine_in_the_mint_module_touches_the_filesystem_directly():
         "_forget_mint_spec",
         "_write_mint_agent_spec",
         "_write_pinned_mint_spec",
+        "write_serverless_mint_spec",
+        "_write_recorded_mint_spec",
         "_remove_mint_agent_spec",
         "_agent_spec_entry_missing",
         "_log_mint_outcome",

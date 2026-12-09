@@ -32,6 +32,12 @@ from kiro_crew.dashboard.handlers.mcp_discover import (
     api_mcp_discover_detail,
     api_mcp_discover_install,
 )
+from kiro_crew.dashboard.handlers.mcp_org_sign_in import (
+    api_mcp_org_sign_in_setup,
+    api_mcp_org_sign_in_sign_out,
+    api_mcp_org_sign_in_start,
+    api_mcp_org_sign_in_status,
+)
 from kiro_crew.dashboard.handlers.mcp_project_file import api_mcp_project_file
 from kiro_crew.dashboard.handlers.project_mcp_approve import api_mcp_project_server_approve
 
@@ -101,6 +107,10 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/mcp/project-servers/approve", api_mcp_project_server_approve)
     app.router.add_post("/api/mcp/client-secret", api_mcp_client_secret_set)
     app.router.add_post("/api/mcp/client-secret/clear", api_mcp_client_secret_clear)
+    app.router.add_get("/api/mcp/org-sign-in", api_mcp_org_sign_in_status)
+    app.router.add_post("/api/mcp/org-sign-in/start", api_mcp_org_sign_in_start)
+    app.router.add_post("/api/mcp/org-sign-in/sign-out", api_mcp_org_sign_in_sign_out)
+    app.router.add_post("/api/mcp/org-sign-in/setup", api_mcp_org_sign_in_setup)
     app.router.add_post("/api/mcp/probe", handlers.api_mcp_probe)
     app.router.add_get("/api/mcp/probe", handlers.api_mcp_probe_cached)
     app.router.add_post("/api/mcp/probe/{name}", handlers.api_mcp_probe_one)

@@ -16,16 +16,25 @@ export function clientSecretNeededServer(m: ChatMessage): string | null {
   return first ?? null
 }
 
-function OpenRowLink({ server }: { server: string }) {
+/** Whether *m* is the row naming servers that wait for the organization sign-in. */
+export function isOrganizationSignInNeeded(m: ChatMessage): boolean {
+  const meta = m.meta as { kind?: unknown } | undefined
+  return m.role === 'notice' && meta?.kind === 'mcp_organization_sign_in_needed'
+}
+
+/** Where the organization sign-in notice sends a person: the row at the top of MCP Servers. */
+export const ORGANIZATION_SIGN_IN_HREF = '/capabilities?tab=mcp-servers'
+
+function OpenRowLink({ href, testId, label }: { href: string; testId: string; label: string }) {
   const navigate = useNavigate()
   return (
     <Btn
       type="button"
-      data-testid="mcp-client-secret-open"
+      data-testid={testId}
       className="whitespace-nowrap border-0 bg-transparent p-0 text-[inherit] underline underline-offset-2 hover:bg-transparent hover:text-text focus-visible:text-text"
-      onClick={() => navigate(clientSecretHref(server))}
+      onClick={() => navigate(href)}
     >
-      {i18nT('pages.chat.gatewayNotice.mcp_client_secret_open')}
+      {label}
     </Btn>
   )
 }
@@ -39,5 +48,18 @@ function OpenRowLink({ server }: { server: string }) {
 export default memo(function McpClientSecretNeededNotice({ content, server }: { content: string; server: string }) {
   useLanguageGeneration()
   const routed = useInRouterContext()
-  return <NoticeCard content={content} tone="warn" action={routed ? <OpenRowLink server={server} /> : undefined} />
+  const link = <OpenRowLink href={clientSecretHref(server)} testId="mcp-client-secret-open" label={i18nT('pages.chat.gatewayNotice.mcp_client_secret_open')} />
+  return <NoticeCard content={content} tone="warn" action={routed ? link : undefined} />
+})
+
+/**
+ * The chat row naming MCP servers that wait for the organization sign-in, with a
+ * link to the organization sign-in row at the top of MCP Servers. A host with no
+ * router draws the copy alone.
+ */
+export const McpOrganizationSignInNeededNotice = memo(function McpOrganizationSignInNeededNotice({ content }: { content: string }) {
+  useLanguageGeneration()
+  const routed = useInRouterContext()
+  const link = <OpenRowLink href={ORGANIZATION_SIGN_IN_HREF} testId="mcp-org-sign-in-open" label={i18nT('pages.chat.gatewayNotice.mcp_organization_sign_in_open')} />
+  return <NoticeCard content={content} tone="warn" action={routed ? link : undefined} />
 })

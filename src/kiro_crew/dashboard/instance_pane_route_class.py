@@ -246,6 +246,13 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # secret store, clearing one removes it.
         ("POST", "/api/mcp/client-secret"),
         ("POST", "/api/mcp/client-secret/clear"),
+        # The organization sign-in for MCP: start opens the sign-in and the
+        # status read returns its consent link while it waits, sign-out ends the
+        # session, and setup names the issuer the remote then signs in to.
+        ("GET", "/api/mcp/org-sign-in"),
+        ("POST", "/api/mcp/org-sign-in/start"),
+        ("POST", "/api/mcp/org-sign-in/sign-out"),
+        ("POST", "/api/mcp/org-sign-in/setup"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
