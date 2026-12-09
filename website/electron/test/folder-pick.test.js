@@ -80,6 +80,18 @@ test("a network share or device path is refused without looking it up", async ()
   assert.deepEqual(calls, [], "no share path may reach stat");
 });
 
+test("on Windows the backslash share forms are refused by the share guard itself", async () => {
+  // On Linux and macOS path.isAbsolute already refuses these, so only Windows'
+  // own rule shows that the two-separator guard, not the absolute check, stops them.
+  const { stat, calls } = fakeStat();
+  for (const value of ["\\\\host\\share", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "\\/host/share"]) {
+    assert.equal(path.win32.isAbsolute(value), true, `${value} is absolute on Windows`);
+    const got = await resolvePickStartFolder(value, { ...deps(stat), isAbsolute: path.win32.isAbsolute });
+    assert.equal(got, HOME, value);
+  }
+  assert.deepEqual(calls, [], "no share path may reach stat on Windows");
+});
+
 function picker({ dialogResult = { canceled: true, filePaths: [] }, owner = null } = {}) {
   const dialogCalls = [];
   const dialog = {

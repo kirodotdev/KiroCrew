@@ -29,10 +29,13 @@ const MAX_START_FOLDER_LENGTH = 4096;
  * different folder than the one checked.
  *
  * @param {unknown} suggested what the renderer sent
- * @param {{stat?: (p: string) => Promise<{isDirectory: () => boolean}>, homedir?: () => string}} [deps]
+ * @param {{stat?: (p: string) => Promise<{isDirectory: () => boolean}>, homedir?: () => string, isAbsolute?: (p: string) => boolean}} [deps]
  * @returns {Promise<string>}
  */
-async function resolvePickStartFolder(suggested, { stat = fsPromises.stat, homedir = os.homedir } = {}) {
+async function resolvePickStartFolder(
+  suggested,
+  { stat = fsPromises.stat, homedir = os.homedir, isAbsolute = path.isAbsolute } = {},
+) {
   const home = homedir();
   if (typeof suggested !== "string") return home;
   const candidate = suggested.trim();
@@ -41,7 +44,7 @@ async function resolvePickStartFolder(suggested, { stat = fsPromises.stat, homed
     || candidate.length > MAX_START_FOLDER_LENGTH
     || candidate.includes("\0")
     || /^[\\/]{2}/.test(candidate)
-    || !path.isAbsolute(candidate)
+    || !isAbsolute(candidate)
   ) {
     return home;
   }
