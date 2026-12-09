@@ -295,6 +295,7 @@ def test_workflow_settings_sends_explicit_enabled():
 #: The Kiro Workflows handler, trigger and router modules a gateway start must not
 #: load before ``KIROCREW_READY``.
 _FEATURE_MODULES = [
+    "kiro_crew.dashboard.handlers.chat_workflow_launch",
     "kiro_crew.dashboard.handlers.kas_workflows",
     "kiro_crew.dashboard.kas_workflow_triggers",
     "kiro_crew.kas_workflows.router",

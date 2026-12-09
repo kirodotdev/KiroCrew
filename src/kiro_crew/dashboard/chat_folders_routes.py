@@ -6,6 +6,7 @@ New folder-tree routes go here.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -114,6 +115,13 @@ async def api_chat_folders(request: web.Request) -> web.Response:
     organisation.
     """
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_folders_authoritative", True):
+        # A failed boot load left the tree empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the tree stands.
+        async with state._folders_lock:
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_folders_if_unknown)
     # _folders_with_history_counts walks the on-disk session list (a synchronous
     # filesystem scan) that is user-triggered (every GET) and scales with the
     # archived-session count. Offload it to keep the event loop responsive, on

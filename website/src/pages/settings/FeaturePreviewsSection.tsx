@@ -286,15 +286,8 @@ export function FeaturePreviewsSection() {
     // section-sized question ("where did the tab go?"), and a single ringed
     // row answers a different one ("is this row selected?").
     <div data-setting-key={FEATURE_PREVIEWS_HIGHLIGHT_ANCHOR}>
-      {/* The "unfinished" caveat sits once above the groups rather than repeated
-          per row: it is true of every row here. */}
-      {!previewsOff && (
-        <p className="text-[13px] text-muted mb-3">
-          {i18nT('pages.settings.developerPanel.feature_previews_intro')}
-        </p>
-      )}
       {/* The gateway refused a toggle and the switch went back to its stored
-          value. Said once for the page, under the intro, and naming the
+          value. Said once for the page, at its top, and naming the
           switch, so a refused click on a row further down still says which
           switch moved back and why. */}
       {writeError && (
@@ -315,9 +308,9 @@ export function FeaturePreviewsSection() {
         {/* Shared Crew (People, invites, shared sessions). Unlike the flags here, the
             switch is not a browser setting: it is the owner's stored choice behind
             `/api/shared-crew/preview` (a keystone file), which the gateway reads at
-            start, so a change waits for a restart -- the muted note under the
-            description says so before the switch is touched, and the warn-coloured
-            notice below appears only while a restart is actually pending. No
+            start, so a change waits for a restart -- the row's tip says so before
+            the switch is touched, and the warn-coloured notice below appears only
+            while a restart is actually pending. No
             `configKey` and no `previewFlags.ts`
             entry for that reason. The row shows whether or not the People tab
             does; a gateway without the route, or a caller who is not the owner,
@@ -326,13 +319,11 @@ export function FeaturePreviewsSection() {
           <div>
             <SettingsToggle
               label={i18nT('sharedCrew.preview_title')}
-              description={i18nT('sharedCrew.preview_desc')}
-              describedBy="shared-crew-preview-restart-hint"
+              hint={i18nT('sharedCrew.preview_hint')}
               checked={!!sharedCrewSetting && (sharedCrewSetting.env_override || sharedCrewSetting.enabled)}
               disabled={!sharedCrewSetting || sharedCrewSetting.env_override || sharedCrewPreview.saving}
               onChange={sharedCrewPreview.set}
             />
-            <p id="shared-crew-preview-restart-hint" className="text-[12px] text-muted -mt-1" data-testid="shared-crew-preview-restart-hint">{i18nT('sharedCrew.preview_restart_hint')}</p>
             {sharedCrewSetting?.env_override && (
               <p className="text-[12px] text-muted pt-1" data-testid="shared-crew-preview-env">{i18nT('sharedCrew.preview_env_on')}</p>
             )}
@@ -370,7 +361,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew')}
-            description={i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew_desc')}
             checked={remoteCrewChat}
             onChange={v => setRemoteCrewChat(v)}
@@ -392,7 +382,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.folder_conductor')}
-            description={i18nT('pages.developer.featurePreviewsTab.folder_conductor_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.folder_conductor_desc')}
             checked={folderConductor}
             onChange={v => setPreviewFlag(PREVIEW_FOLDER_CONDUCTOR, v)}
@@ -404,7 +393,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.worker_grill')}
-            description={i18nT('pages.developer.featurePreviewsTab.worker_grill_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.worker_grill_desc')}
             checked={workerGrill}
             onChange={v => setPreviewFlag(PREVIEW_WORKER_GRILL, v)}
@@ -415,7 +403,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.crew_reply_status')}
-            description={i18nT('pages.developer.featurePreviewsTab.crew_reply_status_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.crew_reply_status_desc')}
             checked={crewReplyStatus}
             onChange={v => setPreviewFlag(PREVIEW_CREW_REPLY_STATUS, v)}
@@ -427,7 +414,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (managedEnvAvailable || crewClient) && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.crew_client')}
-            description={i18nT('pages.developer.featurePreviewsTab.crew_client_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.crew_client_desc')}
             checked={crewClient}
             onChange={v => setPreviewFlag(PREVIEW_CREW_CLIENT, v)}
@@ -447,7 +433,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.explore')}
-            description={i18nT('pages.developer.featurePreviewsTab.explore_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.explore_desc')}
             checked={explore}
             onChange={v => setPreviewFlag(PREVIEW_EXPLORE, v)}
@@ -461,7 +446,6 @@ export function FeaturePreviewsSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.dashboard_stale_fields')}
-              description={i18nT('pages.developer.featurePreviewsTab.dashboard_stale_fields_desc_summary')}
               hint={i18nT('pages.developer.featurePreviewsTab.dashboard_stale_fields_desc')}
               checked={dashboardStaleFields}
               onChange={v => setPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS, v)}
@@ -472,7 +456,7 @@ export function FeaturePreviewsSection() {
             {dashboardStaleFields && (
               <SettingsToggle
                 label={i18nT('pages.developer.featurePreviewsTab.dashboard_stale_wake')}
-                description={i18nT('pages.developer.featurePreviewsTab.dashboard_stale_wake_desc_summary')}
+                description={i18nT('pages.settings.developerPanel.uses_model_credits')}
                 hint={i18nT('pages.developer.featurePreviewsTab.dashboard_stale_wake_desc')}
                 checked={dashboardStaleWake}
                 onChange={v => setPreviewFlag(PREVIEW_DASHBOARD_STALE_WAKE, v)}
@@ -485,7 +469,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.bridge_approvals')}
-            description={i18nT('pages.developer.featurePreviewsTab.bridge_approvals_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.bridge_approvals_desc')}
             checked={bridgeApprovals}
             onChange={v => setPreviewFlag(PREVIEW_BRIDGE_APPROVALS, v)}
@@ -498,7 +481,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')}
-            description={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk_desc')}
             checked={appBrowserSdk}
             onChange={v => setPreviewFlag(PREVIEW_APP_BROWSER_SDK, v)}
@@ -510,7 +492,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.widgets')}
-            description={i18nT('pages.developer.featurePreviewsTab.widgets_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.widgets_desc')}
             checked={widgets}
             onChange={v => setPreviewFlag(PREVIEW_WIDGETS, v)}
@@ -521,7 +502,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.visual_refresh')}
-            description={i18nT('pages.developer.featurePreviewsTab.visual_refresh_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.visual_refresh_desc')}
             checked={visualRefresh}
             onChange={v => setPreviewFlag(PREVIEW_VISUAL_REFRESH, v)}
@@ -537,7 +517,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.session_harness')}
-            description={i18nT('pages.developer.featurePreviewsTab.session_harness_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.session_harness_desc')}
             checked={sessionHarness}
             onChange={v => setPreviewFlag(PREVIEW_SESSION_HARNESS, v)}
@@ -546,7 +525,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('sessionEnvironments.title')}
-            description={i18nT('sessionEnvironments.description_summary')}
             hint={i18nT('sessionEnvironments.description')}
             checked={sessionEnvironments}
             onChange={value => setPreviewFlag(PREVIEW_SESSION_ENVIRONMENTS, value)}
@@ -561,7 +539,6 @@ export function FeaturePreviewsSection() {
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
-              description={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc_summary')}
               hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
               checked={chatRuntimeSharing}
               onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
@@ -576,7 +553,7 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.kas_subagents')}
-            description={i18nT('pages.developer.featurePreviewsTab.kas_subagents_desc_summary')}
+            description={i18nT('pages.developer.featurePreviewsTab.kas_subagents_permissions')}
             hint={i18nT('pages.developer.featurePreviewsTab.kas_subagents_desc')}
             checked={kasSubagents}
             onChange={v => setPreviewFlag(PREVIEW_KAS_SUBAGENTS, v)}
@@ -588,7 +565,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools')}
-            description={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.bot_chat_app_tools_desc')}
             checked={botChatAppTools}
             onChange={v => setPreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS, v)}
@@ -600,7 +576,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('connectedComputers.preview.label')}
-            description={i18nT('connectedComputers.preview.description')}
             descriptionBadge={connectedComputersUnavailable && (
               <Badge variant="muted">{i18nT('connectedComputers.preview.shared_crew_off')}</Badge>
             )}
@@ -725,7 +700,6 @@ export function FeaturePreviewsSection() {
         {!previewsOff && (
           <SettingsToggle
             label={i18nT('pages.developer.featurePreviewsTab.crew_oauth')}
-            description={i18nT('pages.developer.featurePreviewsTab.crew_oauth_desc_summary')}
             hint={i18nT('pages.developer.featurePreviewsTab.crew_oauth_desc')}
             checked={crewOauth}
             onChange={v => setPreviewFlag(PREVIEW_CREW_OAUTH, v)}

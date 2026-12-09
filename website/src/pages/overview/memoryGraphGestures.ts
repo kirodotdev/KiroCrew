@@ -3,11 +3,13 @@
  *
  * - a two-finger swipe or a mouse wheel pans;
  * - a trackpad pinch (a wheel with ctrlKey) or Ctrl/Cmd + wheel zooms around the pointer;
- * - press and drag on empty canvas draws a selection box;
- * - Space + drag, or a middle-button drag, pans (the cursor shows a grab hand);
+ * - press and drag on the canvas pans, as does a middle-button drag (a press on a
+ *   memory stays its click); a plain click on empty canvas clears the selection;
  * - on a touch screen, one finger pans and two fingers pinch to zoom (and pan
- *   with their midpoint); a tap still clicks. While `touchBox` says so, one finger
- *   draws the selection box instead, and a second finger drops it and pinches.
+ *   with their midpoint); a tap still clicks;
+ * - while `selectBox` says so (the select switch, on a mouse and a touch screen
+ *   alike), a press and drag, or one finger, draws the selection box instead, over
+ *   a memory too; on a touch screen a second finger drops it and pinches.
  *
  * The canvas's own pan and zoom are off, so nothing else reacts. Every wheel is a
  * non-passive listener that calls preventDefault, so the page never scrolls under
@@ -46,18 +48,17 @@ export type GestureHandlers = {
   onBoxStart?: () => void
   onSelect: (box: Box) => void
   onClear: () => void
-  /** Whether one finger draws a box now, where it would pan. */
-  touchBox?: () => boolean
+  /** Whether a drag (a mouse or one finger) draws a box now, where it would pan. */
+  selectBox?: () => boolean
 }
 
 /** Wire the gestures to `container`; returns cleanup and gesture cancellation. */
 export function attachGraphGestures(container: HTMLElement, target: GestureTarget, handlers: GestureHandlers): { detach: () => void; cancel: () => void } {
-  let space = false
   let drag: { mode: 'pan' | 'box'; start: Point; last: Point; moved: boolean; pointerId: number } | null = null
   const touches = new Map<number, Point>()
   // Inside the container's border: the content box is where the canvas draws.
   const local = (event: MouseEvent): Point => { const r = container.getBoundingClientRect(); return { x: event.clientX - r.left - container.clientLeft, y: event.clientY - r.top - container.clientTop } }
-  const cursor = () => { container.style.cursor = drag?.mode === 'pan' ? 'grabbing' : space ? 'grab' : '' }
+  const cursor = () => { container.style.cursor = drag?.mode === 'pan' && drag.moved ? 'grabbing' : '' }
 
   const wheel = (event: WheelEvent) => {
     event.preventDefault()
@@ -69,7 +70,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
   const down = (event: PointerEvent) => {
     if (event.pointerType === 'touch') {
       const at = local(event)
-      if (!touches.size && !drag && handlers.touchBox?.()) {
+      if (!touches.size && !drag && handlers.selectBox?.()) {
         drag = { mode: 'box', start: at, last: at, moved: false, pointerId: event.pointerId }
         handlers.onBox(rectOf(at, at)); handlers.onBoxStart?.()
       } else if (drag?.mode === 'box' && touches.has(drag.pointerId)) {
@@ -80,8 +81,11 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
       touches.set(event.pointerId, at)
       return
     }
-    const pan = event.button === 1 || (event.button === 0 && space)
-    if (!pan && (event.button !== 0 || handlers.overNode())) return
+    if (event.button !== 0 && event.button !== 1) return
+    const box = event.button === 0 && !!handlers.selectBox?.()
+    // With the switch off, a press on a memory is its click, not a pan.
+    if (event.button === 0 && !box && handlers.overNode()) return
+    const pan = !box
     event.preventDefault()
     const at = local(event)
     drag = { mode: pan ? 'pan' : 'box', start: at, last: at, moved: false, pointerId: event.pointerId }
@@ -114,7 +118,7 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     if (!drag) return
     const at = local(event)
     if (!drag.moved && Math.hypot(at.x - drag.start.x, at.y - drag.start.y) < DRAG_SLOP) return
-    drag.moved = true
+    if (!drag.moved) { drag.moved = true; cursor() }
     if (drag.mode === 'pan') target.panBy({ x: drag.last.x - at.x, y: drag.last.y - at.y })
     else handlers.onBox(rectOf(drag.start, at))
     drag.last = at
@@ -135,7 +139,12 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     drag = null
     container.releasePointerCapture?.(event.pointerId)
     cursor()
-    if (done.mode !== 'box') { target.hold?.(false); return }
+    if (done.mode !== 'box') {
+      target.hold?.(false)
+      // A plain click on empty canvas clears the selection.
+      if (!done.moved && event.button === 0 && event.type === 'pointerup') handlers.onClear()
+      return
+    }
     handlers.onBox(null)
     // A plain click on empty canvas clears the selection.
     if (done.moved) handlers.onSelect(rectOf(done.start, local(event)))
@@ -151,15 +160,6 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     cursor()
     handlers.onBox(null)
   }
-  const editing = (el: EventTarget | null) => el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
-  const keydown = (event: KeyboardEvent) => {
-    if (event.code !== 'Space' || editing(event.target) || !container.isConnected || container.offsetParent === null) return
-    // Space on a focused control elsewhere on the page keeps pressing that control.
-    if (event.target instanceof Element && event.target !== document.body && !container.contains(event.target)) return
-    event.preventDefault()
-    if (!space) { space = true; cursor() }
-  }
-  const keyup = (event: KeyboardEvent) => { if (event.code === 'Space') { space = false; cursor() } }
   const middle = (event: MouseEvent) => { if (event.button === 1) event.preventDefault() }
 
   // Without this the browser takes a touch pan or pinch and fires pointercancel.
@@ -171,8 +171,6 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)
   window.addEventListener('pointercancel', up)
-  window.addEventListener('keydown', keydown)
-  window.addEventListener('keyup', keyup)
   const detach = () => {
     container.removeEventListener('wheel', wheel)
     container.removeEventListener('pointerdown', down, { capture: true })
@@ -180,8 +178,6 @@ export function attachGraphGestures(container: HTMLElement, target: GestureTarge
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', up)
     window.removeEventListener('pointercancel', up)
-    window.removeEventListener('keydown', keydown)
-    window.removeEventListener('keyup', keyup)
     container.style.touchAction = touchAction
   }
   return { detach, cancel }

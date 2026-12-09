@@ -2330,16 +2330,18 @@ sideways, the height in view less a margin, never under 240 px, so the count chi
 at the canvas's top and the controls at its bottom show together: `canvasFloor`)
 and re-fits on resize. On desktop it follows the
 Figma model: wheel or two-finger swipe pans, pinch or Ctrl/Cmd + wheel zooms at
-the pointer, drag on empty canvas selects, Space + drag or middle-drag pans
-(Space is taken only while focus is on the page body or inside the graph, so a
-focused control elsewhere keeps it), and one line at the graph's bottom left says
-"Hold Space to pan" (kept clear of labels; not shown on a touch screen, which has
-no Space key, `useIsTouchDevice`); touch pans with one finger and pinches with
-two (`memoryGraphGestures.ts`). A finger cannot both pan and draw a box, so on a
-touch screen a switch sits beside the fit and zoom buttons (`GraphViewControls`, named
-"Select an area", `aria-pressed`): while it is on, one finger draws the box, two
-fingers still zoom and move the map, and a second finger drops a box being drawn.
-It turns itself off when the finger lifts from a box that took a drawn memory
+the pointer, a mouse drag or a middle-button drag pans (a press on a memory stays
+its click, and a plain click on empty canvas clears the selection), and Space has
+no meaning there; touch pans with one finger and pinches with two
+(`memoryGraphGestures.ts`). A box is drawn through one switch, the same with a
+mouse and on a touch screen: it sits with the fit and zoom buttons
+(`GraphViewControls`, named "Select an area", `aria-pressed`; with a mouse it shares
+a group with Fit, at the usual size). While it is on, a mouse drag or one finger
+draws the box, over a memory too; two fingers still zoom and move the map, and a
+second finger drops a box being drawn. While it is on, one line at the graph's bottom left (on a touch screen, above the controls) says
+"Drag to select an area" (`select_drag_hint`; it takes no pointer, describes the switch through
+`aria-describedby`, and the names keep clear of its corner), and it goes when the switch goes off.
+It turns itself off when a box that took a drawn memory is lifted (a mouse or a finger)
 (`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
 lit), since the next move is a pan or a tap on the count's actions. That is
 decided in the lift's own handler, never by the count, which takes a few tenths
@@ -2348,15 +2350,17 @@ the switch; no reply does (a count, a recount, a search's lit set, a new picture
 A count the picture did not show leaves it on with the selection standing, and
 the person presses it to pan; a box the count finds empty after the lift took
 something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
-Pressing it again or Escape also turns it off. While it is
+Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection, and it turns the switch off whichever Escape layer answers, so the next drag pans. While it is
 on the button is filled and the canvas border takes the accent colour, both with
 no transition on a touch screen, so the switch reads off in the frame the finger
-lifts; it adds no text. On a touch screen the four buttons are one column of 44 px targets
-(switch, fit, zoom in, zoom out, top to bottom; `CONTROLS_BOX` keeps a 70 x 202 px
-corner clear of labels for it) that touch each other, so a
-tap between two buttons lands on one, and nothing outside the group's border
-takes a touch; the glyphs keep their mouse size. With a mouse there is no switch,
-and fit sits above a vertical zoom group at the usual size.
+lifts; it adds no text. On a touch screen the four buttons are one row of two groups
+8 px in from the canvas's lower right and 8 px apart: [switch, fit] and [zoom out,
+zoom in], left to right, 40 px targets with 18 px glyphs (`CONTROLS_BOX` keeps a
+186 x 56 px corner clear of labels for it). The two in a group touch each other, so a
+tap between them lands on one; two to a group keeps the row within the two-buttons rule. There the "Drag to select an area" hint sits 8 px above
+the row, right-aligned with it, with the canvas's width less 16 px, so it reads on one
+line at 390 px wide and no word sits under a button. With a mouse the switch and fit
+share one group above a vertical zoom group, at the usual size.
 The selection's count chip ends with a close button ("Clear selection"),
 the way to drop a selection where no empty canvas is left to tap. The close stands
 in its own region behind a thin divider at the chip's right end
