@@ -6155,9 +6155,14 @@ things here and leaves every other git step to the worker's prompt
    worktree; the move needs only the worktree's repository, never the Bot's config
    row. A worktree the removal keeps (it holds work) leaves the saved project naming
    it, and a project that maps to no checkout folder keeps the worktree untouched.
-   Bot deletion's direct `remove_for_member` sweep is unchanged: it removes
-   disposable worktrees except those a live worker may still use, and that worker's
-   later close moves and removes any such kept worktree. The facts are
+   Bot deletion's sweep (`remove_for_deleted_bot`, then `remove_for_member`)
+   removes disposable worktrees except those a live worker may still use, and that
+   worker's later close moves and removes any such kept worktree. A worker that is
+   not live but never had a close cleanup (an idle archive) gets the close's move
+   first: its saved project, found in the transcript its folder names, is
+   rewritten to the checkout under the same guard before anything is removed, a
+   worker whose project cannot be moved (a pick, a folder only its branch has) or
+   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository

@@ -724,6 +724,94 @@ def _release_worker(
     return move
 
 
+def remove_for_deleted_bot(
+    log: Any, name: str, config: Any, live: frozenset[str]
+) -> tuple[list[str], list[str]] | None:
+    """Remove deleted Bot *name*'s worktrees, saving its closed workers' projects first. Blocking.
+
+    A worker whose session left the slot map without a close cleanup (an idle
+    archive) still has its saved project in its own folder. Before anything is
+    removed, that project is rewritten to the same folder in the repository's
+    checkout with the guarded write a close uses (:func:`_move_to_checkout`), so a
+    resumed transcript opens the checkout instead of a deleted folder. A worker
+    whose project cannot be moved (a person's pick, a folder only its branch has)
+    keeps its worktrees, as the *live* workers do. A worktree the removal keeps
+    gets its saved project back, as after a close. Returns what
+    :func:`~kiro_crew.crewmate_worktree.remove_for_member` returns.
+    """
+    from kiro_crew import crewmate_worktree as cw
+    from kiro_crew.dashboard.chat_utils_slots import _history_key_for
+    from kiro_crew.platform_compat_links import is_link_or_junction
+
+    keep = set(live)
+    moves: list[tuple[str, str, tuple[str, str]]] = []
+    sample = cw.worker_folder_for(name, config, "w")
+    workers = os.path.dirname(sample) if sample and log is not None else ""
+    open_folders = {cw._name(key) for key in live}
+    try:
+        entries = sorted(os.scandir(workers), key=lambda e: e.name) if workers else []
+    except OSError:
+        entries = []  # the removal cannot list them either, so it removes none
+    for entry in entries:
+        if (
+            entry.name in open_folders
+            or is_link_or_junction(entry.path)
+            or not os.path.isdir(entry.path)
+        ):
+            continue
+        # shortcut: the transcript is found as the dashboard key of the folder name,
+        # which is the slot key for every key
+        # :func:`~kiro_crew.crewmate_worktree._name` keeps as it is. A cleaned key, or a
+        # worker whose transcript lives under another key (a channel-bound slot),
+        # finds no saved project and its folder goes as before; record the transcript
+        # key with the worktree facts if such a worker ever needs its project saved.
+        history_key = _history_key_for(entry.name)
+        try:
+            meta, readable = _metadata_status(log, history_key)
+        except Exception:  # noqa: BLE001 - a project that cannot be read keeps its folder
+            meta, readable = {}, False
+        if not readable:
+            logger.warning("worker %s: its saved project was not read; kept", entry.name)
+            keep.add(entry.name)
+            continue
+        saved = meta.get("project")
+        saved = saved if isinstance(saved, str) else ""
+        may_remove, move = _move_to_checkout(log, entry.name, history_key, saved, entry.path)
+        if not may_remove:
+            keep.add(entry.name)
+        elif move is not None:
+            moves.append((history_key, entry.path, move))
+    trees = cw.remove_for_member(name, config, frozenset(keep))
+    for history_key, own, (saved, checkout) in moves:
+        kept = _kept_worktree_holding(saved, own)
+        if kept is None:
+            continue
+        try:
+            log.update_metadata_if(
+                history_key,
+                {"project": saved if os.path.isdir(saved) else kept, _MOVED_FROM_REPO: ""},
+                lambda meta, at=checkout: meta.get("project") == at
+                and not meta.get("project_picked"),
+            )
+        except Exception:  # noqa: BLE001 - the checkout path it names still opens
+            logger.warning("worker %s: its saved project was not restored", own, exc_info=True)
+    return trees
+
+
+def _metadata_status(log: Any, history_key: str) -> tuple[dict, bool]:
+    """*history_key*'s metadata and whether its transcript could be read.
+
+    The conversation log answers a transcript that stays unreadable after its
+    retries with empty metadata, so only its status read tells that apart from a
+    transcript with no saved project.
+    """
+    status = getattr(log, "get_metadata_status", None)
+    if status is not None:
+        meta, readable = status(history_key)
+        return meta or {}, bool(readable)
+    return log.get_metadata(history_key) or {}, True
+
+
 def _kept_worktree_holding(saved: str, own: str | None) -> str | None:
     """The worktree in the worker folder *own* that holds *saved* and still stands, else ``None``.
 

@@ -1414,3 +1414,68 @@ def test_bot_deletion_leaves_the_folder_of_a_worker_that_may_run_untouched(
     assert os.path.islink(link) and os.path.isdir(build) and os.path.islink(bare_link)
     assert os.path.islink(folder_link) is (live is None)
     assert os.path.isdir(tmp_path / "deps")
+
+
+class _KeyedLog:
+    """The conversation log's metadata, per transcript key, with its guarded write."""
+
+    def __init__(self, meta: dict[str, dict]) -> None:
+        self.meta = meta
+
+    def get_metadata(self, key: str) -> dict:
+        return dict(self.meta.get(key, {}))
+
+    def update_metadata_if(self, key: str, fields: dict, guard) -> bool:
+        if not guard(self.get_metadata(key)):
+            return False
+        self.meta.setdefault(key, {}).update(fields)
+        return True
+
+
+class _UnreadableLog(_KeyedLog):
+    """A log whose transcript stays unreadable after its retries: empty metadata, as the real one."""
+
+    def get_metadata(self, key: str) -> dict:
+        return {}
+
+    def get_metadata_status(self, key: str) -> tuple[dict, bool]:
+        return {}, False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["nothing", "an edit", "a pick", "an unreadable transcript"])
+async def test_bot_deletion_saves_an_archived_workers_project_before_its_worktree_goes(
+    repo, tmp_path, monkeypatch, edition_runtime, held
+):
+    """An idle archive left the worker's saved project in its own worktree.
+
+    Deleting the Bot moves that project to the same folder in the checkout before
+    the clean worktree goes, so a resumed transcript opens a folder that exists. A
+    worktree the removal keeps (it holds an edit) gets its project back, and a
+    person's pick is never moved, so the worktree it names stays. A transcript that
+    cannot be read keeps its worker's worktree, since its project is not known.
+    """
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+
+    edition_runtime(_PerWorker())
+    ws = str(tmp_path / "ws-atlas")
+    own = cw.ensure("atlas", ws, os.path.join(repo, "docs"), worker="w1")
+    if held == "an edit":
+        with open(os.path.join(own.path, "docs", "a.md"), "w", encoding="utf-8") as fh:
+            fh.write("unsaved work\n")
+    _scope, config = _scope_env(monkeypatch, ws)
+    monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
+    saved = {"project": own.cwd, "project_picked": held == "a pick"}
+    log_kind = _UnreadableLog if held == "an unreadable transcript" else _KeyedLog
+    log = log_kind({"dashboard:w1": dict(saved)})
+    state = SimpleNamespace(_slots={}, conversation_log=log)
+
+    await agents_mod._remove_member_leftovers("Atlas", config, "", None, "dashboard", state=state)
+
+    meta = log.meta["dashboard:w1"]
+    if held == "nothing":
+        assert not os.path.exists(own.path)
+        assert meta["project"] == os.path.join(os.path.realpath(repo), "docs")
+        assert os.path.isdir(meta["project"])
+    else:
+        assert os.path.isdir(own.cwd) and meta["project"] == own.cwd
