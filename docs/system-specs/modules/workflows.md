@@ -1991,7 +1991,11 @@ value. From the same read
 the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
 and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
 which the line holds as the tab's own, so its first save does not write the chat
-unpinned, untagged and uncoloured; its agent namespace
+unpinned, untagged and uncoloured. It takes the line's project directory too, and
+the person's pick beside it (`transcript_binding.seed_project_line`, the codec's own
+project reader, so a live tab on the same chat keeps its newer directory), so the
+tab runs in the chat's repository and its first save keeps the directory on the
+line; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
 for a member's name, else `template`). Only the delivery that creates
 the fallback slot titles and files it: a re-fire into an existing one leaves its
