@@ -1045,7 +1045,15 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     slot = state.get_slot(slot_key) if state is not None and isinstance(slot_key, str) else None
     if slot is None:
         return _error("slot must name an open chat", "invalid_slot", 400)
-    slot_project = getattr(slot, "project", "") or ""
+    from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+    # Read ahead of the chat's next turn: a Bot worker's close may have moved or
+    # removed the folder its project names.
+    if not await settle_worker_project(state, slot):
+        return _error("slot must name an open chat", "invalid_slot", 400)
+    if state.get_slot(slot_key) is not slot:
+        return _error("slot must name an open chat", "invalid_slot", 400)
+    slot_project = slot.project or ""
     cwd = await asyncio.to_thread(_project_dir, slot_project, server_held=slot_project)
     if cwd is None:
         return _error("the chat must have a project directory", "invalid_cwd", 400)
