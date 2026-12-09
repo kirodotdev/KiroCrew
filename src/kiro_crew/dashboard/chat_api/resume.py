@@ -183,6 +183,7 @@ def _materialise_slot_from_history(
     broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
+    first_row_at: str | None = None,
 ) -> _ChatSlot:
     """Build and hydrate a slot from a persisted history snapshot, UNPUBLISHED.
 
@@ -330,6 +331,7 @@ def _materialise_slot_from_history(
             broadcast_rows=broadcast_rows,
             mint_missing_mids=mint_missing_mids,
             keeps_mode=keeps_mode,
+            first_row_at=first_row_at,
         )
         read = disk_meta_observed and bool(meta or all_messages)
         mark_cron_run_read_only(slot, history_key=history_key, app=app, transcript_read=read)
@@ -379,6 +381,7 @@ def _hydrate_slot_from_history(
     broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
+    first_row_at: str | None = None,
 ) -> None:
     """Apply persisted metadata to *slot* and hydrate its message window.
 
@@ -412,6 +415,7 @@ def _hydrate_slot_from_history(
             disk_meta_observed=disk_meta_observed,
             history_key=slot_history_key(slot),
             keeps_mode=keeps_mode,
+            first_row_at=first_row_at,
         ),
     )
     disk_total = len(all_messages)
@@ -1140,6 +1144,7 @@ async def _resume_slot_from_history_noted(
     # loop, before the synchronous construction below.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
     restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
         lambda: (
@@ -1147,6 +1152,12 @@ async def _resume_slot_from_history_noted(
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
         )
+    )
+    # A line with no creation time takes its first row's, read off the loop too.
+    first_row_at = (
+        await asyncio.to_thread(first_row_time, state.conversation_log, history_key, meta)
+        if meta and not meta.get("created_at")
+        else ""
     )
     # Re-check after the await: a concurrent resume can publish the slot while we
     # are suspended, and the publish below would skip the ownership gate above.
@@ -1534,6 +1545,7 @@ async def _resume_slot_from_history_noted(
         # would describe a session that never appears.
         broadcast_rows=not reserved,
         keeps_mode=keeps_mode,
+        first_row_at=first_row_at,
     )
     if _member_binding is None:
         # Restore the protected choice read before construction, not the
