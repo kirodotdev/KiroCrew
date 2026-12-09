@@ -51,6 +51,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -60,6 +61,7 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.memory_recall import recall_terms
 from kiro_crew.owner_only_files import mkdirs_owner_only, prepare_owner_only_sqlite
+from kiro_crew.platform_change_time import change_time_ns
 from kiro_crew.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -228,20 +230,34 @@ def _is_transient(exc: BaseException) -> bool:
     return "locked" in text or "busy" in text
 
 
+def stat_fingerprint(stat: os.stat_result, path: str | Path) -> str:
+    """``dev:ino:ctime_ns:mtime_ns:size`` for the file *stat* describes at *path*.
+
+    The one spelling every skill row keys on: the listing, the catalog walk, the
+    gate prime, the budget memo and :func:`body_fingerprint`. The change time is
+    :func:`platform_change_time.change_time_ns`, so on Windows, where
+    ``st_ctime_ns`` is the creation time, an in-place rewrite that keeps the size
+    and puts the modified time back still moves the third field.
+    """
+    ctime_ns = change_time_ns(stat, path)
+    return f"{stat.st_dev}:{stat.st_ino}:{ctime_ns}:{stat.st_mtime_ns}:{stat.st_size}"
+
+
 def body_fingerprint(path: str | Path) -> str | None:
     """Cheap body-file identity for staleness checks.
 
-    Device, inode and change time distinguish a same-path replacement even when
-    it preserves modification time and byte size. Reading a digest here would
-    defeat the warm-index path by reading every body before deciding whether it
-    changed. An unreadable path returns ``None``, which the caller treats as
-    "cannot index this one".
+    Device, inode and change time distinguish a same-path replacement or an
+    in-place rewrite even when it preserves modification time and byte size
+    (:func:`stat_fingerprint`). Reading a digest here would defeat the
+    warm-index path by reading every body before deciding whether it changed.
+    An unreadable path returns ``None``, which the caller treats as "cannot
+    index this one".
     """
     try:
         stat = Path(path).stat()
     except OSError:
         return None
-    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}:" f"{stat.st_mtime_ns}:{stat.st_size}"
+    return stat_fingerprint(stat, path)
 
 
 class SyncOutcome(NamedTuple):

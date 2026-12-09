@@ -8720,7 +8720,15 @@ bodies are never persisted in this global index. The index stores each skill's d
 or file swapped between validation and open cannot place terms in SQLite. Rows use a
 `device:inode:ctime_ns:mtime_ns:size` fingerprint: the added inode identity and change
 time distinguish a same-path replacement that preserves modification time and byte
-size, while keeping the warm path metadata-only. These properties are load-bearing:
+size, while keeping the warm path metadata-only. One function builds it for every
+skill row (`skill_search_index.stat_fingerprint`: the listing, the catalog walk, the
+gate prime and the budget memo). On Windows `st_ctime_ns` is the creation time, so
+the third field there is the NTFS change time (`FILE_BASIC_INFO.ChangeTime`, read
+through an attribute-only handle by `platform_change_time`; a failed read keeps
+`st_ctime_ns`), which an in-place rewrite that restores the modified time still
+moves; no byte is read. POSIX is unchanged. Residuals: a tool that sets the change
+time itself, a filesystem that records none (FAT, exFAT), and a second change in
+the same clock tick. These properties are load-bearing:
 
 - **Confined project bodies are never indexed.** A project skill is read through the
   descriptor-pinned reader under `PROJECT_SKILL_BODY_CAP`, and its text belongs to
