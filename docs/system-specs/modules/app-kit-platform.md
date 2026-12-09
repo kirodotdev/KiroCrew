@@ -9122,7 +9122,9 @@ It returns `None` for the owner and the host's own refusal (403 `owner_only`, or
 stale-session 401) for everyone else, app tokens included. The app chooses where to
 call it. A non-identifier `operation` is audited as `<app>.unnamed`, and the request is
 still denied, so an app cannot write free text into the audit log or attribute a row
-to another app. It needs no permission because it only removes access. The import is
+to another app. A refusal of an app token also names the token's app in the row's
+`metadata.app` ([sel](sel.md#event-schema)), since its `caller` is the person the token
+acts for. It needs no permission because it only removes access. The import is
 lazy, so `apps/context.py` keeps its aiohttp-free import.
 
 **Shared embedder.** `AppContext.embed` is an `EmbedSDK` (`apps/embed_sdk.py`),
