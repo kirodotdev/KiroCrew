@@ -237,28 +237,50 @@ def _activity_time(
     return info.st_mtime if changed is None else changed
 
 
-def _tree_newest_mtime(root: Path, fallback: float) -> float:
+def _tree_newest_mtime(
+    root: Path, fallback: float, *, unlistable: list[str] | None = None
+) -> float:
     """The newest mtime anywhere in *root*'s tree (lstat, symlinks never followed).
 
-    A write through an open descriptor refreshes the file's mtime but not the top
-    directory's, so tree-newest is the only faithful idle signal. An unreadable
-    entry returns *fallback*, which reads as active and keeps the directory.
-    *fallback* is the sweep's clock, and each entry is read through
-    :func:`_activity_time` against it.
+    The idle walk of every sweep that judges a tree by its last write: this root's,
+    the agent scratch root's (:mod:`kiro_crew.agent_scratch`) and the MCP backend
+    temp root's (:mod:`kiro_crew.mcp_gateway.backend_tmp`). A write through an open
+    descriptor refreshes the file's mtime but not the top directory's, so
+    tree-newest is the only faithful idle signal, and the only one on Windows (no
+    process groups). *fallback* is the sweep's clock, and each entry is read
+    through :func:`_activity_time` against it, so an mtime ``utime`` set far ahead
+    does not count as a write.
 
-    Uncapped, like the scratch sweep: a cap that bailed to *fallback* would make
-    every large abandoned tree look active forever. It runs hourly, off the loop.
+    A directory below *root* that cannot be listed (``EACCES``/``EPERM``: a
+    mode-``000`` fixture a killed test suite never restored) counts by its own
+    time, read from its parent's listing, and the walk goes on: its contents are
+    unknown, not fresh. Each one is appended to *unlistable* when given, and one
+    WARNING per walk names the first. Any other unreadable entry, and *root*
+    itself, returns *fallback*, which reads as active and keeps the tree.
 
-    Windows junctions are not descended (a dangling one makes ``scandir`` raise,
-    which would read the tree as active for good); their own mtime still counts.
+    Uncapped: a cap that bailed to *fallback* would make every large abandoned
+    tree look active forever. It runs hourly, off the loop, and its size is
+    bounded by what was written into the one tree.
+
+    Windows junctions are not descended: ``lstat`` reports one as a plain
+    directory, and a dangling one makes ``scandir`` raise, which would read the
+    tree as active for good. Their own mtime still counts, like a symlink's.
     """
     newest = 0.0
+    skipped: list[str] = []
     try:
         newest = _activity_time(os.lstat(root), fallback, root)
         stack = [root]
         while stack:
             current = stack.pop()
-            for entry in os.scandir(current):
+            try:
+                listing = list(os.scandir(current))
+            except PermissionError:
+                if current == root:
+                    raise
+                skipped.append(os.fspath(current))
+                continue
+            for entry in listing:
                 info = os.lstat(entry.path)
                 newest = max(newest, _activity_time(info, fallback, entry.path))
                 # lstat: symlinks never descend, nor do Windows junctions.
@@ -266,6 +288,16 @@ def _tree_newest_mtime(root: Path, fallback: float) -> float:
                     stack.append(Path(entry.path))
     except OSError:
         return fallback
+    if skipped:
+        logger.warning(
+            "idle walk of %s: %d directories could not be listed (first %s); "
+            "their contents are judged by their own times",
+            root,
+            len(skipped),
+            skipped[0],
+        )
+        if unlistable is not None:
+            unlistable.extend(skipped)
     return newest
 
 

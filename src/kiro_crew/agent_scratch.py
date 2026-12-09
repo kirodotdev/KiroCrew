@@ -111,7 +111,7 @@ from kiro_crew.config.loader import (
     valid_scratch_root_override,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.work_root import _activity_time
+from kiro_crew.work_root import _activity_time, _tree_newest_mtime
 
 logger = logging.getLogger(__name__)
 
@@ -1083,50 +1083,6 @@ def _pgroup_alive(pid: int) -> bool:
     return platform_compat.pgroup_exists(pid)
 
 
-def _tree_newest_mtime(root: Path, fallback: float) -> float:
-    """The newest mtime anywhere in *root*'s tree (lstat, symlinks never followed).
-
-    A live process writing through an already-open file descriptor never
-    touches the top DIRECTORY's mtime, but every write refreshes the FILE's
-    own mtime -- so tree-newest is the faithful idle signal on every
-    platform, and the only one available on Windows (no process groups).
-    Fail-safe: an unreadable entry returns *fallback* (reads as active, the
-    sweep keeps the dir). *fallback* is the sweep's clock, and each entry is
-    read through :func:`~kiro_crew.work_root._activity_time` against it, so an
-    mtime ``utime`` set far ahead does not count as a write.
-
-    Deliberately UNCAPPED: an entry cap that bails to *fallback* turns every
-    tree larger than the cap into a permanently active-looking one, so a
-    dead owner that wrote enough entries could never be reclaimed and
-    repeated runs would exhaust storage. The walk runs off the event loop
-    (``asyncio.to_thread``) on an hourly cadence, and its size is bounded
-    by what one runtime wrote into its OWN scratch dir, so a full metadata
-    walk is the right trade (see ``mcp_gateway.backend_tmp``).
-
-    A Windows junction is not descended either. ``lstat`` reports a junction
-    as a plain directory, so testing ``S_ISDIR`` alone walks into its target:
-    a tree outside scratch, or, once a test deletes that target, nothing --
-    and the ``scandir`` of a dangling junction raises, which pinned every
-    tree holding one as active for good. The junction's own mtime still
-    counts, like a symlink's.
-    """
-    newest = 0.0
-    try:
-        newest = _activity_time(os.lstat(root), fallback, root)
-        stack = [root]
-        while stack:
-            current = stack.pop()
-            for entry in os.scandir(current):
-                info = os.lstat(entry.path)
-                newest = max(newest, _activity_time(info, fallback, entry.path))
-                # lstat: symlinks never descend, nor do Windows junctions.
-                if stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info):
-                    stack.append(Path(entry.path))
-    except OSError:
-        return fallback
-    return newest
-
-
 def _restore_owner_after_partial_delete(child: Path, pids: tuple[int, ...]) -> None:
     """Put the owner marker back over a tree the sweep could not fully remove.
 
@@ -1492,6 +1448,14 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       installs, virtual environments, caches and pytest basetemps
       (:func:`_strip_regenerable`), and repositories found only inside those
       do not count (:func:`holds_git_repository`).
+    * A directory inside a tree that no one can list (a mode-``000`` fixture a
+      killed test suite left) counts by its own time, not as a write just now
+      (:func:`~kiro_crew.work_root._tree_newest_mtime`). Once the owners are
+      dead and no live user holds the tree, every such directory this user owns
+      gets owner ``rwx`` back (:func:`platform_compat.grant_owner_dir_access`),
+      so the repository search and the delete see what it holds. One that stays
+      shut makes the search doubt, and the tree goes to the quarantine with that
+      reason.
 
     Returns the number of directories deleted, from the root or the quarantine;
     a tree moved into the quarantine is not counted. *only* names one direct child to
@@ -1521,8 +1485,9 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
         child = root / entry.name  # name-composed: cannot escape the root
         if not _is_plain_dir(child):
             continue  # symlinks and stray files are never swept
+        unlistable: list[str] = []
         try:
-            idle = reference - _tree_newest_mtime(child, fallback=reference)
+            idle = reference - _tree_newest_mtime(child, fallback=reference, unlistable=unlistable)
         except OSError:
             continue
         if idle < grace:
@@ -1570,9 +1535,18 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
                 user,
             )
             continue
+        # A dead, idle tree holding a directory no one can list (a mode-000
+        # fixture a killed test left): open the owner's own directories first,
+        # so the repository search sees what they hold instead of doubting.
+        shut = platform_compat.grant_owner_dir_access(child) if pids and unlistable else []
         # Walked before the lock (a large checkout lists slowly); a spawn that
         # marks the tree active meanwhile still wins at the final look under it.
         holds_git = bool(pids) and holds_git_repository(child)
+        why = (
+            f"it may hold a git repository: {len(shut)} directories in it cannot be listed"
+            if shut
+            else "it holds a git repository"
+        )
         with _SWEEP_LOCK:
             # Final look under the lock a spawn's validate-and-touch also
             # takes: a spawn that marked this tree active since the idle
@@ -1586,7 +1560,7 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
                 _quarantine(child, reference, "it has no owner record")
                 continue
             if holds_git:
-                _quarantine(child, reference, "it holds a git repository")
+                _quarantine(child, reference, why)
                 continue
             if not platform_compat.rmtree_force(child):
                 _restore_owner_after_partial_delete(child, pids)
