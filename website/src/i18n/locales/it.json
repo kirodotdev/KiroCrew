@@ -11438,6 +11438,7 @@
         "feed_lost": "Aggiornamenti in tempo reale da {{name}} persi.",
         "feed_lost_hint": "Gli aggiornamenti si sono fermati. Riprova per rimetterti in pari.",
         "file_on_crew": "L'agente su {{name}} ha inviato {{file}}. Il file resta su {{name}}.",
+        "drop_files_refused": "In questa finestra non si possono allegare file. Per condividere il file, rilascialo nella dashboard dell’equipaggio.",
         "approval_hint": "Approva esegue solo questo comando. Rifiuta lo salta; l’agente continua senza.",
         "override_hint": "Una regola di sicurezza ha bloccato questo comando. Rifiutalo qui o consentilo nella dashboard di {{name}}.",
         "retry": "Riprova",
