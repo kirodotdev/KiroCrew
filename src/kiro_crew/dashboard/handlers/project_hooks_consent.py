@@ -41,9 +41,11 @@ _CODE_CONFIG_BLOCKED = "project_hooks_config_blocked"
 #: The longest folder path accepted, so a request cannot grow the record unbounded.
 _MAX_FOLDER_CHARS = 4096
 
-#: The tiers this gateway's cards write. Absent means all tiers (an old non-dashboard client);
-#: a PRESENT value outside this set is refused (400). The sibling PR that shares this
-#: handler adds ``claude`` to its own copy, so the merged set is the union.
+#: The tiers this gateway's cards write. On the HTTP PUT an ABSENT tier means KAS only
+#: (only an old dashboard tab sends none); a PRESENT value outside this set is refused
+#: (400). The ``set_choice`` writer's own ``tier=None`` (the CLI ``allow`` path) still
+#: covers all tiers. The sibling PR that shares this handler adds ``claude`` to its own
+#: copy, so the merged set is the union.
 _KNOWN_TIERS = frozenset({"kas", "harness"})
 
 
