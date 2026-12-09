@@ -19,23 +19,29 @@ from kiro_crew.apps.seams_sdk import REGISTER_OPERATION, SeamsSDK
 
 APP = "probe-app"
 OTHER = "other-app"
-#: A declared seam no shipped copy fills, so each test starts with it free.
-SEAM = seams.SEAM_STOPPED_LOOP_TOMBSTONE
+#: The declared seam; :func:`registry` frees it from the wheel copy that holds it.
+SEAM = seams.SEAM_AWS_ACCOUNT_POLICY
 
 
-class _Tombstone:
-    """A ``StoppedLoopTombstone`` that keeps the stopped loop of its own app's slots."""
+class _Policy:
+    """An ``AwsAccountPolicy`` that names a profile of its own app's."""
 
     def __init__(self, app_id: str) -> None:
         self.app_id = app_id
 
-    def keeps_stopped_loop(self, slot_key: str, app_id: str) -> bool:
-        return app_id == self.app_id
+    async def resolve_consent_target(self) -> tuple[str, str]:
+        return (f"{self.app_id}-profile", "eu-west-1")
+
+    async def configured_region(self, profile: str) -> str:
+        return "eu-west-1"
+
+    async def is_sso_profile(self, profile: str) -> bool:
+        return False
 
 
 @pytest.fixture()
 def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, object]]:
-    """The real registry after its one-time load, with :data:`SEAM` free."""
+    """The real registry after its one-time load, with :data:`SEAM` free of every holder."""
     seams.provider(SEAM)  # the one-time load runs before the copies are taken
     providers = {k: v for k, v in seams._providers.items() if k != SEAM}
     kept = {k: v for k, v in seams._builtin_providers.items() if k != SEAM}
@@ -60,11 +66,19 @@ def _context(tmp_path: Path, name: str = APP) -> AppContext:
     return build_app_context(name, tmp_path / name / "data")
 
 
-def _core_keeps_stopped_loop(app_id: str) -> bool:
-    """The core caller's answer for a slot whose persisted provenance is *app_id*."""
-    from kiro_crew.dashboard.session_directive_apply_monitor import _keeps_stopped_loop
+def _core_consent_target() -> tuple[str, str]:
+    """The (profile, region) core's s3 consent card names (``aws_consent._effective_target``)."""
+    from kiro_crew import aws_consent
+    from kiro_crew.dashboard.handlers import aws_consent as consent_handlers
 
-    return _keeps_stopped_loop(SimpleNamespace(_app=app_id), "slot-key")
+    return asyncio.run(consent_handlers._effective_target(aws_consent.SERVICE_S3))
+
+
+def _default_target() -> tuple[str, str]:
+    """What that card names with no provider: the CLI's default chain."""
+    from kiro_crew.deploy import profiles as deploy_profiles
+
+    return ("", deploy_profiles.DEFAULT_REGION)
 
 
 def test_every_context_carries_the_seam(tmp_path):
@@ -75,11 +89,11 @@ def test_every_context_carries_the_seam(tmp_path):
 
 class TestOnlyTheOwnId:
     def test_the_provider_is_held_under_the_contexts_own_id(self, registry, tmp_path):
-        provider = _Tombstone(APP)
+        provider = _Policy(APP)
         _context(tmp_path).seams.register(SEAM, provider)
-        assert seams.stopped_loop_tombstone() is provider
+        assert seams.aws_account_policy() is provider
         assert registry[SEAM] == (APP, provider)
-        assert _core_keeps_stopped_loop(APP) is True
+        assert _core_consent_target() == (f"{APP}-profile", "eu-west-1")
 
     @pytest.mark.parametrize(
         "call",
@@ -90,24 +104,39 @@ class TestOnlyTheOwnId:
     )
     def test_no_other_id_can_be_named(self, registry, tmp_path, call):
         with pytest.raises(TypeError):
-            call(_context(tmp_path).seams, _Tombstone(OTHER))
-        assert seams.stopped_loop_tombstone() is None
+            call(_context(tmp_path).seams, _Policy(OTHER))
+        assert seams.aws_account_policy() is None
 
     def test_another_apps_release_leaves_the_provider(self, registry, tmp_path):
-        provider = _Tombstone(APP)
+        provider = _Policy(APP)
         _context(tmp_path).seams.register(SEAM, provider)
         seams.release_app(OTHER)
         module_loader.unload_app_modules(OTHER)
-        assert seams.stopped_loop_tombstone() is provider
+        assert seams.aws_account_policy() is provider
 
 
 class TestOnlyADeclaredSeam:
-    def test_a_seam_core_asks_is_declared_and_one_nothing_asks_is_not(self):
-        assert seams.SEAM_AWS_ACCOUNT_POLICY in seams.DECLARED_SEAMS
+    def test_a_seam_whose_provider_needs_a_context_is_declared_and_no_other_is(self):
         assert SEAM in seams.DECLARED_SEAMS
+        # Nothing asks it.
         assert seams.SEAM_TRANSFER_STAGING not in seams.DECLARED_SEAMS
+        # An adopted tree's hook fills each with no context; declared, either would stay
+        # claimable by any in-process app wherever that hook did not run.
+        assert seams.SEAM_CREW_RUNTIME not in seams.DECLARED_SEAMS
+        assert seams.SEAM_STOPPED_LOOP_TOMBSTONE not in seams.DECLARED_SEAMS
 
-    @pytest.mark.parametrize("name", [seams.SEAM_TRANSFER_STAGING, "no_such_seam", "", 7, None])
+    @pytest.mark.parametrize(
+        "name",
+        [
+            seams.SEAM_CREW_RUNTIME,
+            seams.SEAM_STOPPED_LOOP_TOMBSTONE,
+            seams.SEAM_TRANSFER_STAGING,
+            "no_such_seam",
+            "",
+            7,
+            None,
+        ],
+    )
     def test_an_undeclared_seam_is_refused(self, registry, tmp_path, name):
         before = dict(registry)
         with pytest.raises(ValueError, match="not a seam core declares"):
@@ -122,49 +151,55 @@ class TestOnlyADeclaredSeam:
 
 class TestOneHolder:
     def test_a_second_apps_context_is_refused(self, registry, tmp_path):
-        first = _Tombstone(APP)
+        first = _Policy(APP)
         _context(tmp_path).seams.register(SEAM, first)
         with pytest.raises(PermissionError, match=f"already provided by app '{APP}'"):
-            _context(tmp_path, OTHER).seams.register(SEAM, _Tombstone(OTHER))
-        assert seams.stopped_loop_tombstone() is first
+            _context(tmp_path, OTHER).seams.register(SEAM, _Policy(OTHER))
+        assert seams.aws_account_policy() is first
 
     def test_the_same_apps_loader_run_provider_is_never_replaced(self, registry, tmp_path):
         """A provider the app's adopted tree or wheel copy registered keeps the seam."""
-        loaded = _Tombstone(APP)
+        loaded = _Policy(APP)
         # Recorded as the one-time load records what a tree's hook registers.
         registry[SEAM] = seams._builtin_providers[SEAM] = (APP, loaded)
         with pytest.raises(PermissionError, match=f"already provided by app '{APP}'"):
-            _context(tmp_path).seams.register(SEAM, _Tombstone(APP))
-        assert seams.stopped_loop_tombstone() is loaded
+            _context(tmp_path).seams.register(SEAM, _Policy(APP))
+        assert seams.aws_account_policy() is loaded
         seams.release_app(APP)
-        assert seams.stopped_loop_tombstone() is loaded
+        assert seams.aws_account_policy() is loaded
 
     @pytest.mark.parametrize("app_id", [APP, OTHER])
     def test_the_private_registry_cannot_replace_a_context_provider(
         self, registry, tmp_path, app_id
     ):
-        held = _Tombstone(APP)
+        held = _Policy(APP)
         _context(tmp_path).seams.register(SEAM, held)
         with pytest.raises(ValueError):
-            seams.register(SEAM, app_id, _Tombstone(app_id))
-        assert seams.stopped_loop_tombstone() is held
+            seams.register(SEAM, app_id, _Policy(app_id))
+        assert seams.aws_account_policy() is held
 
     def test_the_same_apps_context_replaces_its_own_provider(self, registry, tmp_path):
         """A retried ``on_startup`` of the same load registers again without failing."""
-        _context(tmp_path).seams.register(SEAM, _Tombstone(APP))
-        again = _Tombstone(APP)
+        _context(tmp_path).seams.register(SEAM, _Policy(APP))
+        again = _Policy(APP)
         _context(tmp_path).seams.register(SEAM, again)
-        assert seams.stopped_loop_tombstone() is again
+        assert seams.aws_account_policy() is again
 
 
 _HOOKS = """
-class _Tombstone:
-    def keeps_stopped_loop(self, slot_key, app_id):
-        return app_id == "probe-app"
+class _Policy:
+    async def resolve_consent_target(self):
+        return ("probe-app-profile", "eu-west-1")
+
+    async def configured_region(self, profile):
+        return "eu-west-1"
+
+    async def is_sso_profile(self, profile):
+        return False
 
 
 async def on_startup(ctx):
-    ctx.seams.register("stopped_loop_tombstone", _Tombstone())
+    ctx.seams.register("aws_account_policy", _Policy())
 """
 
 
@@ -180,22 +215,22 @@ class TestReleasedWithTheLoad:
         try:
             on_startup = module_loader.load_app_module(APP, app_dir, "backend.hooks:on_startup")
             asyncio.run(on_startup(_context(tmp_path)))
-            assert _core_keeps_stopped_loop(APP) is True
+            assert _core_consent_target() == (f"{APP}-profile", "eu-west-1")
         finally:
             module_loader.unload_app_modules(APP)
-        assert seams.stopped_loop_tombstone() is None
-        assert _core_keeps_stopped_loop(APP) is False
+        assert seams.aws_account_policy() is None
+        assert _core_consent_target() == _default_target()
         assert SEAM not in registry
 
     def test_a_context_of_an_unloaded_load_cannot_register(self, registry, tmp_path):
         stale = _context(tmp_path)
         module_loader.unload_app_modules(APP)
         with pytest.raises(PermissionError, match="unloaded since this context was built"):
-            stale.seams.register(SEAM, _Tombstone(APP))
-        assert seams.stopped_loop_tombstone() is None
-        fresh = _Tombstone(APP)
+            stale.seams.register(SEAM, _Policy(APP))
+        assert seams.aws_account_policy() is None
+        fresh = _Policy(APP)
         _context(tmp_path).seams.register(SEAM, fresh)
-        assert seams.stopped_loop_tombstone() is fresh
+        assert seams.aws_account_policy() is fresh
 
     def test_the_unload_moves_the_load_before_it_releases(self, registry, monkeypatch, tmp_path):
         """A registration racing the unload lands before the release, or is refused."""
@@ -205,7 +240,7 @@ class TestReleasedWithTheLoad:
 
         def _register_then_release(app_id: str) -> None:
             try:
-                ctx.seams.register(SEAM, _Tombstone(APP))
+                ctx.seams.register(SEAM, _Policy(APP))
                 answers.append("registered")
             except PermissionError:
                 answers.append("refused")
@@ -214,14 +249,14 @@ class TestReleasedWithTheLoad:
         monkeypatch.setattr(seams, "release_app", _register_then_release)
         module_loader.unload_app_modules(APP)
         assert answers == ["refused"]
-        assert seams.stopped_loop_tombstone() is None
+        assert seams.aws_account_policy() is None
 
 
 class TestAudit:
     def test_each_call_writes_one_row_under_the_apps_own_name(self, registry, tmp_path, audit_rows):
-        _context(tmp_path).seams.register(SEAM, _Tombstone(APP))
+        _context(tmp_path).seams.register(SEAM, _Policy(APP))
         with pytest.raises(PermissionError):
-            _context(tmp_path, OTHER).seams.register(SEAM, _Tombstone(OTHER))
+            _context(tmp_path, OTHER).seams.register(SEAM, _Policy(OTHER))
         with pytest.raises(ValueError):
             _context(tmp_path).seams.register("written by the app", object())
         rows = [r for r in audit_rows if r["operation"].endswith(f".{REGISTER_OPERATION}")]

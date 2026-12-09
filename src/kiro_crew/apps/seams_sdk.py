@@ -75,8 +75,8 @@ class SeamsSDK:
     def register(self, seam: str, provider: object) -> None:
         """Make *provider* the answer to *seam*, on behalf of this context's own app.
 
-        *seam* is one of ``seams.DECLARED_SEAMS``: ``crew_runtime``,
-        ``aws_account_policy`` or ``stopped_loop_tombstone``, and *provider* implements
+        *seam* is one of ``seams.DECLARED_SEAMS``, today ``aws_account_policy`` alone,
+        and *provider* implements
         that seam's protocol in :mod:`kiro_crew.apps.seams`. It answers until this app's
         code is unloaded (a disable, an update or an uninstall); registering again
         from a later context of the same load replaces it.

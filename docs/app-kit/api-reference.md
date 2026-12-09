@@ -3158,10 +3158,9 @@ write it.
 ### Core seams (`ctx.seams`)
 
 Level 66, in-process apps only. Some core features ask an app for something only the app
-can answer: which AWS profile and region an account-level paid service bills
-(`aws_account_policy`), the crew container runtime (`crew_runtime`), and whether a stop
-keeps a legacy loop's row for the app (`stopped_loop_tombstone`). Each has a provider
-protocol in `kiro_crew.apps.seams`. `ctx.seams.register(seam, provider)` makes your
+can answer, and some of those answers need your app's context: which AWS profile and
+region an account-level paid service bills (`aws_account_policy`). Its provider
+protocol is in `kiro_crew.apps.seams`. `ctx.seams.register(seam, provider)` makes your
 provider the answer, so the provider can run through your context (`ctx.aws_cli`, say):
 
 ```python
@@ -3188,8 +3187,8 @@ async def on_startup(ctx):
         pass  # another holder answers; yours is not used
 ```
 
-- `seam` is one of the three names above; any other name, and a `None` provider, raise
-  `ValueError`.
+- `seam` is `aws_account_policy`, the one seam core declares for a context; any other
+  name, and a `None` provider, raise `ValueError`.
 - It registers under your app's own name. There is no app id to pass.
 - One holder per seam, never replaced: when another app holds it, or a provider your app's
   shipped copy or adopted tree registered for core holds it, the call raises

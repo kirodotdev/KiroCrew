@@ -86,11 +86,13 @@ SEAM_TRANSFER_STAGING = "transfer_staging"
 SEAM_STOPPED_LOOP_TOMBSTONE = "stopped_loop_tombstone"
 
 #: The seams an app's context may fill (:func:`register_from_context`): each one core
-#: declares a provider protocol for and a core caller asks. :data:`SEAM_TRANSFER_STAGING`
-#: is not one, since nothing asks it.
-DECLARED_SEAMS = frozenset(
-    {SEAM_CREW_RUNTIME, SEAM_AWS_ACCOUNT_POLICY, SEAM_STOPPED_LOOP_TOMBSTONE}
-)
+#: declares a provider protocol for, a core caller asks, and a provider needs the app's
+#: context to answer. :data:`SEAM_TRANSFER_STAGING` is not one, since nothing asks it,
+#: and neither are :data:`SEAM_CREW_RUNTIME` and :data:`SEAM_STOPPED_LOOP_TOMBSTONE`:
+#: their providers need no context, so the one-time load's adopted-tree hook fills them,
+#: and declaring either would leave it claimable by any in-process app wherever that
+#: hook did not run.
+DECLARED_SEAMS = frozenset({SEAM_AWS_ACCOUNT_POLICY})
 
 #: The module a builtin app ships at its package root to register its providers.
 BUILTIN_SEAMS_MODULE = "seams"

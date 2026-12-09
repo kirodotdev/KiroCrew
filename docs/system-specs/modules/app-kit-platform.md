@@ -8244,10 +8244,13 @@ calls `seams.register_from_context` under the context's own name. It reaches les
 the private module a wheel copy imports:
 
 - **Own id only.** The call takes no app id; the context's `name` is the holder.
-- **Declared seams only.** `seam` must be in `seams.DECLARED_SEAMS`: `crew_runtime`,
-  `aws_account_policy` and `stopped_loop_tombstone`, each with a provider protocol a core
-  caller in the table above asks. `transfer_staging`, which nothing asks, and any other
-  name raise `ValueError`, as does a `None` provider.
+- **Declared seams only.** `seam` must be in `seams.DECLARED_SEAMS`, which holds
+  `aws_account_policy` alone: a seam with a provider protocol a core caller in the table
+  above asks, whose provider needs the app's context. `transfer_staging`, which nothing
+  asks, `crew_runtime` and `stopped_loop_tombstone`, whose providers need no context and
+  are filled by an adopted tree's hook (declaring either would leave it claimable by any
+  in-process app wherever that hook did not run), and any other name raise `ValueError`,
+  as does a `None` provider.
 - **One holder, never replaced.** A seam another app holds is refused with
   `PermissionError`, and so is one the same app's wheel copy or adopted tree's hook
   filled during the one-time load, which runs before the registration so its providers
@@ -8255,7 +8258,12 @@ the private module a wheel copy imports:
   the seam, the app's context registration is therefore refused and the wheel copy's
   provider keeps answering. The same app registering again from a context of the same
   load replaces its own context provider, so a retried `on_startup` does not fail; the
-  private `seams.register` cannot replace a context-held seam under any id.
+  private `seams.register` cannot replace a context-held seam under any id. Among
+  in-process apps a declared seam is first-come, as the private registry already was:
+  once the wheel copy is gone, an enabled app can hold `aws_account_policy` while
+  aws-control is off (its default), and aws-control's own later registration is then
+  refused with `PermissionError`; the app should log or surface that refusal so an
+  operator can see why the consent target fell back.
 - **The load's, and released with it.** Each context records the module loader's load
   generation for its app when it is built (`module_loader._current_generation`), and
   the registration is refused with `PermissionError` once that generation has moved.
