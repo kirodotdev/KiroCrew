@@ -825,6 +825,9 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
+        # The item map now keeps a window of the newest ids past its first ones, so a
+        # savepoint that refused them describes another map and refolds cold.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "
