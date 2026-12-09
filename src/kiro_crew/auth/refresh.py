@@ -192,6 +192,15 @@ async def ensure_fresh(
                     raise IdentitySignedOut(f"identity {token.identity} was signed out")
                 if _keep(current):
                     return current
+                # The issuer already refused this very refresh token in this
+                # process: asking again cannot change the answer, and a KAS engine
+                # asks about twice a second while signed out, so each ask would be
+                # one more issuer call. A new sign-in saves another refresh token,
+                # which this check does not match.
+                if store.refused_in_process(current):
+                    raise RefreshRejected(
+                        f"{current.identity} refresh token was already refused by the issuer"
+                    )
                 try:
                     refreshed = await _refresh(current, session=session)
                 except RefreshRejected:
