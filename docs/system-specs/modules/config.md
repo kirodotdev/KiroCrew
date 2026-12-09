@@ -1154,9 +1154,13 @@ than pointing the operator at a command for something already fixed:
   says nothing about what the base materialized, so a base drift is still reported
   when an overlay masks it, and an overlay-only value is not reported at all. One
   line rather than one per key: the registry is append-only, so a per-key line
-  grows without bound on exactly the long-lived installs with the most real drift,
-  and it lands on every short-lived `kirocrew` invocation, where the
-  once-per-process guard buys nothing because there the process IS the invocation.
+  grows without bound on exactly the long-lived installs with the most real drift.
+  The line is said by the gateway, not by every short-lived `kirocrew` command:
+  there the once-per-process guard buys nothing because the process IS the
+  invocation, so the record carries `migration.GATEWAY_LOG_ONLY` and
+  `cli_logging._not_a_terminal_notice` keeps it off the terminal of every command
+  but `gateway` unless `-v` is given. `doctor` and `config defaults` render the
+  same drift per key on demand.
   The per-key text is still emitted at debug, so `-vv` keeps it in the log. The one
   per-key text the line does carry is the note of a `meaning_moved` row, because
   that stored value now selects a different behaviour from the one its operator
