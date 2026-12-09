@@ -1750,9 +1750,13 @@ function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Sh
  */
 function topInset(s: Shape): string | undefined {
   if (s.valign !== 'top') return undefined
-  if (s.kind === 'ellipse') return `${Math.round(s.h * 0.15)}px ${Math.round(s.w * 0.22)}px`
-  if (s.kind === 'diamond') return `${Math.round(s.h * 0.26)}px ${Math.round(s.w * 0.28)}px`
-  return undefined
+  const [top, side] = s.kind === 'ellipse' ? [s.h * 0.15, s.w * 0.22]
+    : s.kind === 'diamond' ? [s.h * 0.26, s.w * 0.28]
+      : s.kind === 'rect' ? [14, 14] : [undefined, undefined]
+  if (top === undefined || side === undefined) return undefined
+  // On a shape too short for the inset, Top never starts the first line lower than Middle would.
+  const line = (s.fontSize ?? defaultFontSize(s.kind)) * 1.35
+  return `${Math.round(Math.min(top, Math.max(0, (s.h - line) / 2)))}px ${Math.round(side)}px`
 }
 
 function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void; onEmphasis: (style: EmphasisStyle) => void }) {

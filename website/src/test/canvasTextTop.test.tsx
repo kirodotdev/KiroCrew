@@ -94,6 +94,15 @@ describe('text at the top of a shape', () => {
       expect(screen.getByText('Centred').style.padding).toBe('14px')
     })
 
+    it('never starts the first line of a short top-aligned shape lower than a centred one', () => {
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [
+        shape('r', 'rect', 0, 0, { w: 40, h: 30, valign: 'top', text: 'Tiny' }),
+        shape('t', 'rect', 300, 0, { valign: 'top', text: 'Normal' }),
+      ] }} />)
+      expect(screen.getByText('Tiny').style.padding).toBe('4px 14px')
+      expect(screen.getByText('Normal').style.padding).toBe('14px')
+    })
+
     it('a mixed selection highlights neither row, and Top sets every selected shape', () => {
       render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0, { valign: 'top' }), shape('b', 'rect', 0, 300)] }} />)
       fireEvent.keyDown(screen.getByTestId('canvas-editor'), { key: 'a', ctrlKey: true })
