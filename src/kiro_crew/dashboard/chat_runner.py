@@ -419,6 +419,7 @@ from kiro_crew.dashboard.handlers.usage import (
     read_effective_agent,
     read_turn_model,
 )
+from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
 from kiro_crew.dashboard.prompt_handoff import prompt_handed_off
@@ -1644,6 +1645,7 @@ async def _run_chat(
         else:
             turn_timing.resume(_timing_hidden)
         await _close_agent_turn_stream(turn)
+        clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
         _local_turn_marker_generation = turn._local_turn_marker_generation

@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
-from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+from kiro_crew.agent_sdk.kas_engine import (
+    discards_mcp_oauth,
+    oauth_version_features,
+    sends_mcp_client_secret,
+)
 from kiro_crew.agent_sdk.kas_telemetry_notice import notice_gets_row
 from kiro_crew.agent_sdk.spec_hooks import (
     _MAX_SPEC_HOOKS,
@@ -302,6 +306,8 @@ async def _prepare_spec_hooks(
                 # takes the secret through `setClientSecret`.
                 withholds_oauth_secret=on_kas,
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(client),
+                # A block that keeps only an `oauth.mode` reaches an engine whose version takes it.
+                oauth_features=oauth_version_features(client) if on_kas else frozenset(),
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,

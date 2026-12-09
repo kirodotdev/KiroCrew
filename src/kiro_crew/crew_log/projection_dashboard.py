@@ -387,10 +387,10 @@ def _mistake_key(code: str, field: str) -> str:
     """The group key, ``(code, field)`` flattened.
 
     Flattened because fold state is JSON on disk and a tuple key is not, and
-    separated by a character neither half can contain: a refusal code is a bare
-    identifier and a field name matches ``manifest._FIELD``, so neither carries a
-    space. Without that the two halves could be split wrongly on read-back and two
-    different mistakes would land on one group.
+    separated by a space, which a refusal code (a bare identifier) cannot contain,
+    so two different mistakes never share a key. The FIELD half can hold a space:
+    an ``unknown_field`` refusal records the name the agent asked for, verbatim. So
+    nothing matches a group on a suffix of this key; it reads the group's ``field``.
     """
     return f"{code} {field}"
 
@@ -430,8 +430,8 @@ def _mistakes_step(state: dict[str, Any], entry: Entry) -> None:
             wrong = _panel_text(raw, DASHBOARD_FIELD_LIMIT)
             if not wrong:
                 continue
-            for key, group in state["groups"].items():
-                if key.endswith(f" {wrong}"):
+            for group in state["groups"].values():
+                if group.get("field") == wrong:
                     fixes: list[str] = group.setdefault("corrected_to", [])
                     if field and field not in fixes:
                         fixes.append(field)

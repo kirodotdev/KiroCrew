@@ -626,7 +626,7 @@ def test_no_bound_member_depends_on_the_class_body_it_left() -> None:
 
 # -- patch reach -----------------------------------------------------------------------
 
-_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins")
+_PATCH_TREES = (_ROOT / "test", _SRC / "apps" / "builtins", _SRC / "crew_image")
 _STRING_TARGET = re.compile(r"""["']kiro_crew\.history_consolidation\.([A-Za-z_]\w*)""")
 _ALIASES = (
     re.compile(r"from kiro_crew import [^\n]*?\bhistory_consolidation\b(?: as (\w+))?"),

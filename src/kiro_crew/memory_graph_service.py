@@ -908,6 +908,9 @@ class StoreGraph:
         self._counted(0, total)
         if gone:
             layout.remove(gone, built_at=planned)
+        # An edited row's old words name nothing any more (its sources go first,
+        # before placing it again keeps it in its topic).
+        layout.drop_edited_name_sources(self.db_path, built_at=planned)
         # New rows, and rows whose vector appeared or changed, PLACE_BATCH at a
         # time: each batch's vectors and tags are read from the store and placed
         # outside the layout file's lock, which only the batch's writes take, so

@@ -3,9 +3,19 @@ as paged JSON or SSE.
 
 What this route serves so far:
 
-* The machine owner alone, as the conversation routes do. A Shared Crew teammate, an
-  app credential and an internal caller get ``403 owner_only`` before anything is
-  read and before any wait or stream begins, whichever stream they ask for.
+* The machine owner, and an app credential of local authorization, as the
+  conversation routes do. A Shared Crew teammate and an internal caller get
+  ``403 owner_only`` before anything is read and before any wait or stream begins,
+  whichever stream they ask for.
+* A caller reads the stream of a conversation it started and of no other: the
+  owner's own, or the ones an app's grant opened. Another caller's conversation
+  answers ``404 not_found`` before its events are read, as an id nobody was given
+  does, so no cursor, ``latest_seq`` or ``410`` of it is ever answered.
+* An app credential needs ``conversations:read`` for a conversation stream
+  (``403 insufficient_scope`` without it, whatever other scope let it through the
+  route's row) and is refused the instance stream (``403 owner_only``): nothing is
+  written to a grant's own instance stream. Both are answered before anything is
+  read or counted.
 * The conversation stream, with ``?conversation=conv_...``: the events
   ``turn.started``, ``message.created`` and ``turn.completed`` of the turns
   ``POST /v1/responses`` runs in the conversation (``crew_api_responses``), and the
@@ -28,9 +38,14 @@ What this route serves so far:
 * ``Accept: text/event-stream``: the same stream as Server-Sent Events
   (``crew_api_event_sse``). Its cursor is ``Last-Event-ID`` when that header is sent
   and not empty, else ``since``; ``limit`` and ``wait`` are checked and not used.
-* At most :data:`MAX_WAITING` waiting requests and SSE streams at once, of both
+* At most :data:`MAX_WAITING` waiting requests and SSE streams at once for each
+  caller (the owner, and each grant whichever of its tokens it sends), of both
   streams counted together; one more is ``429 concurrency_limit`` before any wait or
-  frame. Closing the gateway ends every wait and every stream.
+  frame. One caller's count never refuses another's request. Closing the gateway
+  ends every wait and every stream.
+* An app credential is judged again before a ``wait`` answers and while its SSE
+  stream is open (``crew_api_event_sse``): a grant revoked, expired or paused
+  meanwhile gets the 401 or 403 it would get now, and no events.
 """
 
 from __future__ import annotations
@@ -44,22 +59,28 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_event_sse as event_sse
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_auth import (
+    OWNER_ONLY_PUBLIC_ROUTES,
+    app_credential_refusal_now,
+)
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
-    OWNER,
+    Caller,
     ConversationStore,
     audit,
+    caller_of,
     missing,
+    refused,
     unavailable,
 )
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
-from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _Invalid, _whole_number
 from kiro_crew.dashboard.crew_api_response_records import is_conversation_id
+from kiro_crew.dashboard.crew_api_scopes import APP_REFUSED, CREDENTIAL_KEY, Refusal
+from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +95,12 @@ LIMIT_DEFAULT: Final = 100
 WAIT_MAX_SECS: Final = 30
 #: The most waiting requests and SSE streams at once. A proposal: the contract's own
 #: proposed ceiling of event streams for one user, 10, as the accepted amendment (8)
-#: of the operation applies it to waits. The owner is the one caller.
+#: of the operation applies it to waits. Counted for each caller on its own.
 MAX_WAITING: Final = 10
+#: The owner's key in the count of waits and streams. A grant's key is its id.
+OWNER_COUNT: Final = "owner"
+#: The scope a conversation stream needs, whatever else the route's row admits.
+CONVERSATION_SCOPE: Final = "conversations:read"
 #: The header a browser's ``EventSource`` sends on reconnect: the last ``id:`` it read.
 LAST_EVENT_ID: Final = "Last-Event-ID"
 SSE: Final = "text/event-stream"
@@ -94,18 +119,23 @@ class _Stream:
 
 
 def _read(
-    store: ConversationStore, conversation_id: str, since: int | None, limit: int
+    store: ConversationStore,
+    conversation_id: str,
+    since: int | None,
+    limit: int,
+    caller: Caller,
 ) -> dict[str, Any] | None:
-    """The page of the owner's conversation, or ``None`` when it names none. Blocks."""
-    if store.load(conversation_id, OWNER) is None:
+    """The page of *caller*'s conversation, or ``None`` when it names none of theirs.
+    Blocks."""
+    if store.load(conversation_id, caller) is None:
         return None
     return store.events.events_after(conversation_id, since, limit)
 
 
-def _conversation_stream(store: ConversationStore, conversation_id: str) -> _Stream:
+def _conversation_stream(store: ConversationStore, conversation_id: str, caller: Caller) -> _Stream:
     def read(cid: str, since: int | None, limit: int) -> dict[str, Any] | None:
         # Looked up at each call: a test reads through it.
-        return _read(store, cid, since, limit)
+        return _read(store, cid, since, limit, caller)
 
     return _Stream(store.events, conversation_id, read, f"conversation={conversation_id}")
 
@@ -148,11 +178,66 @@ def _last_event_id(request: web.Request) -> int | None:
     return int(raw)
 
 
+def _full(counter: EventLog, who: str) -> bool:
+    """Whether *who* already holds every wait and stream one caller may."""
+    return counter.waits.get(who, 0) >= MAX_WAITING
+
+
+def _hold(counter: EventLog, who: str) -> None:
+    counter.waits[who] = counter.waits.get(who, 0) + 1
+
+
+def _release(counter: EventLog, who: str) -> None:
+    left = counter.waits.get(who, 0) - 1
+    if left > 0:
+        counter.waits[who] = left
+    else:
+        # No row is kept for a caller that holds nothing: a grant can be revoked.
+        counter.waits.pop(who, None)
+
+
+async def _app_refusal(request: web.Request, conversation_id: str | None) -> web.Response | None:
+    """Why an app credential may not read the stream it asks for, or ``None``.
+
+    The route's row lets a credential through that holds any one of its three
+    scopes. A conversation stream is the class ``conversations:read`` names, and a
+    grant's own instance stream is not served.
+    """
+    credential = request.get(CREDENTIAL_KEY)
+    if credential is None:
+        return None
+    if conversation_id is None:
+        refusal = Refusal("owner_only", APP_REFUSED, "owner_only")
+        headers: dict[str, str] | None = {"X-Auth-Required": "true"}
+    elif CONVERSATION_SCOPE not in credential.scopes:
+        refusal = Refusal("insufficient_scope", f"needs {CONVERSATION_SCOPE}", "insufficient_scope")
+        headers = None
+    else:
+        return None
+    caller = str(request.get("user") or "unknown")
+
+    def write() -> None:
+        sel().log_api_access(
+            caller=caller,
+            operation=OPERATION,
+            outcome="denied",
+            source="crew_api",
+            resources="stream=instance" if conversation_id is None else "stream=conversation",
+            error=refusal.audit,
+        )
+
+    try:
+        await asyncio.to_thread(write)
+    except Exception:  # the audit row must never change the outcome
+        logger.warning("No audit row written for %s (denied, %s)", OPERATION, refusal.audit)
+    return refusal.response(request, headers)
+
+
 async def _sse(
-    request: web.Request, counter: EventLog, stream: _Stream, since: int | None
+    request: web.Request, counter: EventLog, who: str, stream: _Stream, since: int | None
 ) -> web.StreamResponse:
     """*stream* as SSE from *since*, or the refusal that opens none. *counter* holds
-    the count of every wait and stream of the gateway."""
+    the count of the waits and streams of each caller, *who* is this one's key."""
     log, key = stream.log, stream.key
     # Listening before the read: an event written between the two ends the first wait.
     heard = log.listen(key)
@@ -162,9 +247,9 @@ async def _sse(
         await audit(request, OPERATION, f"{stream.named} found={'yes' if page else 'no'}")
         if page is None:
             return missing(request)
-        if counter.waits >= MAX_WAITING:
+        if _full(counter, who):
             return _too_many(request)
-        counter.waits += 1
+        _hold(counter, who)
         counted = True
         cursor = page["latest_seq"] if since is None else since
         return await event_sse.serve(request, log, key, stream.read, page, cursor, heard)
@@ -175,16 +260,21 @@ async def _sse(
         return unavailable(request)
     finally:
         if counted:
-            counter.waits -= 1
+            _release(counter, who)
         log.unlisten(key, heard)
 
 
 async def _events(request: web.Request) -> web.StreamResponse:
-    denied = await _host_owner_refusal(request, OPERATION)
+    denied = await refused(request, OPERATION)
     if denied is not None:
         return denied
+    caller = caller_of(request)
     sse = SSE in request.headers.get("Accept", "")
     conversation_id = request.query.get("conversation")
+    # Before anything is read or counted, whatever else the request sends.
+    denied = await _app_refusal(request, conversation_id)
+    if denied is not None:
+        return denied
     try:
         since = _whole_number(request, "since", 0, None)
         limit = _whole_number(request, "limit", 0, LIMIT_MAX)
@@ -204,11 +294,12 @@ async def _events(request: web.Request) -> web.StreamResponse:
         await audit(request, OPERATION, "conversation=invalid found=no")
         return missing(request)
     else:
-        stream = _conversation_stream(store, conversation_id)
-    # Every wait and stream of the gateway counts against one ceiling.
+        stream = _conversation_stream(store, conversation_id, caller)
+    # The waits and streams of one caller count against that caller's own ceiling.
     counter = store.events
+    who = caller.grant or OWNER_COUNT
     if sse:
-        return await _sse(request, counter, stream, since if resumed is None else resumed)
+        return await _sse(request, counter, who, stream, since if resumed is None else resumed)
     log, key = stream.log, stream.key
     # Listening before the read: an event written between the two ends the wait.
     heard = log.listen(key)
@@ -218,17 +309,21 @@ async def _events(request: web.Request) -> web.StreamResponse:
         if page is None:
             return missing(request)
         if wait and not page["events"] and limit:
-            if counter.waits >= MAX_WAITING:
+            if _full(counter, who):
                 return _too_many(request)
             # A request with no cursor waits for what comes after this moment.
             cursor = page["latest_seq"] if since is None else since
-            counter.waits += 1
+            _hold(counter, who)
             try:
                 await asyncio.wait_for(asyncio.shield(heard), wait)
             except asyncio.TimeoutError:
                 pass
             finally:
-                counter.waits -= 1
+                _release(counter, who)
+            # The grant may have been revoked, expired or paused while it waited.
+            denied = await app_credential_refusal_now(request)
+            if denied is not None:
+                return denied
             page = await asyncio.to_thread(stream.read, key, cursor, limit)
             if page is None:
                 return missing(request)
@@ -257,6 +352,6 @@ async def close_event_waits(app: web.Application) -> None:
     await asyncio.to_thread(instance.closed_cleanly)
 
 
-#: GET /v1/crew/events. Served by the owner gate, then by the machine-owner check in
-#: the handler.
-api_events = owner_route(_events, OPERATION)
+#: GET /v1/crew/events. An app credential is judged by the route's row; every other
+#: caller by the owner gate, then by the machine-owner check in the handler.
+api_events = owner_route(_events, OPERATION, app_route=("GET", PATH))

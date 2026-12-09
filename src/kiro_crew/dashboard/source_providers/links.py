@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import re
 import string
-import unicodedata
 from collections.abc import Iterator
 from pathlib import PurePosixPath
 from urllib.parse import parse_qsl, urlparse, urlunparse
 
 from kiro_crew.dashboard.source_providers import contract, hosts, plugins
 from kiro_crew.dashboard.source_providers.contract import RepoRef, SourceRef
+from kiro_crew.url_token_end import ends_url_at
 
 # Path markers that identify a GitLab object, paired with the SourceRef kind
 # they produce. Plain string literals matched with rfind -- deliberately not a
@@ -34,9 +34,8 @@ _GITHUB_SEGMENT_KINDS = {"pull": "change", "issues": "issue"}
 
 # Characters that terminate a raw ``https://`` token inside message text. Shared
 # by every transcript scanner so the token boundary cannot drift between them.
-# A non-ASCII punctuation mark or space (Unicode category P or Z) ends the token
-# too: CJK prose puts a fullwidth mark such as 。 or （ straight after a link.
-# An ellipsis (… ‥) does not: it marks a URL cut short, which must not parse.
+# A non-ASCII character ends the token where :func:`ends_url_at` says so: a
+# fullwidth mark such as 。 or （ does, an ellipsis (… ‥) does not.
 _SOURCE_URL_STOP_CHARS = frozenset(" \t\n<>()[]{}\"'")
 
 
@@ -44,7 +43,7 @@ def _ends_source_url(char: str, stop_chars: frozenset[str]) -> bool:
     """Does *char* end a raw source-URL token?"""
     if char.isascii():
         return char in stop_chars
-    return char not in "‥…" and unicodedata.category(char)[0] in "PZ"
+    return ends_url_at(char)
 
 
 def iter_source_url_candidates(

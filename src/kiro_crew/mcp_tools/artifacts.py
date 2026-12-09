@@ -779,7 +779,11 @@ def _scan_block(d: dict) -> dict | None:
 
 def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     has_slug = bool(args.get("artifact_slug"))
-    has_dir = bool(args.get("local_dir"))
+    # local_dir is validated byte-for-byte downstream (item_no_sanitize), so trim
+    # its edge whitespace here, once: the forwarded preview value and the stored
+    # confirm value must match, or confirm never finds the folder.
+    local_dir = str(args.get("local_dir") or "").strip()
+    has_dir = bool(local_dir)
     if has_slug and has_dir:
         return "Error: provide exactly one of artifact_slug or local_dir"
     if not has_slug and not has_dir:
@@ -797,8 +801,8 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
     deploy_body: dict[str, Any] = {"site_id": args["site_id"]}
     if args.get("artifact_slug"):
         deploy_body["artifact_slug"] = args["artifact_slug"]
-    if args.get("local_dir"):
-        deploy_body["local_dir"] = args["local_dir"]
+    if local_dir:
+        deploy_body["local_dir"] = local_dir
     if args.get("profile"):
         deploy_body["profile"] = args["profile"]
     if args.get("ttl_hours") is not None:
@@ -840,7 +844,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
             "created_at_epoch": created,
             "site_id": args["site_id"],
             "artifact_slug": args.get("artifact_slug", ""),
-            "local_dir": args.get("local_dir", ""),
+            "local_dir": local_dir,
             "profile": d.get("profile", args.get("profile", "")),
             "region": d.get("region", ""),
             "ttl_hours": args.get("ttl_hours", 72),
@@ -870,7 +874,7 @@ def deploy_artifact(name: str, args: dict[str, Any]) -> str:
         "created_at_epoch": created,
         "site_id": args["site_id"],
         "artifact_slug": args.get("artifact_slug", ""),
-        "local_dir": args.get("local_dir", ""),
+        "local_dir": local_dir,
         "profile": d.get("profile", args.get("profile", "")),
         "region": d.get("region", deploy_body.get("region", "")),
         "ttl_hours": args.get("ttl_hours", 72),

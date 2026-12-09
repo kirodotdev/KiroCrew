@@ -14,9 +14,15 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.acp._dispatch import is_shell_kind
 from kiro_crew.acp.client import AcpError, AcpTimeoutError
-from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRuntimeError, continue_timed_out_calls
+from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    AcpRuntimeError,
+    continue_timed_out_calls,
+    is_sandbox_init_failure,
+)
 from kiro_crew.agent_sdk.host_auth import for_terminal
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
+from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
 from kiro_crew.cli_chat_runs import ChatRun, note_turn, start_run
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import (
@@ -59,6 +65,7 @@ from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
+from kiro_crew.platform.context import redact_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -363,7 +370,11 @@ def _resolve_cli_agent(cfg: KiroCrewConfig, name: str) -> tuple[str, str | None,
 
 
 async def _chat(
-    message: str | None, model: str | None, agent: str | None = None, run: ChatRun | None = None
+    message: str | None,
+    model: str | None,
+    agent: str | None = None,
+    run: ChatRun | None = None,
+    result: ChatResult | None = None,
 ) -> None:
     """Run a single message or interactive chat session; :class:`ChatRun` documents *run*."""
     # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
@@ -396,6 +407,8 @@ async def _chat(
             )
         except UnknownMemoryStore as exc:
             print(f"\n❌ {safe_terminal_line(str(exc))}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
     provider: LLMProvider = build_provider_factory(cfg)(
         _CLI_SESSION_KEY,
@@ -466,6 +479,8 @@ async def _chat(
             from kiro_crew.cli_models import unoffered_text
 
             print(f"\n❌ {unoffered_text(provider.model_pin_refused)}", file=sys.stderr)
+            if result is not None:
+                raise result.fail(BACKEND, unoffered_text(provider.model_pin_refused))
             sys.exit(1)
 
         if message:
@@ -474,7 +489,12 @@ async def _chat(
             # than blocking a caller that may be a script.
             built = await context.first_message(provider, message)
             await _send_and_print(
-                provider, built or message, interactive=False, gate=gate, new_session=True
+                provider,
+                built or message,
+                interactive=False,
+                gate=gate,
+                new_session=True,
+                result=result,
             )
             await note_turn(run, provider, message)
         else:
@@ -495,7 +515,12 @@ async def _chat(
 
 
 def _run_chat(
-    message: str | None, model: str | None, agent: str | None = None, run: ChatRun | None = None
+    message: str | None,
+    model: str | None,
+    agent: str | None = None,
+    run: ChatRun | None = None,
+    *,
+    json_result: bool = False,
 ) -> None:
     """Run chat at the sync CLI boundary and render SIGINT as a clean exit.
 
@@ -520,11 +545,17 @@ def _run_chat(
     call is ``asyncio.run``. Spelling it here makes the audit demand a resource-limit
     ``preexec_fn`` and a cgroup scope for a child this function never creates, and makes
     this function's own ``BENIGN_SPAWNS`` entry read as stale.
+
+    *json_result*: every outcome but Ctrl-C prints the :class:`ChatResult` after shutdown.
     """
+    result = ChatResult() if json_result else None
     try:
-        asyncio.run(_chat(message, model, agent=agent, run=run))
+        asyncio.run(_chat(message, model, agent=agent, run=run, result=result))
     except KeyboardInterrupt:
-        print("\nBye! 👻")
+        print("\nBye! 👻", file=sys.stdout if result is None else sys.stderr)
+        return
+    except ChatTurnFailed:
+        pass
     except (SandboxCeilingUnsealable, SandboxUnavailableError) as exc:
         # Escaped HERE as well as in the formatters that build these sentences, and the
         # duplication is the point: this handler takes ANY builder of this exception,
@@ -539,7 +570,9 @@ def _run_chat(
             "   Run `kirocrew doctor` to see this before the next spawn.",
             file=sys.stderr,
         )
-        sys.exit(1)
+        if result is None:
+            sys.exit(1)
+        result.fail(SANDBOX, str(exc))
     except (AcpError, AcpRuntimeError) as exc:
         # A backend that refuses to start, before any turn or on the REPL's restart
         # after a compaction, prints its message as a failed turn does in
@@ -548,7 +581,13 @@ def _run_chat(
         # the engine raises; the stack trace goes to the debug log only.
         logger.debug("chat backend refused to start", exc_info=True)
         print(f"\n❌ {for_terminal(str(exc))}", file=sys.stderr)
-        sys.exit(1)
+        if result is None:
+            sys.exit(1)
+        result.fail(SANDBOX if is_sandbox_init_failure(exc) else BACKEND, str(exc))
+    if result is not None:
+        message = redact_via_context(result.error["message"]) if result.error else ""
+        print(result.to_json(redact_via_context("".join(result.parts)), message))
+        sys.exit(0 if result.error is None else 1)
 
 
 def _can_prompt(interactive: bool) -> bool:
@@ -1473,8 +1512,11 @@ async def _send_and_print(
     interactive: bool = False,
     gate: _ToolGate | None = None,
     new_session: bool = False,
+    result: ChatResult | None = None,
 ) -> None:
     """Stream a single message to stdout, handling errors and timeouts.
+
+    *result* (``--json``) takes what plain mode prints; a failure raises ChatTurnFailed.
 
     ``interactive`` says whether the caller is the REPL, which may stop and ask
     a human, or single-message mode, which may not. It is passed explicitly
@@ -1506,6 +1548,13 @@ async def _send_and_print(
     undelivered: list[str] = []
     # A quoted directive marker line is protocol: held to its newline, then dropped.
     quoted = QuotedDirectiveFilter()
+
+    def emit(text: str) -> None:
+        if result is None:
+            print(text, end="", flush=True)
+        else:
+            result.parts.append(text)
+
     try:
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn, on the same session (``acp.timed_out_continuation``).
@@ -1515,7 +1564,9 @@ async def _send_and_print(
         ):
             if event.kind == EVENT_TEXT_CHUNK:
                 reply.append(event.text)
-                print(quoted.feed(event.text), end="", flush=True)
+                if result is not None and is_tool_interrupted_marker(event.text):
+                    result.note_interrupted()
+                emit(quoted.feed(event.text))
             elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
                 hooks = await switched(provider, hooks, event)
             elif event.kind == EVENT_TOOL_CALL and hooks is not None:
@@ -1526,7 +1577,7 @@ async def _send_and_print(
                 # A native sub-agent's finished call: its PostToolUse, as for the turn's own.
                 await hooks.on_child_result(event)
             elif event.kind == EVENT_PERMISSION_REQUEST:
-                print(quoted.flush(), end="", flush=True)  # the held text goes above the prompt
+                emit(quoted.flush())  # the held text goes above the prompt
                 # The backend holds the turn open until this is answered, so an
                 # unhandled request is not a missed prompt -- it is a turn that
                 # never ends.
@@ -1539,7 +1590,9 @@ async def _send_and_print(
                     hooks=hooks,
                 )
             elif event.kind == EVENT_COMPLETE:
-                print(quoted.flush(), end="", flush=True)
+                emit(quoted.flush())
+                if result is not None:
+                    result.completion = event
                 # The text was printed as it streamed, so the error carries
                 # none: the timeout branch below must not print it twice.
                 unfinished = unfinished_turn_error(event, "")
@@ -1548,15 +1601,27 @@ async def _send_and_print(
                 if hooks is not None:
                     await stop(hooks, "".join(reply), str(event.stop_reason or ""))
                 break
-        print(quoted.flush())  # a stream that ended without a complete event, and the newline
+        if result is None:
+            print(quoted.flush())  # a stream that ended without a complete event, and the newline
+        else:
+            result.end_turn()
     except AcpTimeoutError as e:
-        if e.partial_output:
+        if e.partial_output and result is None:
             print(e.partial_output)
         print("\n⏱️  Response timed out.", file=sys.stderr)
+        if result is not None:
+            raise result.fail(TIMEOUT, str(e)) from None
         sys.exit(1)
     except AcpError as e:
         print(f"\n❌ {for_terminal(str(e))}", file=sys.stderr)
+        if result is not None:
+            kind = SANDBOX if is_sandbox_init_failure(e) else BACKEND
+            raise result.fail(kind, str(e)) from None
         sys.exit(1)
+    finally:
+        if result is not None:  # the held text arrived too; the model is read as the turn ends
+            emit(quoted.flush())
+            result.note_model(provider)
     if undelivered:
         print(
             "↪ This backend could not take your reply mid-turn; sending it as your next message.",

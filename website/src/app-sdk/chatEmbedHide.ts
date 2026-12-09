@@ -22,6 +22,8 @@ export const CHAT_EMBED_HIDE_KEYS = [
   'toolDetails',
   /** The follow-up suggestion chips above the composer. */
   'followUps',
+  /** The running turn's reasoning row in the transcript. */
+  'thinking',
 ] as const
 
 /** One part of `ChatEmbed` that `hide` can remove. */

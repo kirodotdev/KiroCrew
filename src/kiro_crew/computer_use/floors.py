@@ -3,11 +3,16 @@
 A rule kept inside one driver's files would bind only that driver, and a new
 backend (the upstream driver, a remote executor, a test double) could skip it by
 not re-implementing it. The floors below are enforced here, by :mod:`.service`, on
-whatever a backend returns, so swapping the driver cannot weaken them. Two helpers
-are NOT service floors: :func:`check_launch_query` and :func:`representative_window`
-are called by the upstream backend (``driver_runtime.backend.CuaBackend``) only,
-because the native backends resolve launches and windows through their own
-catalogs:
+whatever a backend returns or before a backend is called, so swapping the driver
+cannot weaken them.
+
+One rule here is applied by the drivers instead: :func:`representative_window`,
+which every driver that keeps one window per process calls (the macOS driver and
+the upstream driver). Only the driver knows whether its input goes to a process or
+to one window. The Windows driver lists every window, because its input goes to one
+window, and keeps a denied title per window handle itself. The upstream driver's
+backend runs :func:`check_launch_query` a second time, with ``shell_syntax=True``.
+The rules:
 
 * **Screenshot suppression** (:func:`screenshot_permitted`,
   :func:`harden_snapshot`): no pixels leave a backend for a window that holds a
@@ -25,13 +30,16 @@ catalogs:
   app B. A backend with an occlusion-aware native hit test says so with
   ``confines_points_natively``; every other backend is held to the window bounds,
   and a backend that cannot report bounds is refused (fail closed).
-* **Self-window preference** (:func:`representative_window`): when one process
-  owns several windows, the one whose title trips the built-in denylist (Kiro
-  Crew's own dashboard in a browser tab) represents the process, so the deny
-  cannot be dodged by asking about a sibling window.
-* **Launch by name only** (:func:`check_launch_query`): a launch query is an
-  application NAME; paths, argument vectors and URLs are refused before any
-  catalog is consulted.
+* **Self-window preference** (:func:`representative_window`, in the drivers): when
+  one process owns several windows, the one whose title trips the built-in
+  denylist (Kiro Crew's own dashboard in a browser tab) represents the process, so
+  the deny cannot be dodged by asking about a sibling window.
+* **Launch by name only** (:func:`check_launch_query`, in
+  ``service.launch_app``): a launch query is an application NAME; paths, flags and
+  URLs are refused before any backend or catalog is consulted. Shell syntax is
+  refused only on the downloaded driver's backend (``shell_syntax=True``): a native
+  driver just compares the query with its catalog's names, and an installed app's
+  name can hold a character such as ``&``.
 
 The JPEG spool rules (``mkstemp`` 0o600 inside a 0o700 directory, ring trim)
 are in ``service._persist_image``, which every backend that returns bytes goes
@@ -68,8 +76,11 @@ ERR_LAUNCH_NOT_A_NAME = (
     "(for example 'Calculator'), never a path, a command line or a URL"
 )
 
-#: Characters that make a launch query something other than a plain name.
-_LAUNCH_FORBIDDEN = frozenset('/\\:*?"<>|%$`;&~\n\r\t\0')
+#: Characters that make a launch query a path, a URL or more than one line of text.
+_LAUNCH_NOT_A_NAME = frozenset("/\\:\n\r\t\0")
+#: Characters a shell reads as syntax. An installed app's name may hold one (the
+#: macOS bundle "Brother iPrint&Scan"), so only ``shell_syntax=True`` refuses them.
+_LAUNCH_SHELL_SYNTAX = frozenset('*?"<>|%$`;&~')
 
 
 def screenshot_withheld_reason(snap: Snapshot) -> "str | None":
@@ -156,21 +167,35 @@ def check_point_in_window(
     return None
 
 
-def representative_window(windows: Sequence[AppRef]) -> "AppRef | None":
-    """The window that stands for its process: a denied title wins, else the first."""
+def representative_window(
+    windows: Sequence[AppRef], *, bot_name: "str | None" = None
+) -> "AppRef | None":
+    """The window that stands for its process: a denied title wins, else the first.
+
+    *bot_name* is the dashboard's configured name. A caller choosing for many
+    processes in one pass reads it once and passes it, so the config is not read
+    again for each process; ``None`` reads it here.
+    """
     if not windows:
         return None
-    bot_name = enable_state.dashboard_bot_name()
+    if bot_name is None:
+        bot_name = enable_state.dashboard_bot_name()
     for window in windows:
         if policy.title_is_denied(window.window_title, bot_name):
             return window
     return windows[0]
 
 
-def check_launch_query(query: str) -> "str | None":
-    """Refuse a launch query that is not a plain application name."""
+def check_launch_query(query: str, *, shell_syntax: bool = False) -> "str | None":
+    """Refuse a launch query that is not a plain application name.
+
+    A query that is empty, starts with ``-`` or ``.``, or holds a path separator, a
+    colon or a control character is refused. With *shell_syntax*, so is one that holds
+    a character a shell reads as syntax.
+    """
     text = query.strip()
-    if not text or text.startswith(("-", ".")) or any(ch in _LAUNCH_FORBIDDEN for ch in text):
+    forbidden = _LAUNCH_NOT_A_NAME | _LAUNCH_SHELL_SYNTAX if shell_syntax else _LAUNCH_NOT_A_NAME
+    if not text or text.startswith(("-", ".")) or any(ch in forbidden for ch in text):
         return ERR_LAUNCH_NOT_A_NAME.format(query=query[:64])
     return None
 

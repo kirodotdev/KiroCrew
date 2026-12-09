@@ -331,7 +331,10 @@ def _status(_args: argparse.Namespace) -> int:
     root = kas_bundle.kas_engines_root()
     runs = pinned_version()
     installed = kas_bundle.installed_bundle()
-    print(f"bundle route:  {'on' if cfg.kas_bundle else 'off'}  (agent.kas_bundle)")
+    # The route the next spawn takes, as doctor reports it: with agent.kas_bundle
+    # off the bundle is still taken when kiro-cli's relay cannot run here.
+    route = kas_bundle.kas_route()
+    print(f"bundle route:  {'on' if route.bundle else 'off'}  -- {route.describe()}")
     pin = host_pin_version()
     pin_note = "" if runs == pin else f"  ({KAS_VERSION_OVERRIDE_ENV} override)"
     print(f"pinned:        KAS {pin}; runs {runs}{pin_note}")

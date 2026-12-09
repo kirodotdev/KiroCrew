@@ -38,13 +38,16 @@ def _governance_pinned_command_ids(ctx: object) -> set[str]:
     """
     from kiro_crew.platform.context import PlatformCompositionError
 
+    # A profile that could not be loaded may have pinned a pin-only row and lost
+    # its bind, so no bound-profile deny plane enforces it: refuse those rows.
+    unloadable = security.unloadable_profile_pin_ids()
     try:
-        return security.pinned_builtin_command_ids()
+        return security.pinned_builtin_command_ids() | unloadable
     except PlatformCompositionError:
         raise
     except Exception:
         logger.debug("governance pin resolution failed", exc_info=True)
-        return set()
+        return unloadable
 
 
 def _publish_denied_state(key: str, text: str | None, gen: int) -> None:

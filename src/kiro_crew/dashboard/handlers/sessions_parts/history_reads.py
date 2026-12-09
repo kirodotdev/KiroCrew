@@ -591,6 +591,13 @@ async def api_sessions_search(request: web.Request) -> web.Response:
             value = s.get(field)
             if value:
                 s[field] = redact(value)
+    if not request_app:
+        # The spans of each excerpt the query matched, found by the gate's own needles, so
+        # the page marks what matched and not the typed words. Imported here: a module-level
+        # name of this owner is a line in the sessions facade, which is at its line cap.
+        from kiro_crew.search_marks import mark_rows
+
+        mark_rows(sessions, q)
     headers = {INCOGNITO_EXCLUDED_HEADER: "1"} if exclude_incognito else None
     body: dict[str, object] = {"sessions": sessions}
     coverage = search_coverage(sessions)

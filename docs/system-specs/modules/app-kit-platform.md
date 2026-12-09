@@ -56,7 +56,7 @@ raise.
 ## Embedded chat `hide`
 
 `ChatEmbed`'s `hide` prop takes `ChatEmbedHideKey` values (`header`, `attach`,
-`stop`, `queue`, `toolDetails`, `followUps`), a closed union exported from the
+`stop`, `queue`, `toolDetails`, `followUps`, `thinking`), a closed union exported from the
 SDK, so an unknown key is a type error. Each key gates the one place its part
 mounts in `ChatEmbed.tsx`, and a hidden part is not mounted. Hiding only
 removes:
@@ -73,6 +73,8 @@ removes:
 - `header`, `queue` and `followUps` gate their strips; the sent message, the
   queue and the options themselves are unchanged. The sub-agent delivery
   progress line renders inside the queue strip, so `queue` hides it too.
+- `thinking` keeps the slot read's `thinking` out of `ChatMessageList`'s
+  `liveThinking`, so no live reasoning row is drawn; the read is unchanged.
 
 No key grants a capability, and voice stays off. `ChatEmbed.hide.test.tsx`
 checks each key both ways and compiles the union against an unknown key.
@@ -1048,7 +1050,9 @@ user's record, data and enablement kept, so everything this document says about
 `origin: builtin` holds for those apps until each one's move lands. A capability an
 app could only get by being built in is a seam gap in these contracts, and the fix
 is a seam every app can use ([decision](../../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md);
-gated by `no-new-builtin-apps` in `AUTOSDE.yaml`).
+gated by `no-new-builtin-apps` in `AUTOSDE.yaml`, and the per-app directories and
+`app.json` manifests that still ship are pinned shrink-only by
+`test/test_no_new_builtin_apps.py`).
 
 Behaviour hangs off `resources` and `lifecycle`, never off `origin`:
 
@@ -7880,6 +7884,14 @@ Writers: `apps/manifest_sections.py` (`PlatformConfig.validate`), `apps/manifest
 `test/test_app_manifest_platform_vocabulary.py`,
 `test/test_builtin_app_platform_declarations.py`.
 
+A cron entry's `env` that names one of the scheduler's reserved governance keys
+(`CRON_RESERVED_ENV_KEYS` in `cron_reserved_env.py`, which
+`slack/gateway_runtime/cron_dispatch.py` also reads; matched in any case) is refused by `AppManifest.validate` the same way, one error naming the job and the
+key, because `cron_job_env_without_reserved` strips it before every run and accepting it
+would let Sync and install report success over an entry that never applies. An installed
+app is not re-validated at load: its crons keep firing, with the key stripped, until its
+next update reports it. Test: `test/test_app_cron_reserved_env_manifest.py`.
+
 ## 26. The app manifest and the Job SDK are composed by owner
 
 The manifest parser and validator (`apps/manifest.py`) and the Job SDK
@@ -8141,7 +8153,7 @@ this repository without core changing.
 
 | Seam | Provider protocol | Core caller | With no provider |
 |---|---|---|---|
-| `crew_runtime` | `CrewRuntime`: `runtime_dir` (the bundle digest is core's own builder's, `kiro_crew/crew_packaging/`, so it is not asked) | `cloud/microvm/recipe.py` | `RecipeRefused` (see `cloud.md`, "What the lane borrows from an app") |
+| `crew_runtime` | none: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/recipe.py` reads core's own runtime, `kiro_crew.crew_image.RUNTIME_DIR` (see `cloud.md`, "The crew container runtime") | not asked |
 | `aws_account_policy` | `AwsAccountPolicy`: `resolve_consent_target()`, `configured_region(p)`, `is_sso_profile(p)` | `dashboard/handlers/aws_consent.py` (`s3` / `ce` cards), `dashboard/handlers/aws_project_profile.py` (the project pill) | the consent card names the CLI default chain; the pill probes in the default region and reports a failed probe as `unavailable` |
 | `transfer_staging` | none since level 33: the constant stays so a provider module that registers it is not refused | none: `cloud/microvm/api.py` `staging_dir` cuts its directory under core's own root (`deploy/transfer_staging.py`, §50) | not asked |
 | `stopped_loop_tombstone` | `StoppedLoopTombstone`: `keeps_stopped_loop(slot_key, app_id)` | `dashboard/session_directive_apply_monitor.py` `_keeps_stopped_loop` (the stop of a legacy autonudge loop) | the loop row is removed, as for every other legacy loop (see `knowledge.md`, "Repository boundary") |
@@ -8173,7 +8185,9 @@ gateway that boots with the app disabled, never run the copy's `on_startup`, so 
 builtin's provider answers there throughout.
 
 A provider answers whether or not its app is enabled, because the core features above
-worked with aws-control switched off (its default). One app holds a seam: a second app
+worked with aws-control switched off (its default). The one exception is a provider an
+app's context registered (seam level 66, below), which answers only while that app's
+code is loaded. One app holds a seam: a second app
 registering it is refused with `ValueError`, so the answer cannot depend on import order.
 Worker slot modes are the exception: each app registers its own id.
 A broken provider module is logged and skipped. The one-time load holds its own lock,
@@ -8218,6 +8232,59 @@ under `src/kiro_crew` outside `apps/builtins/`, and no `scripts/` file, imports
 `kiro_crew.apps.builtins.aws_control` in any form. The string constants there that still
 name the package are a pinned list that may only shrink (see `aws-control.md`,
 "Repository boundary"). Its scans are the shared `test/core_app_independence.py`.
+
+**From an app's own context (seam level 66).** The one-time load calls an adopted tree's
+hook with no context, so a provider that must call the gateway on the app's behalf
+cannot be built there: the account policy asks `ctx.aws_cli` which profile and region a
+paid service bills (`aws configure get`, the identity probe), and without it the
+consent card names the default chain while the app's own call names its key, so
+`aws_consent.is_granted`, which matches profile and region, never grants `s3` or `ce`.
+An in-process app therefore registers such a provider from its hooks with
+`ctx.seams.register(seam, provider)` (`apps/seams_sdk.py`, `AppContext.seams`), which
+calls `seams.register_from_context` under the context's own name. It reaches less than
+the private module a wheel copy imports:
+
+- **Own id only.** The call takes no app id; the context's `name` is the holder.
+- **Declared seams only.** `seam` must be in `seams.DECLARED_SEAMS`, which holds
+  `aws_account_policy` alone: a seam with a provider protocol a core caller in the table
+  above asks, whose provider needs the app's context. `transfer_staging`, which nothing
+  asks, `crew_runtime` and `stopped_loop_tombstone`, whose providers need no context and
+  are filled by an adopted tree's hook (declaring either would leave it claimable by any
+  in-process app wherever that hook did not run), and any other name raise `ValueError`,
+  as does a `None` provider.
+- **One holder, never replaced.** A seam another app holds is refused with
+  `PermissionError`, and so is one the same app's wheel copy or adopted tree's hook
+  filled during the one-time load, which runs before the registration so its providers
+  are always found, in any process order. While a wheel copy still ships and registers
+  the seam, the app's context registration is therefore refused and the wheel copy's
+  provider keeps answering. The same app registering again from a context of the same
+  load replaces its own context provider, so a retried `on_startup` does not fail; the
+  private `seams.register` cannot replace a context-held seam under any id. Among
+  in-process apps a declared seam is first-come, as the private registry already was:
+  once the wheel copy is gone, an enabled app can hold `aws_account_policy` while
+  aws-control is off (its default), and aws-control's own later registration is then
+  refused with `PermissionError`; the app should log or surface that refusal so an
+  operator can see why the consent target fell back.
+- **The load's, and released with it.** Each context records the module loader's load
+  generation for its app when it is built (`module_loader._current_generation`), and
+  the registration is refused with `PermissionError` once that generation has moved.
+  `unload_app_modules`, which a disable, an update and an uninstall all run, moves the
+  generation and then calls `seams.release_app`, which removes every provider the app's
+  context registered (each held as a `seams._ContextEntry`, which the private
+  `seams.register` also refuses to replace); its seam answers as with no provider. The
+  check runs under the registry's lock, so a registration racing the unload lands
+  before the release or is refused, and never outlives the load.
+- **No new reach.** No permission, route or backend SDK name: the app's hooks already
+  run in the gateway with the gateway's reach, so the seam replaces the private import,
+  as `ctx.sealed_record` does. Every call writes one Security Event Log row as
+  `<app>.seams.register`, `granted` or `denied` with the reason; an undeclared name is
+  not echoed into the row.
+
+Such a provider answers only in the gateway process that ran the hook and only while the
+app is loaded, unlike the wheel copy's: a CLI process and a gateway with the app off
+answer as with no provider (the card names the default chain, the pill reports a failed
+probe as `unavailable`). Pinned by `test/test_app_context_seams.py`; `scripts/adoption_pin.py`
+counts `ctx.seams` at level 66 (`_CONTEXT_SEAMS`).
 
 ### 30.1 An app's agent tools are declared in its manifest and served by the app
 
@@ -9078,7 +9145,12 @@ level 62 adds the backend SDK's `copy_file_nofollow` (§40);
 level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
 through the Bot editor's Add abilities (§54);
 level 64 adds `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`, a run started only on
-a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`).
+a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`);
+level 65 adds `thinking` to the slot-detail read, the running turn's reasoning. Every
+reader receives the same always-redacted text, which `ChatMessageList` draws as
+`liveThinking` and `ChatEmbed` passes on;
+level 66 adds `ctx.seams.register`, an in-process app's provider for a seam core declares,
+registered under its own id, never over another holder and only for its own load (§30).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
@@ -9108,7 +9180,9 @@ It returns `None` for the owner and the host's own refusal (403 `owner_only`, or
 stale-session 401) for everyone else, app tokens included. The app chooses where to
 call it. A non-identifier `operation` is audited as `<app>.unnamed`, and the request is
 still denied, so an app cannot write free text into the audit log or attribute a row
-to another app. It needs no permission because it only removes access. The import is
+to another app. A refusal of an app token also names the token's app in the row's
+`metadata.app` ([sel](sel.md#event-schema)), since its `caller` is the person the token
+acts for. It needs no permission because it only removes access. The import is
 lazy, so `apps/context.py` keeps its aiohttp-free import.
 
 **Shared embedder.** `AppContext.embed` is an `EmbedSDK` (`apps/embed_sdk.py`),
@@ -10380,7 +10454,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"): it registers aws-control's `crew_runtime` and `aws_account_policy` in every process; without such a record or hook they answer None, so their core callers degrade or refuse. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until its pinned tree ships the hook and the deletion PR removes its line |
+| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"): it registers aws-control's `aws_account_policy` in every process; without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree registers no `crew_runtime` provider, which no core caller asks. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | aws-control, until the deletion PR removes its line |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -12153,6 +12227,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
+| In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |

@@ -14,7 +14,6 @@ Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, 
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -36,6 +35,7 @@ from kiro_crew.task_planner import (
     plan_to_yaml,
     update_plan_tasks,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _decompose_yaml_with_audit,
     _read_spec_text,
@@ -51,10 +51,6 @@ if TYPE_CHECKING:
 
 #: What a plan the spec could not be decomposed into fails with.
 _NO_PLAN = "Could not generate a plan. Try rephrasing."
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 def _auto_name(spec_content: str, spec_path: str = "") -> str:

@@ -126,6 +126,14 @@ GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"
+# MCP servers that wait for a client secret or the organization sign-in
+# (``chat_turn/mcp_auth_blocked_notice``), one server or several. ``notice_args``:
+# ``servers`` (a JSON list of the names shown), ``more`` (how many more) and, on
+# the organization rows, ``idp`` (the identity provider's display name, or "").
+GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SINGLE = "mcp_client_secret_needed_single"
+GATEWAY_NOTICE_MCP_CLIENT_SECRET_NEEDED_SEVERAL = "mcp_client_secret_needed_several"
+GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SINGLE = "mcp_organization_sign_in_needed_single"
+GATEWAY_NOTICE_MCP_ORGANIZATION_SIGN_IN_NEEDED_SEVERAL = "mcp_organization_sign_in_needed_several"
 
 # Rows whose text is COMPOSED outside the dashboard: the token localizes only
 # the fixed frame, and the variable part the gateway interpolated (a reason, a
