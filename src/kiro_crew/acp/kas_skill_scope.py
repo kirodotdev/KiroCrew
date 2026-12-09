@@ -49,6 +49,7 @@ See ``docs/system-specs/modules/memory-skills-hooks.md`` (KAS skill scope).
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import glob
 import hashlib
@@ -58,6 +59,7 @@ import os
 import stat
 import time
 import weakref
+from collections.abc import Generator
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -156,15 +158,11 @@ def default_tree_skill_names(work_dir: str | Path | None) -> set[str]:
     return skill_names(_default_tree_globs(work_dir))
 
 
-#: The census failure no new chat can cure; :func:`_skill_scope` says so.
-_NO_SAFE_WALK = "this platform cannot walk a project tree without following links"
-
-
 class WorkspaceSkillCensusIncomplete(RuntimeError):
     """The workspace's skills could not all be named, so a deny list built from them
     would leave the rest offered. :func:`skill_scope_rules` lets it propagate so the
     caller denies every skill instead, except where it narrows a default-tree scope
-    (:func:`_unadmitted_workspace_skills`) or keeps that scope's no rule."""
+    (:func:`_unadmitted_workspace_skills`)."""
 
 
 def _workspace_skill_files(root: Path) -> list[tuple[str, Path]]:
@@ -238,24 +236,144 @@ def _workspace_skill_files(root: Path) -> list[tuple[str, Path]]:
     return files
 
 
-def _lists_no_kiro_dir(work_dir: str | Path) -> bool:
-    """Whether the absolute *work_dir*, as ACP sends it, lists no ``.kiro`` entry.
+#: ``FILE_ATTRIBUTE_REPARSE_POINT``; :mod:`stat` defines it on Windows only.
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
-    The absence proof for a platform without the no-follow walk. A directory
-    listing names its children without opening one, so no link or reparse point in
-    the checkout is resolved; an ``lstat`` of ``.kiro`` would not do, since on
-    Windows it resolves every reparse point that is not a name surrogate. Proof goes
-    no deeper: listing ``.kiro`` would resolve it by path. Names match case-blind,
-    as Windows does, and widely, since an over-match only fails closed.
+
+def _is_link_entry(entry: os.DirEntry[str]) -> bool:
+    """Whether a listed entry is a link or any other reparse point, read from the
+    listing itself: on Windows ``DirEntry`` answers from the directory's own find
+    data and opens nothing, where ``os.lstat`` would resolve a reparse point that is
+    not a name surrogate."""
+    # shortcut: a cloud-files (OneDrive) placeholder below the cwd counts as a reparse
+    # point too, so such a project's .kiro tree still fails closed, as on main; refusing
+    # only name surrogates (st_reparse_tag) would admit it if one is ever reported.
+    if entry.is_symlink() or entry.is_junction():
+        return True
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _windows_same_name(listed: str, name: str) -> bool:
+    """Whether Windows may open *listed* as *name*. Matched widely, through both
+    ``casefold`` and ``upper`` (NTFS folds by an upper-case table, so ``.kıro``
+    opens as ``.kiro``), since an over-match only fails closed."""
+    return listed.casefold() == name.casefold() or listed.upper() == name.upper()
+
+
+def _listed(parent: Any, name: str) -> os.DirEntry[str] | None:
+    """The entry KAS opens as *parent*/*name*, from *parent*'s listing, or ``None``.
+
+    Windows matches names case-blind, so there any entry that folds to *name* is the
+    one; two such entries (a case-sensitive folder) cannot be told apart and raise.
     """
-    raw_dir = os.fspath(work_dir)
-    if not os.path.isabs(raw_dir):
-        return False
+    from kiro_crew.platform_compat_links import IS_POSIX
+
+    found: list[os.DirEntry[str]] = []
+    # By path on Windows, which is sound only while *parent* is pinned: its handle
+    # holds no FILE_SHARE_DELETE, so it and every folder above it cannot be renamed
+    # or replaced by a junction until the pin closes.
     try:
-        with os.scandir(raw_dir) as scan:
-            return not any(e.name.casefold() == ".kiro" or e.name.upper() == ".KIRO" for e in scan)
-    except (OSError, ValueError):
-        return False
+        with os.scandir(parent.fileno() if IS_POSIX else parent.path) as scan:
+            for entry in scan:
+                if entry.name == name if IS_POSIX else _windows_same_name(entry.name, name):
+                    found.append(entry)
+    except OSError as exc:
+        # A folder KAS may search but Crew cannot list fails closed here.
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {parent.path!r} could not be listed"
+        ) from exc
+    if len(found) > 1:
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {os.path.join(parent.path, name)!r} has more than one entry of that name"
+        )
+    return found[0] if found else None
+
+
+def _pinned_child(parent: Any, name: str) -> Any:
+    """*parent*'s child directory *name*, pinned, or ``None`` when KAS finds no
+    directory there. A link or reparse point raises: KAS follows it."""
+    entry = _listed(parent, name)
+    if entry is None:
+        return None
+    path = os.path.join(parent.path, entry.name)
+    if _is_link_entry(entry):
+        raise WorkspaceSkillCensusIncomplete(f"workspace {path!r} is a link KAS follows")
+    if not entry.is_dir(follow_symlinks=False):
+        return None
+    try:
+        # The open itself refuses a reparse point at the name (CreateFileW with
+        # FILE_FLAG_OPEN_REPARSE_POINT on Windows, O_NOFOLLOW on POSIX).
+        return parent.child(entry.name)
+    except OSError as exc:
+        raise WorkspaceSkillCensusIncomplete(f"workspace {path!r} could not be opened") from exc
+
+
+def _pinned_workspace_skill_files(root: Path) -> Generator[tuple[str, Path], None, None]:
+    """:func:`_workspace_skill_files` for a platform without descriptor-relative
+    opens (Windows), as a generator: each ``(folder, SKILL.md)`` is yielded while
+    every folder on its path is pinned (``platform_compat_links.PinnedDirectory``),
+    so the caller's read of it goes by a path nothing can re-point. The same entries
+    raise as there. *root* is already resolved; nothing below it is resolved by path
+    except through a pin.
+    """
+    from kiro_crew.platform_compat_links import IS_POSIX, PinnedDirectory, pin_directory
+
+    try:
+        # *root* is realpath's answer, so a cloud-files (OneDrive) folder is opened as
+        # the folder it is; every entry below it is still refused on any reparse point
+        # (_is_link_entry, and the pins below keep links_only off).
+        top = PinnedDirectory(pin_directory(root, links_only=True), os.fspath(root))
+    except OSError as exc:
+        raise WorkspaceSkillCensusIncomplete(
+            f"workspace {os.fspath(root)!r} could not be opened"
+        ) from exc
+    with top:
+        kiro = _pinned_child(top, ".kiro")
+        if kiro is None:
+            return
+        with kiro:
+            skills = _pinned_child(kiro, "skills")
+            if skills is None:
+                return
+            with skills:
+                folders: list[str] = []
+                try:
+                    # By path on Windows: sound only inside these pins (see _listed).
+                    with os.scandir(skills.fileno() if IS_POSIX else skills.path) as scan:
+                        for entry in scan:
+                            if _is_link_entry(entry):
+                                raise WorkspaceSkillCensusIncomplete(
+                                    f"workspace skill {entry.name!r} is a link KAS follows"
+                                )
+                            if not entry.is_dir(follow_symlinks=False):
+                                continue
+                            if len(folders) >= _MAX_SKILL_FILES:
+                                raise WorkspaceSkillCensusIncomplete(
+                                    f"workspace has more than {_MAX_SKILL_FILES} skill folders, the most one scope reads"
+                                )
+                            folders.append(entry.name)
+                except OSError as exc:
+                    raise WorkspaceSkillCensusIncomplete(
+                        f"workspace {skills.path!r} could not be listed"
+                    ) from exc
+                for name in sorted(folders):
+                    # Judged from the listing above; the open refuses a reparse point.
+                    try:
+                        folder = skills.child(name)
+                    except OSError as exc:
+                        raise WorkspaceSkillCensusIncomplete(
+                            f"workspace skill {name!r} could not be opened"
+                        ) from exc
+                    with folder:
+                        skill_md = _listed(folder, "SKILL.md")
+                        if skill_md is None:
+                            continue
+                        if _is_link_entry(skill_md) or not skill_md.is_file(follow_symlinks=False):
+                            raise WorkspaceSkillCensusIncomplete(
+                                f"workspace skill {name!r} has a SKILL.md that is not a regular file"
+                            )
+                        yield name, Path(folder.path) / skill_md.name
 
 
 #: How much of a failed census's message is kept for the later askers of a start.
@@ -326,16 +444,16 @@ def _census(work_dir: str | Path | None) -> frozenset[str]:
     KAS loads that tree for every session whatever Crew's project trust says, while
     :func:`_default_tree_globs` lists it for a trusted project only, so the
     deny-by-name form names its skills from here too. The tree is listed as KAS lists
-    it (:func:`_workspace_skill_files`) and each file read through the
-    descriptor-pinned no-link read. Each skill is named as KAS names it
+    it (:func:`_workspace_skill_files`, or :func:`_pinned_workspace_skill_files` where
+    there are no descriptor-relative opens) and each file read through the no-link
+    read. Each skill is named as KAS names it
     (:func:`_kas_reading`), not by its folder, and every front-matter ``name`` is
     kept, whether or not KAS would accept the rest: denying a name KAS does not
     load costs nothing.
 
     For a deny list a partial census leaves the skills it missed offered, so every
     skill it cannot name raises :class:`WorkspaceSkillCensusIncomplete`: a platform
-    that cannot walk the tree without following links, unless *work_dir* lists no
-    ``.kiro`` (:func:`_lists_no_kiro_dir`), a *work_dir* that is not
+    a *work_dir* that is not
     verifiably the absolute directory ACP names (it is never trimmed), a tree past
     :data:`_MAX_SKILL_FILES` folders, one Crew cannot list as KAS does, a skill file
     the read refuses, front matter still open at :data:`_FRONTMATTER_BYTES` (KAS
@@ -346,10 +464,6 @@ def _census(work_dir: str | Path | None) -> frozenset[str]:
 
     if not work_dir:
         return frozenset()
-    if not skill_trust.project_skill_traversal_supported():
-        if _lists_no_kiro_dir(work_dir):
-            return frozenset()
-        raise WorkspaceSkillCensusIncomplete(_NO_SAFE_WALK)
     # The cwd exactly as ACP sends it: ``skill_trust.canonical_key`` trims and
     # expands, which can name a different checkout than the one KAS reads.
     raw_dir = os.fspath(work_dir)
@@ -363,31 +477,41 @@ def _census(work_dir: str | Path | None) -> frozenset[str]:
             f"workspace {raw_dir!r} is not a directory Crew can verify"
         )
     names: set[str] = set()
-    for folder, path in _workspace_skill_files(Path(key)):
-        # One byte past the bound tells a file that fits from one that was cut.
-        raw = safe_read_file_bytes_nolink(
-            str(path),
-            within_root=key,
-            max_bytes=_FRONTMATTER_BYTES + 1,
-            allow_truncate=True,
-            within_root_is_canonical=True,
-        )
-        if raw is None:
-            raise WorkspaceSkillCensusIncomplete(f"workspace skill {folder!r} could not be read")
-        reading = _kas_reading(raw.decode("utf-8", errors="replace"))
-        if reading.unclosed and len(raw) > _FRONTMATTER_BYTES:
-            raise WorkspaceSkillCensusIncomplete(
-                f"workspace skill {folder!r} has front matter running past the "
-                f"{_FRONTMATTER_BYTES} bytes read"
+    # shortcut: on Windows the cwd and the folders above it are resolved by path (the
+    # realpath above), as KAS and _skill_scope's callers already do; everything below
+    # them is pinned. A handle-relative NtCreateFile walk would close that too.
+    if skill_trust.project_skill_traversal_supported():
+        files = (f for f in _workspace_skill_files(Path(key)))
+    else:
+        files = _pinned_workspace_skill_files(Path(key))
+    with contextlib.closing(files):
+        for folder, path in files:
+            # One byte past the bound tells a file that fits from one that was cut.
+            raw = safe_read_file_bytes_nolink(
+                str(path),
+                within_root=key,
+                max_bytes=_FRONTMATTER_BYTES + 1,
+                allow_truncate=True,
+                within_root_is_canonical=True,
             )
-        # Only the name is denied by, so a name read cleanly beside another field
-        # of the wrong type still counts; a name Crew could not read does not.
-        if reading.unproven and reading.name is None:
-            raise WorkspaceSkillCensusIncomplete(
-                f"workspace skill {folder!r} has front matter Crew's reader refuses and KAS's may not"
-            )
-        if reading.name:
-            names.add(reading.name)
+            if raw is None:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {folder!r} could not be read"
+                )
+            reading = _kas_reading(raw.decode("utf-8", errors="replace"))
+            if reading.unclosed and len(raw) > _FRONTMATTER_BYTES:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {folder!r} has front matter running past the "
+                    f"{_FRONTMATTER_BYTES} bytes read"
+                )
+            # Only the name is denied by, so a name read cleanly beside another field
+            # of the wrong type still counts; a name Crew could not read does not.
+            if reading.unproven and reading.name is None:
+                raise WorkspaceSkillCensusIncomplete(
+                    f"workspace skill {folder!r} has front matter Crew's reader refuses and KAS's may not"
+                )
+            if reading.name:
+                names.add(reading.name)
     return frozenset(names)
 
 
@@ -540,15 +664,13 @@ def skill_scope_rules(
     ``None`` (:func:`scope_globs`: a whole-catalog template, or a scope that is the
     default trees KAS already loads) adds nothing, unless the session's workspace
     holds skills trust has not admitted (:func:`_unadmitted_workspace_skills`): the
-    scope is then the default trees as Crew admits them, except past the exclude
-    bound on a platform that cannot walk the tree. An empty scope denies every
+    scope is then the default trees as Crew admits them. An empty scope denies every
     skill. *also_allowed* are names in scope that *globs* do not show: the copies
     :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
     is created with, whose ``.kiro/skills`` KAS loads; *work_dir* when ``None``. A
     sub-agent on its parent's runtime may run in another checkout than the
     runtime's *work_dir*.
     """
-    default_trees = globs is None
     if globs is None:
         if not _unadmitted_workspace_skills(session_dir or work_dir):
             return []
@@ -559,14 +681,7 @@ def skill_scope_rules(
     if len(names) <= _MAX_PATTERNS_PER_RULE:
         return [{"capability": SKILL_CAPABILITY, "exclude": names, "effect": "deny"}]
     in_scope = set(names)
-    try:
-        workspace = _workspace_skill_names(session_dir or work_dir)
-    except WorkspaceSkillCensusIncomplete as exc:
-        # Past the exclude bound a platform that cannot walk the tree could hold it
-        # back only by denying every skill; the default trees keep no rule there.
-        if default_trees and str(exc) == _NO_SAFE_WALK:
-            return []
-        raise
+    workspace = _workspace_skill_names(session_dir or work_dir)
     # Only literal names become ``match`` entries: KAS reads them as globs, so a
     # name like ``*`` would deny the in-scope skills too. Such a skill stays offered.
     loaded = skill_names(_default_tree_globs(work_dir)) | workspace
