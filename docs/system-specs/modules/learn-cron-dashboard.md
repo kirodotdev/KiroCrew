@@ -7255,6 +7255,18 @@ panel's hooks run in the same order as when their statements were inline.
 facade's exports as the owners' own bindings, that no owner imports the facade,
 that no other source module imports an owner, and where the sizing hook is called.
 
+**Side panel width storage.** By default the width is remembered per chat
+(`mc-side-panel-width:<slot>`), and every drag end also writes the bare
+`mc-side-panel-width`, which seeds a chat with no width of its own. A host may
+pass `widthKey` instead: the width is then read from and saved to that one key
+whatever the slot, with no per-slot key and no read or write of the bare seed.
+The Bots page passes `BOTS_SIDE_PANEL_WIDTH_KEY` (`mc-bots-side-panel-width`), so
+a bot's new thread keeps the page's width and a drag in a Sessions chat never
+resizes it. Until the first drag there it opens at the page's default width
+(60% of the content area). The key has no `:`, so `utils/storageGc.ts` never
+collects it. Pinned by `website/src/test/sidePanelWidthPerChat.test.tsx`
+("a host width key").
+
 **Closing the chat side panel with Escape** — the panel closes on Escape from
 inside its views, and a bare Escape in the main chat's message box also closes
 it, last: the composer's Escape gate (`optimizeEscape.ts`) first yields to IME
