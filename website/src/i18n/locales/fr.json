@@ -15044,6 +15044,8 @@
         "load_failed": "Impossible de charger le graphe de mémoire",
         "retry": "Réessayer",
         "canvas_unavailable": "Ce navigateur ne peut pas dessiner le graphe. La recherche et l’onglet Souvenirs fonctionnent toujours.",
+        "refresh_failed": "Appuie sur Réessayer pour mettre le graphe à jour.",
+        "read_failed": "Appuie sur Réessayer pour charger ce qui manque.",
         "fit_view": "Tout afficher",
         "select_area": "Sélectionner une zone",
         "select_drag_hint": "Fais glisser pour sélectionner une zone",

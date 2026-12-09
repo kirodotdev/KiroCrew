@@ -15044,6 +15044,8 @@
         "load_failed": "Impossibile caricare il grafo della memoria",
         "retry": "Riprova",
         "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La ricerca e la scheda Ricordi funzionano ancora.",
+        "refresh_failed": "Premi Riprova per aggiornare il grafo.",
+        "read_failed": "Premi Riprova per caricare ciò che manca.",
         "fit_view": "Adatta alla vista",
         "select_area": "Seleziona un'area",
         "select_drag_hint": "Trascina per selezionare un'area",

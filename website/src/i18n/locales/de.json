@@ -14671,6 +14671,8 @@
         "load_failed": "Erinnerungsgraph konnte nicht geladen werden",
         "retry": "Erneut versuchen",
         "canvas_unavailable": "Dieser Browser kann den Graph nicht zeichnen. Die Suche und der Tab „Erinnerungen“ funktionieren weiter.",
+        "refresh_failed": "Drücke „Erneut versuchen“, um den Graph zu aktualisieren.",
+        "read_failed": "Drücke „Erneut versuchen“, um das Fehlende zu laden.",
         "fit_view": "Ganz anzeigen",
         "select_area": "Bereich auswählen",
         "select_drag_hint": "Zum Auswählen eines Bereichs ziehen",
