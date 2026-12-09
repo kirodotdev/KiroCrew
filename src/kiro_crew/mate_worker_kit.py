@@ -582,7 +582,10 @@ def _plan(member: str, body: Any) -> tuple[Path, dict[str, Any], dict[str, Any],
     directions = _directions_of(source, base) if _names_a_prompt(template) else ""
     tkit["prompt"] = directions
     if directions:
+        # One spelling: a ``systemPrompt`` left beside it would come back on the
+        # worker once the owner removes these directions.
         new_spec["prompt"] = directions
+        new_spec.pop("systemPrompt", None)
 
     # The template's limits are restrictions, not kit: they join what the file
     # already restricts and are never dropped, even on a server the add skips.
@@ -796,9 +799,10 @@ def _names_a_prompt(template: str) -> bool:
     from kiro_crew.mate_config import source_agents_dir
 
     try:
-        raw = agent_specs.load_agent_spec(source_agents_dir(template), template).get("prompt")
+        spec = agent_specs.load_agent_spec(source_agents_dir(template), template)
     except agent_specs.AgentSpecUnreadable as exc:
         raise WorkerKitError("template_unreadable") from exc
+    raw = agent_specs.spec_prompt(spec)
     return isinstance(raw, str) and bool(raw.strip())
 
 
@@ -826,11 +830,12 @@ def slot_directions(spec: dict[str, Any], base: dict[str, Any] | None, name: str
     copies the template's whole prompt therefore holds none. ``""`` when the slot
     is empty; a prompt file that cannot be read counts as its raw text.
     """
-    raw = spec.get("prompt")
-    if not isinstance(raw, str) or not raw.strip():
-        return ""
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
+
+    raw = agent_specs.spec_prompt(spec)
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
 
     try:
         text = agent_specs.resolve_prompt(
