@@ -199,16 +199,23 @@ class PushSubscriptionStore:
         self._in_sync = False
 
     def _ensure_loaded(self) -> None:
-        """Read the persisted subscriptions once, on the first call that needs them."""
+        """Read the persisted subscriptions, on the first call that needs them.
+
+        A read that failed with an ``OSError`` says nothing about the saved
+        devices, so the next call reads again; a file that is not usable JSON is
+        read once and stays empty until a save moves it aside.
+        """
         if self._loaded:
             return
         with _lock:
             if not self._loaded:
-                self._load()
-                self._loaded = True
+                self._loaded = self._load()
 
-    def _load(self) -> None:
+    def _load(self) -> bool:
         """Read the persisted subscriptions; a corrupt file reads as empty.
+
+        Returns whether the read is settled: False only when it failed with an
+        ``OSError``, which a later read may get past.
 
         No DNS here. The address rule is enforced where it matters, at connect
         time, by the delivery resolver (``web_push.PublicAddressResolver``), so
@@ -219,10 +226,12 @@ class PushSubscriptionStore:
         try:
             self._subs = _read_strict(path)
             self._in_sync = True
-        except Exception:
+        except Exception as exc:
             logger.warning("Failed to load %s; starting empty", path, exc_info=True)
             self._subs = {}
             self._in_sync = False
+            return not isinstance(exc, OSError)
+        return True
 
     def _rebase_before_write(self) -> None:
         """Make ``_subs`` match the file before the first write after a failed load.
