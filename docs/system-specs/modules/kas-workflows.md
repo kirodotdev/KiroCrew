@@ -331,9 +331,9 @@ raises, is refused: its governance check cannot be evaluated. A request is claim
 only while its chat has a mode reader, and the call that gives one gives the
 `(agent, app)` reader too, so this happens only when the reader was dropped at its
 bound (1,024 chats) before the request or a held one's re-check was judged.
-`test/test_kas_workflows_step_identity.py` fails when a call in this table passes a
-keyword the table has no row for, or a positional argument past the title or the
-event, and when a row leaves the table.
+Review keeps this table: a change to the chat turn's gate calls or its `held_for`
+call updates the table in the same change. No test pins it, because a test may not
+read the turn's source.
 
 ### Questions
 
