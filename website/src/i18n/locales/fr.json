@@ -11439,6 +11439,7 @@
         "feed_lost": "Mises à jour en direct de {{name}} perdues.",
         "feed_lost_hint": "Les mises à jour se sont arrêtées. Réessaie pour te remettre à jour.",
         "file_on_crew": "L'agent sur {{name}} a envoyé {{file}}. Le fichier reste sur {{name}}.",
+        "drop_files_refused": "Impossible de joindre des fichiers dans cette fenêtre. Pour partager le fichier, dépose-le sur le tableau de bord de l’équipage.",
         "approval_hint": "Approuver exécute uniquement cette commande. Refuser l’ignore ; l’agent continue sans elle.",
         "override_hint": "Une règle de sécurité a bloqué cette commande. Refuse-la ici, ou autorise-la sur le tableau de bord de {{name}}.",
         "retry": "Réessayer",

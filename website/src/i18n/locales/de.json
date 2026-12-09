@@ -11191,6 +11191,7 @@
         "feed_lost": "Live-Updates von {{name}} unterbrochen.",
         "feed_lost_hint": "Updates wurden unterbrochen. Erneut versuchen, um aufzuholen.",
         "file_on_crew": "Der Agent auf {{name}} hat {{file}} gesendet. Die Datei bleibt auf {{name}}.",
+        "drop_files_refused": "In diesem Fenster können keine Dateien angehängt werden. Zieh die Datei auf das Dashboard der Crew, um sie zu teilen.",
         "approval_hint": "Genehmigen führt nur diesen einen Befehl aus. Ablehnen überspringt ihn; der Agent macht ohne ihn weiter.",
         "override_hint": "Eine Sicherheitsregel hat diesen Befehl blockiert. Lehne ihn hier ab oder erlaube ihn im eigenen Dashboard von {{name}}.",
         "retry": "Erneut versuchen",

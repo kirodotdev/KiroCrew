@@ -11439,6 +11439,7 @@
         "feed_lost": "As atualizações ao vivo de {{name}} foram perdidas.",
         "feed_lost_hint": "As atualizações pararam. Tente novamente para se atualizar.",
         "file_on_crew": "O agente em {{name}} enviou {{file}}. O arquivo fica em {{name}}.",
+        "drop_files_refused": "Não é possível anexar arquivos nesta janela. Para compartilhar o arquivo, solte-o no painel da própria equipe.",
         "approval_hint": "Aprovar executa apenas este comando. Rejeitar o ignora; o agente continua sem ele.",
         "override_hint": "Uma regra de segurança bloqueou este comando. Rejeite-o aqui ou permita-o no painel do próprio {{name}}.",
         "retry": "Tentar novamente",

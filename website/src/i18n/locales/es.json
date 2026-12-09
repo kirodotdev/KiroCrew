@@ -11439,6 +11439,7 @@
         "feed_lost": "Se perdieron las actualizaciones en vivo de {{name}}.",
         "feed_lost_hint": "Las actualizaciones se detuvieron. Reintenta para ponerte al día.",
         "file_on_crew": "El agente en {{name}} envió {{file}}. El archivo se queda en {{name}}.",
+        "drop_files_refused": "En esta ventana no se pueden adjuntar archivos. Para compartir el archivo, suéltalo en el panel propio de la tripulación.",
         "approval_hint": "Aprobar ejecuta solo este comando. Rechazar lo omite; el agente continúa sin él.",
         "override_hint": "Una regla de seguridad bloqueó este comando. Recházalo aquí o permítelo en el panel propio de {{name}}.",
         "retry": "Reintentar",
