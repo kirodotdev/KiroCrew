@@ -537,7 +537,9 @@ def test_enforce_asks_the_wider_state_rules_and_the_mixed_item_rule() -> None:
 # the label call
 
 
-_CHAT = {"role": "user", "content": "the transcript says CHAT-ONLY-TEXT"}
+# The user turn states the name :func:`_answer` stores, so the pass keeps
+# ``user.name`` as a fact the person wrote.
+_CHAT = {"role": "user", "content": "I'm Sam, and the transcript says CHAT-ONLY-TEXT"}
 
 
 async def _run_pass(
