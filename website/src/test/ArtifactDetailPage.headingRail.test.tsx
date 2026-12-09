@@ -6,13 +6,15 @@
  * the native body, which mounts the same rail over the body's own scroller.
  * The rail shows for two or more headings, reads only the document's headings
  * (not the page's "Activity" heading), hides while editing, and stays off for
- * callers that do not ask for it (the chat side panel).
+ * callers that do not ask for it. The chat side panel's Artifacts tab asks for
+ * it too, and its rail box fills the panel the body scrolls in.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createRef } from 'react'
 import { Routes, Route } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
+import ArtifactPanel from '../components/ArtifactPanel'
 import { ArtifactBodyNative } from '../components/ArtifactBody'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
@@ -92,10 +94,40 @@ describe('ArtifactDetailPage heading rail', () => {
   })
 })
 
+describe('ArtifactPanel heading rail (chat side panel)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact())
+    vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [] })
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('shows the same rail as the full page, in a box that fills the panel', async () => {
+    renderWithProviders(<ArtifactPanel slug="spec" kind="markdown" content={SPEC} onClose={vi.fn()} />)
+    const nav = await waitFor(() => {
+      const el = rail()
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(within(nav).getAllByRole('button').map(t => t.getAttribute('aria-label'))).toEqual(['Spec', 'Goals', 'Design'])
+    // The panel sizes its body at `height: 100%`; the box the rail floats in
+    // has to fill the panel too, or the body grows to its content and the
+    // panel, not the body the rail reads, is what scrolls.
+    expect(nav.parentElement!.className.split(' ')).toContain('h-full')
+  })
+
+  it('shows no rail for a document with fewer than two headings', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ content: '# Only one\n\nBody text.' }))
+    renderWithProviders(<ArtifactPanel slug="spec" kind="markdown" content={'# Only one\n\nBody text.'} onClose={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Only one' })
+    expect(rail()).toBeNull()
+  })
+})
+
 describe('ArtifactBodyNative heading rail', () => {
   const base = { kind: 'markdown' as const, content: SPEC, onChange: vi.fn() }
 
-  it('is off unless the caller asks for it (the chat side panel)', async () => {
+  it('is off unless the caller asks for it', async () => {
     render(<ArtifactBodyNative {...base} editing={false} previewRef={createRef<HTMLDivElement>()} flush />)
     await screen.findByRole('heading', { name: 'Design' })
     expect(rail()).toBeNull()

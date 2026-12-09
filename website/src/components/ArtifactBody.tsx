@@ -161,7 +161,7 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   scrollMemoryKey?: string
   /** Show the heading rail beside a read-only markdown body, the same rail a
    *  markdown FILE gets (#26608). Opt-in per caller: the full-page viewer
-   *  passes it. It wraps the scroller in a positioned box for the rail, so a
+   *  and the chat side panel pass it. It wraps the scroller in a positioned box for the rail, so a
    *  caller keeps it fixed for an instance's life, which keeps the scroller
    *  (and its scroll position) mounted across edit toggles. The rail itself
    *  shows only for two or more headings. */
@@ -225,9 +225,11 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   )
   if (!headingRail) return scroller
   // The rail floats over the scroller's right edge, so it sits in a box that
-  // shares the scroller's size rather than inside the scrolled content.
+  // shares the scroller's size rather than inside the scrolled content. A
+  // caller's `heightStyle` sizes the scroller from its container (the side
+  // panel's `height: 100%`), so the box fills that container too.
   return (
-    <div className="relative">
+    <div className={heightStyle ? 'relative h-full' : 'relative'}>
       {scroller}
       {showRail && <MarkdownOutlineRail containerRef={scrollerRef} />}
     </div>
