@@ -1272,10 +1272,12 @@ def test_a_moved_declaration_the_refresh_did_not_write_still_restarts(
     assert orch.marked == []
 
 
-def test_an_edited_launch_is_told_from_one_that_only_moved_between_files():
+def test_an_edited_launch_is_told_from_one_that_only_moved_between_files(tmp_path, monkeypatch):
     from kiro_crew.mcp_gateway.auto_share import changed_launch_names, edited_launch_names
     from kiro_crew.mcp_gateway.folder_use import _launch_digest
 
+    # ``srv`` resolves nowhere, so the digest keeps its spelling whatever the host has.
+    monkeypatch.setenv("PATH", str(tmp_path))
     plain = {"command": "srv", "args": []}
     edited = {"command": "srv", "args": ["--fast"]}
     one = frozenset({_launch_digest("/a.json", "ns:srv", plain)})
@@ -1295,6 +1297,81 @@ def test_an_edited_launch_is_told_from_one_that_only_moved_between_files():
     }
     # A read that was not complete proves nothing.
     assert edited_launch_names(None, one) == edited_launch_names(one, None) == frozenset()
+
+
+_PROBE = "kc-launch-digest-probe"
+
+
+def _probe_exe(folder: Path) -> Path:
+    """An executable named :data:`_PROBE` in *folder*, the way ``shutil.which`` finds it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / (f"{_PROBE}.exe" if os.name == "nt" else _PROBE)
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    return exe
+
+
+def _launches(*declared: tuple[str, dict]) -> frozenset[str]:
+    from kiro_crew.mcp_gateway.folder_use import _launch_digest
+
+    return frozenset(_launch_digest(source, _PROBE, entry) for source, entry in declared)
+
+
+def test_a_bare_command_and_the_path_it_resolves_to_are_one_launch(tmp_path, monkeypatch):
+    """A tool that rewrites an absolute command to its bare name restarts nothing."""
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    env = {"PATH": str(_probe_exe(tmp_path / "bin").parent)}
+    absolute = _resolve_target_command(_PROBE, env, None)
+    assert absolute and os.path.isabs(absolute)
+    pinned = {"command": absolute, "env": env}
+    both = _launches(("/a.json", pinned), ("/b.json", pinned))
+
+    # One spec now spells the same file by its bare name: the daemon runs the same launch.
+    bare = {"command": _PROBE, "env": env}
+    assert edited_launch_names(both, _launches(("/a.json", bare), ("/b.json", pinned))) == set()
+    # No args and an empty list are one argv; no env and an empty one are one env.
+    plain = {"command": absolute}
+    assert (
+        edited_launch_names(
+            _launches(("/a.json", plain)),
+            _launches(("/a.json", {**plain, "args": []}), ("/b.json", {**plain, "env": {}})),
+        )
+        == set()
+    )
+
+
+def test_a_bare_command_that_resolves_to_another_file_is_an_edited_launch(tmp_path, monkeypatch):
+    """The host PATH moves the bare name to another file: a new launch, so a restart."""
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command
+
+    first, second = _probe_exe(tmp_path / "first").parent, _probe_exe(tmp_path / "second").parent
+    bare = {"command": _PROBE}
+    monkeypatch.setenv("PATH", str(first))
+    assert _resolve_target_command(_PROBE, {}, None).startswith(str(first))
+    before = _launches(("/a.json", bare))
+    monkeypatch.setenv("PATH", str(second))
+    assert _resolve_target_command(_PROBE, {}, None).startswith(str(second))
+
+    assert edited_launch_names(before, _launches(("/a.json", bare))) == {_PROBE}
+
+
+def test_a_bare_command_that_resolves_nowhere_keeps_its_spelling(tmp_path, monkeypatch):
+    """With its file gone, a bare name differs from the path it resolved to before."""
+    from kiro_crew.mcp_gateway.auto_share import edited_launch_names
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    exe = _probe_exe(tmp_path / "bin")
+    env = {"PATH": str(exe.parent)}
+    bare = {"command": _PROBE, "env": env}
+    before = _launches(("/a.json", {"command": str(exe), "env": env}))
+    assert edited_launch_names(before, _launches(("/a.json", bare))) == set()
+    exe.unlink()
+
+    assert edited_launch_names(before, _launches(("/a.json", bare))) == {_PROBE}
 
 
 def test_a_failed_watch_pass_is_retried_on_the_next_poll(tmp_path, toggle_home):

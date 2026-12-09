@@ -228,6 +228,7 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     import json
 
     from kiro_crew.agent_spec_format import without_volatile_mcp_entry_env
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command, _spec_args
 
     def sha(value: Any) -> str:
         text = json.dumps(value, sort_keys=True, default=str)
@@ -245,7 +246,17 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     # nonce is not a grant. The key, every other env value, the command, the
     # args and ``disabled`` still count.
     stable = without_volatile_mcp_entry_env(entry)
-    launch = [name, *(stable.get(k) for k in ("command", "args", "env", "disabled"))]
+    command, env = stable.get("command"), stable.get("env")
+    if isinstance(command, str) and command:
+        # The command as the rewriter resolves it, which is what the daemon runs
+        # and what the launch approval records (``rewriter_spec``): a bare name
+        # and the absolute path it resolves to are one launch, so a tool that
+        # rewrites one spelling into the other restarts nothing. A command that
+        # resolves nowhere keeps its written spelling.
+        pairs = env if isinstance(env, dict) else {}
+        command = _resolve_target_command(command, pairs, None) or command
+    # No args and an empty list launch the same argv, as do no env and an empty one.
+    launch = [name, command, _spec_args(stable), env or {}, stable.get("disabled")]
     return f"{name}:{sha(launch)}:{sha(source)}"
 
 
