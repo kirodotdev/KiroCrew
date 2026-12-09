@@ -866,6 +866,13 @@ class SubagentInfo:
     # delivery the parent acknowledged writes the ``delivered`` tombstone with
     # ``leaked_process`` so the next start ends the process without a notice.
     _leaked_process: bool = False
+    # Set by the run's teardown whenever its kill reported a failure or had not
+    # decided at its bound, whatever the outcome. ``_late_kill`` is the kill
+    # task the bound stopped waiting for, which runs on. Recovery and a
+    # continuation read both (:meth:`process_stop_unconfirmed`), so neither
+    # starts the conversation again beside a process that may still run it.
+    _kill_unconfirmed: bool = False
+    _late_kill: Any = None
     # The run's final ACP ``stop_reason`` and its ``classify_stop_reason``
     # class (a ``STOP_CLASS_*`` value), recorded by ``_run_inner`` on the
     # completion that ended the run
@@ -906,6 +913,21 @@ class SubagentInfo:
         and made no commit, whatever its text reports.
         """
         return self.tool_count == 0 and self.turns == 0
+
+    @property
+    def process_stop_unconfirmed(self) -> bool:
+        """May this run's own process still be running after its teardown's kill?
+
+        True when the kill reported a failure, or stopped at its bound and has not
+        since ended every process (still running, cancelled, raised, or reported a
+        failure itself).
+        """
+        if not self._kill_unconfirmed:
+            return False
+        kill = self._late_kill
+        if kill is None or not kill.done() or kill.cancelled() or kill.exception() is not None:
+            return True
+        return kill.result()[0] is not None
 
     @property
     def crew_tools_withheld_note(self) -> str:

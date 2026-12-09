@@ -281,7 +281,9 @@ async def _teardown_run_session_impl(
                     f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
                     "not confirmed"
                 )
+                info._late_kill = kill
             if kill_failed is not None:
+                info._kill_unconfirmed = True
                 # Record the LEAKED PROCESS, apart from the run's outcome, BEFORE
                 # the report publishes: the report waits on ``teardown_done``
                 # (set by the caller's ``finally``). A completed run gets no
@@ -342,6 +344,7 @@ async def _teardown_run_session_impl(
             # process from orphan reconciliation. Not when a reap cancelled this
             # task: the reap's own arm records the kill's outcome.
             if not info._reap_started:
+                info._kill_unconfirmed = True
                 info.error = with_kill_failure(
                     info.error or "",
                     f"{failure_name(exc)}: the teardown was cancelled before its kill decided",
