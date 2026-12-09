@@ -199,6 +199,58 @@ OPTIMIZER_INSTRUCTIONS_HELP = (
     f"ones. At most {OPTIMIZER_INSTRUCTIONS_MAX_CHARS} characters; a longer one is ignored."
 )
 
+TOOL_SEARCH_HELP = (
+    "Load MCP tool specs on demand (search-and-call) instead of sending "
+    "every tool definition each turn, keeping the context window clear "
+    "when many MCP servers are configured. kiro-cli applies it through the "
+    "agent overlay; KAS receives it in the ACP initialize request, enabled "
+    "only when the spawn agent's spec grants the tool_search loader; pi "
+    "receives it as each server's exposure in the MCP handoff (deferred "
+    "behind pi's own tool_search), except Kiro Crew's own servers and "
+    "ASBX_KIRO_MANDATORY_MCPS, which stay direct. "
+    "Deferral only starts once the specs cross tool_search_min_pct or "
+    "tool_search_min_tokens; disabling reverts to sending full tool "
+    "specs. Crew's servers defer only when the spawn runs the pinned "
+    "kiro-cli install or its kiro-cli-chat, and both are >= 2.27.0, or "
+    "runs a KIROCREW_KIRO_BIN override or a kiro-cli found only on PATH "
+    "that is itself >= 2.27.0 (and, when named kiro-cli on macOS or "
+    "Linux, >= 3.0.0); a PATH install is checked inside the sandbox, "
+    "which Windows lacks. Any other executable, an older or unknown "
+    "version keeps them resident, and so does every spawn after a "
+    "request is refused for a changed tool list, until restart. "
+    "On Kiro Crew's own KAS engine bundle they always defer: that engine "
+    "keeps its tools array fixed when a tool loads. To override the "
+    "never-defer list, set "
+    "ASBX_KIRO_MANDATORY_MCPS (comma-separated server names) in the "
+    "gateway's environment. No effect on any other ACP backend."
+)
+
+TOOL_SEARCH_DIRECT_TOOLS_HELP = (
+    "Tools that stay declared at turn start on a server whose tools are "
+    "deferred, as a map of MCP server name to tool names or '*' patterns, e.g. "
+    '{"builder-mcp": ["InternalSearch", "ReadInternalWebsites"]}. pi only: '
+    "sent as the server's toolExposure. Ignored for a server that stays direct."
+)
+
+
+def coerce_tool_search_direct_tools(raw: object) -> dict[str, list[str]]:
+    """Normalize ``agent.tool_search_direct_tools`` to a server -> tool-names map.
+
+    TYPE coercion only: a non-mapping reads as ``{}``, a key that is not a
+    non-empty string is dropped, and each value keeps only its non-empty string
+    entries, deduplicated in order. A server left with no tools is dropped.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, list[str]] = {}
+    for server, tools in raw.items():
+        if not isinstance(server, str) or not server or not isinstance(tools, list):
+            continue
+        names = list(dict.fromkeys(t for t in tools if isinstance(t, str) and t))
+        if names:
+            out[server] = names
+    return out
+
 
 def coerce_optimizer_instructions(raw: object) -> str:
     """Normalize ``agent.optimizer_instructions`` as the config loads it.

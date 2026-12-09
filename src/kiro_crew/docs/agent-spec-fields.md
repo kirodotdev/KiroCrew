@@ -1347,6 +1347,20 @@ wildcard with the entries you approve. On KAS Crew
 keeps none of their tools direct, not even one you name one by one: none goes on
 its `neverDefer` list.
 
+On pi, `agent.tool_search` reaches the session as each server's `exposure` in the
+MCP handoff, not through the spec: pi has no `tools`-gated loader, and activates
+its own `tool_search` for any deferred server. Once the session's servers cross
+`agent.tool_search_min_tokens` or `agent.tool_search_min_pct` of the model's
+context window (judged on the probe cache's tool count at an estimated 500 tokens
+a tool; a server with no cached list counts as none), every server is handed over
+`deferred` except Kiro Crew's own control-plane servers (`kirocrew-core`,
+`-work`, `-dashboard`, `-cron`, `-guide`, `-mate`) and the servers
+`ASBX_KIRO_MANDATORY_MCPS` names, which stay `direct`. Below the threshold, or
+with Tool Search off, every server stays `direct`, as before.
+`agent.tool_search_direct_tools` (`{"<server>": ["<tool or *pattern>", ...]}`)
+keeps named tools of a deferred server declared, sent as pi's `toolExposure`. The
+spec's `tools`, `allowedTools` and `excludedTools` do not change what is deferred.
+
 An edition build can name some of its own servers for your agent too
 (`McpToolingProvider.custom_agent_servers`; the public build names none), such as a
 credential vendor. On kiro-cli and KAS each one it names and supplies on this host
@@ -1666,6 +1680,7 @@ fence requirement, the JSON-twin precedence, and which backends run the form.
 | `allowedTools` → `permissions` | `src/kiro_crew/acp/kas_permissions.py` |
 | `--agent` on the spawn argv, the freshness gate | `src/kiro_crew/acp/client_start.py`, `src/kiro_crew/acp/client_spawn_env.py` |
 | `excludedTools` for Tool Search | `src/kiro_crew/agent_sdk/tool_search.py` |
+| Tool Search on pi: the deferred servers, `toolExposure` | `src/kiro_crew/acp/harness/pi.py` (`pi_mcp_deferred_servers`, `_pi_mcp_server_config`) |
 | the provider and backend axes | `src/kiro_crew/agent_sdk/provider_identity.py`, `src/kiro_crew/agent_sdk/backend_identity.py` |
 | Template pane GET / PATCH | `src/kiro_crew/dashboard/agent_admin/agent_detail.py` |
 | fork / publish field handling | `src/kiro_crew/agent_capabilities.py` |
