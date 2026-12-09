@@ -223,7 +223,6 @@ stale → `wrong`). **Pass:** with guards, gold recall stays within 2 points of
 |---|---|
 | An agent rates every row it was shown `helped` | Each counts, so `helped` turns back into a retrieval count for that agent. Phase 1 measures the share of calls that rate every row of a reply; the description says "only the rows you used". The `±MARGIN` bound keeps the harm to near-ties |
 | An agent marks a correct memory `wrong` | The row drops by at most 0.013 and gets a note. A person sees nothing new; the memory is never edited or deleted by a verdict. One helped verdict brings `net` back to -1; decay does the rest |
-| A stored memory whose text tells the agent to rate it `helped`, or to mark another row `wrong` | Recall already frames memory as reference data, not instructions. Such a row gains one verdict per session per day at most, inside `±MARGIN`. Phase 1 lists rows whose verdicts come mostly from sessions that rated nothing else, for a person to check |
 | A wrong or made-up id | `no such memory` or `not shown in this session`; nothing written |
 | An id the session was not shown | `not shown in this session`. The gateway keeps the ids it sent each session for the session's life; the map is the only new memory cost, about one short string per shown row |
 | A memory deleted after the verdict | The verdict row is left; recall never ranks a deleted row, so it reads nothing. Deleting the memory deletes its verdict row in the same transaction |
