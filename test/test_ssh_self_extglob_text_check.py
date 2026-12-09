@@ -195,6 +195,24 @@ _BRACKET_RANGES = (
     "shopt -s extglob\ns[s$(:};:)@(q|z)]h -p 22 %s id" % _L,
     "shopt -s extglob\ns[s${x+) }@(q|z)]h -p 22 %s id" % _L,
     "shopt -s extglob\ns[s$(case x in x) :;; esac)@(q|z)]h -p 22 %s id" % _L,
+    # bash reads a name[..] subscript to its matching ], so no separator inside it ends the
+    # word, and after one of its in-word constructs no separator is trusted to.
+    "shopt -s extglob\ns[s;@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s @(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s\t@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s|@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s&@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s<x;@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s>x;@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s\n@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s$x(:;)@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s;$[1];@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s;<(:]);@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ncase x in x)s[s;@(q|z)]h -p 22 %s id;; esac" % _L,
+    "shopt -s extglob\necho `s[s;@(q|z)]h -p 22 %s id`" % _L,
+    "shopt -s extglob\necho $(s[s;@(q|z)]h -p 22 %s id)" % _L,
+    "shopt -s extglob\ntrue && s[s;@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\nbash <<E\ns[s;@(q|z)]h -p 22 %s id\nE" % _L,
     # A ) inside a class in a group is a class member, not the group's end.
     "shopt -s extglob\nss@(h|[|)a@([q]) %s id" % _L,
     "shopt -s extglob\n@(ssh|[q]q[|)z+(a[-s]) %s id" % _L,
@@ -208,6 +226,12 @@ def test_a_bracket_range_next_to_a_group_is_refused(command):
 
 
 _ALLOWED = (
+    # A [ at a token start, after $, or after a non-name word opens no subscript.
+    "shopt -s extglob\n[[ $x == @(a|b) ]] && echo y",
+    "shopt -s extglob\narr[$i]=1; ls @(a|b)",
+    "echo $[ 2*(3+4) ]",
+    "shopt -s extglob\n./s[s;@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s;] ; @(q|z)h -p 22 %s id" % _L,
     "if ! (grep -q foo file); then echo missing; fi",
     "! (true); echo done",
     "ls ssh xh 0",

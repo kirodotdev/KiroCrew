@@ -21,6 +21,10 @@ rather than passes:
   in order, such as ``[r-t]``; any other range is any one character). A class whose span held
   a quote or backslash, a ``[`` that starts no plain class or a stray ``]`` makes
   the rest of the word anything, and the whole word when it comes before the opener.
+  Such a bracket stays open across a separator as bash's lexer keeps it in one word: inside a
+  ``name[..]`` subscript read (a ``[`` right after a run of name characters that starts the
+  token, ended by its matching ``]``), and after any of bash's in-word constructs (a
+  backquote, ``$( ${ $[ <( >(``), past which no separator is trusted to end the word.
   A blank or ``; & | < > ( = /`` starts the word (``/`` starts the base name). Any other character (``$ ` ) } { , : ~ #``) may end an
   expansion, so everything before it is "anything".
 - The group. ``!(..)`` is anything. ``@( ?( +( *(`` are read alternative by alternative with
@@ -34,7 +38,9 @@ rather than passes:
   expansion may supply the ``@``.
 
 What it cannot see is an opener only spelled at run time (``printf -v``, an opener character
-in a variable), the class main already does not cover for the ``s?h`` glob twin.
+in a variable), the class main already does not cover for the ``s?h`` glob twin. Out of scope
+for the same reason: a subscript glob with no opener (main's glob twin), and a class whose
+``[`` an expansion supplies at run time.
 
 The reading is linear in the text: each view's ``(`` / ``)`` pairs are matched once with a
 stack, quote characters and openers are counted once into prefix sums, and a word is matched
@@ -61,6 +67,22 @@ _WORD_END = frozenset(" \t\r\n;&|<>(=:/")
 _GROUP_ANY = frozenset("()$`{}~/")
 _BLANK_OR_BREAK = frozenset(" \t\r\n;&|<>")
 _BRACKET = re.compile(r"\[(!|\^)?([a-z0-9_.-]+)\]")
+#: bash's in-word constructs (read_token_word's shellexp list plus the backquote): a separator
+#: after one of them, once an unplain ``[`` came earlier, may not end the word.
+_IN_WORD = re.compile(r"`|\$[({\[]|[<>]\(")
+_TOKEN_START = frozenset(" \t\r\n;&|<>()`")
+
+
+def _subscript_start(text: str, j: int) -> bool:
+    """Whether the ``[`` at *j* may open bash's ``name[..]`` subscript read, inside which no
+    separator ends the word: it follows a run of name characters that starts the token. Any
+    character past ASCII counts as a name character (wider)."""
+    k = j - 1
+    while k >= 0 and (text[k].isalnum() or text[k] == "_" or ord(text[k]) > 127):
+        k -= 1
+    return k < j - 1 and (k < 0 or text[k] in _TOKEN_START)
+
+
 #: Past this many chained groups or word pieces the rest of a word is read as anything (wider).
 _GROUP_CAP = 6
 _WORD_CAP = 64
@@ -111,21 +133,23 @@ class _View:
         # or backslash from the ``[`` to its ``]``, which may move the ``]`` or make a ``-``
         # literal), counted before each offset; and, at each offset, whether such a ``[`` or a
         # stray ``]`` came earlier in the same word. A separator ends the word only when no
-        # quote or backslash lies between that bracket and it. Once a ``$(``, ``${`` or
-        # backquote opens after the bracket, no separator can be trusted to end the word
-        # (``s[s$(:;)@(q|z)]h`` is one word), so it stays unsure to the end of the text.
+        # quote or backslash lies between that bracket and it, no ``name[`` subscript is open
+        # (bash reads one to its matching ``]`` as one word: ``s[s;@(q|z)]h``), and none of
+        # bash's in-word constructs (:data:`_IN_WORD`) opened after the bracket; after one the
+        # word stays unsure to the end of the text.
         self.bad = [0] * (len(text) + 1)
         self.unsure = [False] * (len(text) + 1)
         since = -1
         sticky = False
+        depth = 0
         j = 0
         while j < len(text):
             ch = text[j]
             self.unsure[j] = since >= 0
             self.bad[j + 1] = self.bad[j]
-            if since >= 0 and (ch == "`" or (ch == "$" and text[j + 1 : j + 2] in ("(", "{"))):
+            if since >= 0 and _IN_WORD.match(text, j):
                 sticky = True
-            elif ch in _BLANK_OR_BREAK and since >= 0 and not sticky:
+            elif ch in _BLANK_OR_BREAK and since >= 0 and not sticky and not depth:
                 if self._plain(since, j):
                     since = -1
             elif ch == "[":
@@ -138,8 +162,13 @@ class _View:
                     continue
                 self.bad[j + 1] += 1
                 since = j if since < 0 else since
-            elif ch == "]" and since < 0:
-                since = j
+                if depth or _subscript_start(text, j):
+                    depth += 1
+            elif ch == "]":
+                if since < 0:
+                    since = j
+                elif depth:
+                    depth -= 1
             j += 1
         self.unsure[len(text)] = since >= 0
 
