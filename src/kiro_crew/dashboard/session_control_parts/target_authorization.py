@@ -92,6 +92,9 @@ logger = logging.getLogger("kiro_crew.dashboard.session_control")
 #   the ``create_dm_channel`` / inbound-DM pairing its client records; Telegram's
 #   private ``chat_id`` is the peer.
 #
+# Slack is not in this set on purpose: it has no registered transport, and its link is
+# always a thread. It is judged by its own clause, :func:`_slack_owner_im_refusal`.
+#
 # Every other channel fails closed here and keeps its full containment.
 OWNER_DM_CONDUCTOR_SURFACES: frozenset[str] = frozenset({"discord", "telegram"})
 
@@ -141,6 +144,104 @@ NOT_THE_SOLE_OWNER = "the channel's roster does not name this conversation's pee
 
 
 SLACK_THREAD_BESIDE = "the session also mirrors to a Slack thread"
+
+
+SLACK_SURFACE = "slack"
+"""The mirrored surface judged by :func:`_slack_owner_im_refusal`, not by the set above.
+
+Slack is deliberately NOT in :data:`OWNER_DM_CONDUCTOR_SURFACES`: it has no entry in
+``state.channel_transports`` and no ``configured_targets()``, and a dashboard link is
+always a THREAD, which that set's clauses refuse. Its owner is the gateway's
+configured ``state.owner_id``, and its DM is placed by Slack's own answer
+(``slack_client.direct_peer_of``), so it gets its own clause with the same shape:
+every fact positive, the first one missing is the refusal.
+"""
+
+SLACK_NOT_RUNNING = (
+    "the Slack channel is not running, so the linked conversation cannot be checked; "
+    "reconnect Slack or unlink this session from Slack"
+)
+SLACK_NO_OWNER = "no Slack owner is configured; set the owner or unlink this session from Slack"
+SLACK_IM_NOT_ON_RECORD = (
+    "Slack does not confirm the linked conversation as a 1:1 direct message (it may be "
+    "a channel or a group DM, or the lookup failed); unlink this session from Slack, or "
+    "link it to your own Slack DM, and retry"
+)
+SLACK_IM_NOT_THE_OWNER = (
+    "the linked Slack direct message is with someone other than the configured owner; "
+    "unlink this session from Slack, or link it to your own Slack DM"
+)
+
+
+def _slack_owner_im_refusal(
+    state: "DashboardState", mirror: Any, slack_thread: str, slack_channel: str
+) -> str:
+    """Why *mirror* (a Slack link) is not a thread in the configured owner's own 1:1 IM.
+
+    ``""`` when it is. The facts, in order, each read from the gateway's own state
+    and never from the session key or any text:
+
+    * the Slack client is live (``state.slack_client`` is published only behind a
+      connected socket);
+    * the gateway has a configured owner (``state.owner_id``);
+    * Slack itself placed the mirror's conversation as a 1:1 IM
+      (``direct_peer_of``: recorded from ``conversations.open`` for one user, or
+      from ``conversations.info`` saying ``is_im``, never from the id's prefix) and
+      the person on the other side IS that owner. A channel, a group DM, an IM with
+      anyone else and a conversation this process never placed all read as refusals.
+
+    A THREAD inside that IM is admitted: it is the shape a dashboard link always
+    has, and its readers are the IM's two members, the owner and the bot. The Slack
+    binding read beside the mirror must be that same thread; a second thread bound
+    elsewhere is another audience (:data:`SLACK_THREAD_BESIDE`).
+    """
+    client = getattr(state, "slack_client", None)
+    if client is None:
+        return SLACK_NOT_RUNNING
+    owner = getattr(state, "owner_id", "")
+    if not isinstance(owner, str) or not owner:
+        return SLACK_NO_OWNER
+    channel_id = str(getattr(mirror, "channel_id", "") or "")
+    try:
+        peer = client.direct_peer_of(channel_id) if channel_id else ""
+    except Exception:
+        logger.debug("owner-DM check: slack peer lookup failed", exc_info=True)
+        return SLACK_NOT_RUNNING
+    if not isinstance(peer, str) or not peer:
+        return SLACK_IM_NOT_ON_RECORD
+    if peer != owner:
+        return SLACK_IM_NOT_THE_OWNER
+    mirror_thread = str(getattr(mirror, "thread_id", "") or "")
+    if slack_thread and (slack_thread != mirror_thread or slack_channel != channel_id):
+        return SLACK_THREAD_BESIDE
+    return ""
+
+
+async def attest_slack_mirror(state: "DashboardState", session_key: str) -> None:
+    """Ask Slack to place the caller's Slack mirror, when it has not been placed yet.
+
+    The predicate is synchronous and in-memory, and the client's record of an IM is
+    lost on a gateway restart, so a conductor linked to the owner's DM before the
+    restart would be refused until something re-opened it. The ledger gate awaits
+    this right before its synchronous judgement: one ``conversations.info`` per
+    unplaced Slack mirror, remembered by the client. It decides nothing itself.
+    """
+    try:
+        slot_key = caller_slot_key(state, session_key)
+        slot = state.get_slot(slot_key) if slot_key else None
+        client = getattr(state, "slack_client", None)
+        sessions = getattr(state, "sessions", None)
+        if slot is None or client is None or getattr(sessions, "get_mirror_link", None) is None:
+            return
+        binding = _read_mirror_binding(sessions, slot_history_key(slot))
+        mirror = binding[0] if binding else None
+        if getattr(mirror, "channel_type", "") != SLACK_SURFACE:
+            return
+        channel_id = str(getattr(mirror, "channel_id", "") or "")
+        if channel_id and not client.direct_peer_of(channel_id):
+            await client.attest_im(channel_id)
+    except Exception:
+        logger.debug("slack mirror attestation failed", exc_info=True)
 
 
 def _sole_owner(state: "DashboardState", surface: str) -> tuple[Any, str, str]:
@@ -403,6 +504,8 @@ def _owner_dm_clauses(
         if mirror is None:
             return "the session is neither channel-born nor mirrored"
         surface = str(getattr(mirror, "channel_type", "") or "")
+        if surface == SLACK_SURFACE:
+            return _slack_owner_im_refusal(state, mirror, slack_thread, _slack_channel)
         if surface not in OWNER_DM_CONDUCTOR_SURFACES:
             return "the outbound mirror is not on a verified owner-DM surface"
         if getattr(mirror, "thread_id", None):

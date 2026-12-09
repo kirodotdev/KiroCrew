@@ -468,6 +468,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _refuse_moved_caller_identity,
         _resolve_slot,
         _sole_owner,
+        attest_slack_mirror,
         authorize_target,
         judge_owner_dm,
         load_target_window,

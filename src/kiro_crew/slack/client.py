@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import urllib.parse
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
@@ -295,6 +296,26 @@ class SlackClientOps(ABC):
         """
         return channel.startswith("D")
 
+    def direct_peer_of(self, conversation_id: str) -> str:
+        """The ONE Slack user *conversation_id* is a 1:1 IM with, or ``""``.
+
+        Answers from this process's own record only (see :meth:`attest_im`), never
+        from the shape of the id: ``D...`` is a prefix, not an attestation. Sync and
+        in-memory, so the session-control predicate can call it where it must not
+        suspend. ``""`` is the fail-closed default: a channel, a group DM, an id this
+        process never placed, or a client that keeps no such record.
+        """
+        return ""
+
+    async def attest_im(self, conversation_id: str) -> str:
+        """Ask Slack whether *conversation_id* is a 1:1 IM and record who it is with.
+
+        Returns the peer's user id, or ``""`` when Slack says it is not an IM (a
+        channel, a group DM) or cannot be asked. A later :meth:`direct_peer_of`
+        answers from what this recorded.
+        """
+        return ""
+
     async def views_open(self, trigger_id: str, view: dict) -> None:
         """Open a modal view."""
 
@@ -457,6 +478,10 @@ class SlackClientOps(ABC):
 # cannot duplicate a request Slack already received. This handler keeps exactly
 # that retry and drops the rest.
 _SLACK_CONNECT_RETRY_COUNT = 1
+#: IM channels whose peer :meth:`RealSlackClient.direct_peer_of` remembers.
+_IM_PEERS_LIMIT = 256
+#: Seconds a conversation Slack said is not an IM is not asked about again.
+_NOT_IM_TTL_SECS = 60.0
 
 
 class _ConnectSetupRetryHandler(AsyncRetryHandler):
@@ -530,6 +555,56 @@ class RealSlackClient(SlackClientOps):
         # message for the rest of the run; a gateway restart clears the set
         # and lets resolution try again.
         self._channel_team_unresolvable: set[str] = set()
+        # IM channel -> the one user it is with, recorded ONLY from Slack's own
+        # answers: ``conversations.open`` for a single user, and ``conversations.info``
+        # saying ``is_im``. Never from a channel id's prefix, a session key or message
+        # text. Read by :meth:`direct_peer_of`; lost on restart, which re-attests.
+        self._im_peers: dict[str, str] = {}
+        self._not_im: dict[str, float] = {}
+
+    def _remember_im(self, channel_id: str, user_id: str) -> None:
+        if not (channel_id and user_id):
+            return
+        peers = self._im_peers
+        peers.pop(channel_id, None)
+        peers[channel_id] = user_id
+        # shortcut: bounded so a long-lived gateway cannot grow it; the oldest IM
+        # is forgotten and re-attested on its next ledger call.
+        while len(peers) > _IM_PEERS_LIMIT:
+            peers.pop(next(iter(peers)))
+
+    def direct_peer_of(self, conversation_id: str) -> str:
+        return getattr(self, "_im_peers", {}).get(conversation_id, "")
+
+    async def attest_im(self, conversation_id: str) -> str:
+        # A conversation Slack just said is not an IM (or could not answer for) is not
+        # asked again for a
+        # minute, so a refused conductor retrying cannot turn into an API loop.
+        now = time.monotonic()
+        if now - self._not_im.get(conversation_id, -_NOT_IM_TTL_SECS) < _NOT_IM_TTL_SECS:
+            return ""
+        try:
+            kwargs: dict[str, Any] = {"channel": conversation_id}
+            self._inject_team(conversation_id, kwargs)
+            resp = await self._web.conversations_info(**kwargs)
+            ch = resp.data.get("channel", {}) if hasattr(resp, "data") else {}  # type: ignore[union-attr]
+        except Exception:
+            logger.debug("slack IM attestation failed", exc_info=True)
+            self._note_not_im(conversation_id, now)
+            return ""
+        peer = ch.get("user")
+        if ch.get("is_im") is True and not ch.get("is_mpim") and isinstance(peer, str) and peer:
+            self._remember_im(conversation_id, peer)
+            return peer
+        self._note_not_im(conversation_id, now)
+        return ""
+
+    def _note_not_im(self, conversation_id: str, now: float) -> None:
+        """Remember a failed or negative answer, so a retry loop cannot hammer Slack."""
+        self._not_im.pop(conversation_id, None)
+        self._not_im[conversation_id] = now
+        while len(self._not_im) > _IM_PEERS_LIMIT:
+            self._not_im.pop(next(iter(self._not_im)))
 
     def record_channel_team(self, channel: str, team_id: str) -> None:
         """Cache the workspace team_id for a channel.  Idempotent.
@@ -841,7 +916,11 @@ class RealSlackClient(SlackClientOps):
 
     async def open_dm(self, user_id: str) -> str:
         resp = await self._web.conversations_open(users=[user_id])
-        return resp["channel"]["id"]
+        channel_id = resp["channel"]["id"]
+        # One user opens a 1:1 IM; a comma list would open a group DM.
+        if "," not in user_id:
+            self._remember_im(channel_id, user_id)
+        return channel_id
 
     async def post_ephemeral(
         self,

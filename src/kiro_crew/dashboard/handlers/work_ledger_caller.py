@@ -114,6 +114,9 @@ async def _caller_key(
     # and the dispatch switch's config-path reading (no-ops once loaded / while
     # code channels are off). Nothing else is awaited between this and the gate.
     await session_control.load_code_channel_lineage()
+    # A Slack mirror is placed from Slack's own answer, which a restart drops; ask
+    # for it here, awaited, because the judgement below is synchronous.
+    await session_control.attest_slack_mirror(state, sk)
     why, caller_slot, admission, via_code_channel = caller_admission_with_route(
         request.app["state"], sk
     )
@@ -146,7 +149,8 @@ async def _caller_key(
             "The work ledger is not reachable from a channel session. A channel "
             "agent has no dispatch relationship: it can neither create the worker "
             "sessions a conductor binds nor be one. The owner-DM exemption is "
-            f"withheld because {why}.",
+            f"withheld because {why}. To use the ledger, unlink this session from "
+            "the channel, or link it to your own 1:1 direct message.",
         )
     # Admitted. A brief, a ledger, a report echo -- what these routes return is
     # private dispatch data that becomes part of the caller's reply, published to
