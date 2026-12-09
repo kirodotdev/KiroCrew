@@ -233,9 +233,8 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: servers had room.
 #: Raised by 2 for every server by the ssh-to-self floor, which adds
 #: ``shell_normalizer_quote_pairs`` (the empty-quote collapse), loaded through ``_OWNERS`` when
-#: the floor is imported, before tool listing, and ``argv_floor_ssh_case``, which holds the
-#: ``case`` statement reading that lives apart from ``argv_floor_ssh`` to stay under the line
-#: cap. The ceilings below are origin/main's plus those 2.
+#: the floor is imported, before tool listing, and ``argv_floor_ssh_extglob``, the refuse-only
+#: extglob text check the floor runs first. The ceilings below are origin/main's plus those 2.
 PACKAGE_MODULE_CEILING = {
     "mcp-core": 529,
     "mcp-cron": 389,
