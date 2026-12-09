@@ -6162,7 +6162,17 @@ things here and leaves every other git step to the worker's prompt
    first: its saved project, found in the transcript its folder names, is
    rewritten to the checkout under the same guard before anything is removed, a
    worker whose project cannot be moved (a pick, a folder only its branch has) or
-   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back. The facts are
+   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back.
+   A closed session whose saved project is in the Bot's shared worktree is moved the
+   same way; a pick, an open session or an unmovable project there keeps that shared
+   worktree, and a transcript that cannot be listed or read yet keeps every one of
+   them; a closed one whose first line is damaged for good holds no project, since
+   a resume reads the project from that line alone, and keeps nothing, while an open
+   one keeps them all.
+   Only the transcripts the session listing marks as a worker of this Bot are read:
+   the worker agent, created by this Bot's thread or by a key that names no Bot's
+   thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
+   and keeps every shared worktree a saved project names, moving none. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository
