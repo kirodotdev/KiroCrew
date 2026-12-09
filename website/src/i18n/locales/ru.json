@@ -12917,7 +12917,13 @@
       "delete_history_session_jobs_many": "Запланированные задания {{jobs}} присылают результаты в этот чат. После удаления чата задания переходят на страницу «Расписание» и продолжают работать без чата.",
       "delete_history_session_jobs_other": "Запланированные задания {{jobs}} присылают результаты в этот чат. После удаления чата задания переходят на страницу «Расписание» и продолжают работать без чата.",
       "recently_closed": "Недавно закрытые",
-      "no_recently_closed": "Нет недавно закрытых сессий"
+      "no_recently_closed": "Нет недавно закрытых сессий",
+      "search_in_folder": "Искать в этой папке",
+      "search_scope_chip": "Папка: {{folder}}",
+      "clear_search_scope": "Искать во всех папках, а не только в {{folder}}",
+      "search_in_folder_placeholder": "Искать в {{folder}}…",
+      "no_sessions_in_folder_match": "В {{folder}} нет подходящих сессий",
+      "search_scan_cut_short_folder": "Просмотрено {{searched}} последних из {{total}} сессий в {{folder}}; более старые сессии там не просматривались."
     },
     "connectionsPage": {
       "action_failed": "Не удалось выполнить действие: {{error}}",

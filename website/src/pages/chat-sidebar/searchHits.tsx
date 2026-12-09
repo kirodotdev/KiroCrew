@@ -12,11 +12,11 @@ import { includesFolded, snippetIndices, substringIndices } from '../../utils/fu
 import { collectFolderSubtreeIds, folderNameText, orderFoldersWithPaths, type FolderSortMode } from '../../utils/folderTree'
 import { highlightText } from '../../utils/highlightText'
 import type { ChatFolder } from '../../types'
-import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { cardLineClass, useSessionCardLines } from './cardLines'
 import { isPeerRow } from './rowIdentity'
 import type { SessionSearchScan } from './search'
+import { searchScanNoteText, type SearchScope } from './searchScope'
 import type { Slot } from './types'
 
 /** The active search, as a row reads it. Provided only while the search lane is
@@ -203,12 +203,13 @@ export function SearchPendingLine() {
 
 /** The line above the search results: how many rows matched, a way to drop the
  *  filters that may be hiding more (the query stays), and why the list may be short. */
-export function SearchResultsHeader({ count, filtersOn, onClearFilters, failed, scan }: {
+export function SearchResultsHeader({ count, filtersOn, onClearFilters, failed, scan, scope }: {
   count: number
   filtersOn: boolean
   onClearFilters: () => void
   failed: boolean
   scan: SessionSearchScan | null
+  scope: SearchScope
 }) {
   return (
     <div className="px-3 pt-1 pb-2 text-[11px] text-muted select-none" data-testid="sidebar-search-header">
@@ -233,10 +234,7 @@ export function SearchResultsHeader({ count, filtersOn, onClearFilters, failed, 
       {/* The failure itself is SearchFailedNotice, on the dock, so every lane shows it. */}
       {scan && (
         <div className="mt-1" data-testid="sidebar-search-scan-note">
-          {i18nT(scan.local ? 'pages.chatSidebar.search_scan_cut_short_local' : 'pages.chatSidebar.search_scan_cut_short', {
-            searched: fmtNumber(scan.searched),
-            total: fmtNumber(scan.total),
-          })}
+          {searchScanNoteText(scope, scan)}
         </div>
       )}
     </div>

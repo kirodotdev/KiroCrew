@@ -12285,7 +12285,13 @@
       "delete_history_session_jobs_one": "নির্ধারিত জব {{jobs}} এই চ্যাটে ফলাফল পাঠায়। চ্যাট মুছলে জবটি সময়সূচি পেজে চলে যায় এবং চ্যাট ছাড়াই চলতে থাকে।",
       "delete_history_session_jobs_other": "নির্ধারিত জব {{jobs}} এই চ্যাটে ফলাফল পাঠায়। চ্যাট মুছলে জবগুলো সময়সূচি পেজে চলে যায় এবং চ্যাট ছাড়াই চলতে থাকে।",
       "recently_closed": "সম্প্রতি বন্ধ করা",
-      "no_recently_closed": "সম্প্রতি বন্ধ করা কোনো সেশন নেই"
+      "no_recently_closed": "সম্প্রতি বন্ধ করা কোনো সেশন নেই",
+      "search_in_folder": "এই ফোল্ডারে খুঁজুন",
+      "search_scope_chip": "ফোল্ডার: {{folder}}",
+      "clear_search_scope": "শুধু {{folder}} নয়, সব ফোল্ডারে খুঁজুন",
+      "search_in_folder_placeholder": "{{folder}}-এ খুঁজুন…",
+      "no_sessions_in_folder_match": "{{folder}}-এ কোনো সেশন মেলেনি",
+      "search_scan_cut_short_folder": "{{folder}}-এর {{total}}টি সেশনের মধ্যে সাম্প্রতিকতম {{searched}}টি খোঁজা হয়েছে; সেখানকার পুরোনো সেশন খোঁজা হয়নি।"
     },
     "connectionsPage": {
       "action_failed": "অ্যাকশন ব্যর্থ: {{error}}",

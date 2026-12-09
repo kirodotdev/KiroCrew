@@ -11889,7 +11889,13 @@
       "show_linked_items_failed_one": "[Şĥøẁ {{count}} ĺìñķèð ìţèɱ, à çĥèçķ ƒàìĺèð ·················]",
       "show_linked_items_failed_other": "[Şĥøẁ {{count}} ĺìñķèð ìţèɱş, à çĥèçķ ƒàìĺèð ·················]",
       "recently_closed": "[Ŕèçèñţĺý çĺøşèð ··············]",
-      "no_recently_closed": "[Ñø ŕèçèñţĺý çĺøşèð şèşşìøñş ···················]"
+      "no_recently_closed": "[Ñø ŕèçèñţĺý çĺøşèð şèşşìøñş ···················]",
+      "search_in_folder": "[Şèàŕçĥ ìñ ţĥìş ƒøĺðèŕ ···············]",
+      "search_scope_chip": "[Ìñ: {{folder}} ······]",
+      "clear_search_scope": "[Şèàŕçĥ àĺĺ ƒøĺðèŕş ìñşţèàð øƒ {{folder}} ·····················]",
+      "search_in_folder_placeholder": "[Şèàŕçĥ ìñ {{folder}}… ··········]",
+      "no_sessions_in_folder_match": "[Ñø şèşşìøñş ìñ {{folder}} ɱàţçĥ ···············]",
+      "search_scan_cut_short_folder": "[Şèàŕçĥèð ţĥè {{searched}} ɱøşţ ŕèçèñţ øƒ {{total}} şèşşìøñş ìñ {{folder}}; øĺðèŕ şèşşìøñş ţĥèŕè ẁèŕè ñøţ şèàŕçĥèð. ·························]"
     },
     "contextBreakdown": {
       "axis_turn_n": "[Ţùŕñ {{n}} ········]",

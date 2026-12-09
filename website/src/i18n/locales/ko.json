@@ -11969,7 +11969,13 @@
       "show_linked_items_failed_other": "연결된 항목 {{count}}개 보기, 실패한 검사 있음",
       "delete_history_session_jobs_other": "예약 작업 {{jobs}}의 결과가 이 채팅으로 옵니다. 채팅을 삭제하면 작업은 스케줄 페이지로 넘어가 채팅 없이 계속 실행됩니다.",
       "recently_closed": "최근에 닫은 세션",
-      "no_recently_closed": "최근에 닫은 세션이 없습니다"
+      "no_recently_closed": "최근에 닫은 세션이 없습니다",
+      "search_in_folder": "이 폴더에서 검색",
+      "search_scope_chip": "범위: {{folder}}",
+      "clear_search_scope": "{{folder}}만이 아니라 모든 폴더에서 검색",
+      "search_in_folder_placeholder": "{{folder}}에서 검색…",
+      "no_sessions_in_folder_match": "{{folder}}에 일치하는 세션 없음",
+      "search_scan_cut_short_folder": "{{folder}}의 세션 {{total}}개 중 최근 {{searched}}개를 검색했습니다. 그보다 오래된 세션은 검색하지 않았습니다."
     },
     "connectionsPage": {
       "action_failed": "작업에 실패했습니다: {{error}}",

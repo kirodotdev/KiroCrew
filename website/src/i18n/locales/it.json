@@ -12601,7 +12601,13 @@
       "delete_history_session_jobs_many": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat.",
       "delete_history_session_jobs_other": "I job pianificati {{jobs}} inviano i loro risultati in questa chat. Eliminando la chat, i job passano alla pagina Pianificazione, dove continuano a girare senza chat.",
       "recently_closed": "Chiuse di recente",
-      "no_recently_closed": "Nessuna sessione chiusa di recente"
+      "no_recently_closed": "Nessuna sessione chiusa di recente",
+      "search_in_folder": "Cerca in questa cartella",
+      "search_scope_chip": "Cartella: {{folder}}",
+      "clear_search_scope": "Cerca in tutte le cartelle invece che in {{folder}}",
+      "search_in_folder_placeholder": "Cerca in {{folder}}…",
+      "no_sessions_in_folder_match": "Nessuna sessione in {{folder}} corrisponde",
+      "search_scan_cut_short_folder": "Ricerca nelle {{searched}} sessioni più recenti su {{total}} in {{folder}}; le sessioni più vecchie lì non sono state cercate."
     },
     "connectionsPage": {
       "action_failed": "Azione non riuscita: {{error}}",
