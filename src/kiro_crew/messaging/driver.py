@@ -1322,6 +1322,11 @@ class TurnDriver:
                             if _gate == _GATE_UNJUDGED
                             else "reason=hook_deny"
                         )
+                        # The gate rule that refused, as the other surfaces'
+                        # rows record it (``build_tool_gate``'s ``last_deny_rule``).
+                        _rule = getattr(self.tool_gate, "last_deny_rule", "")
+                        if _gate == "deny" and _rule:
+                            _audit_reason += f" rule_id={_rule}"
                         sel().log_api_access(
                             caller="turn_driver",
                             operation="tool_permission",
