@@ -22,6 +22,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import members as members_mod
+from kiro_crew.autonudge import get_instance as get_autonudge_service
+from kiro_crew.autonudge_perpetual_authz import perpetual_states_for_slots
 from kiro_crew.config.loader import load_config_with_content_stamp
 from kiro_crew.dashboard import members_roster_agent, members_roster_goals
 from kiro_crew.dashboard.conditional_get import conditional_json_response
@@ -563,6 +565,18 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
             unflushed_slot_keys.add(slot_key)
         if slot_key:
             flush_generation_before[slot_key] = _slot_flush_generation(slot)
+
+    # Perpetual mode, the owner's switch over a crewmate's own loop. The grant record
+    # is a file read, so one thread hop serves the whole roster.
+    autonudge_svc = get_autonudge_service()
+    loops_by_slot = {
+        row["slot_key"]: autonudge_svc.get_by_slot(row["slot_key"]) if autonudge_svc else None
+        for row in rows
+        if row["slot_key"]
+    }
+    perpetual_by_slot = await asyncio.to_thread(perpetual_states_for_slots, loops_by_slot)
+    for row in rows:
+        row["perpetual"] = perpetual_by_slot.get(row["slot_key"], "none")
 
     # Last activity, for the roster's most-recent-first ordering. The DM
     # transcript's mtime is the one durable signal that survives restarts and

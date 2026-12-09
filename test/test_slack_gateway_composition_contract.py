@@ -448,6 +448,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(loop: 'NudgeLoop', slot: 'Any') -> 'bool'",
         ),
         ("_audit_fire_refused", "async staticmethod", "(loop: 'NudgeLoop', slot: 'Any') -> 'None'"),
+        ("_perpetual_fences_wake", "async staticmethod", "(loop: 'NudgeLoop') -> 'bool'"),
     ),
     "nudge_channel_fire": (
         ("_NUDGE_TURN_TIMEOUT", "value", "'float'"),

@@ -274,6 +274,7 @@ GET /api/autonudge/slot/{slot_key} api_autonudge_get
 PATCH /api/autonudge/{loop_id} api_autonudge_update
 DELETE /api/autonudge/{loop_id} api_autonudge_delete
 POST /api/autonudge/{loop_id}/fire api_autonudge_fire
+POST /api/autonudge/{loop_id}/perpetual api_autonudge_perpetual
 HEAD /api/monitors api_monitors_list
 GET /api/monitors api_monitors_list
 POST /api/monitors api_monitor_create
