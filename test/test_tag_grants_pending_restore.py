@@ -10,6 +10,7 @@ tag stays human-only until the dashboard owner confirms it in the tag manager.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import tarfile
@@ -939,6 +940,31 @@ def test_an_unreadable_pending_list_is_kept_not_replaced(tmp_path, monkeypatch, 
 
     assert pending.read_bytes() == before
     assert "tag-grants: could not record the carried grants" in capsys.readouterr().out
+
+
+def test_a_failed_probe_of_the_pending_list_keeps_it(tmp_path, monkeypatch):
+    """Newer Pythons answer exists() False on an EIO; that must not read as no list."""
+    bundle = _source_bundle(tmp_path, monkeypatch)
+    dst = _restored_host(tmp_path, monkeypatch, bundle)
+    pending = dst / "tag-grants" / "pending-grants.json"
+    before = pending.read_bytes()
+    real_exists, real_stat = Path.exists, os.stat
+
+    def hides_errors(self, *args, **kwargs):
+        return False if self == pending else real_exists(self, *args, **kwargs)
+
+    def eio(path, *args, **kwargs):
+        if os.fspath(path) == os.fspath(pending):
+            raise OSError(errno.EIO, "probe failed", os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", hides_errors)
+    monkeypatch.setattr(os, "stat", eio)
+    with pytest.raises(OSError):
+        chat_tag_grants.add_pending_grants({ADD_ONLY: "add-remove"})
+    monkeypatch.setattr(os, "stat", real_stat)
+
+    assert pending.read_bytes() == before
 
 
 def test_a_non_ascii_pending_mac_is_refused_not_a_crash(tmp_path, monkeypatch):

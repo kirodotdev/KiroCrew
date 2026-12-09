@@ -1088,7 +1088,8 @@ def _read_pending_or_raise() -> dict[str, str]:
     entry must not take it as "nothing pending".
     """
     path = _pending_path()
-    if not path.exists():
+    # Not Path.exists(): from Python 3.14 it reads a failed probe (EIO) as absent.
+    if platform_compat.stat_unless_absent(path) is None:
         return {}
     try:
         raw = _read_bounded_json(path, _MAX_STORE_BYTES)
