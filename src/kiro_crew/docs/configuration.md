@@ -1394,6 +1394,7 @@ See [Weixin](weixin-integration.md).
 | `weixin.enabled` | Enable the Weixin (iLink personal WeChat) channel (long-polling). Requires a bot token + account id from the Settings QR flow. | false |
 | `weixin.account_id` | iLink bot account id captured during QR login. | empty |
 | `weixin.base_url` | iLink API base URL (per-account, returned by QR login). | "https://ilinkai.weixin.qq.com" |
+| `weixin.owner_user_id` | Your own Weixin user id. A `/dashboard` link you request from it then opens your own dashboard session, chat included; every other allow-listed user's link stays theirs. The id must also be in `allowed_user_ids`. Empty = no owner here. | empty |
 | `weixin.session_folder` | Optional sidebar folder for sessions that start on this channel. Empty (the default) leaves them unfiled; any other value is the folder name, created when these settings are saved and marked with the channel's brand mark. A configured folder that no longer exists leaves conversations unfiled until the next save recreates it. | empty |
 
 #### iMessage

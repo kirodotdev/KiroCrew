@@ -59,6 +59,7 @@ Dashboard delivery uses `target_id` values `user:<user-id>`. Destinations includ
 | `/new`, `新对话`, `清空` | Start a fresh session |
 | `/compact` | Compact the session context in place |
 | `/stop`, `/cancel`, `停止` | Stop the reply that is currently generating |
+| `/dashboard` | Get a dashboard login link to open within 5 minutes; the session it opens lasts 1 hour. Only senders in `allowed_user_ids` get one. The link opens your own dashboard session, chat included, only when your ID is `owner_user_id`; anyone else's link opens a session under their own ID |
 | `/help`, `帮助` | List the commands |
 
 Context length is managed automatically: at `weixin.soft_threshold_pct` (80%) the
@@ -108,6 +109,7 @@ Set under `weixin` in `config.json` (or via the Settings panel):
 | `base_url` | `https://ilinkai.weixin.qq.com` | iLink API base URL |
 | `dm_policy` | `allowlist` | `allowlist` / `open` / `disabled` (default denies until an id is added) |
 | `allowed_user_ids` | `[]` | Permitted user IDs when `allowlist` |
+| `owner_user_id` | `""` | Your own user ID; your `/dashboard` link then opens your own dashboard session. Must also be in `allowed_user_ids` |
 | `soft_threshold_pct` | `80` | Suggest compaction past this usage |
 | `hard_threshold_pct` | `95` | Force compaction past this usage |
 | `session_folder` | `""` | Folder that Weixin sessions are filed under |

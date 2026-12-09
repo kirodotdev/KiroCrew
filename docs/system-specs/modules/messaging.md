@@ -5369,7 +5369,17 @@ link carries the owner's own session only for the owner, and the command refuses
 outside a direct room so a presigned link is never posted where a space can read
 it. Both commands SEL-audit the sender's email. Finer per-sender capability limits
 belong in the governance profiles that already gate every channel, not in one
-dispatcher.
+dispatcher. WeChat's `/dashboard` (Weixin, `WeixinDispatcher._handle_dashboard`)
+follows the same link rule with `weixin.owner_user_id` as its owner field, also
+without the single-allow-listed-id fallback: only a sender on
+`weixin.allowed_user_ids` gets a link (a sender admitted only by `dm_policy="open"`,
+`WeixinTransport.is_guest`, is refused before any token is minted), the link must be
+opened within the link window (`LINK_WINDOW_SECS`) and the session it opens lasts
+`DEFAULT_DASHBOARD_TTL_SECS` because `match_command` matches the whole message and
+so takes no duration, every issuance is a `weixin.dashboard_token` SEL row (a
+refusal is a `denied` row of the same operation), and a
+listed sender who is not the owner is told the link opens their own session.
+WeChat has no `/yolo` and no approval prompt, so it reads no `is_channel_owner`.
 
 The ROOM gate is separate from the sender gate, and a group message must clear
 BOTH. A direct room is always permitted. A group space is permitted only when
