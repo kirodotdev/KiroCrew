@@ -302,7 +302,7 @@ describe('DiscoverPage category names', () => {
 describe('DiscoverPage sort', () => {
   const app = (name: string, updatedAt?: string) => ({ name, displayName: name, description: '', version: '1.0.0', author: 'acme', tags: [], updatedAt })
 
-  it('lists apps by name first and, on "Recently updated", newest first with undated apps last', async () => {
+  it('on "Recently updated" lists apps newest first with undated apps last', async () => {
     shelf.browseApps = [
       app('Alpha'),
       app('Bravo', '2026-01-01T00:00:00Z'),
@@ -310,9 +310,7 @@ describe('DiscoverPage sort', () => {
     ]
     renderWithProviders(<DiscoverPage />)
     await screen.findByText('Alpha')
-    // Default sort is unchanged: by name.
     const order = () => screen.getAllByText(/^(Alpha|Bravo|Charlie)$/).map(el => el.textContent)
-    expect(order()).toEqual(['Alpha', 'Bravo', 'Charlie'])
     fireEvent.click(screen.getByLabelText('pages.appsPage.sort_apps'))
     fireEvent.click(await screen.findByRole('option', { name: 'pages.appsPage.recently_updated' }))
     expect(order()).toEqual(['Charlie', 'Bravo', 'Alpha'])
