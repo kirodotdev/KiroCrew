@@ -377,8 +377,11 @@ class _KasMintProcess:
             logger.debug("KAS mint liveness check failed", exc_info=True)
             return False
 
-    async def open(self, agent: str, kept_apart: tuple[str, ...] = ()) -> None:
-        """Start the engine with *agent* and open the session that mounts its server.
+    async def open(
+        self, agent: str, kept_apart: tuple[str, ...] = (), *, session: bool = True
+    ) -> None:
+        """Start the engine with *agent* and, unless *session* is False, open the
+        session that mounts its server.
 
         *kept_apart*: vault entry names this process keeps apart from the vault
         (``SecretStorageServer.keep_apart``). A process spawned with no secret
@@ -394,6 +397,8 @@ class _KasMintProcess:
             if server is None:
                 raise _KasMintFailed("mint_server_failed")
             server.keep_apart(kept_apart)
+        if not session:
+            return
         # An explicit empty array: the mint spec's one server is all this session
         # mounts, never the gateway's pooled servers.
         self.handle = await self.runtime.create_session(
@@ -448,10 +453,29 @@ async def _start_process(
     fails or is cancelled part way. The PID claim races the start for the reason
     the kiro-cli mint gives (``_claim_mint_pid``).
     """
-    work_dir = await asyncio.to_thread(data_home)
     agent_name, spec_path = await asyncio.to_thread(_mint._write_mint_agent_spec, slug, entry)
     holdings["agent"] = agent_name
     holdings["spec_path"] = spec_path
+    return await open_process(agent_name, holdings, kept_apart=kept_apart)
+
+
+async def open_process(
+    agent_name: str,
+    holdings: MintState,
+    *,
+    identity_provider: bool = False,
+    kept_apart: tuple[str, ...] = (),
+) -> _KasMintProcess:
+    """Start a KAS engine on the written spec *agent_name* and open its one session.
+
+    The second half of :func:`_start_process`, shared with the organization
+    sign-in (:mod:`kiro_crew.connections.mint_kas_idp`), which writes a spec of
+    its own. The process is recorded on *holdings* before it starts. With
+    *identity_provider* the engine keeps MCP on though the spec mounts nothing
+    (``AcpRuntime.keep_mcp_on_for_identity_provider``) and no session opens, so
+    the engine starts no MCP server.
+    """
+    work_dir = await asyncio.to_thread(data_home)
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
     process = _KasMintProcess(
@@ -462,13 +486,16 @@ async def _start_process(
             acp_backend=ACP_BACKEND_KAS,
         )
     )
+    if identity_provider:
+        process.runtime.keep_mcp_on_for_identity_provider()
     holdings["client"] = process
     claim = asyncio.get_running_loop().create_task(
         _mint._claim_mint_pid_when_spawned(process, holdings)
     )
     try:
         await asyncio.wait_for(
-            process.open(agent_name, kept_apart), timeout=_mint._MINT_READY_TIMEOUT_SECONDS
+            process.open(agent_name, kept_apart, session=not identity_provider),
+            timeout=_mint._MINT_READY_TIMEOUT_SECONDS,
         )
     finally:
         claim.cancel()

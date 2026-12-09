@@ -174,6 +174,32 @@ def kas_saved_sign_in_names(mcp_url: str) -> tuple[str, ...]:
     return tuple(f"{_KEY_PREFIX}.{digest}.{kind}" for kind in PERSISTED_KINDS)
 
 
+def kas_idp_session_entry_name(issuer: str, client_id: str) -> str:
+    """The engine's vault key for the organization sign-in of *issuer* and *client_id*.
+
+    The engine's own digest (``IdentityProviderConnection.storageKey`` in KAS's
+    ``mcp/enterprise/identity-provider-connection.ts``): sha256 of
+    ``"<issuer>|<clientId>"``, as configured, untrimmed.
+    """
+    digest = hashlib.sha256(f"{issuer}|{client_id}".encode("utf-8")).hexdigest()
+    return f"kiro.mcp.idp.{digest}.session"
+
+
+#: The marker a sign-out leaves for an organization sign-in, one per session key:
+#: ``<prefix><the key's sha256>``. While it reads :data:`IDP_SIGNED_OUT`, no
+#: engine's store of that sign-in is kept (``kas_secret_storage``), so a store
+#: another engine had on its way cannot restore what the owner signed out of.
+IDP_SIGNED_OUT_PREFIX = "crew.mcp.idp-signed-out."
+IDP_SIGNED_OUT = "1"
+
+
+def kas_idp_signed_out_marker_name(session_key: str) -> str:
+    """The sign-out marker for the organization sign-in stored under *session_key*."""
+    return IDP_SIGNED_OUT_PREFIX + session_key.removeprefix("kiro.mcp.idp.").removesuffix(
+        ".session"
+    )
+
+
 def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] | None:
     """The grant vault's entry map, ``{}`` with no vault yet, ``None`` when unknowable.
 
@@ -193,6 +219,16 @@ def kas_vault_names(*, store_root: Path | None = None) -> frozenset[str] | None:
     """
     entries = _store_entries(store_root)
     return None if entries is None else frozenset(entries)
+
+
+def stored_entries(store_root: Path | None = None) -> dict[str, object] | None:
+    """The grant vault's entry map by name, ``{}`` with no vault yet, ``None`` when unknowable.
+
+    Unknowable: a linked ``kas``/``mcp-grants``/``.vault`` directory, or an envelope
+    that cannot be read or parsed. Names and ciphertext only; the key file is never
+    opened. Blocking.
+    """
+    return _store_entries(store_root)
 
 
 def _store_entries(store_root: Path | None) -> dict[str, object] | None:

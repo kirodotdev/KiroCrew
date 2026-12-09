@@ -27,6 +27,7 @@ import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { CONNECTIONS_HREF } from '../connections/connectionsLinks'
 import { useSetMcpStagedEdits } from '../connections/mcpStagedEditsContext'
 import { copyConfigPath } from './McpDisabledWhere'
+import McpOrgSignInRow from './McpOrgSignInRow'
 import McpOwnServerDialog from './McpOwnServerDialog'
 import { CLIENT_SECRET_SERVER_PARAM, useSecretDrafts } from './McpRowClientSecret'
 import McpServerDetail from './McpServerDetail'
@@ -683,6 +684,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
     <>
       {confirmDialog}
       {notices}
+      <McpOrgSignInRow />
       <div ref={columnRef}>
       <div ref={listTop} className={onPhonePage ? undefined : 'flex items-start gap-5'}>
         {!onPhonePage && (

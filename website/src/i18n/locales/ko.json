@@ -1197,6 +1197,44 @@
         "cancel_run": "{{name}} 취소",
         "cancelling_run": "{{name}} 취소 중"
       }
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "crewCompanion": {
+      "accessory": {},
+      "break": {
+        "breathe": {},
+        "distance": {},
+        "stretch": {},
+        "water": {}
+      },
+      "breathe": {},
+      "color": {},
+      "editor": {},
+      "gallery": {},
+      "menu": {},
+      "notif": {},
+      "panel": {
+        "add": {},
+        "ask": {},
+        "breathe": {},
+        "confirm": {},
+        "empty": {}
+      },
+      "sprite": {},
+      "state": {},
+      "time": {},
+      "view": {}
+    },
+    "awsControl": {
+      "manifest": {},
+      "console": {},
+      "page": {},
+      "rail": {},
+      "overview": {}
     }
   },
   "components": {
@@ -8090,7 +8128,10 @@
     },
     "frontmatterCard": {
       "heading_other": "Frontmatter · 필드 {{count}}개"
-    }
+    },
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {},
+    "featurePreviewIntro": {}
   },
   "hooks": {
     "mic": {
@@ -10383,10 +10424,10 @@
         "mcp_client_secret_needed_single": "{{names}}이(가) 연결되지 않았습니다. 권한 부여 서버가 이 서버의 OAuth 클라이언트를 거부했습니다. 기밀 클라이언트라면 MCP 서버 페이지의 해당 서버 행에서 클라이언트 시크릿을 추가한 다음 새 채팅을 시작하세요. 그렇지 않다면 클라이언트에 이 로그인 흐름이 허용되어 있는지 확인하세요.",
         "mcp_client_credentials_secret_needed_several": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들의 OAuth 클라이언트에는 클라이언트 시크릿이 필요한데, {{productName}}에는 보낼 시크릿이 없습니다. MCP 서버 페이지의 각 서버 행에서 각각 추가한 다음 새 채팅을 시작하세요.",
         "mcp_client_secret_needed_several": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 권한 부여 서버가 이 서버들의 OAuth 클라이언트를 거부했습니다. 기밀 클라이언트라면 MCP 서버 페이지의 각 서버 행에서 클라이언트 시크릿을 추가한 다음 새 채팅을 시작하세요. 그렇지 않다면 클라이언트에 이 로그인 흐름이 허용되어 있는지 확인하세요.",
-        "mcp_organization_sign_in_needed_single": "{{names}}(추가한 MCP 서버)이(가) 연결되지 않았습니다. 이 서버는 조직 로그인을 사용하는데, {{productName}} 채팅에서는 이 로그인을 시작할 수 없습니다. 여기서 사용하려면 MCP 설정의 해당 서버 항목에서 oauth.mode를 삭제하고 대신 서버에 직접 로그인하세요.",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}}(추가한 MCP 서버)이(가) 연결되지 않았습니다. 이 서버는 조직 로그인({{idp}})을 사용하는데, {{productName}} 채팅에서는 이 로그인을 시작할 수 없습니다. 여기서 사용하려면 MCP 설정의 해당 서버 항목에서 oauth.mode를 삭제하고 대신 서버에 직접 로그인하세요.",
-        "mcp_organization_sign_in_needed_several": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들은 조직 로그인을 사용하는데, {{productName}} 채팅에서는 이 로그인을 시작할 수 없습니다. 여기서 사용하려면 MCP 설정의 각 서버 항목에서 oauth.mode를 삭제하고 대신 각 서버에 직접 로그인하세요.",
-        "mcp_organization_sign_in_needed_several_idp": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들은 조직 로그인({{idp}})을 사용하는데, {{productName}} 채팅에서는 이 로그인을 시작할 수 없습니다. 여기서 사용하려면 MCP 설정의 각 서버 항목에서 oauth.mode를 삭제하고 대신 각 서버에 직접 로그인하세요.",
+        "mcp_organization_sign_in_needed_single": "{{names}}(추가한 MCP 서버)이 연결되지 않았습니다. 이 서버는 조직 로그인을 사용하는데, 로그인되어 있지 않습니다. 로그인한 다음 새 채팅을 시작하세요.",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}}(추가한 MCP 서버)이 연결되지 않았습니다. 이 서버는 조직 로그인 ({{idp}})을 사용하는데, 로그인되어 있지 않습니다. 로그인한 다음 새 채팅을 시작하세요.",
+        "mcp_organization_sign_in_needed_several": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들은 조직 로그인을 사용하는데, 로그인되어 있지 않습니다. 로그인한 다음 새 채팅을 시작하세요.",
+        "mcp_organization_sign_in_needed_several_idp": "추가한 다음 MCP 서버가 연결되지 않았습니다: {{names}}. 이 서버들은 조직 로그인 ({{idp}})을 사용하는데, 로그인되어 있지 않습니다. 로그인한 다음 새 채팅을 시작하세요.",
         "mcp_client_secret_open": "클라이언트 시크릿 추가",
         "harness_mode_changed": "이 세션이 {{mode}} 모드로 전환되었습니다.",
         "harness_task_completed": "백그라운드 작업이 완료되었습니다: {{task}}{{detail}}",
@@ -10438,7 +10479,8 @@
         "background_job_memory_stopped": "메모리가 매우 부족해 {{productName}}이(가) 이 채팅의 백그라운드 작업 ‘{{description}}’을(를) 중지하고 있습니다. 이 작업은 메모리를 가장 많이 사용한 백그라운드 작업 중 하나였습니다({{mb}} MB).",
         "worker_stop_unsaved": "크루원을 중지했지만 이 중지는 아직 저장되지 않았습니다. 재시작 후 작업이 다시 시작되면 중지하세요.",
         "queue_removal_unsaved": "대기 중인 메시지를 제거했지만 이 제거는 아직 저장되지 않았습니다. 재시작 후 실행되면 중지하세요.",
-        "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
+        "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다.",
+        "mcp_organization_sign_in_open": "조직에 로그인"
       },
       "turnBlock": {
         "earlier_step_other": "이전 단계 {{count}}개",
@@ -11287,7 +11329,8 @@
       "cronForkHint": {
         "fork": "새 채팅에서 계속",
         "hint": "이 예약 작업의 채팅은 권한이 제한되어 있습니다. 새 채팅은 평소 권한을 사용합니다."
-      }
+      },
+      "toolRiskBadge": {}
     },
     "chatPage": {
       "turn_minimap": "대화 턴 탐색",
@@ -12970,7 +13013,8 @@
         "ask_kiro_crew_mac_app_on": "Mac 데스크톱 앱에서 켜짐",
         "ask_kiro_crew_setup": "컴퓨터 사용 열기",
         "wecom_v2": "각 Bot에 전용 WeCom Bot ID와 모든 WeCom 도구 제공",
-        "wecom_v2_desc": "메시징 채널의 WeCom은 모든 Bot이 함께 쓰는 하나의 연결입니다. 여기서는 각 Bot에 전용 Bot ID를 줍니다."
+        "wecom_v2_desc": "메시징 채널의 WeCom은 모든 Bot이 함께 쓰는 하나의 연결입니다. 여기서는 각 Bot에 전용 Bot ID를 줍니다.",
+        "intro": {}
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",
@@ -14460,7 +14504,34 @@
         "temp_refusal_sealed": "선언된 {{key}}={{path}}이(가) 무시되었습니다. 이유: 읽기 전용 런타임 폴더 안에 있습니다. 프로브는 대신 관리되는 임시 폴더를 사용했습니다.",
         "temp_refusal_unclassifiable": "선언된 {{key}}={{path}}이(가) 무시되었습니다. 이유: 실제 위치를 확인할 수 없습니다. 프로브는 대신 관리되는 임시 폴더를 사용했습니다.",
         "temp_refusal_check_failed": "선언된 {{key}}={{path}}이(가) 무시되었습니다. 이유: 위치 확인에 실패했습니다. 프로브는 대신 관리되는 임시 폴더를 사용했습니다.",
-        "mcp_deny_spared": "이것은 {{productName}} 자체 서버 중 하나입니다. {{name}}에서 여기서 도구 하나를 끄면 그 도구만 중지됩니다."
+        "mcp_deny_spared": "이것은 {{productName}} 자체 서버 중 하나입니다. {{name}}에서 여기서 도구 하나를 끄면 그 도구만 중지됩니다.",
+        "org_title": "조직 로그인",
+        "org_set_up": "설정",
+        "org_edit": "편집",
+        "org_issuer": "발급자 URL",
+        "org_client_id": "클라이언트 ID",
+        "org_name": "이름 (선택)",
+        "org_save": "저장",
+        "org_cancel": "취소",
+        "org_signed_out": "로그아웃됨",
+        "org_signing_in": "로그인을 기다리는 중",
+        "org_signed_in": "로그인됨",
+        "org_sign_in": "{{host}}에 로그인",
+        "org_open_sign_in": "{{host}} 로그인 열기",
+        "org_sign_out": "로그아웃",
+        "org_sign_out_confirm": "‘{{host}}’에서 로그아웃할까요?",
+        "org_sign_out_body": "이 로그인을 사용하는 서버는 다시 로그인해야 합니다. 이미 실행 중인 채팅은 다시 시작할 때까지 계속 사용합니다.",
+        "org_browser_hint": "{{productName}}이(가) 실행되는 컴퓨터의 브라우저에서 로그인을 마치세요.",
+        "org_invalid": "발급자 URL과 클라이언트 ID를 추가하세요.",
+        "org_unavailable": "MCP 로그인 저장이 꺼져 있는 동안 사용되지 않음",
+        "sign_in_saving_turn_on": "저장 켜기",
+        "org_needs_kas": "채팅이 Kiro Agent에서 실행될 때만 사용됨",
+        "org_needs_kas_open": "채팅 설정 열기",
+        "org_ended": "마지막 로그인이 완료되지 않았습니다. 다시 로그인하세요.",
+        "org_setup_invalid": "https 발급자 URL과 클라이언트 ID를 입력하세요.",
+        "org_error": "실패했습니다. 다시 시도하세요.",
+        "org_load_failed": "조직 로그인을 읽을 수 없습니다.",
+        "org_retry": "다시 시도"
       },
       "memoryGraphTab": {
         "updated_ago": "{{ago}} 업데이트됨",
@@ -23468,5 +23539,6 @@
       "turn_on_or_drag_screen_recording": "위에서 스위치를 켜세요. 목록에 없으면 이것을 드래그하세요.",
       "tile_failed": "드래그할 아이콘을 불러올 수 없습니다"
     }
-  }
+  },
+  "autoImprovement": {}
 }

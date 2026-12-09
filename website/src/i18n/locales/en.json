@@ -770,6 +770,18 @@
         "events_one": "{{count}} event",
         "events_other": "{{count}} events"
       }
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "awsControl": {
+      "manifest": {},
+      "console": {},
+      "page": {},
+      "rail": {},
+      "overview": {}
     }
   },
   "components": {
@@ -3481,7 +3493,9 @@
     "frontmatterCard": {
       "heading_one": "Frontmatter · {{count}} field",
       "heading_other": "Frontmatter · {{count}} fields"
-    }
+    },
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {}
   },
   "connectedComputers": {
     "preview": {
@@ -4673,10 +4687,10 @@
         "mcp_client_secret_needed_single": "{{names}} is not connected: the authorization server refused its OAuth client. For a confidential client, add its secret on the server's row under MCP Servers, then start a new chat. Otherwise, check the client is allowed this sign-in flow.",
         "mcp_client_credentials_secret_needed_several": "These MCP servers are not connected: {{names}}. Their OAuth clients need client secrets, and {{productName}} has none to send. Add each one on its server's row under MCP Servers, then start a new chat.",
         "mcp_client_secret_needed_several": "These MCP servers are not connected: {{names}}. Their authorization servers refused their OAuth clients. For a confidential client, add its secret on its server's row under MCP Servers, then start a new chat. Otherwise, check it is allowed this flow.",
-        "mcp_organization_sign_in_needed_single": "{{names}} (an MCP server you added) is not connected. It uses your organization's sign-in, which a {{productName}} chat cannot start. To use it here, remove oauth.mode from the server's entry in your MCP config and sign in to the server instead.",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}} (an MCP server you added) is not connected. It uses your organization's sign-in ({{idp}}), which a {{productName}} chat cannot start. To use it here, remove oauth.mode from the server's entry in your MCP config and sign in to the server instead.",
-        "mcp_organization_sign_in_needed_several": "These MCP servers you added are not connected: {{names}}. They use your organization's sign-in, which a {{productName}} chat cannot start. To use them here, remove oauth.mode from each server's entry in your MCP config and sign in to each server instead.",
-        "mcp_organization_sign_in_needed_several_idp": "These MCP servers you added are not connected: {{names}}. They use your organization's sign-in ({{idp}}), which a {{productName}} chat cannot start. To use them here, remove oauth.mode from each server's entry in your MCP config and sign in to each server instead.",
+        "mcp_organization_sign_in_needed_single": "{{names}} (an MCP server you added) is not connected. It uses your organization's sign-in, and you are not signed in. Sign in, then start a new chat.",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}} (an MCP server you added) is not connected. It uses your organization's sign-in ({{idp}}), and you are not signed in. Sign in, then start a new chat.",
+        "mcp_organization_sign_in_needed_several": "These MCP servers you added are not connected: {{names}}. They use your organization's sign-in, and you are not signed in. Sign in, then start a new chat.",
+        "mcp_organization_sign_in_needed_several_idp": "These MCP servers you added are not connected: {{names}}. They use your organization's sign-in ({{idp}}), and you are not signed in. Sign in, then start a new chat.",
         "mcp_client_secret_open": "Add the client secret",
         "harness_mode_changed": "This session switched to {{mode}} mode.",
         "harness_task_completed": "Background task completed: {{task}}{{detail}}",
@@ -4728,7 +4742,8 @@
         "background_job_memory_stopped": "Memory is critically low, so {{productName}} is stopping the background task \"{{description}}\" in this chat. It was one of the background tasks using the most memory ({{mb}} MB).",
         "worker_stop_unsaved": "A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it.",
         "queue_removal_unsaved": "A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.",
-        "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again."
+        "webhook_message_waiting": "A webhook message is waiting because the webhook settings can't be read. It runs when they can be read again.",
+        "mcp_organization_sign_in_open": "Sign in to your organization"
       },
       "userMessage": {
         "cancel": "Cancel",

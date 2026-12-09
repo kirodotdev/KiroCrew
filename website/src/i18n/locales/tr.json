@@ -1062,6 +1062,44 @@
         "view_label": "Görünüm",
         "view_tree": "Ağaç"
       }
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "awsControl": {
+      "console": {},
+      "manifest": {},
+      "overview": {},
+      "page": {},
+      "rail": {}
+    },
+    "crewCompanion": {
+      "accessory": {},
+      "break": {
+        "breathe": {},
+        "distance": {},
+        "stretch": {},
+        "water": {}
+      },
+      "breathe": {},
+      "color": {},
+      "editor": {},
+      "gallery": {},
+      "menu": {},
+      "notif": {},
+      "panel": {
+        "add": {},
+        "ask": {},
+        "breathe": {},
+        "confirm": {},
+        "empty": {}
+      },
+      "sprite": {},
+      "state": {},
+      "time": {},
+      "view": {}
     }
   },
   "commandCenter": {
@@ -8226,7 +8264,10 @@
     "frontmatterCard": {
       "heading_one": "Frontmatter · {{count}} alan",
       "heading_other": "Frontmatter · {{count}} alan"
-    }
+    },
+    "featurePreviewIntro": {},
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {}
   },
   "connectedComputers": {
     "preview": {
@@ -11330,10 +11371,10 @@
         "mcp_client_secret_needed_several": "Şu MCP sunucuları bağlı değil: {{names}}. Yetkilendirme sunucuları OAuth istemcilerini reddetti. Gizli bir istemci için gizli anahtarını MCP Sunucuları altında kendi sunucusunun satırına ekleyin, ardından yeni bir sohbet başlatın. Aksi takdirde istemcinin bu akışa izinli olduğunu denetleyin.",
         "mcp_client_secret_needed_single": "{{names}} bağlı değil: yetkilendirme sunucusu OAuth istemcisini reddetti. Gizli bir istemci için gizli anahtarını MCP Sunucuları altında sunucunun satırına ekleyin, ardından yeni bir sohbet başlatın. Aksi takdirde istemcinin bu oturum açma akışına izinli olduğunu denetleyin.",
         "mcp_client_secret_open": "İstemci gizli anahtarını ekle",
-        "mcp_organization_sign_in_needed_several": "Eklediğiniz şu MCP sunucuları bağlı değil: {{names}}. Bunlar kuruluşunuzun oturum açma yöntemini kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda her sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine her sunucuda oturum açın.",
-        "mcp_organization_sign_in_needed_several_idp": "Eklediğiniz şu MCP sunucuları bağlı değil: {{names}}. Bunlar kuruluşunuzun oturum açma yöntemini ({{idp}}) kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda her sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine her sunucuda oturum açın.",
-        "mcp_organization_sign_in_needed_single": "{{names}} (eklediğiniz bir MCP sunucusu) bağlı değil. Kuruluşunuzun oturum açma yöntemini kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine sunucuda oturum açın.",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}} (eklediğiniz bir MCP sunucusu) bağlı değil. Kuruluşunuzun oturum açma yöntemini ({{idp}}) kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine sunucuda oturum açın.",
+        "mcp_organization_sign_in_needed_several": "Eklediğiniz şu MCP sunucuları bağlı değil: {{names}}. Bunlar kuruluşunuzun oturum açma yöntemini kullanıyor ve oturum açmadınız. Oturum açın, ardından yeni bir sohbet başlatın.",
+        "mcp_organization_sign_in_needed_several_idp": "Eklediğiniz şu MCP sunucuları bağlı değil: {{names}}. Bunlar kuruluşunuzun oturum açma yöntemini ({{idp}}) kullanıyor ve oturum açmadınız. Oturum açın, ardından yeni bir sohbet başlatın.",
+        "mcp_organization_sign_in_needed_single": "{{names}} (eklediğiniz bir MCP sunucusu) bağlı değil. Kuruluşunuzun oturum açma yöntemini kullanıyor ve oturum açmadınız. Oturum açın, ardından yeni bir sohbet başlatın.",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}} (eklediğiniz bir MCP sunucusu) bağlı değil. Kuruluşunuzun oturum açma yöntemini ({{idp}}) kullanıyor ve oturum açmadınız. Oturum açın, ardından yeni bir sohbet başlatın.",
         "member_harness_elsewhere": "{{bot}} kendi sohbetinde {{bot_harness}} üzerinde çalışıyor, bu sohbet ise {{chat_harness}} üzerinde kalıyor. {{bot_harness}} kullanmak için {{bot}} adlı botun kendi sohbetini açın.",
         "member_rebind_kept_agent": "{{bot}} artık {{agent}} olarak ayarlı, ancak bu sohbet başlatıldığı ajan olan {{recorded}} ile çalışmayı sürdürüyor. {{agent}} kullanmak için {{bot}} ile yeni bir sohbet başlatın.",
         "memory_preparing": "Ağ geçidi yeniden başlatıldıktan sonra bellek hâlâ hazırlanıyor. Kuyruktaki mesajlar bellek hazır olduğunda çalıştırılacak.",
@@ -11402,7 +11443,8 @@
         "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Bu, en çok belleği kullanan arka plan görevlerinden biriydi ({{mb}} MB).",
         "worker_stop_unsaved": "Bir çalışan durduruldu, ancak bu henüz kaydedilmedi. İşi yeniden başlatmadan sonra tekrar başlarsa durdurun.",
         "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
-        "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
+        "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır.",
+        "mcp_organization_sign_in_open": "Kuruluşunuzda oturum açın"
       },
       "initialPrompt": {
         "copied": "Kopyalandı",
@@ -12320,7 +12362,8 @@
       "cronForkHint": {
         "fork": "Yeni sohbette devam et",
         "hint": "Bu zamanlanmış görevin sohbetinin izinleri sınırlıdır. Yeni bir sohbet olağan izinlerinizi kullanır."
-      }
+      },
+      "toolRiskBadge": {}
     },
     "chatPage": {
       "address_started_by_other": "“{{title}}” başka bir kişi tarafından başlatıldığı için bu adres onu açmadı.",
@@ -14119,7 +14162,8 @@
         "ask_kiro_crew_mac_app_on": "Mac masaüstü uygulamasında açık",
         "ask_kiro_crew_setup": "Bilgisayar Kullanımı'nı aç",
         "wecom_v2": "Her Bot'a kendi WeCom Bot ID'sini ve tüm WeCom araçlarını ver",
-        "wecom_v2_desc": "Mesajlaşma Kanalları'ndaki WeCom, tüm Bot'ların paylaştığı tek bir bağlantıdır; bu, her Bot'a kendi Bot ID'sini verir."
+        "wecom_v2_desc": "Mesajlaşma Kanalları'ndaki WeCom, tüm Bot'ların paylaştığı tek bir bağlantıdır; bu, her Bot'a kendi Bot ID'sini verir.",
+        "intro": {}
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
@@ -16635,7 +16679,34 @@
         "temp_refusal_unclassifiable": "Bildirilen {{key}}={{path}} yok sayıldı çünkü gerçek konumu doğrulanamadı. Yoklama bunun yerine yönetilen geçici klasörü kullandı.",
         "uninstall_disabled_in_config_help": "Bu sunucuyu, devre dışı bırakıldığı paylaşılan yapılandırma dahil tüm MCP yapılandırmalarından kaldırır.",
         "unreadable_file": "{{productName}}, {{file}} dosyasını okuyamadı çünkü {{reason}}. Bu dosyadaki MCP sunucuları bu listede eksik olabilir.",
-        "unreadable_files_failed": "Hangi MCP yapılandırma dosyalarının atlandığı denetlenemedi."
+        "unreadable_files_failed": "Hangi MCP yapılandırma dosyalarının atlandığı denetlenemedi.",
+        "org_title": "Kuruluş oturumu",
+        "org_set_up": "Kur",
+        "org_edit": "Düzenle",
+        "org_issuer": "Yayıncı URL’si",
+        "org_client_id": "İstemci kimliği",
+        "org_name": "Ad (isteğe bağlı)",
+        "org_save": "Kaydet",
+        "org_cancel": "İptal",
+        "org_signed_out": "oturum kapalı",
+        "org_signing_in": "oturum açmanız bekleniyor",
+        "org_signed_in": "oturum açık",
+        "org_sign_in": "{{host}} ile oturum açın",
+        "org_open_sign_in": "{{host}} oturum açma sayfasını aç",
+        "org_sign_out": "Oturumu kapat",
+        "org_sign_out_confirm": "“{{host}}” oturumu kapatılsın mı?",
+        "org_sign_out_body": "Bu oturumu kullanan sunucular için yeniden oturum açmanız gerekir. Çalışmakta olan sohbetler yeniden başlayana kadar onu kullanmaya devam eder.",
+        "org_browser_hint": "Oturum açmayı {{productName}} uygulamasının çalıştığı bilgisayardaki bir tarayıcıda tamamlayın.",
+        "org_invalid": "Bir yayıncı URL’si ve istemci kimliği ekleyin.",
+        "org_unavailable": "MCP oturumlarını kaydetme kapalıyken kullanılmaz",
+        "sign_in_saving_turn_on": "Kaydetmeyi aç",
+        "org_needs_kas": "yalnızca sohbetler Kiro Agent üzerinde çalışırken kullanılır",
+        "org_needs_kas_open": "Sohbet ayarlarını aç",
+        "org_ended": "Son oturum açma tamamlanmadı. Yeniden oturum açın.",
+        "org_setup_invalid": "https ile başlayan bir yayıncı URL’si ve bir istemci kimliği girin.",
+        "org_error": "Bu işe yaramadı. Yeniden deneyin.",
+        "org_load_failed": "Kuruluş oturumu okunamadı.",
+        "org_retry": "Yeniden dene"
       },
       "memoryBackupsCard": {
         "a_restored_database_is_read_from_the_next_time_t": "Geri yüklenen veritabanını kullanmak için yeniden başlatın. O zamana kadar eski veritabanı etkin kalır.",
@@ -24004,5 +24075,6 @@
       "turn_on_or_drag_screen_recording": "Yukarıdaki anahtarını açın. Listede yoksa bunu sürükleyin.",
       "tile_failed": "Sürüklenecek simge yüklenemedi"
     }
-  }
+  },
+  "autoImprovement": {}
 }

@@ -1230,6 +1230,44 @@
         "cancel_run": "{{name}} abbrechen",
         "cancelling_run": "{{name}} wird abgebrochen"
       }
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "crewCompanion": {
+      "accessory": {},
+      "break": {
+        "breathe": {},
+        "distance": {},
+        "stretch": {},
+        "water": {}
+      },
+      "breathe": {},
+      "color": {},
+      "editor": {},
+      "gallery": {},
+      "menu": {},
+      "notif": {},
+      "panel": {
+        "add": {},
+        "ask": {},
+        "breathe": {},
+        "confirm": {},
+        "empty": {}
+      },
+      "sprite": {},
+      "state": {},
+      "time": {},
+      "view": {}
+    },
+    "awsControl": {
+      "manifest": {},
+      "console": {},
+      "page": {},
+      "rail": {},
+      "overview": {}
     }
   },
   "components": {
@@ -8246,7 +8284,10 @@
     "frontmatterCard": {
       "heading_one": "Frontmatter · {{count}} Feld",
       "heading_other": "Frontmatter · {{count}} Felder"
-    }
+    },
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {},
+    "featurePreviewIntro": {}
   },
   "hooks": {
     "mic": {
@@ -10625,10 +10666,10 @@
         "mcp_client_secret_needed_single": "{{names}} ist nicht verbunden: Der Autorisierungsserver hat seinen OAuth-Client abgelehnt. Wenn es ein vertraulicher Client ist, trage sein Client-Secret in der Zeile des Servers unter MCP-Server ein und starte dann einen neuen Chat. Andernfalls prüfe, ob der Client für diesen Anmeldeablauf zugelassen ist.",
         "mcp_client_credentials_secret_needed_several": "Diese MCP-Server, die du hinzugefügt hast, sind nicht verbunden: {{names}}. Deren OAuth-Clients brauchen Client-Secrets, und {{productName}} hat keine, die es senden kann. Trage jedes in der Zeile seines Servers unter MCP-Server ein und starte dann einen neuen Chat.",
         "mcp_client_secret_needed_several": "Diese MCP-Server, die du hinzugefügt hast, sind nicht verbunden: {{names}}. Deren Autorisierungsserver haben ihre OAuth-Clients abgelehnt. Bei einem vertraulichen Client trage sein Client-Secret in der Zeile seines Servers unter MCP-Server ein und starte dann einen neuen Chat. Andernfalls prüfe, ob der Client für diesen Anmeldeablauf zugelassen ist.",
-        "mcp_organization_sign_in_needed_single": "{{names}} (ein MCP-Server, den du hinzugefügt hast) ist nicht verbunden. Er verwendet die Anmeldung deiner Organisation, die ein {{productName}}-Chat nicht starten kann. Um ihn hier zu nutzen, entferne oauth.mode aus dem Eintrag des Servers in deiner MCP-Konfiguration und melde dich stattdessen direkt beim Server an.",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}} (ein MCP-Server, den du hinzugefügt hast) ist nicht verbunden. Er verwendet die Anmeldung deiner Organisation ({{idp}}), die ein {{productName}}-Chat nicht starten kann. Um ihn hier zu nutzen, entferne oauth.mode aus dem Eintrag des Servers in deiner MCP-Konfiguration und melde dich stattdessen direkt beim Server an.",
-        "mcp_organization_sign_in_needed_several": "Diese MCP-Server, die du hinzugefügt hast, sind nicht verbunden: {{names}}. Sie verwenden die Anmeldung deiner Organisation, die ein {{productName}}-Chat nicht starten kann. Um sie hier zu nutzen, entferne oauth.mode aus dem Eintrag jedes Servers in deiner MCP-Konfiguration und melde dich stattdessen direkt bei jedem Server an.",
-        "mcp_organization_sign_in_needed_several_idp": "Diese MCP-Server, die du hinzugefügt hast, sind nicht verbunden: {{names}}. Sie verwenden die Anmeldung deiner Organisation ({{idp}}), die ein {{productName}}-Chat nicht starten kann. Um sie hier zu nutzen, entferne oauth.mode aus dem Eintrag jedes Servers in deiner MCP-Konfiguration und melde dich stattdessen direkt bei jedem Server an.",
+        "mcp_organization_sign_in_needed_single": "{{names}} (ein MCP-Server, den du hinzugefügt hast) ist nicht verbunden. Er verwendet die Anmeldung deiner Organisation, und du bist nicht angemeldet. Melde dich an und starte dann einen neuen Chat.",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}} (ein MCP-Server, den du hinzugefügt hast) ist nicht verbunden. Er verwendet die Anmeldung deiner Organisation ({{idp}}), und du bist nicht angemeldet. Melde dich an und starte dann einen neuen Chat.",
+        "mcp_organization_sign_in_needed_several": "Diese MCP-Server, die du hinzugefügt hast, sind nicht verbunden: {{names}}. Sie verwenden die Anmeldung deiner Organisation, und du bist nicht angemeldet. Melde dich an und starte dann einen neuen Chat.",
+        "mcp_organization_sign_in_needed_several_idp": "Diese MCP-Server, die du hinzugefügt hast, sind nicht verbunden: {{names}}. Sie verwenden die Anmeldung deiner Organisation ({{idp}}), und du bist nicht angemeldet. Melde dich an und starte dann einen neuen Chat.",
         "mcp_client_secret_open": "Client-Secret eintragen",
         "harness_mode_changed": "Diese Sitzung ist in den Modus {{mode}} gewechselt.",
         "harness_task_completed": "Hintergrundaufgabe abgeschlossen: {{task}}{{detail}}",
@@ -10680,7 +10721,8 @@
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Sie gehörte zu den Hintergrundaufgaben, die den meisten Speicher belegten ({{mb}} MB).",
         "worker_stop_unsaved": "Ein Worker wurde gestoppt, aber das ist noch nicht gespeichert. Wenn seine Arbeit nach einem Neustart wieder anläuft, stoppe sie.",
         "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
-        "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
+        "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht.",
+        "mcp_organization_sign_in_open": "Bei deiner Organisation anmelden"
       },
       "turnBlock": {
         "earlier_step_one": "{{count}} früherer Schritt",
@@ -11547,7 +11589,8 @@
       "cronForkHint": {
         "fork": "In neuem Chat weitermachen",
         "hint": "Der Chat dieses geplanten Jobs hat eingeschränkte Berechtigungen. Ein neuer Chat nutzt deine üblichen."
-      }
+      },
+      "toolRiskBadge": {}
     },
     "chatPage": {
       "turn_minimap": "Zwischen Gesprächsdurchläufen navigieren",
@@ -13307,7 +13350,8 @@
         "ask_kiro_crew_mac_app_on": "In der Mac-Desktop-App aktiviert",
         "ask_kiro_crew_setup": "Computer Use öffnen",
         "wecom_v2": "Jedem Bot eine eigene WeCom Bot ID und alle WeCom-Werkzeuge geben",
-        "wecom_v2_desc": "WeCom unter Chat-Plattformen ist eine Verbindung, die alle Bots teilen; hier bekommt jeder Bot seine eigene Bot ID."
+        "wecom_v2_desc": "WeCom unter Chat-Plattformen ist eine Verbindung, die alle Bots teilen; hier bekommt jeder Bot seine eigene Bot ID.",
+        "intro": {}
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",
@@ -14830,7 +14874,34 @@
         "temp_refusal_sealed": "Das deklarierte {{key}}={{path}} wurde ignoriert, weil es im schreibgeschützten Laufzeitordner liegt. Die Prüfung hat stattdessen den verwalteten Temp-Ordner verwendet.",
         "temp_refusal_unclassifiable": "Das deklarierte {{key}}={{path}} wurde ignoriert, weil sein tatsächlicher Ort nicht bestätigt werden konnte. Die Prüfung hat stattdessen den verwalteten Temp-Ordner verwendet.",
         "temp_refusal_check_failed": "Das deklarierte {{key}}={{path}} wurde ignoriert, weil die Ortsprüfung fehlgeschlagen ist. Die Prüfung hat stattdessen den verwalteten Temp-Ordner verwendet.",
-        "mcp_deny_spared": "Dies ist einer der eigenen Server von {{productName}}. Bei {{name}} stoppt das Ausschalten eines Tools hier nur dieses Tool."
+        "mcp_deny_spared": "Dies ist einer der eigenen Server von {{productName}}. Bei {{name}} stoppt das Ausschalten eines Tools hier nur dieses Tool.",
+        "org_title": "Organisationsanmeldung",
+        "org_set_up": "Einrichten",
+        "org_edit": "Bearbeiten",
+        "org_issuer": "Aussteller-URL",
+        "org_client_id": "Client-ID",
+        "org_name": "Name (optional)",
+        "org_save": "Speichern",
+        "org_cancel": "Abbrechen",
+        "org_signed_out": "abgemeldet",
+        "org_signing_in": "wartet auf deine Anmeldung",
+        "org_signed_in": "angemeldet",
+        "org_sign_in": "Bei {{host}} anmelden",
+        "org_open_sign_in": "Anmeldung bei {{host}} öffnen",
+        "org_sign_out": "Abmelden",
+        "org_sign_out_confirm": "Von „{{host}}“ abmelden?",
+        "org_sign_out_body": "Server, die diese Anmeldung nutzen, brauchen eine neue Anmeldung. Bereits laufende Chats nutzen sie weiter, bis sie neu starten.",
+        "org_browser_hint": "Schließ die Anmeldung in einem Browser auf dem Computer ab, auf dem {{productName}} läuft.",
+        "org_invalid": "Füge eine Aussteller-URL und eine Client-ID hinzu.",
+        "org_unavailable": "nicht verwendet, solange das Speichern von MCP-Anmeldungen aus ist",
+        "sign_in_saving_turn_on": "Speichern einschalten",
+        "org_needs_kas": "nur verwendet, solange Chats auf Kiro Agent laufen",
+        "org_needs_kas_open": "Chat-Einstellungen öffnen",
+        "org_ended": "Die letzte Anmeldung wurde nicht abgeschlossen. Melde dich erneut an.",
+        "org_setup_invalid": "Gib eine https-Aussteller-URL und eine Client-ID ein.",
+        "org_error": "Das hat nicht funktioniert. Versuch es noch einmal.",
+        "org_load_failed": "Die Organisationsanmeldung konnte nicht gelesen werden.",
+        "org_retry": "Erneut versuchen"
       },
       "memoryGraphTab": {
         "updated_ago": "Aktualisiert {{ago}}",
@@ -24004,5 +24075,6 @@
       "turn_on_or_drag_screen_recording": "Aktiviere oben seinen Schalter. Fehlt es? Zieh es hinein.",
       "tile_failed": "Das Symbol zum Ziehen konnte nicht geladen werden"
     }
-  }
+  },
+  "autoImprovement": {}
 }
