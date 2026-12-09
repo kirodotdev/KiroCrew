@@ -2511,7 +2511,8 @@ on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), whi
 joins its thread; no pass starts after it. While a pass runs, the overview carries
 `catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
 Topic names come from the layout file as it is; the pass that removes a forgotten
-row clears the names of the topics it was in. Until that pass, a topic that still
+row clears the name of a topic it was in only when the name came from forgotten
+rows alone (see below). Until that pass, a topic that still
 holds a row the store forgot goes unnamed in every overview, a poll's too
 (`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
 file attached), since its name may be made of that memory's words. Which rows the
@@ -2679,12 +2680,19 @@ first and never twice: a taken name falls to the next term alone, then to the
 title of a row near the centre. A name is one to three title-case words
 (`topic_name`), a phrase alone ("PR Review"), within 30 characters with an "&",
 acronyms in capitals and small words lower case inside it ("Drive to Green").
-A name comes from the rows' own text, so forgetting a memory clears the name of
-the topic it was in (`LayoutSidecar.remove`) and counts toward `REBUILD_DRIFT`,
-and a row that moves to another topic clears the name of the one it left
-(`LayoutSidecar.place`);
-the topic draws no name until the next build names it from the rows left, and
-its hover text is its count. A file built before this (no `forget_clears_names`
+A name comes from the rows' own text, so the build records the rows each name
+came from (`name_parts`, `name_rows`, meta `name_rows`): one part per term of the
+name, holding the topic's rows that carry the term, or the one row whose title
+it is. Forgetting a memory (`LayoutSidecar.remove`) drops it from those rows and
+counts toward `REBUILD_DRIFT`; a row that moves to another topic
+(`LayoutSidecar.place`) leaves the rows of the one it left. A topic's name is
+cleared only when one of its parts has no row left (`_unname`), so no name
+carries words that came only from forgotten rows, and a name the remaining rows
+still give stays; a topic whose rows are all forgotten loses it. A cleared
+topic draws no name until the next build names it from the rows left, and its
+hover text is its count. A file built before the names recorded their rows (no
+`name_rows` in its meta) clears the name of every topic a forget or move
+touches. A file built before this (no `forget_clears_names`
 in its meta) is rebuilt once, in the background, while it keeps serving with
 its topics unnamed (`LayoutSidecar.clusters`).
 The build puts each full source text, tag and dot-separated fact-key namespace
