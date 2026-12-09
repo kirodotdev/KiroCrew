@@ -3607,7 +3607,13 @@ by hand, which the generator reads as `collectNavItemPaths`: Discover, Library)
 is indexed `entry_kind: rail`, and its `find_ref` names that entry with no
 route, so the guide stays where the person is. The tab still honours a
 `page: true` find (the link outlined while away, a last step bound to the page
-by `ack.at`), but the gateway no longer emits one. A
+by `ack.at`), but the gateway no longer emits one for a page. It emits one for a
+page tab instead (`ui_find_tab_page`): a Customize or Settings tab
+(`tab.capabilities.*`, `settings.tab.*`, `settings.sub.*`) whose `location_id`
+comes with the tab's own indexed route. Its first step points at the tab and
+Start opens that route; being on the page is the tab found, at every width,
+because a phone draws an open tab's page with a back bar and its heading and no
+tab list. A
 `ui.find` for a control the index plans a `ui.show` walk to
 (another page, behind a pick or an editor section) is replaced by that walk
 before the guide is offered. Settings

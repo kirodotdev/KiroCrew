@@ -133,6 +133,9 @@ _TRUST_ROOT_LOCATION_RE = re.compile(
     r"^(?:settings\.tab\.(?:security|computer-use|secrets)$"
     r"|settings\.sub\.(?:security|computer-use|secrets)\.)"
 )
+#: The page tabs: a Customize or Settings tab, each opening its own page at its
+#: own route (``/capabilities?tab=hooks``, ``/settings/chat/models``).
+_PAGE_TAB_LOCATION_RE = re.compile(r"^(?:tab\.capabilities|settings\.tab|settings\.sub)\.")
 
 _REGISTRY_PATH = Path(__file__).resolve().parent / "docs" / "settings-registry.generated.json"
 _UI_INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
@@ -1165,6 +1168,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
         "openers": {},
         "cautions": frozenset(),
         "pages": {},
+        "tab_pages": {},
     }
     try:
         st = _UI_INDEX_PATH.stat()
@@ -1186,6 +1190,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
     cautions: set[str] = set()
     parent_of: dict[str, str] = {}
     pages: dict[str, set[str]] = {}
+    tab_pages: dict[str, str] = {}
     for loc in locations if isinstance(locations, list) else []:
         if not isinstance(loc, dict):
             continue
@@ -1210,6 +1215,14 @@ def _ui_find_index_facts() -> dict[str, Any]:
         placements = loc.get("placements")
         first = placements[0] if isinstance(placements, list) and placements else None
         parents = first.get("parent_ids") if isinstance(first, dict) else None
+        tab_route = first.get("route") if isinstance(first, dict) else None
+        if (
+            loc.get("kind") == "tab"
+            and _PAGE_TAB_LOCATION_RE.match(lid)
+            and isinstance(tab_route, str)
+            and tab_route.startswith("/")
+        ):
+            tab_pages[lid] = tab_route
         if (
             isinstance(first, dict)
             and first.get("entry_kind") == "menu"
@@ -1232,6 +1245,7 @@ def _ui_find_index_facts() -> dict[str, Any]:
         "openers": openers,
         "cautions": frozenset(cautions),
         "pages": {route: frozenset(names) for route, names in pages.items()},
+        "tab_pages": tab_pages,
     }
     _location_ids_cache.update(stamp=stamp, facts=facts)
     return facts
@@ -1274,6 +1288,19 @@ def ui_find_is_page(route: object, label: object) -> bool:
         return False
     pages: dict[str, frozenset[str]] = _ui_find_index_facts().get("pages", {})
     return _page_name(label) in pages.get(_route_pathname(route), frozenset())
+
+
+def ui_find_tab_page(location_id: object, route: object) -> bool:
+    """Whether a ``ui.find`` names a page tab and opens that tab's own page.
+
+    A Customize or Settings tab opens a page of its own at its indexed route.
+    Once the person is on it, the tab is found at every width: a phone draws an
+    open tab's page with a back bar and its heading, and no tab list to point at.
+    """
+    if not isinstance(location_id, str) or not isinstance(route, str):
+        return False
+    tab_pages: dict[str, str] = _ui_find_index_facts().get("tab_pages", {})
+    return tab_pages.get(location_id) == route
 
 
 def _validate_ui_find(
@@ -1385,6 +1412,10 @@ def _validate_ui_find(
             "ui.find: that page has no menu entry to point at; "
             "give its path in words from find_ui",
         )
+    # A page tab whose own page the route opens: done once the person is on that
+    # page, as a page find is. Like ``page`` above, a fact of the index.
+    if ui_find_tab_page(location_id, out.get("route")):
+        out["page"] = True
     caution = params.get("caution")
     if caution is not None and not isinstance(caution, bool):
         raise GuideCatalogError("invalid_params", "ui.find: caution must be a boolean")

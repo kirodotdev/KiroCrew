@@ -523,9 +523,30 @@ describe('ui.show: point at an indexed location, never click it', () => {
     // Not there yet: no verdict, so the step points at the entry like any target.
     expect(factVerdict(open)).toBeNull()
     expect(here.complete).toEqual({ kind: 'ack', at: '/logs' })
-    // Only the gateway marks a page find, and only with a route and no control id.
+    // Only the gateway marks a page find, and only with a route.
     expect(resolveGuideAction({ id: 'ui.find', params: { label: 'Logs', page: true } })).toEqual({ ok: false, reason: 'invalid_params' })
     expect(resolveGuideAction({ id: 'ui.find', params: { label: 'Logs', route: '/logs', page: 'yes' } })).toEqual({ ok: false, reason: 'invalid_params' })
+  })
+
+  it('a page tab find points at the tab, opens its page, and is done there at every width', () => {
+    const params = { label: 'Hooks', role: 'tab', route: '/capabilities?tab=hooks', location_id: 'tab.capabilities.hooks', page: true }
+    const r = resolveGuideAction({ id: 'ui.find', params })
+    if (!r.ok) throw new Error(r.reason)
+    const [open, here] = r.action.steps
+    expect(open.target).toMatchObject({ kind: 'find', query: { label: 'Hooks', role: 'tab', location: 'tab.capabilities.hooks' } })
+    expect(open.complete).toEqual({ kind: 'arrive', route: '/capabilities?tab=hooks' })
+    expect(here).toMatchObject({ target: { kind: 'none' }, complete: { kind: 'ack', at: '/capabilities?tab=hooks' }, textKey: 'components.guideLayer.step_page_here' })
+    // Start opens the tab's page, as a find with a route does, and keeps it when already there.
+    if (r.action.enter?.kind !== 'navigate') throw new Error('expected navigate')
+    expect(r.action.enter.to({ pathname: '/chat', search: '?s=1' })).toBe('/capabilities?tab=hooks')
+    expect(r.action.enter.to({ pathname: '/capabilities', search: '?tab=hooks' })).toBe('/capabilities?tab=hooks')
+    window.history.pushState({}, '', '/capabilities?tab=hooks')
+    expect(factVerdict(open)).toBe('done')
+    window.history.pushState({}, '', '/capabilities?tab=skills')
+    expect(factVerdict(open)).toBeNull()
+    window.history.pushState({}, '', '/chat')
+    // An opener is never part of one.
+    expect(resolveGuideAction({ id: 'ui.find', params: { ...params, opener: 'shell.notifications' } })).toEqual({ ok: false, reason: 'invalid_params' })
   })
 
   it('a page find completes only on that exact page, never a sub-route or another tab', () => {

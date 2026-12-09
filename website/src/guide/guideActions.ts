@@ -578,10 +578,14 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
   // first step points at the link that opens it (the menu entry named like
   // the page, never a link in the chat) and is done when they arrive; on the
   // page, the second step says so and waits for Done, so the guide never
-  // ends with nothing shown.
+  // ends with nothing shown. A page tab (a Customize or Settings tab, with
+  // its `location_id`) is one too: the route is its own page, and a phone
+  // draws that page with a back bar and its heading, no tab list, so being
+  // there is the tab found at every width. Its first step points at the tab,
+  // and Start opens its page as any find with a route does.
   if (params.page === true) {
-    if (route === undefined || location !== undefined) return { ok: false, reason: 'invalid_params' }
-    const query: FindQuery = { label, role: 'link' }
+    if (route === undefined || opener !== undefined) return { ok: false, reason: 'invalid_params' }
+    const query: FindQuery = location === undefined ? { label, role: 'link' } : { label, role: 'tab', location }
     return {
       ok: true,
       action: {
@@ -592,7 +596,7 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
           { target: { kind: 'find', query, key: findKey(guideId, actionIndex, query) }, complete: { kind: 'arrive', route }, textKey: 'components.guideLayer.step_page_open', textVars: { target: label } },
           { target: { kind: 'none' }, complete: { kind: 'ack', at: route }, textKey: 'components.guideLayer.step_page_here', textVars: { label } },
         ],
-        enter: { kind: 'navigate', to: (here) => `${here.pathname}${here.search}` },
+        enter: { kind: 'navigate', to: (here) => (location === undefined || alreadyAt(route, here) ? `${here.pathname}${here.search}` : route) },
       },
     }
   }

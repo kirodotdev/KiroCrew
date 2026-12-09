@@ -293,6 +293,20 @@ describe('ui.find: point at a control by its name', () => {
     window.history.pushState({}, '', '/')
   })
 
+  it('a page tab guide on its phone page, with a back bar and no tab list, says so and waits for Done', async () => {
+    const g = findGuide({ label: 'Hooks', role: 'tab', route: '/capabilities?tab=hooks', location_id: 'tab.capabilities.hooks', page: true })
+    pending = [g]
+    walk(g)
+    window.history.pushState({}, '', '/capabilities?tab=hooks')
+    try {
+      renderGuide('/capabilities?tab=hooks', <><button>‹ Customize</button><h2>Hooks</h2></>)
+      fireEvent.click(await screen.findByTestId('guide-start'))
+      expect(await screen.findByText(L('step_page_here', { label: 'Hooks' }), {}, { timeout: 3000 })).toBeTruthy()
+      expect(screen.queryByTestId('guide-find-not-found')).toBeNull()
+      expect(writes('/api/guide/progress').some(w => w.body.outcome === 'target_missing')).toBe(false)
+    } finally { window.history.pushState({}, '', '/') }
+  })
+
   it.each([
     ['away from its page', '/chat/slot-A'],
     ['on its page, under a repeated query key', '/settings/memory?tag=a&tag=b'],

@@ -8,6 +8,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { i18nT } from '../i18n/t'
+import { searchByName } from '../guide/findByName'
 
 let phone = true
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => phone }))
@@ -210,5 +211,21 @@ describe('hooks page on a phone', () => {
     await screen.findByText('Guard the app repo')
     expect(document.querySelector('table')).not.toBeNull()
     expect(screen.queryByTestId('hooks-phone-list')).toBeNull()
+  })
+
+  it.each([['a phone', true], ['a wider screen', false]])('lets a guide point at one hook\'s switch by the hook\'s name on %s', async (_w, onPhone) => {
+    phone = onPhone
+    const realRect = HTMLElement.prototype.getBoundingClientRect
+    HTMLElement.prototype.getBoundingClientRect = () => ({ top: 10, left: 10, width: 40, height: 20, right: 50, bottom: 30, x: 10, y: 10, toJSON: () => ({}) }) as DOMRect
+    try {
+      renderPage()
+      await screen.findByText('Release guard')
+      const label = i18nT('pages.hooksPage.disable_hook')
+      expect(searchByName({ label, role: 'switch' }, document, () => true).result).toBe('ambiguous')
+      const r = searchByName({ label, role: 'switch', container: 'Release guard' }, document, () => true)
+      expect(r.result).toBe('found')
+      const row = r.element?.closest(onPhone ? '[data-testid="hooks-phone-item"]' : 'tr') as HTMLElement
+      expect(within(row).getByText('Release guard')).toBeTruthy()
+    } finally { HTMLElement.prototype.getBoundingClientRect = realRect }
   })
 })

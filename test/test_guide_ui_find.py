@@ -326,6 +326,42 @@ def test_ui_find_keeps_a_known_location_id() -> None:
 
 
 @pytest.mark.parametrize(
+    ("route", "label", "location_id"),
+    [
+        ("/capabilities?tab=hooks", "Hooks", "tab.capabilities.hooks"),
+        ("/settings/chat/models", "Models", "settings.sub.chat.models"),
+        ("/settings/about", "About", "settings.tab.about"),
+    ],
+)
+def test_a_page_tab_at_its_own_route_is_found_by_being_on_it(
+    route: str, label: str, location_id: str
+) -> None:
+    """A phone draws an open tab's page with no tab list: being there is the find."""
+    params = _find(route=route, label=label, role="tab", location_id=location_id)["params"]
+    assert params["page"] is True
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        # The bare pathname opens the first tab, not this one.
+        {"route": "/capabilities", "label": "Hooks", "location_id": "tab.capabilities.hooks"},
+        {"label": "Hooks", "location_id": "tab.capabilities.hooks"},
+        # A view inside a tab shares the tab's route: being there is not it.
+        {
+            "route": "/capabilities?tab=mcp-servers",
+            "label": "Servers",
+            "location_id": "mcp.servers-view",
+        },
+        # A caller's own value is never taken.
+        {"route": "/schedule", "label": "Run Now", "page": True},
+    ],
+)
+def test_only_a_page_tab_at_its_own_route_is_a_page(params: dict[str, Any]) -> None:
+    assert "page" not in _find(role="tab", **params)["params"]
+
+
+@pytest.mark.parametrize(
     "location_id",
     ["no.such.location", "settings.sub.security.denied", "settings.tab.secrets", "page.logs"],
 )

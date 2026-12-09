@@ -152,7 +152,9 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
         // and the spinner shows (useArmedDelete disarms before the request).
         const armed = p.armedId === h.id || p.isDeleting(h.id)
         return (
-          <li key={h.id} className={`py-3 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item">
+          // Named by the hook, as the desktop row is: the switch every item draws is
+          // told apart by the item it is in.
+          <li key={h.id} className={`py-3 ${p.rowMuted(h) ? 'opacity-50' : ''}`} data-testid="hooks-phone-item" aria-labelledby={`hook-name-${h.id}`}>
             <div className="flex flex-col gap-2">
             {/* The name wraps in its own column and the switch and the menu sit beside
                 its first line, so every line of the name ends at the same edge and
@@ -163,7 +165,7 @@ export default function HooksPhoneList<H extends PhoneHook>(p: HooksPhoneListPro
                 chips. The -14px right margin puts the menu's dots, not its empty hit area,
                 on the content edge that the toolbar's last button ends on. */}
             <div className="flex items-start gap-1" data-testid="hooks-phone-head">
-              <span className="min-w-0 flex-1 text-[15px] font-medium leading-[22px] text-text [overflow-wrap:anywhere]" data-testid="hooks-phone-name">{h.name}</span>
+              <span id={`hook-name-${h.id}`} className="min-w-0 flex-1 text-[15px] font-medium leading-[22px] text-text [overflow-wrap:anywhere]" data-testid="hooks-phone-name">{h.name}</span>
               <span className={`-mt-[11px] ${armed ? '' : '-mb-[11px]'} -mr-[14px] flex shrink-0 items-center gap-1`} data-testid="hooks-phone-trail">
               {armed && (
                 <Btn
