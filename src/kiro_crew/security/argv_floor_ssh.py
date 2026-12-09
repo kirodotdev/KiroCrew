@@ -1033,7 +1033,7 @@ def _judge_ssh_to_self(
     # and only then lowered; without them the view is not taken. These guards only
     # turn the allow off, so the floor never refuses more than without the view.
     cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
-    view = text_lower if cased is None else _heredoc_data_view(cased).lower()
+    view = text_lower if cased is None else _heredoc_data_view(cased, python_programs=True).lower()
     if (
         view != text_lower
         and "\r" not in text_lower

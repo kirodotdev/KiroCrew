@@ -314,7 +314,7 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
             and "\r" not in text_lower
             and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
         ):
-            view = _heredoc_data_view(cased).lower()
+            view = _heredoc_data_view(cased, python_programs=True).lower()
         # Body bounds are found on the words as written (bash closes a heredoc only on its
         # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
         same = cased if cased is not None and len(cased) == len(text_lower) else None

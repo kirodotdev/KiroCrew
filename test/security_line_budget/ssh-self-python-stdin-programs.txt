@@ -1,0 +1,2 @@
++66
+The ssh-to-self floor's heredoc data view reads a Python program on stdin as Python: the python_programs switch, the timeout and plain-path reader test (_python_stdin_program), and the ssh call sites that pass it. argv_floor_self passed the 2,000-line cap with it, so the Python inert-body classifier moved whole into the new owner argv_floor_self_python; the moved lines net zero, and its module header, the re-import in argv_floor_self and the facade's owner entries are the rest.

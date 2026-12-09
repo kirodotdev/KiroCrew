@@ -542,7 +542,7 @@ def _windows_line_ends(text: str) -> str:
     where PowerShell and cmd end a statement and bash joins the lines. A body the joined reading
     reads as data (``_heredoc_data_view``) is blanked; each body's quotes pair only inside it."""
     held = "\r" in text or any("<<" in ln and ln.endswith("\\") for ln in text.split("\n"))
-    view = text if held else _submodule("argv_floor")._heredoc_data_view(text)
+    view = text if held else _submodule("argv_floor")._heredoc_data_view(text, python_programs=True)
     spans = sorted(heredoc_text_spans(text))
     outside = list(text)
     for start, end in spans:  # a nested body lies in its outer one

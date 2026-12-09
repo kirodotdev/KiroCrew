@@ -239,8 +239,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
 #: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
 #: imports beside the other block owners; it imports nothing of the package.
+#: Raised by 1 for ``mcp-core`` (529 to 530): the Python inert-body classifier the heredoc
+#: data view asks lives in the new owner ``security.argv_floor_self_python``
+#: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
+#: the module count rose by that one file, which imports only ``ast``. The other servers had
+#: room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 529,
+    "mcp-core": 530,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

@@ -1646,6 +1646,9 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     here-documents, stdin redirections, and nested shells; also the frame walk the
     ssh floor reuses. Its reader of the Windows by-name kill programs is
     `self_kill_windows.py`, a module below it that is not an owner.
+  - `argv_floor_self_python.py` — which Python programs on stdin only store or print:
+    `_python_body_is_data`, the `ast` allowlist the here-document data view asks for
+    the mint and kill floors. It imports nothing from the floors.
   - `argv_floor_self_service.py` — the service-manager self floor: `systemctl` or
     `launchctl` stopping, restarting or removing this gateway's own unit or launchd
     job, read on the frames the CLI subcommand floors read, with systemctl's option,
@@ -1687,7 +1690,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     any case (the self floors read lowered text). These options change buffering,
     `.pyc` writes, bytes warnings and `sys.path`, not which program reads the body;
     `-U` is a usage error in Python 3. Any other option (`-I`, read lowered as `-i`,
-    among them) or any other second command keeps the body. One leading
+    among them) or any other second command keeps the body. The ssh floor asks the
+    view with `python_programs=True`, because it reads no Python at all: it judges no
+    `python -c` program, so a call in a `python -` body reaches it no more than the
+    same call under `-c` does. There a Python reading its program from stdin
+    (`_python_stdin_program`) makes its body data whatever its statements call, it may
+    follow `timeout DURATION`, and it may be a plain path that ends in a Python name
+    (`.venv/bin/python`); a stored script's body is data whatever it calls. The mint
+    and kill floors keep the inert-statement check. One leading
     `cd <path> &&` is read past (`_is_plain_cd`) when the path is one word of ASCII
     letters, digits and `/ . _ -` not starting with `-` and the `cd` has no
     redirection, read in any case on the self floors (they read lowered text): such a
