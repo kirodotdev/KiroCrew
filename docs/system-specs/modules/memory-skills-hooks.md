@@ -10325,7 +10325,15 @@ row (`hook_effect`) is written by the system from the hook's event, never from a
 text: the card only offers PreToolUse, whose command may stop the step and tell the agent
 why, so the row says that before each step listed under the card's "Runs before" row the
 command checks the step and can stop it. The warning names the same row, never "the call"
-or "matches". Both are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
+or "matches". Then "The agent reads this when a step is stopped" (`hook_block_message`)
+shows the agent's required `block_message`: the first line the command prints to stderr
+when it stops a call, which is what the agent reads in the tool result.
+`change_card_hook._block_message_line` checks only that it is one line with no hidden
+characters and appears in the command word for word; it does not run the command, so a
+command that prints another line first, or expands a `$` inside it, is not caught. The
+request route refuses a request without it; a card raised before the field existed has
+no such row. The line is not part of the create body, so the hook does not store it.
+All three are the card's lead rows (`leadFields` in `cardRegistry.ts`), read above the
 warning, whose last sentence links to the Hooks page; a created card's result line
 carries the same link. A press or a tick refused because the card's bot was deleted
 (named when the card knows it) or its folder now resolves elsewhere (named, as the Runs
