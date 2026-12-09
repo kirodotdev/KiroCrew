@@ -10,6 +10,9 @@ import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import NoticeCard from './NoticeCard'
 import { projectHookCommands, type ProjectHooksMeta } from './projectHooksNoticeMatch'
 
+/** How often a blocked card asks the gateway again whether the file reads now. */
+const BLOCKED_RECHECK_MS = 15_000
+
 /** One plain sentence per refusal of `PUT /api/project-hooks/consent`, by its code. */
 function refusalSentence(err: unknown): string {
   switch (apiErrorCode(err)) {
@@ -21,6 +24,8 @@ function refusalSentence(err: unknown): string {
       return i18nT('pages.chat.projectHooksNotice.err_write')
     case 'project_hooks_consent_invalid_body':
       return i18nT('pages.chat.projectHooksNotice.err_folder')
+    case 'project_hooks_consent_changed':
+      return i18nT('pages.chat.projectHooksNotice.err_changed')
     default:
       return i18nT('pages.chat.projectHooksNotice.err_other')
   }
@@ -32,20 +37,88 @@ function refusalSentence(err: unknown): string {
  * click records the owner's choice for the folder in Crew; it applies from the
  * next message. Lazy-loaded by the renderer table (`app-sdk/messageRenderers.tsx`).
  */
+/** The card's Show commands control and the read-only list it opens, both inside the
+ *  card: the control sits beside Turn on, the list under the card's text. */
+function useHookCommands(meta: ProjectHooksMeta) {
+  const commands = projectHookCommands(meta)
+  const [open, setOpen] = useState(false)
+  if (commands.length === 0) return { control: null, list: null }
+  const control = (
+    <button
+      type="button"
+      data-testid="project-hooks-notice-show-commands"
+      aria-expanded={open}
+      className="whitespace-nowrap underline underline-offset-2 hover:text-text focus-visible:text-text"
+      onClick={() => setOpen((o) => !o)}
+    >
+      {i18nT('pages.chat.projectHooksNotice.show_commands')}
+    </button>
+  )
+  const list = open && (
+    <ul className="space-y-1 text-[12px] text-muted" data-testid="project-hooks-notice-commands">
+      {commands.map((h, i) => (
+        <li key={i} className="min-w-0">
+          <span className="font-medium">{h.when}</span>{' '}
+          <code className="break-all whitespace-pre-wrap">{h.command}</code>
+        </li>
+      ))}
+    </ul>
+  )
+  return { control, list }
+}
+
+function HistoryRow({ message }: { message: ChatMessage }) {
+  const { control, list } = useHookCommands(message.meta as ProjectHooksMeta)
+  return (
+    <div data-testid="project-hooks-notice-history" className="contents">
+      <NoticeCard content={String(message.content)} action={control} below={list} />
+    </div>
+  )
+}
+
+/**
+ * One project-hooks row. Only the chat's newest one is *live*: it reads the folder
+ * back, offers Turn on / Turn off and raises the blocked alert. An older row is plain
+ * history of what the chat said then: its own text, no link, no alert, no read-back,
+ * so a chat never holds two live cards or two alerts for one folder.
+ */
 export default memo(function ProjectHooksNotice({
   message,
   askAgent,
+  live = true,
 }: {
   message: ChatMessage
   /** Whether the failure notice may offer the agent hand-off, as on SpecHooksNotice. */
   askAgent: boolean
+  /** Whether this is the chat's newest project-hooks row (`isNewestProjectHooksRow`). */
+  live?: boolean
 }) {
   useLanguageGeneration()
+  if (!live) return <HistoryRow message={message} />
+  return <LiveProjectHooksNotice message={message} askAgent={askAgent} />
+})
+
+function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; askAgent: boolean }) {
   const meta = message.meta as ProjectHooksMeta
+  const { control: commandsControl, list: commandsList } = useHookCommands(meta)
   const folder = String(meta.project_hooks_folder)
+  const chat = typeof meta.project_hooks_chat === 'string' ? meta.project_hooks_chat : ''
+  const fingerprint = typeof meta.project_hooks_fingerprint === 'string' ? meta.project_hooks_fingerprint : ''
   const startedOn = meta.project_hooks !== 'off'
-  const commands = projectHookCommands(meta)
   const savedText = typeof meta.project_hooks_saved_text === 'string' ? meta.project_hooks_saved_text : ''
+  const onText = typeof meta.project_hooks_on_text === 'string' ? meta.project_hooks_on_text : ''
+  const blockedText =
+    meta.project_hooks === 'blocked'
+      ? String(message.content)
+      : typeof meta.project_hooks_blocked_text === 'string'
+        ? meta.project_hooks_blocked_text
+        : ''
+  const recordText = typeof meta.project_hooks_record_text === 'string' ? meta.project_hooks_record_text : ''
+  // Blocked: on, but a hook file could not be read. Only Turn off, which unblocks.
+  const [blocked, setBlocked] = useState(meta.project_hooks === 'blocked')
+  // Blocked by Kiro Crew's own record of choices: no click can save, so no link;
+  // the text names the file to delete.
+  const [recordBlocked, setRecordBlocked] = useState(meta.project_hooks_record_blocked === true)
   // Whether the hooks are on now. Starts from the row, then follows the gateway's
   // own answer (read when the card opens and after each save), so a reloaded row
   // never shows the state it was written in; the opposite link always undoes it.
@@ -66,7 +139,9 @@ export default memo(function ProjectHooksNotice({
     try {
       const now = await api.getProjectHooksConsent(folder)
       if (mine !== seq.current) return
-      setIsOn(now.enabled === true)
+      setIsOn(now.enabled === true || now.blocked === true)
+      setBlocked(now.blocked === true)
+      setRecordBlocked(now.blocked === true && now.record_blocked === true)
       setReadError(null)
     } catch (err) {
       if (mine !== seq.current) return
@@ -77,12 +152,35 @@ export default memo(function ProjectHooksNotice({
   useEffect(() => {
     void readBack()
   }, [readBack])
+  // Blocked clears itself once the file reads again: while blocked the card asks
+  // again on an interval and when the tab comes back, so no click is needed.
+  useEffect(() => {
+    if (!blocked) return
+    const again = () => {
+      if (document.visibilityState === 'visible') void readBack()
+    }
+    const timer = window.setInterval(again, BLOCKED_RECHECK_MS)
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', again)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', again)
+      document.removeEventListener('visibilitychange', again)
+    }
+  }, [blocked, readBack])
   const onClick = async () => {
     seq.current += 1
     setState('saving')
     setError(null)
     try {
-      await api.setProjectHooksConsent(folder, enable)
+      // The row's own chat, so that chat does not repeat this click's result as a row.
+      // When the row carries its fingerprint, a Turn on names the hooks this row was
+      // drawn from, so it never turns on hooks that changed since.
+      await (enable && fingerprint
+        ? api.setProjectHooksConsent(folder, enable, chat || undefined, fingerprint)
+        : chat
+          ? api.setProjectHooksConsent(folder, enable, chat)
+          : api.setProjectHooksConsent(folder, enable))
       setIsOn(enable)
       setState('saved')
       void readBack()
@@ -97,46 +195,80 @@ export default memo(function ProjectHooksNotice({
       setState('failed')
     }
   }
+  const toggle = (
+    <button
+      type="button"
+      data-testid="project-hooks-notice-toggle"
+      disabled={state === 'saving'}
+      className="whitespace-nowrap underline underline-offset-2 hover:text-text focus-visible:text-text"
+      onClick={onClick}
+    >
+      {i18nT(enable ? 'pages.webhooksPage.turn_on' : 'pages.webhooksPage.turn_off')}
+    </button>
+  )
+  const saved = state === 'saved' && (
+    <span data-testid="project-hooks-notice-saved" role="status" className="text-muted">
+      {i18nT('pages.overview.agentCfgTab.saved')}
+    </span>
+  )
+  const shownBlockedText = recordBlocked && recordText ? recordText : blockedText
+  const showBlocked = blocked && shownBlockedText !== ''
+  const blockedMessage = shownBlockedText.replace(/^\u2139\s*/, '')
   return (
     <>
-      <NoticeCard
-        // The card says the state it is in now: the gateway's own text for the
-        // other state once a save flipped it, its original text otherwise.
-        content={isOn !== startedOn && savedText ? savedText : message.content}
-        action={
-          <span className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="project-hooks-notice-toggle"
-              disabled={state === 'saving'}
-              className="whitespace-nowrap underline underline-offset-2 hover:text-text focus-visible:text-text"
-              onClick={onClick}
-            >
-              {i18nT(enable ? 'pages.webhooksPage.turn_on' : 'pages.webhooksPage.turn_off')}
-            </button>
-            {state === 'saved' && (
-              <span data-testid="project-hooks-notice-saved" role="status" className="text-muted">
-                {i18nT('pages.overview.agentCfgTab.saved')}
-              </span>
-            )}
-          </span>
-        }
-      />
-      {commands.length > 0 && (
-        <details className="mt-1 text-[12px] text-muted" data-testid="project-hooks-notice-commands">
-          <summary className="cursor-pointer underline underline-offset-2 hover:text-text">
-            {i18nT('pages.chat.projectHooksNotice.show_commands')}
-          </summary>
-          <ul className="mt-1 space-y-1">
-            {commands.map((h, i) => (
-              <li key={i} className="min-w-0">
-                <span className="font-medium">{h.when}</span>{' '}
-                <code className="break-all whitespace-pre-wrap">{h.command}</code>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
+      {/* One card in every state, so the row the owner just clicked stays the same
+          notice. Blocked (a hook file could not be read, so the folder's tool calls
+          are refused) changes its tone in place and draws the failed read as an
+          ErrorNotice inside the card: announced as an alert, with the agent
+          hand-off, and Turn off after it, the one way out. */}
+      <div data-testid={showBlocked ? 'project-hooks-notice-blocked' : undefined} className="contents">
+        <NoticeCard
+          tone={showBlocked ? 'blocked' : undefined}
+          // The card says the state it is in now: the gateway's own text for the
+          // other state once a save flipped it, its original text otherwise.
+          content={
+            showBlocked
+              ? shownBlockedText
+              : // A blocked row whose files read again: its text for the hooks running.
+                meta.project_hooks === 'blocked' && isOn && onText
+                ? onText
+                : isOn !== startedOn && savedText
+                  ? savedText
+                  : message.content
+          }
+          body={
+            showBlocked ? (
+              <ErrorNotice
+                variant="inline"
+                // The card's own blocked glyph already marks the row.
+                showIcon={false}
+                message={blockedMessage}
+                // The hand-off names the folder, which the row's relative path
+                // does not, so the agent can say how to make the file readable.
+                report={{
+                  id: `project-hooks-blocked-${folder}`,
+                  at: 0,
+                  source: 'system',
+                  message: blockedMessage,
+                  route: window.location.pathname,
+                  detail: folder,
+                }}
+                askAgent={askAgent}
+                testId="project-hooks-notice-blocked-error"
+                className="flex-wrap"
+              />
+            ) : undefined
+          }
+          action={
+            <span className="inline-flex flex-wrap items-center gap-2">
+              {!(showBlocked && recordBlocked) && toggle}
+              {commandsControl}
+              {saved}
+            </span>
+          }
+          below={commandsList}
+        />
+      </div>
       <ErrorNotice
         variant="inline"
         title={i18nT('pages.chat.projectHooksNotice.save_failed')}
@@ -162,4 +294,4 @@ export default memo(function ProjectHooksNotice({
       )}
     </>
   )
-})
+}

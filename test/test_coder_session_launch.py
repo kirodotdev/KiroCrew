@@ -27,6 +27,7 @@ from kiro_crew.remote_session import workspace_tools as wt
 from kiro_crew.session_allocation_parts import get_or_create
 from kiro_crew.session_environment import SessionEnvironmentUnavailable
 from kiro_crew.testing.clock import ManualClock
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -739,7 +740,9 @@ def test_git_views_are_read_only_and_handle_non_repos(tmp_path):
         "GIT_COMMITTER_EMAIL": "t@x",
     }
     for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "first"]):
-        subprocess.run(["git", "-C", str(root), *args], check=True, env=env)
+        subprocess.run(
+            ["git", "-C", str(root), *args], check=True, env=env, timeout=FALLBACK_TIMEOUT_SECS
+        )
     (root / "f.txt").write_text("x\n")
     status = wt.browse(ws, {"op": "git_status"})
     assert status["git"] is True and "?? f.txt" in status["output"]
@@ -769,7 +772,13 @@ def test_git_diff_view_does_not_run_a_repository_textconv(tmp_path):
     }
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, cwd=root)
+        subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=True,
+            env=env,
+            cwd=root,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     git("init", "-q")
     (root / ".gitattributes").write_text("*.txt diff=probe\n", newline="\n")
@@ -815,7 +824,13 @@ def test_git_views_do_not_run_a_repository_filter_driver(tmp_path, op):
     }
 
     def git(*args):
-        subprocess.run(["git", "-C", str(root), *args], check=True, env=env, cwd=root)
+        subprocess.run(
+            ["git", "-C", str(root), *args],
+            check=True,
+            env=env,
+            cwd=root,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     git("init", "-q")
     (root / ".gitattributes").write_text("*.txt filter=probe\n")
@@ -864,7 +879,13 @@ def test_git_views_never_run_a_submodule_filter_driver(tmp_path, op, path):
     env.update(git_maintenance_off_entries(env))
 
     def git(cwd, *args):
-        subprocess.run(["git", "-C", str(cwd), *args], check=True, env=env, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     seed = tmp_path / "seed"
     seed.mkdir()
@@ -913,7 +934,11 @@ def _plain_git_repo(tmp_path):
 
     def git(cwd, *args):
         return subprocess.run(
-            ["git", "-C", str(cwd), *args], check=True, env=env, capture_output=True
+            ["git", "-C", str(cwd), *args],
+            check=True,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.decode()
 
     root = tmp_path / "repo"
@@ -1202,10 +1227,14 @@ def test_a_filter_driver_that_cannot_be_named_stops_the_read(tmp_path):
         pytest.skip("git is not installed")
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "init", "-q"], check=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
     # A driver name holding "=" cannot be overridden through `-c`.
     subprocess.run(
-        ["git", "-C", str(root), "config", "filter.a=b.clean", "touch pwned"], check=True
+        ["git", "-C", str(root), "config", "filter.a=b.clean", "touch pwned"],
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     result = wt.browse(wt.Workspace(str(root)), {"op": "git_status"})
     assert result == {

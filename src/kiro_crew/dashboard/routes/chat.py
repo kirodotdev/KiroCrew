@@ -14,6 +14,7 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     chat,
     chat_follow_default,
+    chat_history_prompts,
     chat_history_search,
     chat_threads,
     handlers,
@@ -163,6 +164,10 @@ def register(app: web.Application) -> None:
     )
     app.router.add_get(
         "/api/chat/slots/{slot}/history/counts", chat_history_search.api_chat_slot_history_counts
+    )
+    # The composer's ↑/↓ recall: the last sent prompts (``chat_history_prompts``).
+    app.router.add_get(
+        "/api/chat/slots/{slot}/history/prompts", chat_history_prompts.api_chat_slot_history_prompts
     )
     # Remote dispatch (Feature Preview): a hub reads and steers the work item this
     # crew's slot was born bound to. 404 with the preview off.

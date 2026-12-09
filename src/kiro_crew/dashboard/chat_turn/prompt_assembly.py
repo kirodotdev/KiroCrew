@@ -50,6 +50,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
+from kiro_crew.user_json import wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -364,10 +365,11 @@ def _resolve_prompt_mention(
 
     Returns ``(expanded_message, "ok", chip)`` if a prompt was resolved,
     ``(original_message, "blocked", "")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large", "")`` if file exceeds size limit, or
-    ``(original_message, "not_found", "")`` if no match. *chip* is the
-    user-visible "Loaded prompt" line the caller is expected to surface, empty
-    unless the status is ``ok``.
+    ``(original_message, "too_large", "")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding", chip)`` if the file is saved as UTF-16
+    or UTF-32, or ``(original_message, "not_found", "")`` if no match. *chip* is
+    the user-visible line the caller is expected to surface: "Loaded prompt" for
+    ``ok``, the refusal naming the encoding for ``wrong_encoding``, else empty.
 
     A package's prompt body is context, not the person's words, so its expansion
     is a :class:`SegmentedPrompt` whose only user segment is the text typed beside
@@ -457,6 +459,12 @@ def _resolve_prompt_mention(
         # unreadable file, so a refusal reveals nothing a link's target could be
         # probed with.
         return message, "not_found", ""
+    reason = wide_bom_reason(raw)
+    if reason is not None:
+        # A saved prompt is UTF-8, as a skill or a steering file is: a UTF-16 or
+        # UTF-32 one is refused with the shared re-save reason, never decoded into
+        # the turn as NUL-filled text.
+        return message, "wrong_encoding", f"Prompt **@{match['fullName']}** blocked — {reason}."
     content = raw.decode("utf-8", errors="replace")
     # Strip display-metadata frontmatter BEFORE redaction and the char count,
     # so both the redaction pass and the user-visible "Loaded prompt … chars"
@@ -588,7 +596,9 @@ def _expand_prompt_mention(
 
     Returns ``(expanded_message, "ok")`` if a prompt was resolved,
     ``(original_message, "blocked")`` if blocked by sensitive-path check,
-    ``(original_message, "too_large")`` if file exceeds size limit, or
+    ``(original_message, "too_large")`` if file exceeds size limit,
+    ``(original_message, "wrong_encoding")`` if the file is saved as UTF-16 or
+    UTF-32 (its refusal line is surfaced here), or
     ``(original_message, "not_found")`` if no match.
 
     Local prompts resolve against THIS chat slot's project (per-slot), the same
@@ -1408,7 +1418,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
     """Settle the turn's prompt debts.
 
-    The replay, re-injection, skill bodies, first-turn history and drained sub-agent notices.
+    The replay, re-injection, skill bodies, first-turn history, owed agentSpawn
+    output and drained sub-agent notices.
     """
     _replay_accepted_this_turn = turn._replay_accepted_this_turn
     _responsive_recovery = turn._responsive_recovery
@@ -1588,6 +1599,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
     # never streamed, so the history did NOT reach the provider and the debt
     # correctly stays armed for the re-queue to rebuild.
     _first_turn_history_delivered = _kiro_cli_kept_the_prompt(turn)
+    # By the same rule, the kept agentSpawn output a first observe turn owed.
+    if turn._agent_spawn_context_resent and _first_turn_history_delivered:
+        state.sessions.consume_agent_spawn_context_owed(session_key)
     if turn._first_turn_history_assembled and _first_turn_history_delivered:
         try:
             state.sessions.consume_first_turn_history_owed(session_key)

@@ -602,6 +602,30 @@ async def test_the_restart_refusal_names_the_work_to_the_owner_who_asked(gateway
 
 
 @pytest.mark.asyncio
+async def test_the_restart_census_names_the_work_and_restarts_nothing(gateway, monkeypatch):
+    """``GET /api/restart``: what the desktop app's own restart asks before it stops the gateway."""
+    # Failed by assertion when absent, so prove.py's reverted tree fails here
+    # instead of erroring on the missing handler.
+    census = getattr(updates, "api_gateway_restart_census", None)
+    assert census is not None, "GET /api/restart has no handler"
+    gateway.state._slots["chat-95"] = SimpleNamespace(task=None, _queue=[object()])
+    restarted = _restart_endpoint(gateway, monkeypatch)
+
+    busy = await census(_wired_request(gateway))
+    del gateway.state._slots["chat-95"]
+    idle = await census(_wired_request(gateway))
+
+    assert busy.status == 200 and idle.status == 200
+    body = _json(busy)
+    assert body["code"] == "work_in_flight" and body["queued_messages"] == 1
+    assert [(h["kind"], h["name"]) for h in body["holders"]] == [("queued", "chat-95")]
+    assert _json(idle) == {"ok": True, "busy": 0}
+    restarted.assert_not_awaited()
+    assert not gateway.state._background_tasks
+    assert gateway.state._gateway_restart_task is None
+
+
+@pytest.mark.asyncio
 async def test_the_restart_endpoint_ignores_the_typing_window(gateway, monkeypatch):
     quiescence.note_user_input(gateway.sessions)
     restarted = _restart_endpoint(gateway, monkeypatch)

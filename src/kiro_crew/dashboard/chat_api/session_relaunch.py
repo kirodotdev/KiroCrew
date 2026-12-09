@@ -731,7 +731,10 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
     project = body.get("project", "")
     if not isinstance(project, str):
         return web.json_response({"error": "project must be a string"}, status=400)
-    project = project.strip()
+    # Kept as sent: a folder name can end in a space, and the picker already trims the
+    # path a person types. Text that is only whitespace names no folder: a clear.
+    if not project.strip():
+        project = ""
     # Session-level app isolation BEFORE any filesystem probing: the
     # isdir / sensitive-path / voice-runtime checks below answer differently
     # for existing vs missing paths, so running them ahead of the denial

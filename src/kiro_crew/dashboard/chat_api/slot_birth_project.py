@@ -80,6 +80,7 @@ async def _resolved_birth_project(
     from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
     not_a_directory = (400, {"error": "Not a directory", "code": "not_a_directory"})
+    # Judged as sent, like the project route: a folder name can end in a space.
     if not isinstance(raw, str) or not raw.strip():
         return "", not_a_directory
     # The text can come from an app, so on Windows a share outside the gateway's own
@@ -87,11 +88,11 @@ async def _resolved_birth_project(
     # Off the loop: the first call resolves and caches the trusted roots.
     if (
         os.name == "nt"
-        and is_unc_shape(raw.strip())
-        and not await asyncio.to_thread(unc_probe_allowed, raw.strip())
+        and is_unc_shape(raw)
+        and not await asyncio.to_thread(unc_probe_allowed, raw)
     ):
         return "", not_a_directory
-    probed = await asyncio.to_thread(probe_project_dir, raw.strip())
+    probed = await asyncio.to_thread(probe_project_dir, raw)
     if probed is None or not probed[1]:
         return "", not_a_directory
     project, _is_dir, sensitive = probed

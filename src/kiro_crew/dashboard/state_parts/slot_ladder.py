@@ -18,7 +18,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_infra_retries``, ``_last_turn_model_refused_loop_gen``,
 ``_last_turn_model_refused_loop_id``, ``_last_turn_structural_terminal``,
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
-``_model_access_fallback_used``, ``_native_subagent_output``,
+``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
 ``_native_subagent_tracker``, ``_pending_steers``, ``_pending_subagent_failures``,
 ``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
@@ -42,6 +42,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
+``_turn_run_from_channel``,
 ``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
@@ -230,6 +231,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # it by its queue id in ``replays``), so a still-unentitled candidate
     # cannot trigger a second swap.
     self._model_access_fallback_used = False
+    # True from the replay a landed model-access swap queues until the next
+    # turn that sends a prompt reaches the throttle restore probe: that turn is
+    # the swap's own replay (the user's message, or an owed sub-agent
+    # completion requeued as a completion), and the probe must not move it
+    # back onto the model that just refused the account. A cancelled replay
+    # clears it (the MODEL_ACCESS refunds in ``recovery_replays``).
+    self._model_access_swap_unserved = False
     # One-shot guard for the post-token (text-only) transient retry: a turn
     # that has already streamed answer tokens may be re-prompted at most
     # ONCE on a transient 5xx (and only when no tool call fired). Reset on a
@@ -436,6 +444,15 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # mid-turn (the guide routes refuse a channel turn), which have
     # no other way to learn where the turn came from.
     self._turn_channel_origin = False
+    # The running turn reads the end of a workflow run channel content started,
+    # or of one whose origin the router did not keep: an observe turn
+    # (`kas_workflow_turn`), or a turn the run ended during (`handlers/kas_workflows`
+    # `_mark_running_turn`, as Kiro Agent folds the end into that turn). Read
+    # only by the `--approval yolo` grant's reach (`yolo_reaches`) and by the
+    # origin a run the turn's model starts is kept with (`kas_step_mode`), so the
+    # turn keeps that grant away as the run's own steps do and nothing else about
+    # it changes. Cleared beside `_turn_channel_narrowed`.
+    self._turn_run_from_channel = False
     # Whether the running turn is one the person sent from the dashboard
     # (`_run_chat(_directive_user_origin=True)` and not a channel's): set at
     # the turn's outermost start and cleared at its end beside

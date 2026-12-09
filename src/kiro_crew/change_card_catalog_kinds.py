@@ -360,6 +360,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Text for the tool-free title turns only (a dashboard chat's, and a Slack or
         # Telegram conversation's name): it shapes a name and reaches no other prompt.
         "dashboard.title_instructions",
+        "dashboard.title_refresh_enabled",
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",
         "dashboard.update_nudge",

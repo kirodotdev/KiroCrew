@@ -395,6 +395,7 @@ class WeComDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._conv.record_turn_end(userid, time.time())
             if media_temp_paths:
                 # The ingest pipeline hands ownership of the DECRYPTED temp
                 # files to us. In a finally because a cancelled turn (gateway

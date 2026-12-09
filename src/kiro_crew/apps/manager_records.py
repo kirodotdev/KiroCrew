@@ -1187,6 +1187,8 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
 #: ``agentTools``: a third-party app's agent tools. An install approves only the
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
+#: ``harnessRequirements``: the guarantees an app's runs may require, which may move
+#: such a run off the owner's default harness.
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1195,6 +1197,7 @@ _OWNER_APPROVED_FAMILIES = (
     "browserRecipes",
     "browserRecipeWatch",
     "agentTools",
+    "harnessRequirements",
 )
 
 

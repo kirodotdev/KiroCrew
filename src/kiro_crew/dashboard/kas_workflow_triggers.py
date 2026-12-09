@@ -10,9 +10,10 @@
   frames (``kas_workflows.step_transcripts``); a change pushes one coalesced
   ``kas_step_transcript_changed`` frame naming the run and the step, and a
   client re-reads that step's transcript route.
-- A chat's approval mode changing re-decides the step approvals held under its
-  previous mode (:func:`recheck_step_approvals`), from the mode route and the
-  approval card's Trust, Trust-reads and YOLO presses.
+- A chat's approval mode changing judges the step approvals held under its
+  previous mode again (:func:`recheck_step_approvals`), from the mode route and
+  the Trust, Trust-reads and YOLO presses on a chat's permission request; only a
+  mode set to Trust or YOLO, which approves the chat's own held calls, approves one.
 - A Kiro Agent process crashing sends the chats of runs left with no process
   their reconnect turn (:func:`reconnect_after_process_exit`) once KAS's claim on
   those runs has lapsed, through a :func:`kiro_crew.runtime_death.subscribe`
@@ -190,14 +191,17 @@ def transcript_publisher(
     return publish
 
 
-async def recheck_step_approvals() -> int:
-    """Re-decide held step approvals under their chats' current mode; how many were answered.
+async def recheck_step_approvals(approving: Collection[str] = ()) -> int:
+    """Judge held step approvals again after a chat's mode changed; how many were answered.
 
-    Called after a chat's approval mode changes. The router skips every held
-    approval whose chat's mode did not change, so one call covers every chat.
-    Nothing is decided while ``agent.kas_workflows`` is off: a held step then
-    waits for a person. A gateway holding no approval reads no config. Never
-    raises, so a mode change never fails on it.
+    Called after every change of a chat's approval mode. A held step a rule now
+    refuses is rejected. *approving* names the chats (slot keys) whose own held
+    calls the change approved, the mode set to Trust or YOLO: their held steps that
+    now read Trust are approved too (``KasWorkflowRouter.recheck_pending``). The
+    router skips every other held approval whose chat's mode did not change, so one
+    call covers every chat. Nothing is decided while ``agent.kas_workflows`` is
+    off: a held step then waits for a person. A gateway holding no approval reads
+    no config. Never raises, so a mode change never fails on it.
     """
     from kiro_crew.kas_workflows import router as router_mod
 
@@ -207,7 +211,7 @@ async def recheck_step_approvals() -> int:
             return 0
         if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
             return 0
-        return int(await router.recheck_pending())
+        return int(await router.recheck_pending(approving))
     except Exception:  # noqa: BLE001 -- the mode change already took; a held step waits
         logger.debug("KAS step approval recheck failed", exc_info=True)
         return 0

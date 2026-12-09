@@ -52,7 +52,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.browser_harness import HARNESS_VERSION, budgets, credentials, discover
 from kiro_crew.browser_harness import governance as browse_governance
-from kiro_crew.browser_harness import install, sign_in_guard
+from kiro_crew.browser_harness import install, sign_in_guard, user_agent
 from kiro_crew.browser_harness.earlier_chromium import held_profile_detail, prepare_profile
 from kiro_crew.browser_harness.env import daemon_env
 from kiro_crew.browser_harness.helper_table import HELPERS
@@ -1010,7 +1010,7 @@ class HarnessSupervisor:
         await prepare_profile(profile)
         argv = [str(exe), *_CHROMIUM_ARGS, f"--user-data-dir={profile}"]
         if choice.headless:
-            argv.append(_HEADLESS_ARG)
+            argv.extend([_HEADLESS_ARG, *user_agent.headless_launch_args(state.chromium)])
         if platform_compat.effective_uid() == _ROOT_UID:
             argv.append(_NO_SANDBOX_ARG)
         if platform_compat.IS_WINDOWS:

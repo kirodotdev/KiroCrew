@@ -389,7 +389,10 @@ from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope  # noqa: F401
+from kiro_crew.git_worktree_scope import (  # noqa: F401
+    git_path_output,
+    worktree_probe_failure_is_empty_scope,
+)
 from kiro_crew.github_runner import validate_provider_executable  # noqa: F401
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
@@ -403,6 +406,7 @@ from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
+from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,

@@ -668,13 +668,16 @@ async def test_an_ask_withdrawn_by_a_mode_change_retires_its_note(tmp_path):
             session_id = "acp-parent"
 
     router.note_chat_session(
-        "chat-1", _Provider(), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        _Provider(),
+        lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     sink.on_step_request(12, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())
     key = router.approvals()[0]["key"]
     mode[0] = "trust"
-    assert await router.recheck_pending() == 1
+    assert await router.recheck_pending({"chat-1"}) == 1
     assert seen.retired == [key]
 
 

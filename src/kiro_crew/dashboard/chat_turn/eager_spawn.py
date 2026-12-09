@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
         KiroCrewConfig,
+        ResolvedBindings,
         SessionClosingError,
         SpeculativeResumeRefused,
         _arm_generation,
@@ -656,17 +657,30 @@ class _SlotClaim(NamedTuple):
     overlay_mark: dict[str, bool]
 
 
-async def _slot_session_start(
-    state: "DashboardState", slot: "_ChatSlot", session_key: str, *, allow_resume: bool
-) -> _SlotSessionStart | None:
-    """Resolve and record the bindings *slot*'s session starts on before a turn claims it.
+class _SlotBindings(NamedTuple):
+    """A chat's bindings as a start outside a turn resolves them, before anything is recorded.
 
-    None leaves the start to the chat's first turn, where that turn refuses the
-    bindings or sets something up before its claim: an app slot that names a Bot or whose
-    agent stays unresolved, an unresolved Bot, a memory binding the resolver
-    disagrees with, a member's private context, a resume (*allow_resume*) the
-    kiro-cli harness answers with a replay, and a slot that changed or started a
-    turn while the bindings were read. Otherwise the agent selection is recorded.
+    ``bound`` is the slot-binding snapshot (``_slot_binding``) they were resolved
+    from, ``cfg`` the ``KiroCrewConfig`` they were read from (typed ``Any``: tests
+    rebind that name on the runner, and a class body would hold the one it loaded
+    with), ``bindings`` the resolver's answer, and ``kiro_agent``, ``crew_alias``
+    and ``agent_model`` its agent, canonical crew identity and default model.
+    """
+
+    bound: tuple[str, str, str, str, str, str]
+    cfg: Any
+    bindings: ResolvedBindings
+    kiro_agent: str | None
+    crew_alias: str
+    agent_model: str
+
+
+async def _resolve_slot_bindings(slot: "_ChatSlot", session_key: str) -> _SlotBindings | None:
+    """*slot*'s bindings for *session_key*, resolved as the chat's first turn resolves them.
+
+    None where that turn refuses them before it touches the session: an app slot
+    that names a Bot or whose agent stays unresolved, an unresolved Bot, and a
+    memory assignment the resolver refuses, each logged.
     """
     # Snapshot the bindings the handshake is about to bake in. A
     # switch handler (workspace, model, reasoning effort) that fires
@@ -778,6 +792,25 @@ async def _slot_session_start(
             slot.agent,
         )
         return None
+    return _SlotBindings(_bound, cfg, bindings, kiro_agent, crew_alias, agent_model)
+
+
+async def _slot_session_start(
+    state: "DashboardState", slot: "_ChatSlot", session_key: str, *, allow_resume: bool
+) -> _SlotSessionStart | None:
+    """Resolve and record the bindings *slot*'s session starts on before a turn claims it.
+
+    None leaves the start to the chat's first turn, where that turn refuses the
+    bindings or sets something up before its claim: where
+    :func:`_resolve_slot_bindings` answers None, a memory binding the resolver
+    disagrees with, a member's private context, a resume (*allow_resume*) the
+    kiro-cli harness answers with a replay, and a slot that changed or started a
+    turn while the bindings were read. Otherwise the agent selection is recorded.
+    """
+    resolved = await _resolve_slot_bindings(slot, session_key)
+    if resolved is None:
+        return None
+    _bound, cfg, bindings, kiro_agent, crew_alias, agent_model = resolved
     # A member's native launch documents must be captured from its
     # admitted identity before startup. Leave member sessions to the
     # first real turn instead of borrowing an ordinary eager provider.
@@ -840,6 +873,7 @@ async def _slot_session_start(
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         ),
         channel_id=None,
         session_key=session_key,

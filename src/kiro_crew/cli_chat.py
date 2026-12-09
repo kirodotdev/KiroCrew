@@ -53,7 +53,7 @@ from kiro_crew.llm_helpers import (
 )
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, UnknownMemoryStore
 from kiro_crew.messaging.alternation_echo import drop_echo
-from kiro_crew.messaging.commands import compact_unsupported_backend
+from kiro_crew.messaging.commands import compact_unsupported_backend, start_compaction
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
@@ -1656,7 +1656,7 @@ async def _interactive(
             # serve /compact would only read the command as text first.
             if not compact_unsupported_backend(provider):
                 try:
-                    await provider.compact()
+                    await start_compaction(provider)
                 except Exception:
                     pass
             await provider.shutdown()

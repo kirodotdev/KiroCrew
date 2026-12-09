@@ -105,6 +105,9 @@ class WeixinRenderer(Renderer):
         self._started = True
         self._typing_task = asyncio.create_task(self._hold_typing())
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._materialize_chip()
         self._buf.append(text)

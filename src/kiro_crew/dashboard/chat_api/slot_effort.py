@@ -98,6 +98,7 @@ def configured_backend_for_session(session_key: str | None, config: Any) -> str:
         config.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(config, session_key) if pick is None else None,
+        required_pick=None,
     )
 
 

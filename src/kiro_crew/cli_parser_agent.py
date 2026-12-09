@@ -1236,7 +1236,6 @@ def register_memory_parser(sub: _Commands) -> None:
         "--stage",
         default=None,
         choices=[
-            "lesson_origin_gate",
             "lesson_tier_policy",
             "fact_origin_gate",
             "member_lesson_dedup",

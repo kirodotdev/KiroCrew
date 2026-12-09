@@ -32,6 +32,7 @@ import { appPopoutRouteOf } from './appPopoutRoute'
 import { safeSetSessionItem } from './safeStorage'
 import { errMessage } from './thunkError'
 import { appPathname, withBase } from '@/lib/basePath'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Where the error was observed. */
 export type ErrorSource =
@@ -484,6 +485,7 @@ export function __resetErrorJournalForTests(): void {
   _rejectionSeenAt.clear()
   _rejectionReportByKey.clear()
 }
+registerModuleStateReset(__resetErrorJournalForTests)
 
 // `buildErrorPrompt` deliberately lives in `errorReport.prompt.ts` (the
 // `*.prompt.ts` i18n boundary for model-facing text) and is NOT re-exported
@@ -797,6 +799,7 @@ export function __resetNavSeamForTests(): void {
   _hardExit = null
   _handoffListeners.clear()
 }
+registerModuleStateReset(__resetNavSeamForTests)
 
 // ── Gateway-connectivity seam ────────────────────────────────────────────────
 //
@@ -850,3 +853,4 @@ export function __resetGatewayConnectedForTests(): void {
   _gatewayConnected = true
   _gatewayListeners.clear()
 }
+registerModuleStateReset(__resetGatewayConnectedForTests)

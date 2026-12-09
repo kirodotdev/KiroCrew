@@ -473,6 +473,7 @@ class WeixinDispatcher:
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
         )
+        self._conv.record_turn_end(user_id, time.time())
 
     async def _uploads_restricted(self, session_key: str) -> bool:
         """True when this session must not ship local file bytes to Weixin.

@@ -4,9 +4,11 @@
 relies on that), and a removed job's row takes its Cancel run with it, so a run
 left going would keep its turn until its timeout and still deliver a result for a
 job that was removed. Every surface a person deletes a job from (the Schedule
-page's delete routes, the chat ``cron remove`` replies) calls
-:func:`end_removed_runs` after the removal has persisted, so they end the run the
-same way Cancel run does.
+page's delete routes, the chat ``cron remove`` replies, the ``cron_remove`` and
+``cron_remove_all`` tools route) calls :func:`end_removed_runs` after the removal
+has persisted, so they end the run the same way Cancel run does. The cancel is
+told the job is gone, so it writes no state or history for it and disables a
+copy still in the service's cached job list.
 """
 
 from __future__ import annotations
@@ -34,6 +36,6 @@ async def end_removed_runs(cron_service: Any, job_ids: Iterable[str]) -> None:
         if is_running(job_id) is not True:
             continue
         try:
-            await cancel(job_id)
+            await cancel(job_id, job_removed=True)
         except Exception:
             logger.warning("Could not stop the run of deleted cron job %s", job_id, exc_info=True)

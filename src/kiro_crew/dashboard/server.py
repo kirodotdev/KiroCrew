@@ -438,6 +438,7 @@ from kiro_crew.dashboard.server_runtime.tunnel import (  # noqa: F401
 )
 from kiro_crew.dashboard.server_runtime.workflow_startup import (  # noqa: F401
     _initialize_workflow_service,
+    _install_kas_workflow_hooks,
     _kick_workflow_initialization,
     _register_workflow_lifecycle,
 )
@@ -1710,6 +1711,12 @@ async def start_dashboard(
     from kiro_crew.dashboard.handlers.models_cold_probe import MODELS_CHANGED_EVENT
 
     kas_model_catalog.on_hidden_models_changed(
+        functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
+    )
+    # A per-chat session's capture filled or changed a harness's list.
+    from kiro_crew import model_registry
+
+    model_registry.on_advertised_models_changed(
         functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
     )
 

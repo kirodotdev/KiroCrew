@@ -168,18 +168,19 @@ config loader, which must not pay for the gateway route graph.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 7, the level of the exact
-`=/api/apps` entry its backend-down banner reads (its `agentTools` need level 2), so a
+`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 62, the level of the backend
+SDK's `copy_file_nofollow`, through which its `feature-demo-recording` skill copies media
+(the exact `/api/gateway/live-target` entries need level 34, the exact `=/api/apps` entry
+its backend-down banner reads level 7, and its `agentTools` level 2), so a
 host whose record is builtin-owned swaps it in place onto that tree at a restart, keeping
 `data/`, `.app_secret`, the approved grants and `enabled`; the rail keeps `/dev-fleet`
 and the `Server` glyph. The repository's `app.json` declares the same `permissions` as
-the wheel copy, less two it no longer calls (its own namespaces, the gateway's `pod-token`
-and `create-release-worktree` routes, the exact entries of the core routes below,
-`=/api/apps`, `network` and `terminal`) and the same `agentTools`, so E9 holds nothing
-back. The wheel copy still declares the retired `make-live` and `restart-gateway`
-entries, served by no route, because the commit the pin names declares them: dropping
-them before the pin moves would make that commit's adoption a widening; its backend starts from a
-launcher file in the adopted tree. The grants in the table above are keyed by the
+the wheel copy (its own namespaces, the gateway's `pod-token` and
+`create-release-worktree` routes, the exact entries of the core routes below, the pod
+host sign-in grant `/api/pods/host-sign-in/*`, `=/api/apps`, `network` and `terminal`)
+and the same `agentTools`, so E9 holds nothing back. Neither declares the retired
+`make-live` and `restart-gateway` entries, which no route serves. Its backend starts
+from a launcher file in the adopted tree. The grants in the table above are keyed by the
 installed name and read from the shipped package, so the adopted record keeps them while
 the wheel copy ships. A fix to the app lands in that repository first; a change to the
 wheel copy needs its `App repo:` line.

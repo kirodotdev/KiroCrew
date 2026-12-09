@@ -747,7 +747,7 @@ async def _dispatch_queued(
                 # startup, so reading it here would make settings-UI toggle saves
                 # silently inert until restart.
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 consolidator=orch.consolidator,
                 user_display_name=kwargs.get("user_display_name"),
                 # Live gateway state for the session-directive consumer (a

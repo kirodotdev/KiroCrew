@@ -215,7 +215,8 @@ def test_each_kas_pin_has_a_bundle_capture_and_clears_the_floor(pin):
 
 # ── exit test 4: one test per spec_not_bounded rule ────────────────────────────
 
-BOUNDED = {"tools": ["@probe"], "includeMcpJson": False}
+PROBE_SERVERS = {"probe": {"command": "probe-server"}}
+BOUNDED = {"tools": ["@probe"], "includeMcpJson": False, "mcpServers": PROBE_SERVERS}
 
 
 def test_the_bounded_base_spec_breaks_no_rule():
@@ -239,6 +240,56 @@ def test_rule_tools_wildcard(tools):
     assert spec_not_bounded_rules({**BOUNDED, "tools": tools}) == ("tools_wildcard",)
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        # A pattern in any position, whatever it would match: the engine reads ``*``
+        # and ``?``, an fnmatch reader ``[``, so a required run takes literals only.
+        "@builti?",
+        "@b*",
+        "@builtin/fs_*",
+        "@builtin/",
+        "@probe/*",
+        "@probe/probe_?ote",
+        "?nvoke_sub_agent",
+        "[i]nvoke_sub_agent",
+        "invoke_*",
+        "*_sub_agent",
+        "use_sub*",
+        "@sub*",
+        "sub*",
+        "?ubagent",
+        "Ta?k",
+        "A*",
+        "subagent_*",
+        "subagent/*",
+        "subagent?helper",
+        "read*",
+        "fs_*",
+        # Engine tags for whole sets, and tags the code cannot expand: refused closed.
+        "@mcp",
+        "@powers",
+        "@nowhere",
+        "@nowhere/tool",
+    ],
+)
+def test_rule_tools_wildcard_refuses_every_pattern_and_unlisted_tag(row):
+    rules = spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", row]})
+    # ``subagent_*`` and ``subagent/*`` also start one agent's own sub-agent tool.
+    expected = (
+        ("tools_wildcard", "grants_subagent") if row.startswith(("subagent_", "subagent/")) else ()
+    )
+    assert rules == (expected or ("tools_wildcard",))
+
+
+def test_rule_tools_wildcard_never_reads_an_engine_tag_as_a_declared_server():
+    servers = {**PROBE_SERVERS, "mcp": {"command": "x"}, "builtin": {"command": "x"}}
+    spec = {**BOUNDED, "mcpServers": servers}
+    assert spec_not_bounded_rules({**spec, "tools": ["@probe", "@mcp"]}) == ("tools_wildcard",)
+    assert spec_not_bounded_rules({**spec, "tools": ["@probe", "@builtin"]}) == ("tools_wildcard",)
+    assert spec_not_bounded_rules({**BOUNDED, "mcpServers": None}) == ("tools_wildcard",)
+
+
 @pytest.mark.parametrize("tools", [None, "@probe", {"@probe": True}])
 def test_rule_tools_not_a_list(tools):
     spec = {k: v for k, v in BOUNDED.items() if k != "tools"}
@@ -250,7 +301,7 @@ def test_rule_tools_not_a_list(tools):
 
 @pytest.mark.parametrize("value", ["absent", True, None, "false", 0])
 def test_rule_include_mcp_json_not_false(value):
-    spec = {"tools": ["@probe"]}
+    spec = {"tools": ["@probe"], "mcpServers": PROBE_SERVERS}
     if value != "absent":
         spec["includeMcpJson"] = value
     assert spec_not_bounded_rules(spec) == ("include_mcp_json_not_false",)
@@ -274,6 +325,72 @@ def test_rule_include_powers_true():
 )
 def test_rule_grants_subagent(row):
     assert spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", row]}) == ("grants_subagent",)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        # The engine's tags for every agent's sub-agent tool.
+        "@subagent",
+        # One agent's own tool: its tag and its tool id.
+        "subagent/helper",
+        "subagent_helper",
+        # Any @builtin/ spelling of the tool.
+        "@builtin/subagent",
+        "@builtin/use_subagent",
+    ],
+)
+def test_rule_grants_subagent_refuses_every_native_delegation_selector(row):
+    assert spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", row]}) == ("grants_subagent",)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"subagent": {"availableAgents": ["helper"]}},
+        {"subagent": {"availableAgents": ["h*"]}},
+        {"agentCrew": {"availableAgents": ["helper"]}},
+        {"crew": {"availableAgents": ["helper"]}},
+        # A duplicate spelling kiro-cli would drop still counts.
+        {"subagent": {"availableAgents": []}, "crew": {"availableAgents": ["helper"]}},
+        {"subagent": {"availableAgents": "helper"}},
+    ],
+)
+def test_rule_grants_subagent_refuses_listed_targets(settings):
+    """``project_subagent_targets`` registers what ``availableAgents`` names."""
+    spec = {**BOUNDED, "toolsSettings": settings}
+    assert spec_not_bounded_rules(spec) == ("grants_subagent",)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {**BOUNDED, "tools": ["@probe", "fs_read"]},
+        {**BOUNDED, "tools": ["fs_read", "fs_write", "execute_bash"]},
+        {**BOUNDED, "tools": ["@probe/probe_note"]},
+        {**BOUNDED, "tools": ["@probe", "@builtin/fs_read"]},
+        {**BOUNDED, "toolsSettings": {"subagent": {"availableAgents": []}}},
+        {**BOUNDED, "toolsSettings": {"subagent": {"trustedAgents": ["helper"]}}},
+        {**BOUNDED, "toolsSettings": {"shell": {"allowedCommands": ["ls"]}}},
+    ],
+    ids=["tool", "literals-only", "server-tool", "builtin-ref", "empty-list", "trusted", "other"],
+)
+def test_rule_grants_subagent_control_a_spec_with_no_delegation_passes(spec):
+    assert spec_not_bounded_rules(spec) == ()
+
+
+def test_every_row_the_projection_reads_as_mounting_the_tool_is_refused():
+    """Whatever ``kas_subagent_targets.mounts_subagent_tool`` reads as mounting the
+    sub-agent tool, some rule refuses (``*`` and ``@builtin`` are ``tools_wildcard``)."""
+    from kiro_crew.acp import kas_subagent_targets as targets
+
+    rows = ["invoke_*", "*", "inv?ke_sub_agent", "@sub*", "@builtin", "*agent", "?*", "[x]"]
+    rows += ["fs_*", "@probe"]
+    mounting = [row for row in rows if targets.mounts_subagent_tool({"tools": [row]})]
+    assert set(mounting) >= {"invoke_*", "*", "inv?ke_sub_agent", "@sub*", "@builtin"}
+    for row in mounting:
+        assert spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", row]}), row
+    assert spec_not_bounded_rules({**BOUNDED, "tools": ["@probe", "fs_read"]}) == ()
 
 
 def test_rule_grants_subagent_names_every_harness_spelling():

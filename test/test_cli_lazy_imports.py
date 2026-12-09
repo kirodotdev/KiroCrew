@@ -13,6 +13,7 @@ modules already, so an in-process ``sys.modules`` assertion would be vacuous.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import json
 import os
@@ -39,7 +40,9 @@ _CLI_PARSER_PYS = tuple(
 #: deferred dispatch-table modules (~1.1 s combined), slack.gateway is
 #: cli_server's heaviest edge, dashboard.state → vector_memory → numpy is the
 #: ~56 MB RSS chain. The cli_commands_* modules are cli_commands' owners, which load
-#: with it; one of them loading here is the same cost.
+#: with it; one of them loading here is the same cost. cli_setup, cli_doctor and
+#: cli_chat hold the setup, doctor and chat commands, and acp.client is the edge all
+#: three import (~0.4 s of import time together); cli.py reads their functions on use.
 _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands",
     "kiro_crew.cli_commands_workspace",
@@ -58,6 +61,10 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.dashboard.state",
     "kiro_crew.vector_memory",
     "numpy",
+    "kiro_crew.cli_setup",
+    "kiro_crew.cli_doctor",
+    "kiro_crew.cli_chat",
+    "kiro_crew.acp.client",
 )
 
 
@@ -76,14 +83,16 @@ def test_cli_import_does_not_load_heavy_modules(tmp_path: Path) -> None:
         "print(repr(present))"
     )
     # cwd=tmp_path: a child inherits pytest's CWD (the checkout) unless told
-    # otherwise; the interpreter resolves kiro_crew from the installed package,
-    # not from the directory it runs in, so nothing here needs the checkout.
+    # otherwise. PYTHONPATH names the folder holding the kiro_crew this process
+    # imported, so the child measures the tree under test, not whichever copy the
+    # interpreter has installed.
     res = subprocess.run(
         [sys.executable, "-X", "utf8", "-c", code],
         capture_output=True,
         text=True, encoding="utf-8",
         timeout=120,
         cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])},
     )
     assert res.returncode == 0, f"import kiro_crew.cli failed:\n{res.stderr}"
     present = ast.literal_eval(res.stdout.strip())
@@ -143,6 +152,10 @@ def test_every_deferred_dispatch_import_resolves(module: str, name: str) -> None
     import would otherwise surface only when a user runs that subcommand.
     """
     mod = importlib.import_module(module)
+    if not hasattr(mod, name) and hasattr(mod, "__path__"):
+        # ``from <package> import <name>`` imports a submodule nothing has loaded yet.
+        with contextlib.suppress(ModuleNotFoundError):
+            importlib.import_module(f"{module}.{name}")
     assert hasattr(mod, name), f"main() imports {name} from {module}, which lacks it"
 
 

@@ -1836,6 +1836,7 @@ class _PumpMixin(ManagerComponent):
                 context_groups=_context_groups_field(info),
                 delegation=info.delegation,
                 backend=info.backend,
+                require=info.require,
                 depth=info.depth,
                 silent=info.silent,
                 memory_store=info.memory_store,

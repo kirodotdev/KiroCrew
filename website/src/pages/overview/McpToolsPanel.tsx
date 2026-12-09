@@ -3,6 +3,15 @@ import { motion } from 'framer-motion'
 import { i18nT } from '../../i18n/t'
 import McpToolAlwaysAllow, { McpToolGrantsCount, McpToolGrantsNote } from './McpToolAlwaysAllow'
 
+/** The `(N off)` note on a server's collapsed `N tools` button: the listed tools
+ *  whose exact name its saved config turns off, the rule `enabledOf` below
+ *  uses. A saved name the server no longer lists counts nothing. */
+export function McpToolsOffCount({ tools, disabledTools }: { tools: string[]; disabledTools?: string[] }) {
+  const count = disabledTools?.length ? tools.filter(t => disabledTools.includes(t)).length : 0
+  if (count === 0) return null
+  return <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count })}</span>
+}
+
 /** A server's open tool list: the full-width row under that server's row in the
  *  MCP Servers table, its tools in as many columns as the table is wide (one on
  *  a phone). The panel is pinned to the scroller's left edge at the scroller's

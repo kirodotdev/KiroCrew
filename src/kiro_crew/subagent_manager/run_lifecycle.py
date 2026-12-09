@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         _timeout_context,
         acp_error_is_session_not_found,
         append_fallback_story,
+        clear_leaked_process,
         failure_name,
         has_dashboard_surface,
         is_runtime_death,
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
         logger,
         process_survived_async,
         read_tombstone,
+        read_worktree_note,
         refresh_live_process_tree,
         sel,
         teardown_capture,
@@ -223,6 +225,44 @@ async def _teardown_run_session_impl(
             kill = asyncio.ensure_future(_decide_kill())
             self._manager._report_tasks.add(kill)
             kill.add_done_callback(self._manager._report_tasks.discard)
+
+            def _record_late_kill(finished: asyncio.Future[tuple[str | None, bool]]) -> None:
+                """Record how a kill that outlived its bound ended.
+
+                The bound recorded the kill as not confirmed, on the audit and as a
+                leaked process. A second audit row carries the real outcome, and a
+                kill that ended every process drops the leak flag: in memory for a
+                report that has not written its tombstone yet, and on the tombstone
+                off the loop, so the folder is pruned on its TTL rather than kept
+                until the next start. A failed kill keeps the flag for the next start.
+                """
+                if finished.cancelled():
+                    return
+                exc = finished.exception()
+                late_failed = failure_name(exc) if exc is not None else finished.result()[0]
+                try:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        source="subagent",
+                        tool_name="run_finally_force_kill",
+                        outcome="sigkill" if late_failed is None else "failed",
+                        error=late_failed or "",
+                        metadata={"subagent_id": info.id, "late": True},
+                    )
+                except Exception:
+                    logger.exception("Subagent %s: SEL audit failed", info.id)
+                if late_failed is not None:
+                    return
+                logger.info("Subagent %s: the kill ended its process after its bound", info.id)
+                info._leaked_process = False
+                # shortcut: a delivery tombstone whose write is already running in a
+                # worker thread can land after this clear and keep the flag; the next
+                # start then finds the process gone and drops it. Upgrade to a
+                # per-run tombstone lock if that window shows up in practice.
+                clear = asyncio.ensure_future(asyncio.to_thread(clear_leaked_process, info.id))
+                self._manager._report_tasks.add(clear)
+                clear.add_done_callback(self._manager._report_tasks.discard)
+
             try:
                 kill_failed, fallback_ran = await asyncio.wait_for(
                     asyncio.shield(kill), timeout=_TEARDOWN_KILL_TIMEOUT
@@ -233,6 +273,7 @@ async def _teardown_run_session_impl(
                     info.id,
                     _TEARDOWN_KILL_TIMEOUT,
                 )
+                kill.add_done_callback(_record_late_kill)
                 fallback_ran = True
                 kill_failed = (
                     f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
@@ -326,8 +367,9 @@ def _record_reap_ending_impl(
         if not info.error:
             info.error = f"{info._stop_origin or 'the reaper'} — {unfinished}"
             info._deadline_ending = True
-    if not info.result and info.streaming_text:
-        info.result = info.streaming_text
+    from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+    keep_streamed_partial(info, self._manager)
     info.done = True
     # Terminal done flip on the reap-ending path: arm with it. The reap's
     # report is spawned separately and reaches the consumer only after its
@@ -476,6 +518,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         if not info.reaped and not info.done:
             info.error = f"Timed out after {info.timeout_secs // 60} minutes [{_timeout_context(info, turn_limit=self._manager._effective_turn_limit(info))}]"
             info._deadline_ending = True
+            from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+            keep_streamed_partial(info, self._manager)
             info.done = True
             # Armed HERE, synchronously with the flip -- not left to the
             # report task spawned later. Between this flip and that task's
@@ -556,8 +601,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                     info.error = "cancelled"
                 # Preserve whatever streamed before the cancel as a partial
                 # result (delivered with the failure).
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 Stats().inc_subagent_failed()
                 if not self._leave_for_next_start_impl(info):
                     self._manager._write_tombstone(info, "cancelled")
@@ -606,8 +652,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="context_overflow")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._context_overflow_retry_used:
                     info.error = f"Dedicated-session recovery also overflowed: {detail}"
@@ -662,8 +709,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="session_not_found")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._session_not_found_retry_used:
                     info.error = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
@@ -751,21 +799,12 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # report exists, so the parent reads a bounded file. Bounded, and it
         # never raises, so it cannot keep the report below from spawning.
         await self._cap_unclaimed_result_impl(info)
-        if info.worktree is not None and not info._recovering:
-            # The completion event names an isolated run's worktree and its
-            # commits, read off the loop now. Bounded, and it never raises, so
-            # the report below is still spawned.
-            from kiro_crew.subagent_worktree import completion_note
-
-            try:
-                info.worktree_note = await asyncio.wait_for(
-                    asyncio.to_thread(completion_note, info.id, info.worktree), 30
-                )
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-                logger.debug("worktree note for %s not read", info.id, exc_info=True)
-                info.worktree_note = (
-                    f"Note: Agent `{info.id}` worked in its own git worktree {info.worktree.path}."
-                )
+        # The completion event names an isolated run's worktree and its commits.
+        # A cancellation here is swallowed, so the report below is still spawned.
+        try:
+            await read_worktree_note(info)
+        except asyncio.CancelledError:
+            pass
         # Guard 3 of 3 — the terminal REPORT, owned by the finalize claim.
         # Taken (and the report task SPAWNED) before the teardown awaits
         # below, so a cancellation landing anywhere in teardown cannot
