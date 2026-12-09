@@ -120,6 +120,12 @@ def env_fixture(tmp_path, monkeypatch):
         "sharing": {"sharing_on": False, "shared": False, "cwd_use": None},
     }
     monkeypatch.setattr(request_server_page, "_sharing_state", lambda name: dict(seen["sharing"]))
+    # The commands these tests name need not be on the host; the missing-command
+    # tests below put the real check back.
+    seen["missing_command"] = getattr(request_server_page, "missing_command", None)
+    monkeypatch.setattr(
+        request_server_page, "missing_command", lambda entry, server=None: "", raising=False
+    )
     return seen
 
 
@@ -246,6 +252,181 @@ def test_add_raises_a_card_and_apply_writes_the_entry_it_showed(env, tmp_path):
     # The folder claim keeps it per chat, recorded so auto-share does not share it.
     assert env["stubs"] == [{"name": "weather", "stub": False, "cwd_use": "uses_cwd"}]
     assert env["restarts"] == 1
+
+
+ABSENT = "kc-test-absent-9f3c1e7b-program"
+
+
+def _planted(tmp_path: Path, name: str) -> Path:
+    """An executable *name* in its own directory under *tmp_path*; returns that directory."""
+    import stat
+    import sys
+
+    bin_dir = tmp_path / "planted-bin"
+    bin_dir.mkdir()
+    if sys.platform == "win32":
+        (bin_dir / f"{name}.bat").write_text("@exit /b 0\r\n", encoding="utf-8")
+    else:
+        tool = bin_dir / name
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+    return bin_dir
+
+
+def test_add_of_a_command_not_on_this_computer_is_refused_and_raises_no_card(
+    env, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(request_server_page, "missing_command", env["missing_command"])
+    store = CardStore(tmp_path / "c.json")
+    entry = {"command": ABSENT, "args": []}
+
+    async def go(c):
+        return await _ask(
+            c, {"action": "add", "source": "custom", "server": "nope", "entry": entry}
+        )
+
+    status, body = _run(store, env, go)
+    assert status == 400, body
+    assert body.get("code") == "command_not_found", body
+    assert f"`{ABSENT}` is not on this computer" in body["error"]
+    assert "Install it, then ask again." in body["error"]
+    assert store.pending(None) == []
+    assert not env["path"].exists()
+
+
+def test_add_of_a_command_that_is_found_raises_the_card(env, tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(request_server_page, "missing_command", env["missing_command"])
+    store = CardStore(tmp_path / "c.json")
+    entry = {"command": sys.executable, "args": ["-c", "pass"]}
+
+    async def go(c):
+        return await _ask(c, {"action": "add", "source": "custom", "server": "py", "entry": entry})
+
+    status, card = _run(store, env, go)
+    assert status == 200, card
+    assert card["kind"] == catalog.KIND_MCP_SERVER
+
+
+def test_a_project_add_is_not_checked_against_the_gateways_folder(env, tmp_path, monkeypatch):
+    """A project entry starts from the chat folder, so a relative command is not judged here."""
+    monkeypatch.setattr(request_server_page, "missing_command", env["missing_command"])
+    store = CardStore(tmp_path / "c.json")
+    entry = {"command": f"./{ABSENT}/bin/mcp-server", "args": []}
+
+    async def go(c):
+        return await _ask(
+            c,
+            {
+                "action": "add",
+                "source": "custom",
+                "server": "local",
+                "entry": entry,
+                "target": "project",
+            },
+        )
+
+    status, body = _run(store, env, go)
+    assert body.get("code") != "command_not_found", body
+    if status == 200:
+        assert body["kind"] == catalog.KIND_MCP_SERVER
+
+
+def test_change_is_refused_only_when_it_brings_in_a_missing_command(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(request_server_page, "missing_command", env["missing_command"])
+    _write_store(env, {"nope": {"command": ABSENT, "args": ["old"]}})
+    store = CardStore(tmp_path / "c.json")
+    other = ABSENT + "-other"
+
+    async def go(c):
+        same = await _ask(
+            c, {"action": "change", "server": "nope", "entry": {"command": ABSENT, "args": ["new"]}}
+        )
+        moved = await _ask(
+            c, {"action": "change", "server": "nope", "entry": {"command": other, "args": []}}
+        )
+        return same, moved
+
+    (same_status, same_card), (moved_status, moved_body) = _run(store, env, go)
+    # The stored command is already the missing one: its other fields can still change.
+    assert same_status == 200, same_card
+    assert moved_status == 400, moved_body
+    assert moved_body.get("code") == "command_not_found", moved_body
+    assert f"`{other}`" in moved_body["error"]
+
+
+def test_a_change_that_keeps_the_stored_path_is_judged_on_the_stored_path(
+    env, tmp_path, monkeypatch
+):
+    from kiro_crew.mcp_discovery import MCP_REDACTED_HEADER_VALUE
+
+    monkeypatch.setattr(request_server_page, "missing_command", env["missing_command"])
+    bin_dir = _planted(tmp_path, "kc-test-planted-tool")
+    _write_store(env, {"vend": {"command": ABSENT, "env": {"PATH": str(bin_dir)}}})
+    store = CardStore(tmp_path / "c.json")
+    # A read redacts every env value; sending the placeholder back keeps the stored one.
+    kept = {"command": "kc-test-planted-tool", "env": {"PATH": MCP_REDACTED_HEADER_VALUE}}
+
+    async def go(c):
+        return await _ask(c, {"action": "change", "server": "vend", "entry": kept})
+
+    status, card = _run(store, env, go)
+    assert status == 200, card
+
+
+def test_missing_command_reads_the_entrys_own_path_and_keeps_what_it_cannot_judge(tmp_path):
+    bin_dir = _planted(tmp_path, "kc-test-planted-tool")
+    check = getattr(request_server_page, "missing_command", None)
+    assert callable(check), "request_server_page.missing_command is missing"
+    assert check({"command": "kc-test-planted-tool", "env": {"PATH": str(bin_dir)}}) == ""
+    assert check({"command": "kc-test-planted-tool", "env": {"Path": str(bin_dir)}}) == ""
+    assert check({"command": "kc-test-planted-tool"}) == "kc-test-planted-tool"
+    planted_file = next(bin_dir.iterdir())
+    assert check({"command": str(planted_file)}) == ""
+    assert check({"command": f"  {ABSENT}  "}) == ABSENT
+    # Judged stripped, as the store saves it: spaces around a found command are fine.
+    assert check({"command": "  kc-test-planted-tool  ", "env": {"PATH": str(bin_dir)}}) == ""
+    assert check({"command": str(tmp_path / "no-such-program")}) == str(
+        tmp_path / "no-such-program"
+    )
+    # A relative path with a directory part that does not exist: the rebuild's
+    # resolver (shutil.which) drops it, so it is missing too.
+    relative = f"./{ABSENT}-dir/server"
+    assert check({"command": relative}) == relative
+    # A remote entry and a malformed entry are not judged.
+    assert check({"url": "https://x.test/mcp"}) == ""
+    assert check({"command": ""}) == ""
+    assert check({"command": ["npx"]}) == ""
+    assert check({"command": ABSENT, "env": ["PATH=/x"]}) == ""
+    assert check({"command": ABSENT, "env": {"PATH": 1}}) == ""
+    assert check("npx") == ""
+
+
+def test_missing_command_expands_home_in_the_command(tmp_path, monkeypatch):
+    bin_dir = _planted(tmp_path, "kc-test-planted-tool")
+    planted_file = next(bin_dir.iterdir())
+    monkeypatch.setenv("HOME", str(tmp_path))
+    rel = planted_file.relative_to(tmp_path).as_posix()
+    assert request_server_page.missing_command({"command": "${HOME}/" + rel}) == ""
+    assert (
+        request_server_page.missing_command({"command": "${HOME}/" + ABSENT}) == "${HOME}/" + ABSENT
+    )
+
+
+def test_missing_command_prefers_canonical_path_over_an_earlier_mixed_case_key(tmp_path):
+    bin_dir = _planted(tmp_path, "kc-test-planted-tool")
+    empty_dir = tmp_path / "empty-bin"
+    empty_dir.mkdir()
+    assert (
+        request_server_page.missing_command(
+            {
+                "command": "kc-test-planted-tool",
+                "env": {"Path": str(empty_dir), "PATH": str(bin_dir)},
+            }
+        )
+        == ""
+    )
 
 
 def test_change_shows_the_real_diff_and_redacts_a_stored_secret(env, tmp_path):
