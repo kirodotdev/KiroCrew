@@ -59,8 +59,9 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_tailnet.py`, `config/sections_dashboard.py`, `config/sections_dashboard_hosts.py` | `dashboard`: `TailscaleConfig` and its parser; the DTO with its Jira and link-rule records; the host-list and link-pattern coercers. |
 | `config/sections_slack.py`, `config/sections_telegram.py`, `config/sections_channels.py` | The messaging channels: Slack with its per-channel records and the activation modes; Telegram; and the others with the coercers they share. |
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
+| `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
-| `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `computer_use`, `aws` and the external app `registries`. |
+| `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
 | `config/service_sections.py` | `taskrunner`, `messaging`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. |
 | `config/section_builders.py` | The `_build_*` helper of 29 sections (plus `_build_code_channel_defaults` and `_build_shared_access`, which `_build_slack_config` calls), grouped by the module that owns each section's DTO. Each reads its section through `sections.SectionReader`, so an omitted key builds the DTO field's default and a `read()` coercer falls back to it; the values a builder keeps of its own and the deliberate departures are listed under "Defaults come from the DTO fields". Four `_build_*` helpers stay in the loader (agent, session, telemetry, dashboard). Sections with no helper are built inline in the loader's `build_config` (`heartbeat`, the external app `registries`, the added Kiro Space store ids `market_registries` (`loader_builders._market_registry_ids`), `memory_stores`, the `agents` crew roster, `workspaces`) or by their DTO (`DecisionsConfig.from_raw`, `ResourceLimitsConfig.from_raw`, `ChannelConfig.from_dict` for `slack_channels`). |
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
@@ -77,7 +78,9 @@ only modules earlier in that order plus the existing leaves (`sections` and
 `sections_tailnet` import `resolution`, `migration` imports
 `superseded_defaults`, and neither leaf imports back), and none of the section
 owners, `section_builders` or `migration` imports `loader`, `schema` or
-`validation`; `test_config_module_boundaries.py` pins the graph. No loader owner
+`validation`; `test_config_module_boundaries.py` pins the graph. Among the section
+owners, `integration_sections` imports `sections_computer_use`, which imports only
+`fields`, for the `ComputerUseConfig` it hands out. No loader owner
 imports the facade. Every module
 split out of the loader logs as `kiro_crew.config.loader`, so a relocated warning
 keeps the record name operators filter on.
@@ -821,7 +824,7 @@ A `memory_version: 2` record whose `owner_member_id` is empty is a member store
 written before identities existed; the loader keeps it verbatim and every
 resolver refuses it. `repair_legacy_member_stores()` runs in the `cli.main`
 prologue after `boot_platform` for every CLI subcommand except `gateway`,
-`doctor` and the `mcp-*` servers, and for the gateway in its post-readiness
+`doctor`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
 memory preparation worker (never on the boot path), so both
 surfaces publish the missing `member_id` / `owner_member_id` pair before any
 member is resolved. It writes through `update_config_locked`, skips a config
@@ -1761,6 +1764,13 @@ names but leaves out, and, on import, the ones of those a machine has not set up
 `portability.<name>` reaches every owner holding the name. The archive builders
 (`create_export_zip`, `stream_export_zip`, `plan_export`) live in `portability_stream.py`,
 which the facade re-exports and which reads these names as `portability.<name>`.
+The Knowledge library (`workspace/knowledge/knowledge.db`, a product database inside the
+workspace tree) travels as one self-contained file, and its `-wal`, `-shm` and `-journal`
+stay behind: the export copies the database and its log through the walk's own
+descriptors into a private directory, where SQLite backs the pair up into one file, and
+copies the pair again when the log restarted, or the database behind an empty log
+changed, in between; after three tries the export fails instead of carrying a library
+the import would refuse.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
@@ -2775,7 +2785,16 @@ The snapshot is only ever rebuilt off-loop:
   entry, once until that folder next yields a revision; a spent byte budget is
   not logged. Callers whose inputs
   keep moving scan one after another; readers of the snapshot never wait on the
-  flight lock. A reuse heals like a scan, outside the lock, and the agent-catalog
+  flight lock. The key read before a scan is the revision every memo and
+  snapshot share (`agent_discovery.shared_agents_dir_revision`): inside an
+  `agents_dir_revision_scope` (one resolve that reads a directory more than
+  once: the KAS spec resolve, the crewmate worker-spec verdict, a person's-turn
+  project-hooks check) the directory is walked once per resolve; outside a
+  scope every lookup walks. The scope is keyed on the in-process spec
+  generation, so a `clear_list_agents_cache()` is seen at once; any other write
+  is seen by the next resolve. The key read after a scan is always a fresh walk
+  (`fresh_agents_dir_revision`), so a write during the scan is never memoized.
+  A reuse heals like a scan, outside the lock, and the agent-catalog
   fetch (`dashboard/handlers/agent_catalog.py`) calls the refresh once and then
   heals for the owner over a complete snapshot. `_MATERIALIZED_SCAN_COUNTS`
   counts reuses and scans, and a declined record is logged once per key.
@@ -4098,7 +4117,7 @@ class SttConfig:
     custom_model_sha256: str = ""          # its 64-hex sha256; without both, "custom" degrades to the default
 
 @dataclass
-class ComputerUseConfig:
+class ComputerUseConfig:          # config/sections_computer_use.py
     # DISPLAY + LIMITS ONLY. There is deliberately NO `enabled` field — see the
     # note under "Computer use: no enabled field here" below.
     max_tree_nodes: int = 1200          # accessibility-tree node budget per snapshot

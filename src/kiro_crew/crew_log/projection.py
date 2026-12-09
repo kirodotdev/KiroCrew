@@ -755,6 +755,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORKTREE_BOARD_LIMIT,
         WORKTREE_GOAL_CHARS,
         WORKTREE_OWNER_LIMIT,
+        WORKTREE_RECENT_LIMIT,
         _worktree_bind_slot,
         _worktree_copy,
         _worktree_new_board,

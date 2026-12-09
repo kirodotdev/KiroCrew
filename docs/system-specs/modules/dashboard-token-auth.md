@@ -8,7 +8,7 @@ Token authentication for the Kiro Crew dashboard. The owner mints a time-limited
 
 The dashboard also issues a paired **refresh cookie** (`mc_refresh_{port}`, HttpOnly, path-restricted to `/api/auth`) alongside the access cookie on initial token-URL use, except for a `no_refresh` link and an app token, which get none (`test_renewal_never_widens.py`). The SPA calls `POST /api/auth/refresh` before the access cookie expires to rotate both cookies, so an active browser can continue without another `!dashboard` / `kirocrew token` link. Refresh tokens are HMAC-signed with the persistent `token_signing.key`; `RefreshStateManager` permits only the chain-head replay under its source-IP grace conditions, and any other consumed-`jti` replay revokes the chain (`test_tr_u_22a_grace_accepts_only_chain_head`).
 
-An existing dashboard session can recover another browser with `POST /api/auth/mobile-link`. The endpoint requires the normal access-cookie session and an allowed same-origin request; it refuses unauthenticated and app-scoped callers. It returns a normal signed URL token plus `Cache-Control: no-store`. The response may also carry `image`, a PNG data-URI QR code of that same URL that the Connect-your-phone dialog shows; the encode runs off the event loop, a failed encode drops the field and still returns the link, and the URL is never logged on either path; the browser uses that token through the ordinary link-to-cookie exchange, which establishes a separate access cookie and a refresh chain. The dashboard presents this as **Settings → Security → Sign in on mobile**, so a mobile browser whose storage was cleared can be restored without exposing a raw token prompt. The returned link has the normal five-minute click window, is built only from the configured external dashboard origin, and must be transferred only to the intended device.
+An existing dashboard session can recover another browser with `POST /api/auth/mobile-link`. The endpoint requires the normal access-cookie session and an allowed same-origin request; it refuses unauthenticated and app-scoped callers. It returns a normal signed URL token plus `Cache-Control: no-store`. The response may also carry `image`, a PNG data-URI QR code of that same URL that the Connect-your-phone dialog shows; the encode runs off the event loop, a failed encode drops the field and still returns the link, and the URL is never logged on either path; the browser uses that token through the ordinary link-to-cookie exchange, which establishes a separate access cookie and a refresh chain. The dashboard presents this as the left rail's **Connect your phone** dialog, so a mobile browser whose storage was cleared can be restored without exposing a raw token prompt. The returned link has the normal five-minute click window, is built only from the configured external dashboard origin, and must be transferred only to the intended device.
 
 The refresh scheduler is mounted by `DashboardBootstrap` outside the first-run
 Kiro CLI prerequisite gate. A cold browser with a stale access cookie can
@@ -623,7 +623,7 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The pattern is in `OWNER_ONLY_PUBLIC_ROUTES` and no key of `APP_SERVED_ROUTES` names it (`app_owner_only_routes()`): read before the table, whatever the row says | `403 owner_only` | `owner_only` |
      | No row: a path with no route, or a route the spec does not have | `403 owner_only` | `owner_only:no-row` |
      | The row's tier is Owner | `403 owner_only` | `owner_only` |
-     | The row names an entitlement (no app credential carries one yet) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists | `entitlement_required` |
+     | The row names an entitlement the credential lacks (`LocalCredential.entitlements`: those both the token's `ent` and the grant's record hold) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists that the credential lacks | `entitlement_required` |
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
@@ -672,7 +672,15 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      terms, and `GET /v1/responses/{response_id}` and its `/input_items`
      (`crew_api_response_reads`), which read back a turn its own grant started
      for a credential that holds `conversations:read` or `responses:write`
-     (the items: `conversations:read`), any other turn being `404 not_found`. This is the one
+     (the items: `conversations:read`), any other turn being `404 not_found`,
+     `POST /v1/responses/{response_id}/cancel` (`crew_api_response_cancel`), which
+     stops a turn its own grant started for a credential that holds
+     `responses:write`, any other turn being `404 not_found` and left running, and
+     the six conversation routes (`crew_api_conversations`,
+     `crew_api_conversation_lists`), which create, update and delete a
+     conversation of its own grant for a credential that holds `responses:write`
+     and list and read one for a credential that holds `conversations:read`, any
+     other conversation being `404 not_found`. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins
@@ -768,8 +776,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    The turn's conversation and its kept record belong to the grant
    (`crew_api_conversations.Caller`, `created_by_grant`): the owner and every other
    grant read them as absent, and a running turn is named by `previous_response_id`
-   only by the caller that started it. No route reads a turn or a conversation back
-   to an app yet. A grant's request too large to be kept is `413 payload_too_large`,
+   only by the caller that started it. The response reads, the cancel and the
+   conversation routes serve an app only what its own grant made. A grant's request too large to be kept is `413 payload_too_large`,
    because a turn that is not kept is not among the running turns a revocation
    stops. The turn's `crew_api.responses.create` audit row names the grant and the
    Bot's member id and never the request's text. A tool approval the turn raises is

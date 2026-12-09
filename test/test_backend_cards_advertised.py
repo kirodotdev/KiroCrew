@@ -94,7 +94,7 @@ SET_GATE_ALLOWLIST: Dict[Tuple[str, str], int] = {
     ("providers/acp.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 1,
     ("providers/acp.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
     ("providers/acp_model_effort.py", "ACP_BACKENDS_EFFORT_AT_LAUNCH"): 5,
-    ("session_allocation_parts/get_or_create.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
+    ("session_allocation_parts/pool_claim.py", "ACP_BACKENDS_MODEL_AT_LAUNCH"): 1,
 }
 
 _SET_METHODS = frozenset(

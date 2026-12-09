@@ -15,10 +15,10 @@ Two structural guarantees:
   ``platform_compat.IS_MACOS`` / ``IS_WINDOWS`` / ``IS_LINUX`` rather than
   reading ``sys.platform`` itself.
 * **No exception crosses the seam.** Every method returns a
-  :class:`DriverResult`; drivers convert their own failures into
-  ``ok=False``. A ``ComputerUseError`` escaping into the MCP stdio loop's worker
-  thread would take the tool call down, and an unhandled ctypes fault would take
-  the sidecar with it.
+  :class:`DriverResult`. The native drivers wrap each verb in
+  :func:`run_guarded`, the one place a failure becomes ``ok=False``. A
+  ``ComputerUseError`` escaping into the MCP stdio loop's worker thread would take
+  the tool call down, and an unhandled ctypes fault would take the sidecar with it.
 
 Nothing in this module imports ctypes, and the native drivers are imported
 lazily inside :func:`select_default_backend` — so importing this package on a
@@ -61,11 +61,13 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
+    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
     LaunchIdentity,
     NoSuchLaunchTarget,
+    PartialPointerGesture,
     PermissionProbe,
     Snapshot,
     SnapshotRequest,
@@ -110,6 +112,15 @@ class ComputerUseBackend(abc.ABC):
       method), which the model must have NAMED explicitly — ``auto`` never resolves
       to it. A driver MUST NOT warp the cursor for any other method, and MUST NOT
       silently upgrade a refused app-scoped click into a pointer-moving one.
+    * **Report a focus take or a pointer move, never phrase it.** Set
+      ``DriverResult.took_focus`` when a keyboard verb moved the operator's own
+      keyboard focus, on a refusal that came after the focus write too (``None``
+      when the focus write landed but whether it moved the operator's focus cannot
+      be read, a refusal that follows it included). Set
+      ``DriverResult.moved_pointer`` on a refused pointer gesture whose delivered
+      part still moved the real pointer. The service adds the one sentence for each,
+      and for a pointer-moving request that succeeded, so a driver's ``text`` says
+      neither.
     * **Set ``ElementRec.secure`` from BOTH ``AXRole`` and ``AXSubrole``** (or
       the platform equivalent). A password box reports an innocuous role with a
       secure *subrole* and a readable value; a role-only check misses every one.
@@ -120,6 +131,11 @@ class ComputerUseBackend(abc.ABC):
       clock, so the TTL cannot be defeated by a clock adjustment.
     * **Be thread-safe.** The MCP loop dispatches on a worker thread while the
       main thread reads stdin.
+    * **Look an index up at the budget it was numbered at.** Every verb that takes
+      an :class:`ElementRec` also takes ``budget``, the :class:`SnapshotRequest` the
+      cached snapshot was walked at. A driver whose numbering depends on the budget
+      must re-walk at it, or index N can name a node the model was never shown.
+      ``None`` means the caller has no cached budget and the driver picks its own.
     """
 
     @property
@@ -178,7 +194,11 @@ class ComputerUseBackend(abc.ABC):
           those would make this "run an arbitrary program with attacker-chosen
           input" rather than "open an application" — and because computer use is
           deliberately not governance-gated, that program would also bypass the
-          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes.
+          ``BUILTIN_DENIED_RULES`` floor every ``bash`` call passes. The service
+          refuses a path, a flag or a URL (:func:`floors.check_launch_query`) before
+          calling this, so an implementation never sees one. Any other text still
+          resolves only through its catalog and is never run as a command line: an
+          installed app's name may hold shell syntax such as ``&``.
         * **Verify what the catalog returned.** A catalog can be agent-writable (on
           Windows, ``HKCU``'s ``App Paths`` and the per-user Start Menu both are), so
           the implementation must bound the RESOLVED executable rather than trusting
@@ -209,6 +229,8 @@ class ComputerUseBackend(abc.ABC):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Click *rec* (accessibility press) or *req*'s point (mouse event).
 
@@ -233,23 +255,59 @@ class ComputerUseBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Type *text* into *rec*, or into the focused element when *rec* is None."""
 
     @abc.abstractmethod
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Send one key spec (``"cmd+shift+a"``) to *app*."""
 
     @abc.abstractmethod
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Set *rec*'s value directly (no keystrokes)."""
 
     @abc.abstractmethod
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Scroll *rec* by *pages* in *direction*."""
 
     @abc.abstractmethod
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Perform a named accessibility action on *rec*."""
 
     @abc.abstractmethod
@@ -333,25 +391,63 @@ class UnsupportedBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         return self._refuse()
 
     def drag(self, app: AppRef, req: DragRequest) -> DriverResult:
         return self._refuse()
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         return self._refuse()
 
     def close(self) -> None:
@@ -424,9 +520,9 @@ def run_launch(
 
     *resolve* raises :class:`NoSuchLaunchTarget` or :class:`AmbiguousLaunchTarget`; both
     are caught here so the refusal prose is composed in exactly one place. Every other
-    exception propagates to the driver's own ``_guarded`` seam, which is what keeps the
-    "no exception crosses the seam" contract a driver-level guarantee rather than
-    something this function has to re-implement.
+    exception propagates to the guard the calling driver wraps its ``launch_app`` in
+    (:func:`run_guarded` for the native drivers), so this function never has to
+    re-implement the "no exception crosses the seam" contract.
 
     *identity* names the resolved target for *permit*, given the resolved
     ``(target, display_name)``. A platform supplies it to add the identifiers the OS
@@ -557,6 +653,38 @@ def run_launch(
         app=appeared,
         text=LAUNCH_RESULT.format(app=name, title=appeared.window_title, secs=waited),
     )
+
+
+def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
+    """Run *run*, converting every failure into ``DriverResult(ok=False, ...)``.
+
+    The one exception-to-refusal seam every native driver wraps each verb in, so the
+    "never raise" contract has one owner and the refusal wording cannot drift between
+    platforms. The gateway dispatches driver calls on a pooled worker thread, and an
+    exception escaping into it takes the tool call down rather than returning a
+    result the model can reason about.
+
+    A ``ComputerUseError`` message is written for a model, so it passes through
+    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
+    once). A :class:`PartialPointerGesture` also carries whether its delivered part
+    moved the real pointer, which becomes ``moved_pointer`` so the service can say
+    so. Anything else is logged with a traceback and reported generically by *label*
+    and exception type only: an unexpected exception's ``str`` can carry internal
+    paths, and a model does not benefit from a stack-shaped message.
+
+    Stateless, so it is safe on any number of worker threads at once. A ctypes
+    fault (a segfault or an access violation) is NOT catchable here. The
+    ``argtypes`` discipline of the FFI modules exists to prevent that; this function
+    handles the failures that are representable.
+    """
+    try:
+        return run()
+    except ComputerUseError as exc:
+        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
+        return DriverResult(ok=False, text=str(exc), moved_pointer=moved)
+    except Exception as exc:
+        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
+        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
 
 
 def unsupported_snapshot(app: AppRef) -> Snapshot:

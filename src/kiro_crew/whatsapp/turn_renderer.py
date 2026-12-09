@@ -144,6 +144,25 @@ def _clean_cut(text: str, following: str) -> int:
     return cut
 
 
+def _trailing_off(chunk: str, limit: int) -> str:
+    """*chunk* ending in "..." for a bubble sealed with the answer continuing below.
+
+    A fold can stop the bubble mid-sentence, so the dots say the text goes on. They
+    take a line of their own after a code fence, which they would otherwise break,
+    and replace a full stop rather than follow it, inside any closing emphasis
+    marks (``*Done.*`` becomes ``*Done*...``). A chunk the dots would push
+    past the message limit keeps its text: the bubble is already on screen and
+    splitting it again would show a stub.
+    """
+    head = chunk.rstrip()
+    if head.endswith("```"):
+        marked = head + "\n..."
+    else:
+        body = head.rstrip("*_~")
+        marked = body.rstrip(".…") + head[len(body) :] + "..."
+    return marked if len(marked) <= limit else chunk
+
+
 def _is_silence(body: str) -> bool:
     """Whether an unprompted reply chose silence, read as the group would see it.
 
@@ -287,7 +306,7 @@ class WhatsAppRenderer(Renderer):
     def note_message_below(self) -> None:
         """A folded follow-up and its receipt now sit below the live bubble.
 
-        Called by the dispatcher before it posts "Folded into the current reply.":
+        Called by the dispatcher before it posts its fold receipt (``FOLD_NOTE``):
         an edit does not move a message, so once a bubble shows part of this reply
         the rest must arrive as a new message below the receipt. The cut is
         recorded here and sealed by this renderer's own next placement, so it
@@ -318,16 +337,22 @@ class WhatsAppRenderer(Renderer):
             return
         raw = "".join(self._buf)
         if fold == len(raw) and not final:
-            return  # whether the last word is finished is not known yet
-        self._fold_at = None
+            return  # nothing follows the fold yet: a fast path of the blank-text wait
         # Off the loop: the construct reads scan the whole segment.
         end = self._segment_start + await asyncio.to_thread(
             _clean_cut, raw[self._segment_start : fold], raw[fold:]
         )
+        # Read as a frame would show it, so a control tag still arriving is not text.
+        below = await self._rendered_chunks(start=end, live=not final)
+        forward = "".join(chunk.strip() for chunk in below)
+        if not forward and not final:
+            # Only blank or hidden text follows yet, so whether the answer goes on
+            # below is not known, and sealing now would leave off the "...".
+            return
+        self._fold_at = None
         chunks = await self._rendered_chunks(end=end)
         if len(chunks) <= self._sealed_count:
             return  # the cut is not inside the live bubble
-        forward = "".join(chunk.strip() for chunk in await self._rendered_chunks(start=end))
         head = chunks[-1].strip()
         joined = bool(forward) and await asyncio.to_thread(
             joins_to_a_credential, head, forward, _redact_all
@@ -338,7 +363,7 @@ class WhatsAppRenderer(Renderer):
         if self._undelivered_from is not None:
             start = min(start, self._undelivered_from)
         try:
-            shipped = await self._ship(chunks[start:], close_last=True)
+            shipped = await self._ship(chunks[start:], close_last=True, trail_off=bool(forward))
         except Exception:  # noqa: BLE001: the final pass reopens from here
             await self._close_live()
             if self._undelivered_from is None:
@@ -350,12 +375,18 @@ class WhatsAppRenderer(Renderer):
         self._sealed_count = 0
         self._undelivered_from = None
 
-    async def _ship(self, chunks: list[str], *, close_last: bool) -> list[str]:
+    async def _ship(
+        self, chunks: list[str], *, close_last: bool, trail_off: bool = False
+    ) -> list[str]:
         """Show each chunk as its own message, repaired against the one above it.
 
-        Returns what shipped, repair included, for the redaction tally. The count
+        Returns what shipped as it was left on screen, repair included, for the
+        redaction tally. The count
         advances only after ``_show``, which is what knows whether a chunk landed.
-        A send that fails raises; the caller decides what that means.
+        A send that fails raises; the caller decides what that means. With
+        *trail_off* the last chunk ends in "..." (``_show_trailing_off``), added
+        after the repair so no unrepaired text is ever placed; it goes with
+        *close_last*, since a later edit of a bubble left live would drop the dots.
         """
         shipped: list[str] = []
         for index, chunk in enumerate(chunks):
@@ -363,13 +394,37 @@ class WhatsAppRenderer(Renderer):
                 repaired_after_a_sent_tail, self._sent_tail, chunk, _redact_all
             )
             chunk = repaired if repaired is not None else chunk
-            await self._show(chunk)
+            # Graded without the dots: they are this renderer's, not the reply's.
+            graded = chunk.strip()
+            if trail_off and index == len(chunks) - 1:
+                chunk = await self._show_trailing_off(chunk)
+            else:
+                await self._show(chunk)
             if close_last or index < len(chunks) - 1:
                 await self._close_live()
             self._sealed_count += 1
-            self._sent_tail = chunk.strip()
+            self._sent_tail = graded
             shipped.append(chunk)
         return shipped
+
+    async def _show_trailing_off(self, chunk: str) -> str:
+        """Place *chunk* ending in "...", and return the text left on screen.
+
+        When the live bubble already shows *chunk*, only the dots are new, so an
+        edit that is refused or past the edit window leaves the bubble as it is:
+        posting it again below the receipt would be worse than losing the dots.
+        Any other placement goes through ``_show`` like every chunk.
+        """
+        dotted = _trailing_off(chunk, self.capabilities.max_message_chars)
+        if self._live_id and self._live_text == chunk:
+            if not self._edit_window_closed():
+                await self._edit_live(dotted)  # a refusal closes the bubble
+                if self._live_id:
+                    return dotted
+            await self._close_live()
+            return chunk
+        await self._show(dotted)
+        return dotted
 
     async def on_turn_start(self) -> None:
         if self._started:  # idempotent (dispatch + driver both call it)

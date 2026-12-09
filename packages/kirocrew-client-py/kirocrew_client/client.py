@@ -97,6 +97,19 @@ def _compute_backoff(attempt: int, base_delay: float) -> float:
     return base_delay * (2**attempt)
 
 
+def _is_source_cap_refusal(err: KiroCrewError) -> bool:
+    """Whether *err* is the pending-context route's per-source cap refusal.
+
+    ``POST /api/chat/slots/{slot}/context`` answers 429 ``capacity_reached`` when
+    the entry's ``source`` already holds the per-source maximum. Like
+    ``context_not_queued`` only a turn clears it, so it is neither retried nor
+    re-buffered. Read off the body code, not the status alone: other routes'
+    429s (``/api/spawn``'s ``capacity_reached`` included) stay retryable.
+    """
+    body = err.body
+    return err.status == 429 and isinstance(body, dict) and body.get("code") == "capacity_reached"
+
+
 def _auth_cookie_name(base_url: str, cookie_port: int | None = None) -> str:
     """Name of the Gateway's access cookie for *base_url* or *cookie_port*.
 
@@ -337,8 +350,12 @@ class KiroCrewClient:
                     # clear (only a turn drains the queue, and the client cannot
                     # send one while it is sleeping on retries). Carve it out so
                     # it fails fast with its own code instead of RATE_LIMITED.
+                    # The pending-context route's per-source cap is the same
+                    # kind of refusal, so it fails fast on that route too.
                     err = http_error(resp.status, await _error_body(resp))
-                    if err.code == ErrorCode.CONTEXT_NOT_QUEUED:
+                    if err.code == ErrorCode.CONTEXT_NOT_QUEUED or (
+                        path.endswith("/context") and _is_source_cap_refusal(err)
+                    ):
                         raise err
                     last_error = err
 
@@ -526,15 +543,16 @@ class KiroCrewClient:
         """Send *message* as a turn on *slot_id*.
 
         When *slot_id* is the default slot, buffered context is flushed to it
-        first. An entry the Gateway refuses for good (``context_not_queued`` or
-        ``context_secret_shaped``) is dropped so it cannot block this send, and
-        the send still goes through. Read ``last_flush_dropped`` after the call
-        to learn how many entries this send dropped; it is 0 when nothing was
-        dropped or nothing was buffered. That attribute is shared by the whole
-        client, so it describes this send only while sends on one client do not
-        overlap. A caller that sends concurrently awaits
-        ``flush_pending_context(slot_id)`` itself before the send and reads the
-        count it returns, which belongs to that call alone.
+        first. An entry the Gateway refuses for good (``context_not_queued``, the
+        per-source ``capacity_reached`` or ``context_secret_shaped``) is dropped
+        so it cannot block this send, and the send still goes through. Read
+        ``last_flush_dropped`` after the call to learn how many entries this
+        send dropped; it is 0 when nothing was dropped or nothing was
+        buffered. That attribute is shared by the whole client, so it
+        describes this send only while sends on one client do not overlap. A
+        caller that sends concurrently awaits ``flush_pending_context(slot_id)``
+        itself before the send and reads the count it returns, which belongs
+        to that call alone.
         """
         self._last_flush_dropped = 0
         if len(message) > self.message_length_limit:
@@ -968,11 +986,13 @@ class KiroCrewClient:
         dropped. A ``context_not_queued`` refusal is not transient — only a turn
         drains the queue, and ``send_message`` calls this right before sending
         that turn — so re-queuing such an entry and raising would block every
-        later send behind a queue only the blocked send could drain. A
-        ``context_secret_shaped`` refusal is permanent for those bytes. Both are
-        dropped (with a warning) and the call returns rather than
-        raising. A transient failure (network, auth, 5xx) is different: the entry
-        is put back and the first such error is raised, so a retry can resend it.
+        later send behind a queue only the blocked send could drain. The
+        per-source ``capacity_reached`` refusal is the same: only a turn drains
+        that source's bucket. A ``context_secret_shaped`` refusal is permanent
+        for those bytes. All three are dropped (with a warning) and the call
+        returns rather than raising. A transient failure (network, auth, 5xx)
+        is different: the entry is put back and the first such error is
+        raised, so a retry can resend it.
 
         The dropped count is also stored in ``last_flush_dropped``, including
         when the call raises, so entries dropped before a transient failure are
@@ -1006,6 +1026,18 @@ class KiroCrewClient:
                     logger.warning(
                         "Dropped a pending context entry for slot %s: the "
                         "Gateway's context queue is full (context_not_queued)",
+                        slot_id,
+                    )
+                    continue
+                if _is_source_cap_refusal(exc):
+                    # This entry's source already holds the per-source maximum on
+                    # the Gateway. Only a turn drains that bucket -- the send this
+                    # flush runs before -- so re-buffering and raising would block
+                    # that send and every later one. Drop it, as a full queue is.
+                    dropped += 1
+                    logger.warning(
+                        "Dropped a pending context entry for slot %s: its source "
+                        "holds the Gateway's per-source maximum (capacity_reached)",
                         slot_id,
                     )
                     continue

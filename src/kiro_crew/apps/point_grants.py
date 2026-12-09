@@ -333,6 +333,23 @@ def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("hostData",), _host_data_grant_entries, explicit_only=True)
 
 
+def _harness_requirements_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``host_data_grants`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
+        harness_requirements_grant_entries,
+    )
+
+    return harness_requirements_grant_entries(permissions)
+
+
+#: ``harness_requirements.GRANT_KEY`` (``permissions.harnessRequirements``), named here so
+#: registering it imports nothing. Explicit-only, like ``kiroOperations``: a stored set
+#: written before the family existed approves nothing in it.
+register_permission_grants(
+    ("harnessRequirements",), _harness_requirements_grant_entries, explicit_only=True
+)
+
+
 def _browser_recipe_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries  # noqa: PLC0415

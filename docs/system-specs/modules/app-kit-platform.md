@@ -1047,7 +1047,9 @@ user's record, data and enablement kept, so everything this document says about
 `origin: builtin` holds for those apps until each one's move lands. A capability an
 app could only get by being built in is a seam gap in these contracts, and the fix
 is a seam every app can use ([decision](../../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md);
-gated by `no-new-builtin-apps` in `AUTOSDE.yaml`).
+gated by `no-new-builtin-apps` in `AUTOSDE.yaml`, and the per-app directories and
+`app.json` manifests that still ship are pinned shrink-only by
+`test/test_no_new_builtin_apps.py`).
 
 Behaviour hangs off `resources` and `lifecycle`, never off `origin`:
 
@@ -2166,6 +2168,12 @@ entries stay as they were, the record and the app directory stay untouched, and 
 backend does not start. Nothing is deleted on evidence that cannot be read. Once the
 record is repaired, the next start reconciles the app normally. Test:
 `test_app_bridges_agent_configs.py::TestRegisterPrunesUpgradedAwayResources::test_an_unreadable_record_keeps_registered_resources`.
+The same record makes `install_app` and `update_app` refuse with code
+`app_record_damaged`, leaving the file untouched: `GET /api/apps/{name}` and
+`POST /api/apps/{name}/update` answer 409 and `POST /api/apps/install` answers 400
+with that code. `get_app` itself raises, so no caller reads the record as absent.
+Tests: `test_app_manager_installed_record.py::TestRecordThatIsNotAnObject` and
+`test_app_routes.py::test_a_record_that_is_not_an_object_gets_a_coded_refusal`.
 
 Enablement also decides which of an app's **`kirocrew-core` tools are advertised**.
 The four apps reached through that server (Dev Fleet, Ops Mission Control, and Issue
@@ -8004,7 +8012,7 @@ which module owns which part, so a change lands in its owner.
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url`, orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
 | `manager_uninstall.py` | `uninstall_app` and the `agent.apps_trusted` grant it drops and restores (`trust_grant_removal_blocked`, `_drop_trust_grant`, `_restore_trust_grant`) |
-| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
+| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
 | `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption`, and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: records, tree, install,
@@ -9069,7 +9077,9 @@ level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
 (§40, §51, §55);
 level 62 adds the backend SDK's `copy_file_nofollow` (§40);
 level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
-through the Bot editor's Add abilities (§54).
+through the Bot editor's Add abilities (§54);
+level 64 adds `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`, a run started only on
+a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
@@ -10632,10 +10642,19 @@ not adopt. A host without git adopts from the verified pin archive, but every la
 registry fetch needs git, so it can neither update the adopted app nor reinstall it
 after an uninstall (N-1 brought an uninstalled built-in back; N keeps the name
 released, so only a registry install brings it back). Both refuse with
-`git_unavailable` and a sentence that says to install git, before anything
-changes: the install before its trust gate, the update before it stops the
-backend, so the app keeps running. Pin-follow is deferred to the first release
-that bumps a pin.
+`git_unavailable`, a sentence that says to install git and git's download page
+for the gateway host's OS (`downloadUrl`), before anything changes: the install
+before its trust gate, the update before it stops the backend, so the app keeps
+running. The App Store detail page shows that refusal as its own notice
+(`GitMissingNotice`, wired by `AppDetailPageGitMissingNotice`), with the download
+link and a Retry that runs the same install or update again. On Windows the
+gateway's `PATH` predates a git installed after it started, so `git_on_path` also
+asks `trusted_git_bin` (Git for Windows' fixed install folders) and puts a hit at
+the front of the process `PATH`, which is what lets that Retry, and the git spawns
+after it, find it. That `PATH` change is deliberate and process-wide: every child
+the gateway spawns afterwards inherits it. A git outside those folders (a per-user
+install, or one on another drive) is found only once the gateway restarts with
+the new `PATH`. Pin-follow is deferred to the first release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`

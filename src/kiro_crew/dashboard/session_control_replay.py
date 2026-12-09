@@ -1,13 +1,14 @@
 """One answer per ``request_id`` for session control's and the work ledger's writes.
 
 Session control's are send, create (both also with ``crew``), fork, broadcast,
-continue and set-note. A slow gateway can take longer than the MCP client waits. The client then
-reports a lost reply (``transport_error``) while the route goes on to deliver the
-message or open the session, so a caller that retries sends the message twice or
-leaves an empty session behind. The tools for these routes therefore
-mint one ``request_id`` per call and, when the reply is lost, send the SAME request
-again. :func:`once` makes that second request answer with the first one's reply
-instead of doing the work again. ``kirocrew-work``'s writes (``work_report`` and the
+continue, retry and set-note. A slow gateway can take longer than the MCP client
+waits. The client then reports a lost reply (``transport_error``) while the route
+goes on to deliver the message, open the session or re-run the failed turn, so a
+caller that retries sends the message twice, leaves an empty session behind or runs
+the turn twice. The tools for these routes therefore mint one ``request_id`` per
+call and, when the reply is lost, send the SAME request again. :func:`once` makes
+that second request answer with the first one's reply instead of doing the work
+again. ``kirocrew-work``'s writes (``work_report`` and the
 record route's ``work_ledger_record`` and ``work_ask_record``) do the same, so a
 report the gateway records after the client stopped waiting is not recorded twice:
 

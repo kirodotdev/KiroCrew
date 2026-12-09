@@ -2388,7 +2388,8 @@ except SpawnError as exc:
 
 | Call | Returns | What it does |
 |------|---------|--------------|
-| `run(task, agent, *, silent=False, model="", keep=False)` | run id | Start a background agent. With no `model`, the user's `apps.<name>.model` setting applies unless the agent pins one. `keep=True` gives the run its own process and keeps its conversation for hours instead of about one |
+| `run(task, agent, *, silent=False, model="", keep=False, require=())` | run id | Start a background agent. With no `model`, the user's `apps.<name>.model` setting applies unless the agent pins one. `keep=True` gives the run its own process and keeps its conversation for hours instead of about one. `require` (level 64) names harness guarantees the run must have; see [Required harness guarantees](#required-harness-guarantees) |
+| `await can_require(require, agent)` | `"ok"` or a code | Level 64. Whether `run` with this `require` and `agent` would start now. Starts nothing |
 | `continue_(spawn_id, task, *, model="", silent=False)` | new run id | Send a follow-up task to a finished run's conversation, so the agent keeps the context of the earlier run |
 | `is_done(run_id)` | bool | True once the run has finished, whatever the outcome |
 
@@ -2406,6 +2407,47 @@ resumed, and `CONVERSATION_BUSY` when a run is still in flight on it. Answer
 either one with a fresh `run` that carries a summary of the earlier result.
 From level 22 the class is also the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
 `SpawnError`, the same class under a spelling that does not move between releases.
+
+#### Required harness guarantees
+
+Level 64. A run that reads untrusted text (game moves, web pages, tool results) can ask
+to start only on a harness that holds it to its agent's tool list:
+
+```python
+if await ctx.spawn.can_require(["tools_allowlist"], "player") == "ok":
+    run_id = await ctx.spawn.run(task, "player", require=["tools_allowlist"])
+```
+
+The only guarantee today is `tools_allowlist`: the model is offered only the tools the
+agent file lists, and no sub-agent tool. The manifest asks for it with
+`"permissions": {"harnessRequirements": ["tools_allowlist"]}`, which an install does not
+approve: it waits for the owner, as does a name an update adds. A name the host does not know
+is kept on disk and grants nothing.
+
+With `require`, the host checks the name, the owner's approval, and that the agent file is
+bounded: it lists its tools by literal name, with no `"*"`, no pattern (`*`, `?` or `[`
+anywhere in a row), no `use_subagent` or `tool_search`, and no `@` tag other than
+`@builtin/<name>` or `@<server>` / `@<server>/<tool>` for a server the agent file's own
+`mcpServers` declares; and it does not read `mcp.json` or powers. It then picks a harness that enforces every name and can start
+now: your default harness when it qualifies, else the first that does. The run may use a
+harness other than the owner's default. It is never moved to another harness later, by
+failover or otherwise, and every cold start and every `continue_` checks the same harness
+again. A refusal starts nothing and raises `SpawnError` whose `code` is one of:
+
+| Code | Meaning |
+|------|---------|
+| `unknown_requirement` | A name is not a guarantee this host knows |
+| `requirement_not_enabled` | The owner has not approved the name for your app |
+| `spec_not_bounded` | The agent file is not bounded, or was widened before its session started |
+| `no_enforcing_harness` | No harness that can start now enforces every name, or the run's own harness no longer does |
+
+`can_require` returns the same code, or `"ok"`, and audits nothing. The reasons behind a
+refusal go only to the owner's Security Event Log row; a started run's row records the
+names, the harness, its route and its engine version. Without `require` a spawn is exactly
+what it was before level 64. Check `ctx.sdk_level >= 64` first: on an older host
+`run` has no `require` keyword, so `require=` raises `TypeError` before the host checks
+anything, and `ctx.spawn.can_require` does not exist (`AttributeError`). Neither is a
+`SpawnError`.
 
 ### Durable Jobs (`ctx.job`)
 
@@ -4130,7 +4172,9 @@ on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path
 `aws_executable`, and level 61 adds the backend SDK's names for the classes the
 [AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
 backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
-[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents,
+and level 64 adds [`require=`](#required-harness-guarantees) on
+`ctx.spawn.run` and `ctx.spawn.can_require`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4627,7 +4671,7 @@ Silent background context for LLM — content appears in the next user-initiated
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `inject_context(slot_id, content, *, source=None, ephemeral=True, max_age=None)` | `—` (no body) | Inject context (`slot_id=None` = buffer locally) |
-| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
+| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
 | `set_default_slot(slot_id)` | `None` | Auto-flush pending context on `send_message` |
 | `pending_context_count` | `int` | Number of buffered context entries |
 
@@ -4744,11 +4788,14 @@ the cookie to its own listen port, so a port-less URL matches only when the
 Gateway listens on the scheme-default port. Pass an explicit port when it listens
 elsewhere, including behind a reverse proxy that removes the port from Host.
 
-Core requests retry 429 responses for every HTTP method, with one carve-out: a
+Core requests retry 429 responses for every HTTP method, with two carve-outs: a
 `429` carrying code `context_not_queued` (a full pending-context queue) is **not**
 retried — only a turn drains that queue, so backoff cannot clear it — and surfaces
-as the `CONTEXT_NOT_QUEUED` error code. They retry 5xx responses and
-transport failures only for `GET`, `PUT`, and `DELETE`; `POST` and `PATCH` are not replayed
+as the `CONTEXT_NOT_QUEUED` error code. A `429` carrying code `capacity_reached`
+from `POST /api/chat/slots/{slot}/context` (the entry's source already holds the
+per-source maximum) is not retried either, for the same reason; it surfaces as
+`RATE_LIMITED` with `body["code"] == "capacity_reached"`. They retry 5xx
+responses and transport failures only for `GET`, `PUT`, and `DELETE`; `POST` and `PATCH` are not replayed
 when the server may already have applied them. A 401/403 refusal may still refresh authentication
 and replay once because the Gateway rejected the request before applying it.
 
@@ -4822,12 +4869,13 @@ does so before each reconnect.
 | none (client-side) | `set_default_slot(slot)` |
 
 When `send_message` targets the default slot it flushes buffered context first.
-An entry the Gateway refuses for good (`context_not_queued` or
-`context_secret_shaped`) is dropped so it cannot block the send, and the send
-still goes through. Read the `last_flush_dropped` property after the call to see
-how many entries that send dropped: `send_message` resets it to 0 before it
-sends, and a direct `flush_pending_context` call sets it too, including when the
-flush raises on a transient failure.
+An entry the Gateway refuses for good (`context_not_queued`, the per-source
+`capacity_reached` or `context_secret_shaped`) is dropped so it cannot block
+the send, and the send still goes through. Read the `last_flush_dropped`
+property after the call to see how many entries that send dropped:
+`send_message` resets it to 0 before it sends, and a direct
+`flush_pending_context` call sets it too, including when the flush raises on a
+transient failure.
 
 ```python
 await mc.send_message("slot-1", "hello")
@@ -4864,7 +4912,7 @@ All `kirocrew-client` errors are `KiroCrewError` instances with `code`,
 | `AUTH_EXPIRED` | 401/403 response | No (calls on_auth_expired if set) |
 | `VALIDATION_ERROR` | Invalid input | No |
 | `NOT_FOUND` | 404 response | No |
-| `RATE_LIMITED` | 429 response | Yes (Retry-After or backoff) |
+| `RATE_LIMITED` | 429 response | Yes (Retry-After or backoff), except a pending-context 429 with code `capacity_reached` (per-source maximum): no, only a turn drains it |
 | `CONTEXT_NOT_QUEUED` | 429 with code `context_not_queued` (pending-context queue full) | No (only a turn drains the queue) |
 | `CONTEXT_SECRET_SHAPED` | 400 with code `context_secret_shaped` (credential-shaped pending context) | No (the same bytes are always refused) |
 | `SERVER_ERROR` | 5xx response | `GET`/`PUT`/`DELETE`: yes; `POST`/`PATCH`: no |

@@ -156,6 +156,24 @@ the spec read wins. D17 is recorded in `failed` with a restartable reason, not i
 - Names are matched by the exact string the carrier recorded, which is the string the
   array used.
 
+**Amended 2026-12-08 on #48888: the spec answers first.** A pod run of Phase 1 showed
+that a report-only reader misses the case it exists for. A worker's report does not
+exist when `session_create` answers. It is dropped by the identity check above while a
+send starts the worker's next session, and it is gone once the bot closes its worker.
+In those windows the hand-off line and `find_capabilities` listed a switched-off server
+as the worker's own. A scope mute and a closed feature gate are decided from the
+worker's spec and the gateway's config before any session starts, and no delivery
+route undoes them. So all three surfaces now read those two from the spec first,
+through the start's own rule (`harness/kas_spec_projection.py` `spec_withheld`, over
+`kas_agents_mcp_servers.spec_withheld_codes`, pinned against the projection's
+`dropped_out`; `mate_capability_catalog.spec_unusable`, filed under the key
+`worker kit`). The live report stays the second source, for what depends on the
+route a start takes or only a start learns: a registry drop (a marked mcp.json server
+KAS starts itself, an engine that takes registry pointers), a refused url (a start
+bridges an http url that carries headers), a withdrawn stub, failed to start, waiting
+for authorization and the host's own drops. The reader contract below applies to that
+second source.
+
 All three surfaces read the record through `session_unusable`. Today that function
 reads only the payload's `failed`, `awaiting_auth` and `no_tools`. It also starts
 reading `states.registry_dropped` (the host's registry drop, already in the report
@@ -213,6 +231,9 @@ D11, D17 and D18.
   - a registry pointer versus a withdrawn stub;
   - a load that falls back to new with a changed projection versus an unchanged one;
   - an ended worker versus its live replacement;
+  - (amended) no worker yet, a worker between sessions and a closed worker, all
+    answered from the spec, versus a server that only fails at start, answered
+    from the live report;
   - a re-inject pending versus not pending;
   - in registry mode, an unmarked mcp.json copy of a withheld server (still recorded)
     versus a marked, switched-on one (not recorded).

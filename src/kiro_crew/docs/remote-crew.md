@@ -380,10 +380,15 @@ visible. The line wraps rather than cutting the host off. It shows only when the
 sign-in is the same before and after the list read, so it never names an account
 that changed during the read. The switcher does not show this line, since its
 group lists remote Crews that are not all reached through that sign-in. Unlike the switcher group, it
-shows every Crew in the list and says so when there are none. Choosing an online
+says so when it has no Crew to list. Your own machines that host on your sign-in
+(**Private**) are not shared with you, so they are rows of the page's **My
+Crews** section, beside the machines you added there, and in its count. When
+the page has no **My Crews** section (Remote Crew management is off), they sit in
+a **My Crews** card of their own above **Shared with me**, shown only when there
+is one. The **Shared with me** card lists the other Crews. Choosing an online
 row opens the Crew as the switcher does. A **Set up a new Shared Crew** card
 under it links to the AWS Management Console, where an admin creates Shared
-Crews. Both cards are hidden while no list is loaded.
+Crews. These cards, and your own relay Crews, are hidden while no list is loaded.
 
 When a list read finds a **Shared** Crew you haven't been told about, the bell says
 "You've been added to <name>", with **Open**, and the switcher's caret and that
@@ -690,7 +695,7 @@ reports the first broken link, which is usually the whole answer.
 | `ssm_access_denied` | Your AWS profile was refused `ssm:SendCommand` on the instance. Add the three SSM permissions under [SSH or SSM](#ssh-or-ssm-which-transport) to the profile's IAM policy. |
 | `ssm_user_unknown` | The **Remote user** does not exist on the instance (Ubuntu images use `ubuntu`, not `ec2-user`). Set **Remote user** in **Edit settings**. |
 | `remote_wrong_port` | A Kiro Crew gateway answers on the instance, on another port than the one you configured. Set **Remote port** to the port the reason names. |
-| `remote_not_installed` | No `kirocrew` launcher for the **Remote user** where the token mint looks for one, and no sign a gateway ever ran there. Install Kiro Crew there as that user, or set **Remote kirocrew path**. |
+| `remote_not_installed` | No `kirocrew` launcher for the **Remote user** where the token mint looks for one, and no sign a gateway ever ran there. Install Kiro Crew there as that user (the message names the Session Manager shell, `sudo -iu <user>`, the one-line install and `kirocrew service install`; see the [EC2 guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/remote-crew-on-ec2.md)), or set **Remote kirocrew path**. |
 | `remote_down` | The machine is reachable but no gateway is listening on the port you configured. |
 | `not_connected` | Everything is fine; this instance just has no tunnel yet. Click **Connect**. |
 | `tunnel_down` | The forward died. Reconnect. |

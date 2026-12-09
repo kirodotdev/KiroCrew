@@ -412,7 +412,7 @@ class KiroPrerequisiteService:
         kiro-cli at all completes here. The install probe below answers from the same reader on that route.
         """
         from kiro_crew.acp_backends import selectable_backend_values
-        from kiro_crew.agent_sdk.backend_install import INSTALLED, probe_backend
+        from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
         from kiro_crew.agent_sdk.backends import (
             ACP_BACKEND_KAS,
             ACP_BACKENDS_INDEPENDENT_SETUP,
@@ -455,7 +455,7 @@ class KiroPrerequisiteService:
         if backend not in selectable_backend_values():
             return False
         state = await asyncio.to_thread(probe_backend, backend)
-        if state.installed != INSTALLED or state.restart_required:
+        if not startable_now(state, unknown_blocks=True):
             return False
         status = await self._dashboard_snapshot()
         kas_load_rejected: list[str] = []

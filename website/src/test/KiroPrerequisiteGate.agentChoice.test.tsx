@@ -41,6 +41,9 @@ vi.mock('../api/client', async () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
 
 describe('KiroPrerequisiteGate agent choice', () => {
@@ -279,6 +282,36 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
     // The usage reading named the old harness's login (#36156): dropped with the switch.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
+  })
+
+  // The gate is drawn before the app, and a new tab opens the gate again, so its
+  // notices say the way forward without an in-app link (as main.tsx mounts it:
+  // outside InAppLinksProvider).
+  it.each([
+    ['config_unreadable', unreadable, "config.json can't be read, so nothing was saved. Fix the file, then try again."],
+    // No control on the gate opens the app without the save, so the line names no place.
+    ['file_pending_review', pendingReview, 'This settings file was changed outside Kiro Crew, so nothing was saved.'],
+  ] as const)('a %s refusal of Use <agent> says why, with no link the gate would cover', async (_code, refusal, sentence) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+    })
+    vi.mocked(api.patchConfig).mockRejectedValue(refusal())
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { outsideApp: true },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    const notice = await screen.findByTestId('other-agent-switch-error')
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent('Could not save the agent choice')
+    expect(notice).not.toHaveTextContent('Settings → Security')
+    expect(within(notice).queryByRole('link', { name: /Open the note in Notifications|Review the change/ })).toBeNull()
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // The Use button stays the retry.
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
   })
 
   it('keeps a failed switch in the row of the agent it was attempted for, naming the save as what failed', async () => {

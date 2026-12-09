@@ -782,11 +782,11 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "8382917ef0eac04d349fed4f4ad5d90329226ae7",
-      "version": "0.1.2",
-      "treeSha256": "4c51069de5b7b08b66d1ad86ff3556e05ca5ffae6a0b38fc65da453b72845c68",
-      "archiveSha256": "7218e3482b0af62ed170ed13e51a289e21a6ddbeaaec84aa696956bc4f3ebda6",
-      "minAppSdkLevel": 2,
+      "commit": "ad399a6397ff39a7988967a414a71f173fc20eb6",
+      "version": "0.1.7",
+      "treeSha256": "72defe115404493f22e4e1c506b35ba524edb705b729fe2ec0d3eb4bc3f9866f",
+      "archiveSha256": "b322c72183f06700708b93d7131104ea1daac45cbdf1c4583a168a0691876b6d",
+      "minAppSdkLevel": 51,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
@@ -874,10 +874,10 @@
     {
       "name": "md-notebook",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-      "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
-      "version": "1.0.3",
-      "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
-      "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+      "commit": "2125c49f867db2902c2e15a52aa1c0f901aa4c65",
+      "version": "1.0.5",
+      "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
+      "archiveSha256": "10494185c45ffe2b76c1b610a4ccaebbe8d1132d6e5c44c8a909879654a322da",
       "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/md-notebook",

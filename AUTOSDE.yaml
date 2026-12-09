@@ -1834,6 +1834,14 @@ custom-rules:
       FIELD of an item is bounded too. 4096 rows of an unbounded title is
       unbounded, and the cap's own comment will say the growth is refused.
 
+      Beyond the bounds required below, this rule asks for no cap. FLAG a missing
+      bound only when the finding names what runs out without it (memory, disk, a
+      hang, a leak, another program's crash).
+
+      At its limit, a bound keeps the rest working: page, split, or refuse only the
+      part that is over and say so. FLAG a bound that drops or denies everything
+      because one part was over, or that the person cannot see.
+
       Found in review here: the native-child roster capped its ROW COUNT at 4096
       and type-checked the id, while each row also retained a backend-authored
       name, title and status with no length bound at all — and a second structure

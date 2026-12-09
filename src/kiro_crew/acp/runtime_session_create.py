@@ -871,6 +871,7 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
+            withheld=getattr(kas_extras, "withheld_servers", ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -948,6 +949,7 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
+            withheld=getattr(kas_extras, "withheld_servers", ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -1041,6 +1043,7 @@ def _collect_late_start(
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
+    withheld: tuple[tuple[str, str], ...] = (),
     active_agent: str,
     session_work_dir: str | Path,
     projected_sources: dict[str, str],
@@ -1143,6 +1146,7 @@ def _collect_late_start(
                 mcp_json=mcp_json,
                 pruned=pruned,
                 spec_dropped=spec_dropped,
+                withheld=withheld,
                 active_agent=active_agent,
                 session_work_dir=session_work_dir,
                 projected_sources=projected_sources,
@@ -1217,6 +1221,7 @@ async def _finish_create_session(
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
+    withheld: tuple[tuple[str, str], ...] = (),
     active_agent: str,
     session_work_dir: str | Path,
     projected_sources: dict[str, str],
@@ -1256,6 +1261,8 @@ async def _finish_create_session(
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
     )
+    # What the projection decided not to hand this session, with why.
+    report.record_withheld(withheld)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (

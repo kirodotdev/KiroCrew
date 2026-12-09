@@ -109,9 +109,9 @@ class TestAResumeAcrossAMovingLineageAndHeldRefusals:
         import ast
         import inspect
 
-        from kiro_crew.subagent_manager import run_turn
+        from kiro_crew.subagent_manager import turn_session
 
-        tree = ast.parse(inspect.getsource(run_turn))
+        tree = ast.parse(inspect.getsource(turn_session.start_kwargs))
         nested = []
         for node in ast.walk(tree):
             if isinstance(node, ast.If) and "shared_scratch is not None" in ast.unparse(node.test):

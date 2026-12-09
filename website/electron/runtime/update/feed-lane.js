@@ -15,6 +15,7 @@ const {
 } = require("./freshness-gate");
 const { noteRelaunch } = require("../../relaunch-intent");
 const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
+const { shellQuote } = require("../../sandbox-profile");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 // darwin: how long after `before-quit-for-update` Squirrel's own quit may take
@@ -25,6 +26,9 @@ const DARWIN_HANDOFF_DEADLINE_MS = 60 * 1000;
 // ~900MB stage takes about 40s; this bound only keeps a wedged installer from
 // leaving an app the user can never quit.
 const STAGING_QUIT_HOLD_MAX_MS = 10 * 60 * 1000;
+
+// The command that installs a staged Linux package by hand, by package format.
+const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo rpm -U" };
 
 /** Native notices are optional: a platform without them must not fail the path. */
 function showNotice(Notification, title, body) {
@@ -105,6 +109,8 @@ function createFeedLane({
   // the bytes came from, not just where the latest check was sent.
   let stagedChannel = null;
   let stagedNotes = "";
+  // The downloaded file, which a failed Linux package install names to the user.
+  let stagedFile = null;
   // Was the staged build fetched by the auto-download policy rather than asked
   // for? It decides whether turning the preference OFF also disarms the
   // install-on-quit: a stage the user never requested must not land on a user
@@ -1067,6 +1073,24 @@ function createFeedLane({
   }
 
   /**
+   * The same failure for a .deb or .rpm, whose installer asks for the password
+   * through pkexec. When pkexec cannot elevate, the quit ends on the old version
+   * and a notice shown on the way out is easy to miss, so the quit waits on a
+   * dialog that names the command which installs the staged package by hand.
+   */
+  function showManualInstall(command) {
+    return Promise.resolve()
+      .then(() => dialog.showMessageBox({
+        type: "warning",
+        buttons: ["OK"],
+        title: "Update not installed",
+        message: "The update could not be installed.",
+        detail: `To install it yourself, run this command in a terminal while Kiro Crew is closed:\n\n${command}\n\nOtherwise you\u2019ll be offered it again next launch.`,
+      }))
+      .catch(() => { /* no dialog: the quit still finishes */ });
+  }
+
+  /**
    * "A check was still running, so the quit did not risk installing the wrong
    * build." Separate copy again, for the same reason: nothing was withdrawn or
    * superseded on this path, and the SAME version is re-offered next launch, so
@@ -1215,6 +1239,12 @@ function createFeedLane({
         // again next launch, which is what the notification promises.
         deferredInstalling = false;
         log.error("[update] deferred install on quit failed — quitting without installing", err);
+        const manual = MANUAL_INSTALL_COMMANDS[linux.format];
+        if (manual && stagedFile) {
+          emitError(phase, err);
+          void showManualInstall(`${manual} ${shellQuote(stagedFile)}`).then(quitWithoutInstalling);
+          return;
+        }
         notifyDeferredInstallFailed();
         emitError(phase, err);
         quitWithoutInstalling();
@@ -1617,6 +1647,7 @@ function createFeedLane({
     // that record still describes this download.
     stagedChannel = foundChannel || feedChannel;
     stagedNotes = notesFrom(info);
+    stagedFile = (info && info.downloadedFile) || null;
     stagedWasAutomatic = downloadWasAutomatic;
     stagedArmed = false;
     log.info(`[update] downloaded ${stagedVersion} — ${uiDriven ? "notifying UI" : "prompting"}`);

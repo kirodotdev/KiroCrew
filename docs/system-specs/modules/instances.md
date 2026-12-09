@@ -1330,12 +1330,24 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
 `RemoteCrewPanel` (`website/src/pages/settings/`) draws three sections and one
 modal:
 
-- **My Crews** — every crew this gateway added or launched, and a launch still
-  creating its machine. The header carries the count, Refresh and **+ Add Crew**.
+- **My Crews** — every crew this gateway added or launched, a launch still
+  creating its machine, and the person's own relay Crews: the relay list's
+  `PERSONAL` entries (their own machines hosting on their sign-in), drawn after
+  the other rows as `SharedCrewsCards`' rows with the **Private** tag
+  (`usePersonalRelayCrews`, `PersonalRelayCrewRows`). Those show while the
+  other rows are loading or failed to load, and hide while the relay list is
+  hidden. The
+  header carries the count of all of them, Refresh (which also re-reads the relay
+  list) and **+ Add Crew**; the "no crews" text shows only when none of them is
+  there and the relay list has answered, not while it is unread or its read
+  failed.
 - **Shared with me** — the Shared Crews this person can open over the relay
   (`SharedCrewsCards`, the list behind the header switcher's Remote Crews
-  group, in the desktop app and a browser alike); hidden while the relay viewer
-  is off.
+  group, in the desktop app and a browser alike), every entry but the
+  `PERSONAL` ones, with the admin note; hidden while the relay viewer is off.
+  Where the page has no **My Crews** section (management off, owner or not),
+  `SharedCrewsCards` draws the `PERSONAL` entries itself in a **My Crews**
+  section above it, only when there is one.
 - **Settings** — **Auto-connect crews** and the default destination crew.
   The personal **Remote Control** card (Turn off) sits below it, at the foot
   of the page: Settings > Advanced is not routed, so it cannot move there.
@@ -1706,7 +1718,8 @@ token mint, `restart_remote`, the diagnostics probes — therefore goes through
 `PATH` only, and the child gets `deploy.engine.tool_spawn_env`, the env the
 SSM transport's `aws` child is built from. That helper APPENDS the well-known install dirs
 (`/opt/homebrew/bin`, `/usr/local/bin`; on Windows the plugin installer's
-`%ProgramFiles%\Amazon\SessionManagerPlugin\bin`, which a gateway started before the
+`%ProgramFiles%\Amazon\SessionManagerPlugin\bin` and the CLI v2 installer's
+`%ProgramFiles%\Amazon\AWSCLIV2`, which a gateway started before the
 install never has on its `PATH`) and withholds them for a bare head, so
 the inherited `PATH` keeps first claim on every name and an `ssh` found only in
 those dirs is never exec'd. Before building that env, each spawn re-runs the
@@ -1851,6 +1864,19 @@ checked yet" with a hollow mark and no Copy policy JSON, never as a missing
 permission, the same as `kirocrew cloud doctor`, which lists them only
 when AWS is reachable.
 
+**A failed credentials check names its cause.** `iam.reachability_check` sets `cause`
+to `cli_missing`, `profile_not_found` (with `profile_missing`, the name the CLI could
+not find) or `region_rejects_credentials`, and puts the fix in plain words in `note`;
+`detail` stays the CLI's own text. The Region verdict is `InvalidClientTokenId` from
+STS in the chosen Region while the same read-only call succeeds in `us-east-1`. That
+does not prove the Region is disabled (an enabled opt-in Region also rejects a session
+token valid only in Regions enabled by default), so the note names both causes and
+their fixes. With no Region, or `us-east-1`, it stays a credentials failure. The setup form leads the
+credentials row with that sentence and shows `detail` under it. `cloud doctor` prints
+`note`, a launch job's pre-flight failure leads with it, `cloud list` prints the same
+sentence in place of `tag:GetResources failed: ...`,
+and both name the one AWS CLI install guide (`aws.AWS_CLI_INSTALL_URL`).
+
 | Method and path | Purpose |
 |---|---|
 | `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). |
@@ -1859,7 +1885,7 @@ when AWS is reachable.
 | `GET /api/cloud/iam-policy` | The minimum IAM policy document to paste into the user's account. |
 | `GET /api/cloud/provisioners` | The lanes the Set up a new Crew form may offer: `{id, kind, label, posix_only, steps}` per provisioner, from the CPP `remote_provisioners` seam ([platform-context.md](platform-context.md)). The stock build lists the single `aws_ec2` lane. Answers on every platform, like the two history routes: the tab needs it to pick a form, and each row's `posix_only` carries the platform answer for that lane. Adding a lane: [adding-a-remote-provisioner.md](../../guides/adding-a-remote-provisioner.md). |
 | `GET /api/cloud/launch` | List launch jobs, in progress and finished. |
-| `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, instance_type?, login_target?, skip_signin?, confirm_recipient?}`; `skip_signin: true` launches without the Kiro sign-in (the step is skipped and no login starts on the box), and a non-boolean answers `400 invalid_body`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `instance_type` (built-in EC2 lane only) launches that type instead of the `size_key` tier and is refused with 400 `invalid_instance_type` unless the Region offers it for a Crew host. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, one sent with any other provisioner, or one the launch's own subnet check refuses (run before any job file exists), answers `400 invalid_subnet`, and any other AWS failure of that check answers `502 aws_call_failed`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
+| `POST /api/cloud/launch` | Start a launch job; returns the job immediately. `409` when one is already in flight. Body `{provider_id?, profile, region, size_key, subnet_id?, instance_type?, login_target?, skip_signin?, confirm_recipient?}`; `skip_signin: true` launches without the Kiro sign-in (the step is skipped and no login starts on the box), and a non-boolean answers `400 invalid_body`; `provider_id` defaults to `aws_ec2`, and an id the seam does not list or cannot back answers `400 unknown_provisioner` before any job file exists. `instance_type` (built-in EC2 lane only) launches that type instead of the `size_key` tier and is refused with 400 `invalid_instance_type` unless the Region offers it for a Crew host. The check reads AWS, so it runs after the provisioner's POSIX gate: on a Windows gateway a body naming a type answers `400 posix_host_required` with no AWS read, as one without a type does. `subnet_id` pins a built-in EC2 launch to that subnet; an invalid one, one sent with any other provisioner, or one the launch's own subnet check refuses (run before any job file exists), answers `400 invalid_subnet`, and any other AWS failure of that check answers `502 aws_call_failed`. The job carries `provider_id` and `subnet_id`, and its step labels are the provisioner's. |
 | `GET /api/cloud/launch/{id}` | Poll one job: per-step state plus the device-code prompt while signing in. |
 | `DELETE /api/cloud/launch/{id}` | Remove a failed launch that left nothing behind (`left_nothing`: no instance, never registered, and provisioning never started or its rollback confirmed the delete, `rolled_back: true`); the launch card calls it when the person closes that card. `409 launch_job_kept` for any other job, whose record may name a billing machine or a registered crew; the card is then only hidden in that browser. `404` for an unknown job. Not POSIX-gated: it removes one local file (`dashboard/handlers_cloud_launch_close.py`). |
 | `GET /api/cloud/launch/{id}/task` | The current ECS state of the container task a finished Fargate launch recorded: one `describe-tasks` for that ARN, answered as `{job_id, task_arn, read_at, task}` where `task` is the sighting (cluster, task id, `last_status`, `desired_status`, `started_at`, `stopped_at`, `stopped_reason`) or `null` when ECS does not list the ARN, and `read_at` is when this read happened. Read-only and owner-only; POSIX-gated like every route here that runs the AWS CLI. Refusals name their cause: `launch_job_not_found` (404), `launch_task_not_recorded` and `unknown_provisioner` (400), `provisioner_cannot_describe` (400, a lane without this read, by capability rather than by id), `aws_call_failed` (502). |
@@ -2672,7 +2698,10 @@ launcher that ran or a custom `remote_bin` can return too, does not count), its
 `TokenMintError` starts with the same sentence as `ssm_user_unknown` /
 `remote_not_installed`, then the raw status and redacted tails. The sentences live in
 `ssm_token_mint` and the ladder imports them, so Connect and Diagnose cannot word one
-cause two ways.
+cause two ways. The not-installed sentence carries its own way out: the Session
+Manager shell for the target (with the crew's AWS profile and Region when set,
+`ssm_token_mint.not_installed_reason`), `sudo -iu` to the remote user, the one-line install and
+`kirocrew service install`, and a link to the EC2 guide's SSM section.
 
 `ssm_unreachable` and `ssm_target_missing` are SSM-specific diagnosis codes; the shared
 rungs reuse SSM-worded reasons so the copy never tells an SSM user to "check SSH access".

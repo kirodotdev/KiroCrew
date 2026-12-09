@@ -318,6 +318,10 @@ def test_find_setting_reports_a_string_list_with_its_items(monkeypatch):
         ("how do I turn off automatic gateway updates", "about.update-the-gateway-automatically"),
         ("how do I turn off automatic app updates", "about.update-apps-automatically"),
         ("verbosity", "chat.response-verbosity"),
+        # Settings > Agent's Subagent Settings rows, which the dashboard draws from
+        # raw inputs and lists through hand-written registry entries.
+        ("how do I raise the subagent max turns", "agent.max-turns-per-subagent"),
+        ("max concurrent subagents", "agent.max-concurrent-subagents"),
     ],
 )
 def test_find_setting_ranks_the_setting_a_plain_question_is_about_first(monkeypatch, query, top):

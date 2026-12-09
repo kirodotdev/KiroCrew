@@ -1054,18 +1054,18 @@ describe('MemoryTab — manual consolidation', () => {
     expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe(reply)
   })
 
-  it('says what the button does, under it, before it is ever pressed', async () => {
+  it('says what the button does, in one line under the row, before it is ever pressed', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     openTab('Settings')
-    await screen.findByRole('button', { name: /Summarize now/i })
+    const button = await screen.findByRole('button', { name: /Summarize now/i })
     // Load-bearing for the blind reader: hesitant over "summarize WHAT" without
-    // it, willing to press with it. Static text under the row, not part of the
-    // button's name.
+    // it. A line, not an info button: Save and Summarize now are the row's two
+    // controls already.
     const help = screen.getByTestId('summarize-now-help')
-    expect(help.textContent).toBe(
-      'Summarize now writes the facts, decisions and lessons from your sessions into memory; the sessions themselves stay untouched.',
-    )
-    expect(help.closest('button')).toBeNull()
+    expect(help).toHaveTextContent('Saves the facts, decisions and lessons from your sessions into memory. The sessions are not changed.')
+    expect(within(help).queryByRole('button')).toBeNull()
+    expect(button.contains(help)).toBe(false)
+    expect(button.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('keeps the failure notice until it is dismissed', async () => {

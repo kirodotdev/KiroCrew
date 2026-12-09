@@ -614,6 +614,11 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"Error: could not stop that session: {refused.error}"
     target = resp.get("target", args["target"])
     info = resp.get("info")
+    if resp.get("compacting"):
+        # The target's own compaction declined the stop and its turn goes on:
+        # "nothing to stop" would read as an idle target. Worded as
+        # ``session_run_queued`` words the same decline.
+        return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose
@@ -648,17 +653,26 @@ def _run_session_end_wait(args: dict[str, Any], ctx: ToolContext) -> str:
 
 def _run_session_retry(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
-        resp = ctx.client.post(
-            "/api/session-control/retry",
-            {"target": args["target"]},
-            session_key=ctx.caller_key,
-        )
+        retried = _post_once(ctx, "/api/session-control/retry", {"target": args["target"]})
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "retry",
+                "failed turn may still have been started again",
+                "read the target with session_read_message",
+                refused,
+            )
         return f"Error: could not retry that session's turn: {refused.error}"
+    resp = retried.resp
     target = resp.get("target", args["target"])
+    twice = (
+        f" Warning: {possible_double('the turn may have been retried twice')}."
+        if retried.resent_unprotected
+        else ""
+    )
     return redact(
         f"\U0001f501 Retry started in `{target}`. Its transcript shows the resume row; "
-        "read it with session_read_message."
+        f"read it with session_read_message.{twice}"
     )
 
 
