@@ -26,9 +26,13 @@ fixture; nothing touches the real ``~/.kiro``.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import textwrap
+import threading
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Iterator
 
 import pytest
 from app_bridges_helpers import _stub_venv_probe  # noqa: F401
@@ -68,7 +72,9 @@ def app_owned_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
     through the ``mcp`` facade, which mirrors the name onto every module that binds
     it (the routes and the probe), so the undo restores each holder's own value.
     """
-    monkeypatch.setattr(mcp_mod, "_app_owned_mcp_servers", lambda: {_SERVER: _APP}, raising=False)
+    monkeypatch.setattr(
+        mcp_mod, "_app_owned_mcp_servers", lambda held=None: {_SERVER: _APP}, raising=False
+    )
 
 
 def _assert_app_owned_refusal(resp: Any) -> None:
@@ -205,7 +211,7 @@ async def test_remove_by_the_raw_key_of_a_mounted_alias_is_refused(
     # both spellings, so a request by the raw key must meet the same refusal as
     # one by the alias the app's entry is mounted under.
     monkeypatch.setattr(
-        mcp_mod, "_app_owned_mcp_servers", lambda: {"scope-pkg": _APP}, raising=False
+        mcp_mod, "_app_owned_mcp_servers", lambda held=None: {"scope-pkg": _APP}, raising=False
     )
     _write_global(sandbox, {"chorus:@scope/pkg": {"command": "npx"}})
     resp = await mcp_mod.api_mcp_remove(_request({"name": "chorus:@scope/pkg"}))
@@ -567,3 +573,298 @@ def test_an_app_server_comes_back_after_a_purge_and_a_rebuild(
     servers = json.loads(spec.read_text(encoding="utf-8"))["mcpServers"]
     assert SOURCE_KEY not in servers["mine"]
     assert "mine" not in mcp_sources._app_owned_mcp_server_apps(servers)
+
+
+def _mount_app_server(agents_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent spec mounts the enabled app's stamped server, read for real."""
+    _enabled_apps(monkeypatch, {_SERVER})
+    entry = {"command": "/usr/bin/cat", SOURCE_KEY: _SERVER}
+    (agents_dir / AGENT_FILENAME).write_text(
+        json.dumps({"name": "kirocrew", "mcpServers": {_SERVER: entry}}),
+        encoding="utf-8",
+    )
+
+
+def _hold_spec(monkeypatch: pytest.MonkeyPatch, *, opens: int | None) -> dict:
+    """The spec's first *opens* opens (``None``: every open) fail as a Windows hold does.
+
+    POSIX permits the read a share-mode-0 handle refuses, so the sharing violation
+    is raised at the reader's pinned open. Setting ``state["opens"] = 0`` releases it.
+    """
+    from kiro_crew import agent_discovery, atomic_write, platform_compat
+
+    real_open = agent_discovery.open_fenced_for_read
+    state: dict[str, Any] = {"n": 0, "opens": opens}
+
+    def held_open(resolved, **kwargs):  # type: ignore[no-untyped-def]
+        if Path(resolved).name == AGENT_FILENAME:
+            state["n"] += 1
+            if state["opens"] is None or state["n"] <= state["opens"]:
+                exc = PermissionError(13, "being used by another process", str(resolved))
+                exc.winerror = 32  # type: ignore[attr-defined]
+                raise exc
+        return real_open(resolved, **kwargs)
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(agent_discovery, "open_fenced_for_read", held_open)
+    return state
+
+
+async def _remove_by_route(
+    route: str,
+    name: str,
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Any, list[str]]:
+    """Ask *route* to remove *name*; the manager's calls show whether a write began."""
+    mgr = _Manager()
+    if route == "apply":
+        return (
+            await mcp_mod.api_mcp_apply(_request({"changes": [{"name": name, "uninstall": True}]})),
+            mgr.calls,
+        )
+    if route == "remove":
+        return await mcp_mod.api_mcp_remove(_request({"name": name})), mgr.calls
+    if route == "delete":
+        req = _request(None, match_info={"name": name}, method="DELETE")
+        return await mcp_mod.api_mcp_server_detail(req), mgr.calls
+    _floor_monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.source_providers.is_owner_dashboard_request",
+        lambda request: True,
+    )
+
+    class _Ctx:
+        capability_manager = mgr
+
+    monkeypatch.setattr(platform_context, "current_context", lambda: _Ctx())
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.mcp._agent_home_not_owned", lambda _n: None)
+    capability_req: Any = _CapabilityRequest({"server_id": name})
+    return await agents_handler.api_capability_mcp_uninstall(capability_req), mgr.calls
+
+
+_REMOVAL_ROUTES = ["apply", "remove", "delete", "capability"]
+
+
+@pytest.mark.parametrize("route", _REMOVAL_ROUTES)
+async def test_a_held_spec_refuses_the_removal_until_the_hold_ends(
+    route: str,
+    sandbox: SimpleNamespace,
+    agents_dir: Path,
+    _floor_monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A spec held past the read retry is not a spec that owns nothing: the
+    # removal answers the retryable busy error and writes nothing.
+    _mount_app_server(agents_dir, monkeypatch)
+    _write_global(sandbox, {_SERVER: {"command": "cat"}})
+    state = _hold_spec(monkeypatch, opens=None)
+
+    resp, calls = await _remove_by_route(route, _SERVER, _floor_monkeypatch, monkeypatch)
+
+    payload = _payload(resp)
+    assert resp.status == 503, payload
+    assert payload.get("code") == "mcp_config_busy", payload
+    assert _read_global(sandbox)[_SERVER] == {"command": "cat"}
+    assert sandbox.synced == []
+    assert calls == []
+
+    state["opens"] = 0
+    resp, calls = await _remove_by_route(route, _SERVER, _floor_monkeypatch, monkeypatch)
+
+    _assert_app_owned_refusal(resp)
+    assert _SERVER in _read_global(sandbox)
+    assert calls == []
+
+
+async def test_a_held_spec_refuses_removing_a_server_no_app_owns(
+    sandbox: SimpleNamespace, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Which servers the held spec's apps own is unknown, so every removal waits.
+    _mount_app_server(agents_dir, monkeypatch)
+    _write_global(sandbox, {"srv": {"command": "y"}})
+    _hold_spec(monkeypatch, opens=None)
+
+    resp = await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
+
+    assert resp.status == 503, _payload(resp)
+    assert "srv" in _read_global(sandbox)
+
+
+async def test_a_hold_that_ends_inside_the_read_retry_still_refuses_with_409(
+    sandbox: SimpleNamespace, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import atomic_write
+
+    _mount_app_server(agents_dir, monkeypatch)
+    _write_global(sandbox, {_SERVER: {"command": "cat"}})
+    state = _hold_spec(monkeypatch, opens=atomic_write._REPLACE_MAX_ATTEMPTS - 1)
+
+    resp = await mcp_mod.api_mcp_remove(_request({"name": _SERVER}))
+
+    _assert_app_owned_refusal(resp)
+    assert state["n"] == atomic_write._REPLACE_MAX_ATTEMPTS
+
+
+async def test_switching_an_app_server_off_is_accepted_while_the_spec_is_held(
+    sandbox: SimpleNamespace, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_mod, "rebuild_agent_config_reporting", lambda: (None, True))
+    _mount_app_server(agents_dir, monkeypatch)
+    _write_global(sandbox, {_SERVER: {"command": "cat"}})
+    _hold_spec(monkeypatch, opens=None)
+
+    change = {"name": _SERVER, "kirocrew": False, "kiroGlobal": True}
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [change]}))
+
+    assert resp.status == 200, _payload(resp)
+
+
+_SHARE_MODE_ZERO_HOLDER = textwrap.dedent("""
+    import ctypes, sys
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    handle = None
+    for line in sys.stdin:
+        command, _, path = line.rstrip("\\n").partition(" ")
+        if command == "hold":
+            handle = create(path, 0x80000000, 0, None, 3, 0, None)
+            if handle in (None, wintypes.HANDLE(-1).value):
+                handle = None
+                print(f"failed {ctypes.get_last_error()}", flush=True)
+            else:
+                print("held", flush=True)
+        elif command == "release":
+            if handle is not None:
+                kernel32.CloseHandle(wintypes.HANDLE(handle))
+                handle = None
+            print("released", flush=True)
+    """)
+
+
+@pytest.fixture(scope="module", name="share_mode_holder")
+def share_mode_holder_fixture(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Callable[[Path], Callable[[], None]]]:
+    """``hold(path)``: one child process for the module opens *path* with share mode 0.
+
+    The holder is another process, as the program holding the spec is. ``hold``
+    returns once the handle is open, with an idempotent release. Each answer is read
+    on a helper thread joined with a lost-run ceiling, so a stalled child fails the
+    test by name, and the teardown kills and reaps the child either way.
+    """
+    child = subprocess.Popen(
+        # UTF-8 mode: the child decodes the paths it is sent as UTF-8, not the code page.
+        [sys.executable, "-X", "utf8", "-c", _SHARE_MODE_ZERO_HOLDER],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path_factory.mktemp("holder"),
+    )
+    assert child.stdin is not None and child.stdout is not None
+    stdin, stdout = child.stdin, child.stdout
+    readers: list[threading.Thread] = []
+
+    def ask(command: str, want: str) -> None:
+        stdin.write(command + "\n")
+        stdin.flush()
+        answer: list[str] = []
+        reader = threading.Thread(target=lambda: answer.append(stdout.readline().strip()))
+        readers.append(reader)
+        reader.start()
+        reader.join(30)
+        if reader.is_alive():
+            pytest.fail(f"the share-mode-0 holder did not answer {command!r}")
+        assert answer == [want], answer
+
+    def hold(path: Path) -> Callable[[], None]:
+        ask(f"hold {path}", "held")
+        state = {"held": True}
+
+        def release() -> None:
+            if state["held"]:
+                state["held"] = False
+                ask("release", "released")
+
+        return release
+
+    try:
+        yield hold
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=30)
+        for reader in readers:
+            reader.join(30)
+        stdin.close()
+        stdout.close()
+
+
+@pytest.mark.xdist_group("share_mode_zero_holder")
+@pytest.mark.skipif(sys.platform != "win32", reason="a share-mode-0 handle is Windows-only")
+async def test_a_share_mode_zero_handle_on_windows_refuses_the_removal(
+    sandbox: SimpleNamespace,
+    agents_dir: Path,
+    share_mode_holder: Callable[[Path], Callable[[], None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import atomic_write
+
+    _mount_app_server(agents_dir, monkeypatch)
+    _write_global(sandbox, {_SERVER: {"command": "cat"}})
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    release = share_mode_holder(agents_dir / AGENT_FILENAME)
+    try:
+        resp = await mcp_mod.api_mcp_remove(_request({"name": _SERVER}))
+        assert resp.status == 503, _payload(resp)
+        assert _payload(resp).get("code") == "mcp_config_busy"
+    finally:
+        release()
+
+    resp = await mcp_mod.api_mcp_remove(_request({"name": _SERVER}))
+    _assert_app_owned_refusal(resp)
+    assert _SERVER in _read_global(sandbox)
+
+
+@pytest.mark.xdist_group("share_mode_zero_holder")
+@pytest.mark.skipif(sys.platform != "win32", reason="a share-mode-0 handle is Windows-only")
+async def test_a_share_mode_zero_hold_released_inside_the_retry_still_answers_409(
+    sandbox: SimpleNamespace,
+    agents_dir: Path,
+    share_mode_holder: Callable[[Path], Callable[[], None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The holder's handle refuses the reader's first open; the release is tied to
+    # that observed failure, so the same request's retry reads the spec.
+    from kiro_crew import agent_discovery, atomic_write
+
+    _mount_app_server(agents_dir, monkeypatch)
+    _write_global(sandbox, {_SERVER: {"command": "cat"}})
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    release = share_mode_holder(agents_dir / AGENT_FILENAME)
+    real_open = agent_discovery.open_fenced_for_read
+    refused: list[int] = []
+
+    def open_then_release(resolved, **kwargs):  # type: ignore[no-untyped-def]
+        try:
+            return real_open(resolved, **kwargs)
+        except PermissionError as exc:
+            refused.append(getattr(exc, "winerror", 0))
+            release()
+            raise
+
+    monkeypatch.setattr(agent_discovery, "open_fenced_for_read", open_then_release)
+    try:
+        resp = await mcp_mod.api_mcp_remove(_request({"name": _SERVER}))
+    finally:
+        release()
+
+    assert refused, "the share-mode-0 handle never refused a read"
+    _assert_app_owned_refusal(resp)
+    assert _read_global(sandbox)[_SERVER] == {"command": "cat"}
+    assert sandbox.synced == []
