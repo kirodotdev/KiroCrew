@@ -246,9 +246,25 @@ function MemoryChangeNotice({ message }: { message: ChatMessage }) {
   return <NoticeCard content={memoryChangeNoticeText(message)} tone="info" />
 }
 
+// The session-recap row chat_utils.py `_append_recap_notice` writes. Matched on its
+// exact English label, so the label renders from the catalog in the reader's
+// language; the recap after it is the agent's text and shows as written.
+const RECAP_RE = /^Where you left off: ([\s\S]+)$/u
+
+function RecapNotice({ message }: { message: ChatMessage }) {
+  // Subscribe so a language switch repaints the localized label.
+  useLanguageGeneration()
+  const recap = RECAP_RE.exec(message.content ?? '')
+  if (!recap) return <NoticeCard content={message.content} />
+  return <NoticeCard content={i18nT('pages.chat.recapNotice.text', { recap: recap[1] })} tone="info" />
+}
+
 export function SystemNoticeRow({ message, disclosureKey }: { message: ChatMessage; disclosureKey?: string }) {
   if (noticeKindOf(message) === 'memory_change') {
     return <MemoryChangeNotice message={message} />
+  }
+  if (noticeKindOf(message) === 'recap') {
+    return <RecapNotice message={message} />
   }
   if (noticeKindOf(message) === 'compaction') {
     return (

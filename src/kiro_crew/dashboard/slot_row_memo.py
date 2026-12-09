@@ -53,6 +53,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
 from kiro_crew.dashboard.system_notices import (
+    SESSION_RECAP_KIND,
     is_restart_notice,
     is_speech_row,
     is_system_notice,
@@ -128,8 +129,9 @@ class RowSummary(NamedTuple):
     last_conv_role: str
     last_activity_ts: str
     last_agent_ts: str
-    #: The newest durable row somebody wrote (not a boot's Trust row): what the
-    #: session list orders the chat by (``last_turn_ts`` while no turn runs).
+    #: The newest durable row somebody wrote (not a boot's Trust row or a reopen's
+    #: session recap): what the session list orders the chat by (``last_turn_ts``
+    #: while no turn runs).
     last_written_ts: str = ""
     #: The newest assistant reply the crewmate's chat draws, what badges a crewmate thread.
     last_reply_ts: str = ""
@@ -321,6 +323,11 @@ def is_posted_note_row(row: Any) -> bool:
     )
 
 
+def _is_session_recap(meta: object) -> bool:
+    """Whether *meta* marks the recap row the resume prefetch writes on a reopen."""
+    return isinstance(meta, dict) and meta.get("kind") == SESSION_RECAP_KIND
+
+
 def summarize_rows(
     rows: Sequence[Any],
     *,
@@ -348,6 +355,8 @@ def summarize_rows(
     )
     # The same row, unless it is a boot's Trust row: nobody wrote that, so the
     # list must not rank the chat by it, while the watermark above still covers it.
+    # A reopen's session recap is skipped too: the resume prefetch writes that row
+    # when the chat is reopened, not when a turn runs.
     # shortcut: the rows scanned are the transcript's tail (100 rows for a restored
     # row, 500 once its window loads), and a restart adds one such row each boot, so
     # a chat left idle through that many restarts reads as having no written row;
@@ -358,6 +367,7 @@ def summarize_rows(
             for message in reversed(rows)
             if message.get("role") not in transient_roles
             and not is_restart_notice(message.get("role"), message.get("meta"))
+            and not _is_session_recap(message.get("meta"))
         ),
         "",
     )

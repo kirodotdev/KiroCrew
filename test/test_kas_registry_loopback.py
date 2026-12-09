@@ -133,6 +133,7 @@ def test_a_load_the_host_refused_leaves_no_record_beside_its_replacement():
     runtime = SimpleNamespace(
         pid=pid,
         _session_queues={},
+        _kas_load_recaps={},
         _session_cwds={},
         _mcp_reports=dict,
         _switched_model_record=dict,

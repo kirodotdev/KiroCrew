@@ -6388,6 +6388,9 @@
         "rate_wrong": "The decision model read this compaction wrong",
         "not_scored": "(+{{count}} not scored)"
       },
+      "recapNotice": {
+        "text": "Where you left off: {{recap}}"
+      },
       "stopEventCard": {
         "stop_declined_compacting": "Stop declined: the context was compacting",
         "stop_declined_compacting_2": "[Compacting: a Stop was declined while the context compacted; nothing was stopped and the compaction finished on its own]"
@@ -9461,6 +9464,10 @@
         "warm_task_brief": "Since you left briefs",
         "warm_task_brief_hint": "Posts a catch-up brief when you return to a conductor mode chat or bot thread after 30 minutes away. Applies on your next return.",
         "failed_to_save_warm_task_brief": "Failed to save Since you left briefs setting",
+        "session_recap": "Session recap",
+        "session_recap_desc": "Adds one line when you reopen a chat. Uses tokens on every turn. Kiro Agent backend only.",
+        "session_recap_hint": "Shows where the chat left off. Session summaries write a fuller summary in the side panel.",
+        "failed_to_save_session_recap": "Failed to save session recap setting",
         "title_refresh_every_turns": "Auto-title refresh interval (turns)",
         "title_refresh_every_turns_desc": "Default is the built-in schedule (turns 8 and 24). Each refresh uses tokens.",
         "title_refresh_every_turns_hint": "Re-checks an auto-generated session title at each interval of your turns and renames the session when its topic has moved. The shortest interval is 4 turns. A title you renamed yourself never changes.",

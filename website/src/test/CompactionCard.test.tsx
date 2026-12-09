@@ -10,7 +10,7 @@
  * on the main chat and in every Crew DM pane.
  */
 import { describe, it, expect } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import i18next from 'i18next'
 import '../i18n/all'
 import CompactionCard, { SystemNoticeRow, parseCompactionNotice } from '../pages/chat/CompactionCard'
@@ -321,5 +321,34 @@ describe('registry resolution', () => {
     const { container } = render(<>{entry.render(live, ctx({ messages: [live] }))}</>)
     expect(container.querySelector('[data-testid="compaction-card"]')).not.toBeNull()
     expect(container.textContent).not.toContain('Ship the compaction card')
+  })
+})
+
+describe('the session recap row', () => {
+  // chat_utils._append_recap_notice writes the English label before the agent's recap.
+  const recap = (content: string) => msg('assistant', { content, meta: { kind: 'recap' } })
+  const noticeText = (container: HTMLElement) => container.querySelector('[data-testid="notice-card-text"]')!.textContent
+
+  it('draws the label from the catalog in the reader language, and repaints on a switch', async () => {
+    const { container } = render(<SystemNoticeRow message={recap('Where you left off: Goal: X.\nNext: Y.')} />)
+    expect(noticeText(container)).toBe('Where you left off: Goal: X.\nNext: Y.')
+    expect(container.querySelector('[data-testid="notice-card"]')!.getAttribute('data-tone')).toBe('info')
+    try {
+      await act(async () => { await i18next.changeLanguage('zh-CN') })
+      // Only the label is translated: the recap is the agent's text and shows as written.
+      expect(noticeText(container)).toBe('上次的进度：Goal: X.\nNext: Y.')
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
+  })
+
+  it('draws a recap row without that label as stored, in any language', async () => {
+    try {
+      await act(async () => { await i18next.changeLanguage('zh-CN') })
+      const { container } = render(<SystemNoticeRow message={recap('Recap: Goal X. Next: Y.')} />)
+      expect(noticeText(container)).toBe('Recap: Goal X. Next: Y.')
+    } finally {
+      await act(async () => { await i18next.changeLanguage('en') })
+    }
   })
 })
