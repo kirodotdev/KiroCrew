@@ -20,6 +20,7 @@ from kiro_crew.dashboard.handlers.prompts_skill_edits import _SKILL_WRITE_LOCK
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.skills import PendingApprovalRefused, PendingDismissRefused
+from kiro_crew.skills_pending_busy import PendingCandidateBusy
 
 from ._shared import _get_skills
 
@@ -33,6 +34,10 @@ _CODE_PENDING_SKILL_NOT_FOUND = "pending_skill_not_found"
 # elsewhere while it sits in front of them, and leaves the one action that does apply
 # (dismiss it) looking like the wrong one.
 _CODE_PENDING_SKILL_UNREADABLE = "pending_skill_unreadable"
+# The detail read found a candidate file held open by another program. The tree is
+# plain and the read works once the hold ends, so it answers retryably, never as the
+# structural refusal above.
+_CODE_PENDING_SKILL_BUSY = "pending_skill_busy"
 _CODE_LIVE_SKILL_EXISTS = "live_skill_exists"
 _CODE_SCRIPT_VALIDATION_FAILED = "script_validation_failed"
 _CODE_PENDING_APPROVAL_REFUSED = "pending_approval_refused"
@@ -98,6 +103,27 @@ async def api_skill_pending_detail(request: web.Request) -> web.Response:
     try:
         detail = await asyncio.get_running_loop().run_in_executor(
             discovery_executor(), skills.get_pending_skill, slug
+        )
+    except PendingCandidateBusy:
+        _sel().log_tool_invocation(
+            session_key="",
+            agent="api",
+            source="dashboard",
+            tool_name="api_skill_pending_detail",
+            tool_kind="skill",
+            outcome="error",
+            metadata={"slug": slug, "reason": "busy"},
+        )
+        return web.json_response(
+            {
+                "error": (
+                    "this candidate could not be read right now because another program "
+                    "has one of its files open; try again in a moment"
+                ),
+                "code": _CODE_PENDING_SKILL_BUSY,
+            },
+            status=503,
+            headers={"Retry-After": "1"},
         )
     except Exception:
         _sel().log_tool_invocation(
