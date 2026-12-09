@@ -413,9 +413,14 @@ class FakeManager:
         }
         self._memory_guard = MemoryGuardState()
         self.told: list[tuple[str, str, str | None]] = []
-        self.on_memory_guard_stop = lambda key, notice, summary: self.told.append(
-            (key, notice, summary)
-        )
+        #: The item each report was fenced to (kernel kills only), in ``told`` order.
+        self.told_items: list[str | None] = []
+
+        def _told(key: str, notice: str, summary: str | None, item: str | None = None) -> None:
+            self.told.append((key, notice, summary))
+            self.told_items.append(item)
+
+        self.on_memory_guard_stop = _told
 
     def _pool_pids(self) -> set[int]:
         return set()
