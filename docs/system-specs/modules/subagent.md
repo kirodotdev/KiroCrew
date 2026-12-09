@@ -5332,7 +5332,10 @@ words: `killed` says ended, `refused` says the lease table left it to other tena
 Once the parent acknowledges a leaked completion, the `delivered` tombstone write also
 unlinks the parent's workspace copy (`agent-<id>.md`), as a clean delivery does. A later
 tombstone write that carries no outcome (a delivery acknowledgement) keeps the flag, as it keeps
-`outcome`. A completed run whose leaked completion was queued, digest-held or left as an
+`outcome`. Off the event loop on Windows, `_read_tombstone_at` reads the prior file through
+`read_bytes_with_retry`, so a sharing violation from a brief hold is retried within the
+replace budget rather than taken for an unreadable record; a hold that outlasts it, or a
+corrupt file, still drops the carried fields with the one WARNING. A completed run whose leaked completion was queued, digest-held or left as an
 undelivered notice on a dashboard parent keeps its `completed` outcome, so the gateway's ledger
 owes it a `delivered` mark: the owed `SubagentDelivery` carries `leaked_process` (read from
 `SubagentInfo._leaked_process` where the debt is taken, in `_defer_queued_delivery`, the wave
