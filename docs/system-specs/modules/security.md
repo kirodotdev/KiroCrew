@@ -1640,6 +1640,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     the ProxyJump, remote-forward and ProxyCommand-style value readers, and the two rsync
     environment variables whose value rsync runs as a command. `argv_floor_ssh.py`
     re-exports the names of both modules.
+  - `argv_floor_ssh_written.py` — the words as written that the ssh floor gives its
+    nested readings (double-quoted bodies, quoted assignment scripts, bound function
+    bodies), each kept only where it stands at the same place as the lowered reading and
+    lowers to it exactly; `argv_floor_ssh._unsubstituted` drops one its pre-walk changes
+    or whose frame tokens build a word with a `-` from a same-line value.
+    `argv_floor_ssh.py` and `argv_floor_ssh_bodies.py` import from it.
   - `argv_floor_ssh.py` — the ssh self-target floor (`_is_ssh_to_self`), which reads
     the gate, the frame walk and the host verdicts below it. `_judge_ssh_to_self` first
     reads the line through the self floor's `_heredoc_data_view`, which blanks each
@@ -1792,9 +1798,26 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     payload, on the plain line too, and written with escaped openers in double quotes
     (`test_known_fail_closed_residuals_are_refused`,
     `test_a_script_echo_only_prints_stays_a_known_residual`). A
-    double-quoted body is read as written here too, but `_is_ssh_to_self`'s own
-    double-quoted reader still judges a lone body lowered, so
-    `echo "$(sudo -H ls s* l*)"` stays refused.
+    double-quoted body is read as written here too, and so are the bodies
+    `_is_ssh_to_self`'s own double-quoted reader judges, the function bodies its call
+    binder binds and the quoted assignment scripts `_reaches_self_over_ssh` judges
+    whole. Such a nested text gets its words as written (`argv_floor_ssh_written`) only
+    where the same step run on the written line gives it back at the same place, lowers to
+    it exactly, has upper case, holds no `<<` or `case` and carries no shell payload of its
+    own, and only where the floor's whole pre-walk (empty expansions, static splices,
+    same-line assignments) leaves it unchanged and its frame tokens, plain and masked, hold
+    no word with a `-` the unresolved tokens lack, so each option word read in its written
+    case was typed in that case (`argv_floor_ssh._unsubstituted`; bodies and bound bodies
+    also need the same of the line they were cut from): a body at the same span, a function
+    body at the same offsets, and a script only where the written line's payload walk finds
+    the sources the lowered one does and each names the same shell payloads in both cases,
+    the written line yields the same scripts in order, and the script is written once and
+    verbatim. Other upper case in the line, such as the `Running: ` prefix of the title the
+    tool gate also judges, does not matter. Else it is judged lowered, as
+    before. So
+    `echo "$(sudo -H ls s* l*)"` and `bash -c 'x=1; sudo -H ls s[s]h local*'` read like
+    the command typed directly, and an all-lowercase nested text never gets the
+    case-arm or `sudo -e` reading.
     `_reaches_self_over_ssh` judges the line in both readings described below
     (quote-aware, then `_MAIN_READING`), and the bodies once, in the quote-aware one,
     of the line and of each quoted assignment script in it (`a=x; echo $(...)`).
