@@ -68,6 +68,9 @@ function createFeedLane({
   getRequiredChannel = () => "",
   notifyUpdateFound,
   stopGateway,
+  // Loads a gateway service the pre-update stop booted out back into its
+  // service manager; a promise, or null when there is nothing to load.
+  restoreGatewayService = () => null,
   onInstallDispatched,
   onInstallFailed,
   osPlatform,
@@ -807,10 +810,19 @@ function createFeedLane({
     app.relaunch();
   }
 
-  /** Quit without installing, relaunching first when the quit was a Restart now. */
+  /**
+   * Quit without installing, relaunching first when the quit was a Restart now.
+   * A gateway service the pre-update stop booted out is loaded again first, or
+   * the user's always-on gateway would stay down after the app exits.
+   */
   function quitWithoutInstalling() {
-    relaunchIfAsked();
-    app.quit();
+    const finish = () => { relaunchIfAsked(); app.quit(); };
+    let restoring = null;
+    try { restoring = restoreGatewayService(); } catch (err) { log.error("[update] gateway service restore errored", err); }
+    if (!restoring) { finish(); return; }
+    Promise.resolve(restoring)
+      .catch((err) => log.error("[update] gateway service restore errored", err))
+      .then(finish);
   }
 
   function deferredInstallOnQuit(event) {

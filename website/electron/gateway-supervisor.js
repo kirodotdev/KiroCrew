@@ -90,6 +90,7 @@ const { createSuccessorHandoff } = require("./runtime/gateway/successor-handoff"
 const { createFailureDialog } = require("./runtime/gateway/failure-dialog");
 const { createHolderDecision } = require("./runtime/gateway/holder-decision");
 const { createShutdown } = require("./runtime/gateway/shutdown");
+const { createLaunchdService } = require("./runtime/gateway/launchd-service");
 const { createReconnect } = require("./runtime/gateway/reconnect");
 const { createRemoteSwitch } = require("./runtime/gateway/remote-switch");
 const { createRespawnOwner, RESPAWN_SUPERSEDED } = require("./runtime/gateway/respawn-owner");
@@ -472,6 +473,12 @@ function createGatewaySupervisor({
       ? (pid, isTrustedCommand) => windowsTaskkill(pid, { execFileFn: execFile, isTrustedCommand })
       : null,
   });
+  const launchdService = createLaunchdService({
+    execFile, fs, path, os, processObj, log: glog,
+    getMarkerPath: () => path.join(app.getPath("userData"), "launchd-service-stopped-for-update"),
+    isPortBound: async () => (await probeGatewayPortBinding(PORT)) !== "free",
+    sleep: (ms) => new Promise((resolve) => setTimeoutFn(resolve, ms)),
+  });
   const {
     stopGatewayGracefully,
     stopGatewayForUpdate,
@@ -480,6 +487,7 @@ function createGatewaySupervisor({
     fs, path, http, processObj, port: PORT, backendUrl: BACKEND_URL, isWindows: IS_WIN, log: glog,
     setTimeoutFn, waitForPortFree, probeGatewayPortBinding, snapshotGatewayPortPids, psCommand,
     posixDescendantPids, isTrustedWindowsGatewayCommand, sameHomeGatewayPid, runGatewayStop,
+    stopServiceForUpdate: launchdService.stopForUpdate,
     isCurrentBundleGateway: isCurrentBundleGatewayForUpdate, getRunLocalGateway, getGatewayOwnership,
     getGatewayProcess: () => gatewayProcess,
     setGatewayProcess: setOwnedChild,
@@ -784,7 +792,10 @@ function createGatewaySupervisor({
         spawnUnlessClientOnly(foreignHolders);
       };
 
-      ensureManagedTunnel()
+      // A LaunchAgent an update booted out is bootstrapped back first, so this
+      // start adopts it rather than spawning in its place.
+      Promise.resolve(launchdService.restoreAfterUpdate())
+        .then(() => ensureManagedTunnel())
         .then(() => checkBackend())
         .then(adoptOrSpawn, recoverOrSpawn)
         .catch(() => { spawnUnlessClientOnly(); });
@@ -1775,8 +1786,12 @@ function createGatewaySupervisor({
     glog("update install failed — restoring gateway and liveness recovery");
     // stopGatewayGracefully deliberately preserved spawned ownership. Recovery
     // therefore takes the respawn path instead of waiting forever as external.
-    recoverWedgedGateway(window, { userInitiated: true })
+    const recover = () => recoverWedgedGateway(window, { userInitiated: true })
       .catch((error) => glog(`post-install-failure recovery failed: ${error && error.message}`));
+    // The pre-update stop may have booted the LaunchAgent out of launchd.
+    const restoring = launchdService.restoreAfterUpdate();
+    if (restoring) restoring.then(recover);
+    else recover();
   }
 
   return Object.freeze({
@@ -1795,6 +1810,9 @@ function createGatewaySupervisor({
     probePrimaryLockHolder: () => probeLockHolderPid(),
     isCurrentBundleGateway,
     stopForUpdate: stopGatewayForUpdate,
+    // Loads the LaunchAgent stopForUpdate booted out back into launchd before an
+    // app that will not install quits; null when nothing was booted out.
+    restoreServiceBeforeQuit: () => launchdService.restoreAfterUpdate({ waitForBind: false }),
     stopOnQuit: stopGatewayOnQuit,
     stopsGatewayOnQuit: () => gatewayProcess !== null && gatewayProcess.exitCode === null,
     // After sleep the old forward can look alive while carrying nothing, so a

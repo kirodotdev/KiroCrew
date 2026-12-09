@@ -173,6 +173,7 @@
       "runtime/gateway/failure-dialog.js",
       "runtime/gateway/holder-decision.js",
       "runtime/gateway/shutdown.js",
+      "runtime/gateway/launchd-service.js",
       "runtime/gateway/reconnect.js",
       "runtime/gateway/remote-switch.js",
       "runtime/gateway/respawn-owner.js",
