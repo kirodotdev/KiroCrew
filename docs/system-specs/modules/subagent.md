@@ -6271,15 +6271,24 @@ The mechanism is one extra window plus one env value, applied at three seams:
   gateway restart, a transient backend exit) resumes on the tree it had, not on a
   fresh allocation whose old tree an hour's sweep would take with the work in it. The index lives in `agent_scratch_trees`. `get_or_create` awaits
   `agent_scratch_trees.record_tree` off-loop and attempts best-effort persistence
-  before publishing the session's SID. A failed write, or an index that cannot be
-  opened, logs a warning and the session starts: the in-process binding to the
-  tree this session uses is kept, so a resume in the same process rejoins it, and
+  before publishing the session's SID. For a directory only this key owns, a failed
+  write, or an index that cannot be opened, logs a warning and the session starts:
+  the in-process binding to the tree this session uses is kept, so a resume in the same process rejoins it, and
   only a disk row naming another tree for the key is dropped
   (`drop_other_row`). After a gateway restart the session may get a
-  fresh tree, as it did before scratch bindings were persisted. A binding
-  that was not admitted (a stale ticket or a cap), or one whose earlier row
-  for another tree was read and could not be dropped, is retired with
-  `abandon_tree`, under the warn-and-start rule below. A provider
+  fresh tree, as it did before scratch bindings were persisted. A binding the
+  in-process cache refused (a stale ticket or the cap) is recorded by an owner row
+  in the owner file (`agent_scratch_trees.OWNERS_FILENAME`) and then retired with
+  `abandon_tree`; when that owner
+  row cannot be written either, nothing records the directory, so the allocation is
+  refused (`_record_scratch_tree` returns `"unrecorded"` and the start raises
+  `RuntimeError`) rather than warning and starting. A binding whose earlier row for
+  another tree was read and could not be dropped is retired with `abandon_tree`
+  under the warn-and-start rule below: that row still names a tree on disk, so a
+  restart resumes it. A start into a directory other keys own is refused the same
+  way (`"unrecorded"`, `RuntimeError`) when a co-owner bound only in this process
+  cannot be recorded first (`record_live_co_owners`), or when the index write fails
+  and the key's owner row cannot be written either. A provider
   exposing no work tree retires the key's prior binding with
   `abandon_tree` before publishing its SID.
   Fresh no-tree starts, including pooled claims and reset successors, skip the
@@ -6305,10 +6314,48 @@ The mechanism is one extra window plus one env value, applied at three seams:
   Shutdown and end-of-session fences are
   checked again after the write attempt. If retirement cannot be persisted, allocation
   logs a warning naming the resolved index path and the session starts, as a resume
-  did before the index existed; after a gateway restart the key may rejoin its own earlier
+  did before the index existed (except the cache-refused case above, whose owner row
+  must land); after a gateway restart the key may rejoin its own earlier
   tree, never another key's. A resume
-  (`resume_sid` set, persistent memory only) reads the binding with `agent_scratch_trees.recorded_tree` as
-  `shared_scratch`; the in-process cache is optional for restart durability.
+  (`resume_sid` set, persistent memory only) reads the binding with `agent_scratch_trees.recorded_tree` and
+  passes it as `shared_scratch` only after an ownership check
+  (`session_allocation_parts.scratch_ownership._recorded_tree_of_own_session_tree`); the
+  in-process cache is optional for restart durability. The check places every key bound to
+  the directory, plus any key in its quarantine mark, in a session tree: a dashboard chat by
+  its live slot, a subagent by the `parent_session` of its run record. A chat with no live slot
+  counts as its own tree. The gateway reader also says whether each placement is verified
+  (`crew_mode.share_tree_placement`): not when a hop came from a metadata line's own unchecked
+  claim or when the root is not a live slot, which covers the unverified-creator sentinel and a
+  `cron:` creator. An unverified chat counts as its own tree. A key that cannot be placed (a cron job, a channel thread, a subagent
+  whose run record was pruned) also counts as its own, unverified tree: a co-owner is never
+  dropped from the comparison. A dedicated subagent's binding also records the
+  parent session the gateway spawned it for (in the owner file's `parents` section when
+  the index could not take the binding); once its run record is pruned, that parent counts
+  only when it resolves, verified, to the same root as another current owner. A subagent with
+  neither a run record nor a parent row (bound before parent rows were written) is placed the
+  same way by the session its durable task row was accepted under
+  (`taskq.recorded_sessions.recorded_session_key`, a `subagent` row only); the tombstone prune copies a
+  record's `parent_session` into the parent row before it deletes the run folder. When that copy fails for a key a persisted binding names, the prune keeps
+  the folder and warns once, for at most `_UNRECLAIMABLE_LOOKUP_MAX_AGE_SECS` (90 days) after the
+  run died; past that it removes the folder and logs the run at warning. A subagent
+  none of the three places still counts as its own identity, and the quarantine's warning names
+  the directory, the keys, and whether the task store was open or had no row. A subagent whose
+  parent chain (run records, or parent rows where a record is pruned) runs through owners of
+  the same directory to a channel or cron owner takes that owner's identity and flag. Owners that
+  resolve to one tree rejoin. When they disagree, the check loads the persisted lineage (crew
+  log on and its session-tree projection seeded and settled) and places them again. Two or more
+  trees under a settled lineage, with every owner verified, retire every binding to the directory and mark it, in one index write, with every owner known when the index lock is taken (held refusals included)
+  (`agent_scratch_trees.abandon_tree_all`; too large to write, nothing is retired on disk, so
+  every owner stays bound and the next check refuses it again), and the resume starts in a fresh directory. `parent_work_scratch_dir`
+  never hands a marked directory to a new spawn, and a respawn never remounts one (`acp/launch.py`).
+  Each of those mounts also runs the ownership check for a directory with two or more binding
+  owners, row or no row (`agent_scratch_trees.resolve_open_ownership`), and mounts it only when
+  they resolve to one tree. An
+  unavailable lineage quarantines the directory instead: nothing is retired, and the
+  resume starts in a fresh directory. While a directory carries a mark, any marked owner whose
+  tree cannot be resolved also refuses it, and the mark clears only when every marked owner
+  resolves to the one tree. Retirement and the mark it may need run as one shielded unit, so
+  a cancelled resume cannot leave one without the other.
   A fresh conversation on a reused key, including a provider switch, starts its own tree. The
   index is `.trees.json` in the managed root, not `session_map.json`: the root is
   masked from every sandboxed process, while the session map is agent-writable,

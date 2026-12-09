@@ -21,6 +21,30 @@ through the path gate's resolver without allocating scratch or creating the data
 home, preserving the validated override pin after a working-directory change.
 Other sibling files and files inside work-tree subdirectories remain accessible.
 
+The index also holds one reserved row, `"\x00quarantine"`, mapping a directory name to the
+session keys that owned it when a resume could not establish that they belong to one session
+tree. A directory with a mark is not rejoined until every marked owner resolves to one tree.
+Reads fail closed: a mark row this module did not write, an index that exists but is not a
+JSON object under the size cap, or a read error refuses the directory. Every rewrite of the
+index carries the row through, dropping marks for directories the sweep reclaimed. A mark and
+the row change it protects are one write (`_mark_before_leaving`, `abandon_tree_all`). When
+that write fails or would not fit, the index rows stay as they were, and the refusal is held
+in this process's memory with a bounded owner set (`_hold_refusal`) until a durable mark lands
+(`quarantine_tree`, `abandon_tree_all`) or one tree settles it (`clear_quarantine`), so a later check in this process refuses the directory again
+(`held_refusal`, `refused_across_trees`). A held refusal is never dropped or evicted. When one
+would pass the bound, the caller fails closed for that directory alone: it leaves every binding
+and row of the directory as it is, in-memory bindings included (`abandon_tree_all`,
+`abandon_tree`, and `record_tree` keeping the binding it was moving), so each later ownership
+check still sees every owner and refuses the directory again. A binding leaves a directory only
+after that directory's other owners are recorded, durably or held; an error before they are read
+holds the leaving key's own refusal of it (`_leave_unread`), and when no hold fits the binding
+stays. A fresh process holds no refusal: it reads the unchanged rows, every
+owner is still bound on disk, and its next resume runs the ownership check over all of them
+(`_recorded_tree_of_own_session_tree`), which refuses the directory again only when those owners
+resolve to more than one session tree. Binding readers skip the row, so an index without it reads as it always did. An index
+that exists but cannot be read is never rewritten: every writer reads it strictly first
+(`agent_scratch_trees._index_payload`), leaves it as it is, and takes its write-failure path.
+
 ### MCP launch authorization leaves
 
 The `approvals.json` file in the crew-home `mcp-launch-approvals/` directory
