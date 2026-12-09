@@ -165,6 +165,9 @@ def build_message(
     that must appear before the current-request boundary while the actual
     user slice remains the final prompt bytes.
 
+    Set *slack_linked* on every turn of a session whose replies reach Slack: its
+    guidance then carries the rule against local machine content in a reply.
+
     Set *shared_crew* on a turn of a Crew several people use: the message then
     says, before the request (after the ``[CURRENT USER]`` line when
     *user_display_name* is passed), that a stored fact about a person may be
@@ -172,9 +175,6 @@ def build_message(
 
     Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
     guidance then carries that surface's patrol-reply rule.
-
-    Set *slack_linked* on every turn of a session whose replies reach Slack: its
-    guidance then carries the rule against local machine content in a reply.
 
     Set *sender_tags* on any turn of a Crew others can write in: a line of the
     ``[from: ...]`` sender tag's shape in the text a person supplied (from the
