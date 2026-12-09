@@ -1505,9 +1505,9 @@ class _AnswerThenAsk(_LockedRuntime):
     """Kiro Agent's reader for *method*: the frames ahead of its answer, the answer, then
     the frames behind it, all read before the caller that sent it resumes."""
 
-    def __init__(self, method: str, refused: bool = False) -> None:
+    def __init__(self, method: str, answer: str = "taken") -> None:
         super().__init__()
-        self.method, self.refused = method, refused
+        self.method, self.answer = method, answer
         self.ahead: list[Any] = []
         self.behind: list[Any] = []
 
@@ -1521,9 +1521,9 @@ class _AnswerThenAsk(_LockedRuntime):
         mine = method == self.method
         for frame in self.ahead if mine else []:
             frame()
-        if mine and self.refused:
+        if mine and self.answer == "refused":
             future.set_exception(RuntimeError("refused"))
-        else:
+        elif not (mine and self.answer == "no-answer"):
             future.set_result({})
         for frame in self.behind if mine else []:
             frame()
@@ -1563,20 +1563,22 @@ async def test_the_request_read_right_after_a_redrives_answer_is_held_for_the_pe
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["newer-stop", "refused"])
+@pytest.mark.parametrize("case", ["newer-stop", "refused", "no-answer"])
 async def test_only_a_redrives_successful_answer_ends_only_the_stop_it_was_sent_over(case):
     from kiro_crew.kas_workflows.router import KasWorkflowError
 
-    rt = _AnswerThenAsk(wire.METHOD_RESUME, refused=case == "refused")
+    rt = _AnswerThenAsk(wire.METHOD_RESUME, case)
     router, sink = await _driven_by(rt)
+    router._timeout = 0  # an answer that is not there times out at once
     await stop_step(router, "s0")
     if case == "newer-stop":
         rt.ahead.append(lambda: router._mark_stopped("s0"))  # pressed again while it waits
     rt.behind.append(lambda: sink.on_step_request(22, "s0", PERM, _shell()))
     try:
         await router.control("w0", "resume")
-    except KasWorkflowError:
-        assert case == "refused"
+    except KasWorkflowError as exc:
+        timed_out = f"Kiro Agent refused resume: Request {wire.METHOD_RESUME} timed out after 0s"
+        assert case == "refused" or (case == "no-answer" and str(exc) == timed_out)
     await async_wait_until(lambda: not router._tasks)
     assert "s0" in router._stopped
     assert _answers_to(rt, 22) == ["cancelled"]

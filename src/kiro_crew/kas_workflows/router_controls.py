@@ -397,6 +397,8 @@ async def _redrive(
         future = await runtime.send_request_for_answer(method, params, on_registered=hold)
         return await asyncio.wait_for(future, self._timeout)
     except Exception as exc:
+        if isinstance(exc, asyncio.TimeoutError):  # no text of its own: AcpRequestTimeout's words
+            exc = TimeoutError(f"Request {method} timed out after {self._timeout:g}s")
         raise KasWorkflowError(f"Kiro Agent refused {method.rsplit('/', 1)[-1]}: {exc}") from exc
     finally:
         if future is not None:
