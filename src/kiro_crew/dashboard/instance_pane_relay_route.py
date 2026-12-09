@@ -38,6 +38,7 @@ from kiro_crew.dashboard.instance_pane_body_redaction import (
     redact_body,
     scans_body,
 )
+from kiro_crew.dashboard.instance_pane_bounds import CapabilityBounds
 from kiro_crew.dashboard.instance_pane_doc_capability import DOC_PATH_MAX_CHARS, is_doc_path
 from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
 from kiro_crew.dashboard.instance_pane_relay import PaneCapability, _mint_peer_key, get_store
@@ -447,6 +448,14 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
         _audit("pane_relay_serve", "denied", error=reason)
         return web.Response(status=404)
 
+    # The rate bound comes before any work on the request, so a leaked capability
+    # cannot be spent as a free proxy. No audit line per refusal: a flood would
+    # write one per request. The 404s above stay oracle-free; this answer is only
+    # ever seen by a holder of a live capability.
+    if not entry.bounds.take_request():
+        logger.debug("pane relay: request rate bound reached")
+        return _too_many_requests(request, capability)
+
     method = request.method.upper()
     if method not in _RELAY_METHODS:
         _audit("pane_relay_serve", "denied", request_id=entry.instance_id, error="method")
@@ -526,7 +535,13 @@ async def api_instance_pane_relay(request: web.Request) -> web.StreamResponse:
     # class and Origin have all been checked above exactly as for an HTTP request.
     if _is_websocket_upgrade(request):
         return await _relay_websocket(
-            request, mgr, entry.instance_id, forward_path, capability, list(request.query.items())
+            request,
+            mgr,
+            entry.instance_id,
+            forward_path,
+            capability,
+            list(request.query.items()),
+            entry.bounds,
         )
 
     body = await _relay_request_body(request, _capability_check(request, capability))
@@ -713,6 +728,17 @@ def _relay_forwarded_header() -> dict[str, str]:
     return {"Forwarded": "for=unknown", PANE_RELAY_MARKER: "1"}
 
 
+def _too_many_requests(request: web.Request, capability: str) -> web.Response:
+    """``429`` for a capability past its request rate or its open-socket count.
+
+    It carries the relay's own headers like every other relay-made answer, so an
+    opaque-origin pane can read the status and ``Retry-After`` instead of seeing a
+    network error."""
+    resp = _relay_refusal(request, capability, 429, "pane_relay_rate_limited")
+    resp.headers["Retry-After"] = "1"
+    return resp
+
+
 def _is_websocket_upgrade(request: web.Request) -> bool:
     """A WebSocket handshake: ``Upgrade: websocket`` with ``Connection: upgrade``.
     Both headers are matched case-insensitively and the Connection header is a
@@ -731,6 +757,7 @@ async def _relay_websocket(
     forward_path: str,
     capability: str,
     params: list,
+    bounds: CapabilityBounds | None = None,
 ) -> web.StreamResponse:
     """Relay a browser WebSocket to the remote over the forward, pumping frames
     both ways until either side closes.
@@ -741,7 +768,32 @@ async def _relay_websocket(
     ping/pong itself (``autoping``). Each frame is size-capped by the upstream
     dial, and an idle period with no frame either way closes the socket, so a
     silent remote cannot pin the connection open forever. The capability appears
-    only in the forward path form, which the log-redaction floor masks."""
+    only in the forward path form, which the log-redaction floor masks.
+
+    *bounds* counts the sockets one capability holds open: past the limit the
+    upgrade is refused ``429`` before the remote is dialled, and the count is
+    released however the socket ends."""
+    if bounds is not None and not bounds.open_socket():
+        _audit("pane_relay_ws", "denied", request_id=instance_id, error="open sockets")
+        return _too_many_requests(request, capability)
+    try:
+        return await _relay_websocket_counted(
+            request, mgr, instance_id, forward_path, capability, params
+        )
+    finally:
+        if bounds is not None:
+            bounds.close_socket()
+
+
+async def _relay_websocket_counted(
+    request: web.Request,
+    mgr: Any,
+    instance_id: str,
+    forward_path: str,
+    capability: str,
+    params: list,
+) -> web.StreamResponse:
+    """The dial and the pump of :func:`_relay_websocket`, once its socket is counted."""
     # Open the upstream FIRST, so a remote that refuses the handshake becomes a
     # plain failed response rather than a browser socket accepted then dropped.
     protocols = tuple(
