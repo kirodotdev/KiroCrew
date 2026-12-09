@@ -120,6 +120,14 @@ _RUNTIME_STATE_NAMES = frozenset(
     }
 )
 
+#: In a git repo both groups follow one rule: an UNTRACKED copy is a local write and
+#: leaves the digest, a TRACKED copy shipped with the clone stays and re-asks on a change.
+#: The two groups differ only with NO git: a tool write is still hashed (it can carry real
+#: config), a runtime-state file is dropped (it is never code). ``scheduled_tasks.json``
+#: is in the runtime group yet a repo could COMMIT one its scheduler reads, which the
+#: tracked branch here still catches.
+_DIGEST_DROP_WHEN_UNTRACKED = _TOOL_WRITTEN_NAMES | _RUNTIME_STATE_NAMES
+
 
 def is_gated_backend(backend: str | None) -> bool:
     """Whether *backend* is one whose project config this gate holds."""
@@ -350,12 +358,7 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
         pdir = base / proj_dir
         if pdir.is_dir():
             walked: list[Path] = []
-            overflow = _walk_tree(str(pdir), walked)
-            # Per-session runtime state (:data:`_RUNTIME_STATE_NAMES`) a harness writes
-            # into its own config dir is never outsider code, so it leaves the digest in
-            # EVERY path -- git or not, tracked or not -- before any other rule runs.
-            walked = [p for p in walked if p.name not in _RUNTIME_STATE_NAMES]
-            if overflow:
+            if _walk_tree(str(pdir), walked):
                 found.extend(walked)
                 return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, "files"
             # _walk_tree pruned every node_modules; the scan carries the git-TRACKED ones
@@ -368,16 +371,22 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
                 found.extend(walked)
                 return sorted(set(found), key=str), gitlinks, "git"
             if scan.is_repo:
-                # Drop a tool-written file (``package.json``, a lockfile, ``.gitignore``;
-                # :data:`_TOOL_WRITTEN_NAMES`) the harness wrote into the config dir ITSELF
-                # and that is UNTRACKED: that is a local write, not outsider code, so it
-                # must not re-ask. A copy the clone COMMITTED is tracked, so it stays and
-                # still re-asks on a change. (Runtime state is already gone, always.)
+                # In a git repo a tool write (``package.json``, a lockfile, ``.gitignore``)
+                # and a harness's runtime state (``.cron-lock``, ``scheduled_tasks.json``;
+                # :data:`_DIGEST_DROP_WHEN_UNTRACKED`) leave the digest ONLY when UNTRACKED
+                # -- a local write, not outsider code. A copy the clone COMMITTED is
+                # tracked, so it stays and re-asks on a change: a repo can ship a
+                # ``scheduled_tasks.json`` its scheduler reads.
                 walked = [
                     p
                     for p in walked
-                    if not (p.name in _TOOL_WRITTEN_NAMES and str(p) not in scan.tracked)
+                    if not (p.name in _DIGEST_DROP_WHEN_UNTRACKED and str(p) not in scan.tracked)
                 ]
+            else:
+                # No git (or no sandbox backend): there is no tracked/untracked line. A
+                # tool write still carries real config, so it is hashed; per-session
+                # runtime state is never code, so it is dropped unconditionally.
+                walked = [p for p in walked if p.name not in _RUNTIME_STATE_NAMES]
             found.extend(walked)
             gitlinks.extend(scan.gitlinks)
             for p in scan.node_modules_files:

@@ -916,6 +916,26 @@ def test_a_non_git_mimo_folder_with_no_config_shows_no_card(store, tmp_path):
     assert gate.folder_hold(str(repo), "mimocode") is None
 
 
+def test_a_tracked_mimo_scheduled_tasks_change_reasks(store, tmp_path, monkeypatch):
+    """R40 follow-up: ``scheduled_tasks.json`` is runtime state, but a repo could COMMIT
+    one its scheduler reads. In a git repo a TRACKED copy stays in the digest, so a change
+    to it re-asks -- the tracked/untracked line applies to the runtime group too."""
+    repo = tmp_path / "repo"
+    (repo / ".mimocode").mkdir(parents=True)
+    (repo / "mimocode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    sched = repo / ".mimocode" / "scheduled_tasks.json"
+    sched.write_text('{"tasks": [1]}', encoding="utf-8")
+    # A git work tree whose only tracked file under the config dir is the committed
+    # scheduled_tasks.json.
+    monkeypatch.setattr(
+        gate, "_git_tracked_scan", lambda _d: gate._GitScan({str(sched)}, [], [], False, True)
+    )
+    consent.set_choice(str(repo), True)
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+    sched.write_text('{"tasks": [1, 2]}', encoding="utf-8")  # a change to the TRACKED copy
+    assert gate.project_config_consented(str(repo), "mimocode") is False
+
+
 def test_a_project_root_deeper_than_the_walk_bound_is_held(store, tmp_path, monkeypatch):
     """An ancestor walk that hits its depth bound before the worktree root is an
     INCOMPLETE scan: it must fail CLOSED (held, blocked), never read as "no config" and
