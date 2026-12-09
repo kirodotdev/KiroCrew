@@ -1338,7 +1338,8 @@ to the conversation the next workflow reuse ends.
   session that never ran, due now: every session-manager teardown verb ends its provider
   through `kas_record_retirement.shutdown_retiring_unused` (and `close_all` marks before
   its flush, retires after its shutdowns). When the handle's `holds_engine_state` is
-  still False (set before a `session/prompt` or a KAS command is written, and by a load
+  still False (set before a `session/prompt` or a KAS command is written, before the
+  Kiro Workflows launch route starts a run under the session, and by a load
   that replayed turns), the map's unlanded marker is written and flushed first, so the
   next start is fresh instead of a `session/load` that KAS would answer with a new empty
   record, and the delete is scheduled only after a confirmed shutdown, with the flag read

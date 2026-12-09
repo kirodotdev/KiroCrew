@@ -1065,6 +1065,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         _kas_turn_channel_reader,
     )
     from kiro_crew.dashboard.state import load_window_off_loop
+    from kiro_crew.kas_record_retirement import mark_holds_engine_state
     from kiro_crew.kas_workflows.router import KasWorkflowError, get_router, session_binding
 
     paused = _paused_refusal(slot)
@@ -1111,6 +1112,9 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             identity=_kas_step_identity_reader(slot),
             turn_channel=_kas_turn_channel_reader(slot),
         )
+        # The run is the session's engine state even where nobody typed, so a
+        # teardown keeps the record of the run's parent; set before it goes out.
+        mark_holds_engine_state(provider)
         row = await router.start_in_session(*binding, launch)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)

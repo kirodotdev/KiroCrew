@@ -176,6 +176,9 @@ Every run has a visible parent, the chat it belongs to:
   session comes up or the session is not on Kiro Agent, and writes the chat one
   Started row once the run starts ("The dashboard", below). Nothing waits in the
   chat's queue and nothing is kept for later.
+  Before `new` goes out, the route marks the chat's session as holding engine state
+  (`kas_record_retirement.mark_holds_engine_state`), so a reset, close or delete of
+  a chat where nobody typed, or a gateway stop, keeps the record of the run's parent.
 - **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
   chat through its `parentSessionId`, like a launched one: the turn named the
   chat's session before the model could start the run ("Which chat a run belongs
