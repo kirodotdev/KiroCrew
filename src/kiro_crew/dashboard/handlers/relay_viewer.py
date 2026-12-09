@@ -82,6 +82,8 @@ _FORCED_AT: dict[str, float] = {}  # identity -> time.monotonic() of its last fo
 #: identity -> the lock a 401 handler holds across its re-read and forced refresh, so a
 #: second 401 on the same sign-in waits for that refresh instead of reporting signed out.
 _FORCE_LOCKS: dict[str, asyncio.Lock] = {}
+#: The last ``crews`` answer logged (a refusal code or "<n> listed"), see _log_crews.
+_last_crews_outcome: Optional[str] = None
 _T = TypeVar("_T")
 
 
@@ -372,6 +374,18 @@ def _own_endpoint_id() -> str:
     )
 
 
+def _log_crews(outcome: str) -> None:
+    """Log a ``crews`` answer at INFO when it differs from the last one, else at DEBUG.
+
+    The dashboard polls the list, so an unchanged answer would add the same INFO
+    line on every poll. A new count or a new refusal code still logs once at INFO.
+    """
+    global _last_crews_outcome
+    level = logging.DEBUG if outcome == _last_crews_outcome else logging.INFO
+    _last_crews_outcome = outcome
+    logger.log(level, "relay viewer: crews -> %s", outcome)
+
+
 async def api_relay_viewer_crews(request: web.Request) -> web.Response:
     """GET /api/relay-viewer/crews: the remote Crews this person can open, with no token.
 
@@ -407,7 +421,7 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
             ),
         )
     except cps.CpsRefused as exc:
-        logger.info("relay viewer: crews -> %s", exc.code)
+        _log_crews(exc.code)
         return _refused(exc)
     # Matched by endpoint ID alone: two machines can share a name. A Shared Crew's
     # own row stays, as its host's list always showed it.
@@ -419,7 +433,7 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
             (c for c in crews if c.endpoint_id != own or c.crew_type != "PERSONAL"),
             crews.off_domain,
         )
-    logger.info("relay viewer: crews -> %d listed", len(crews))
+    _log_crews(f"{len(crews)} listed")
     after = await vault_identity_snapshot() if before else None
     unseen = await _announce(request, crews)
     body: dict[str, Any] = {"crews": [_entry(c, c.endpoint_id in unseen) for c in crews]}
