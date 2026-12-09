@@ -67,6 +67,7 @@ Examples:
   kirocrew chat                      # Interactive mode
   kirocrew chat -m 'check my CRs'    # Single message
   git diff | kirocrew chat -m -      # Single message read from stdin
+  kirocrew chat -m 'hi' --json       # Its result as one JSON line, for scripts
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
   kirocrew chat --resume ID          # Reopen the chat --list shows with this id
@@ -176,7 +177,7 @@ Tool permission prompt (same keys as kiro-cli chat):
         "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
     )
     headless.add_argument(
-        "--json", action="store_true", help="Print the run's result as one JSON object"
+        "--json", action="store_true", help="Print the result as one JSON object (also with -m)"
     )
     headless.add_argument(
         "--keep-open",
