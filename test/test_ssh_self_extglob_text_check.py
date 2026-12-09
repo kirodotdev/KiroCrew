@@ -275,3 +275,32 @@ def test_a_known_over_refusal_stays_refused(command):
 @pytest.mark.parametrize("command", _ALLOWED)
 def test_a_word_that_cannot_name_ssh_is_left_to_the_floor(command):
     assert _denied_by(command) is None, command
+
+
+# An opener supplied by an expansion right before a ``(`` (``${x}(``, ``$x(``, a backquote)
+# and re-read by eval, ``bash -c``, ``source <(..)`` or a pipe into bash: refused.
+_EXPANSION_SUPPLIED_OPENER = (
+    'shopt -s extglob\nbash -O extglob -c "${x:-@}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nbash -O extglob -c "${y:-@}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nbash -O extglob -c "`echo @`(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\necho "${x:-@}(ss)h -p 22 %s id" | bash -O extglob' % _L,
+    'shopt -s extglob\necho "${y:-@}(ss)h -p 22 %s id" | bash -O extglob' % _L,
+    'shopt -s extglob\necho "`echo @`(ss)h -p 22 %s id" | bash -O extglob' % _L,
+    'shopt -s extglob\neval "${x:-@}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\neval "${y:-@}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\neval "`echo @`(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nexport x=@; bash -O extglob -c "$x(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nexport x=@; bash -O extglob -c "${x#}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nexport x=@; bash -O extglob -c "${x}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nexport x=@; echo "$x(ss)h -p 22 %s id" | bash -O extglob' % _L,
+    'shopt -s extglob\nexport x=@; echo "${x#}(ss)h -p 22 %s id" | bash -O extglob' % _L,
+    'shopt -s extglob\nexport x=@; echo "${x}(ss)h -p 22 %s id" | bash -O extglob' % _L,
+    'shopt -s extglob\nexport x=@; eval "$x(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nexport x=@; eval "${x#}(ss)h -p 22 %s id"' % _L,
+    'shopt -s extglob\nexport x=@; eval "${x}(ss)h -p 22 %s id"' % _L,
+)
+
+
+@pytest.mark.parametrize("command", _EXPANSION_SUPPLIED_OPENER)
+def test_an_expansion_supplied_opener_is_refused(command):
+    assert _denied_by(command) == _RULE, command
