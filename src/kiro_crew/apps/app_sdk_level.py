@@ -388,6 +388,14 @@ moved to one that does not, and is re-checked at every cold start and continue. 
 starts nothing and raises ``SpawnError`` whose ``code`` is ``unknown_requirement``,
 ``requirement_not_enabled``, ``spec_not_bounded`` or ``no_enforcing_harness``. It adds no
 backend SDK name.
+
+Level 65 adds ``thinking`` to the slot-detail read (``GET /api/chat/slots/{slot}``): the
+running turn's reasoning so far, accumulated from its ``chat_thinking`` frames, bounded to a
+background run's ``thinking`` size and always redacted before every reader receives the same
+copy, and present only while the turn runs and has some. ``ChatMessageList`` takes it as
+``liveThinking`` and draws it as a reasoning row in the turn's steps, and ``ChatEmbed`` passes
+it on unless its ``hide`` names ``thinking``. It grants nothing: the read's access check is
+unchanged.
 """
 
-APP_SDK_LEVEL = 64
+APP_SDK_LEVEL = 65

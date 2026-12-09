@@ -1174,7 +1174,11 @@ def _copy_hidden_rows_to_history(
     copied = [_history_copy_row(row) for row in rows if row.get("role") in ("user", "assistant")]
     if not copied:
         return ""
-    from kiro_crew.dashboard.chat_fork import _bind_fork_execution, _fork_execution_context
+    from kiro_crew.dashboard.chat_fork import (
+        _bind_fork_execution,
+        _fork_execution_context,
+        _own_stored_pictures,
+    )
     from kiro_crew.dashboard.slot_persistence.metadata_line import close_identity
 
     source = (
@@ -1202,6 +1206,23 @@ def _copy_hidden_rows_to_history(
             },
         )
         _bind_fork_execution(source, copy_key, execution)
+        # A result's picture sits in the job transcript's folder, which deleting the
+        # job's chat purges; the copy outlives that, as a fork outlives its source.
+        # A row's variants (the replies Regenerate kept) show pictures there too.
+        # Shallow copies, so writing the owned texts back leaves the source rows as they are.
+        copied = [dict(row) for row in copied]
+        entries: list[dict[str, Any]] = list(copied)
+        for row in copied:
+            if isinstance(row.get("variants"), list):
+                row["variants"] = [dict(v) if isinstance(v, dict) else v for v in row["variants"]]
+                entries += [v for v in row["variants"] if isinstance(v, dict)]
+        pictured = [
+            e for e in entries if isinstance(e.get("content"), str) and "![" in e["content"]
+        ]
+        if pictured:
+            owned = _own_stored_pictures(log, copy_key, key, [e["content"] for e in pictured])
+            for entry, content in zip(pictured, owned):
+                entry["content"] = content
         log.rewrite_session(copy_key, copied)
     except BaseException:
         _drop_history_copy(log, copy_key)

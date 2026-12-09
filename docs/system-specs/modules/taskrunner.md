@@ -65,7 +65,7 @@ allow/deny rules, application permissions and owner-only aggregate controls rema
 independent. Cancellation resolves a canonical task ID once and operates on that
 same task. Member scope itself is not a confidentiality permission.
 
-The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 4 focused helper modules under `src/kiro_crew/`:
+The task runner is split into an orchestrator, whose `TaskRunner` binds its members from the `taskrunner_parts/` owners (§ TaskRunner owner modules), plus 6 focused helper modules under `src/kiro_crew/`:
 
 ```
 taskrunner.py        (orchestrator: the TaskRunner class)
@@ -73,6 +73,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_models.py   (data models + constants)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
+├── task_review_verdict.py (how a self-review reply's verdict is read)
 ├── task_test_program.py (how the test command's program is found)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
 ```
@@ -84,6 +85,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_models.py` | `TaskStatus`, `Task`, `WorkingMemory`, `Project`, constants | Shared data types and configuration constants |
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_review_verdict.py` | `read_review_verdict()` | Reads the verdict of a self-review reply (see Self-Review) |
 | `task_test_program.py` | `_test_command_start_problem()`, `windows_batch_argv()` | The test command's pre-spawn check (the work directory; on POSIX also the program) and its Windows batch-file lookup (see Test verification) |
 | `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
@@ -102,8 +104,9 @@ write and read. A bound member's `__qualname__` and `__module__` name its owner
 (nothing reads them); a class an owner defines (`WorkflowInitializing`,
 `WorkflowRunPublisher`, `_MonotonicAge`) keeps `kiro_crew.taskrunner` as its
 `__module__`, so error chains and tracebacks name the path callers import it from.
-Owners log under the `kiro_crew.taskrunner` logger, never import `taskrunner.py` at
-run time, and import only owners listed before them in `_OWNERS`. `taskrunner.py`
+Owners log under the `kiro_crew.taskrunner` logger, which they all import from
+`taskrunner_log.py` beside the facade, never import `taskrunner.py` at run time, and
+import only owners listed before them in `_OWNERS`. `taskrunner.py`
 keeps every project import it had and every name the tests patch through it (stdlib
 imports that only moved code uses live in its owners) and serves the module-level
 names it defined from their owners; a write through it reaches every owner binding the
@@ -1345,6 +1348,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Step set to `REVIEWING` status before review starts (visible in UI as 🔍)
 - Only set to `PASSED` after review succeeds
 - Reads the step's actual diff (`git_coord.get_step_diff`, first 8000 characters), not the LLM's self-report
+- Reads the reviewer's verdict, not JSON its reply quotes from the diff: in a reply with prose around its JSON the first object with a falsy `ok` and an `issue` decides wherever it stands; with none, the first object shaped like the asked-for answer (a boolean `ok`, at most an `issue`); a reply with neither, and a pure-JSON reply, read their first object as before. So in a reply that carries a verdict, a quoted config line or API response like `{"ok": false, "error": ...}` does not decide the step, and a quoted `{"ok": true}` does not outrank a rejection that names its issue; a quoted bare `{"ok": false}` before an approval, or a quoted `{"ok": false, "issue": ...}` anywhere, rejects the step (one re-run)
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
 - **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review

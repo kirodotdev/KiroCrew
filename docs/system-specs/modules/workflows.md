@@ -1686,8 +1686,9 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
   `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
-  `refusal`, any other `error:` reason or an unknown one: the failed classes of
-  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  `refusal`, any other `error:` reason, the tool-stall watchdog's `error: tool stall`
+  included, or an unknown one: every class of `classify_stop_reason` but
+  `succeeded` and `cancelled`) raises a plain `RuntimeError`
   naming the stop, so that step resolves to `None` with its stop on the
   `agent_finished` error and the run is not marked interrupted; `end_turn` and an
   absent reason keep their text. Every executor path (cold, pooled worker, unpooled
@@ -1987,10 +1988,15 @@ under the same two checks, both read by `inject_bound_workflow_result` before it
 creates the slot. The default title and unfiled placement apply only when the
 line has none or could not be read, and a usable argument always wins over the stored
 value. From the same read
-the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
-and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
+the slot takes the line's workspace and Crew Mode conductor, and its pin, tags,
+colour, row mute, "mute sessions it opens" and auto-compact threshold
+(`tab_marks.seed_tab_marks`, through the codec's own readers),
 which the line holds as the tab's own, so its first save does not write the chat
-unpinned, untagged and uncoloured; its agent namespace
+unpinned, untagged and uncoloured. It takes the line's project directory too, and
+the person's pick beside it (`transcript_binding.seed_project_line`, the codec's own
+project reader, so a live tab on the same chat keeps its newer directory), so the
+tab runs in the chat's repository and its first save keeps the directory on the
+line; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
 for a member's name, else `template`). Only the delivery that creates
 the fallback slot titles and files it: a re-fire into an existing one leaves its

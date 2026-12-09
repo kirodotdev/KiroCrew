@@ -128,6 +128,8 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/conversations/{conversation_id}"),
         ("DELETE", "/v1/conversations/{conversation_id}"),
         ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("GET", "/v1/crew/approvals"),
+        ("GET", "/v1/crew/approvals/{approval_id}"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),

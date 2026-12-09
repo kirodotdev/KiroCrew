@@ -1678,7 +1678,11 @@ learn-cron-dashboard):
   key (`restore_inputs.is_cron_link`). That is a job's tab, never a channel's,
   even when its line carries the once-flag from an earlier wrong read: the flag
   stays on disk and is not read, so `GET /v1/crew/chats` keeps listing the job's
-  chat after a restart or a reopen (`test_cron_tab_channel_origin.py`). New slot-owned metadata fields (a row, its key in
+  chat after a restart or a reopen (`test_cron_tab_channel_origin.py`). The History resume
+  also leaves unmarked a task's review tab, whose own link is a `taskrunner:` key
+  (`restore_inputs.is_task_review_link`), when its line names no app, so that chat stays
+  listed after a reopen; a review tab whose line names an app keeps the mark
+  (`test_task_review_tab_channel_origin.py`). New slot-owned metadata fields (a row, its key in
   `LINE_ORDER` / `MERGE_ORDER`, and in `SLOT_OWNED_META_KEYS` when absence must
   clear it) and new validation of a persisted slot field.
 - `metadata_line.py` -- what a save folds against the line on disk before it

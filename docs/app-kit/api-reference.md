@@ -473,6 +473,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
 | `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
+| `thinking` | The running turn's reasoning row (level 65). The slot read still carries `thinking`; the embed just does not draw it. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -578,8 +579,12 @@ What the embed does not do, one line each:
   back-off counted from the first 404, up to 30 s apart, since a restarted
   gateway answers 404 for a tab it has not restored yet, and stops polling
   once the 404s have lasted 2 minutes.
-- No reasoning display. Model thinking is sent only as the `chat_thinking`
-  WebSocket event, which the poll never sees.
+- Reasoning shows only while its turn runs. The read carries the running turn's
+  reasoning so far (`thinking`, level 65), and the embed draws it as one
+  reasoning row in the turn's steps, where the dashboard's chat panes draw its
+  newest burst. A turn's reasoning is not saved, so the row is gone once the turn ends,
+  and a turn that reasoned across several tool calls shows it as one row. A host
+  before level 65 draws none.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
   approval card approves the call and sets the session's approval policy to
   auto-approve, so later tool calls in that session run without asking until
@@ -1857,6 +1862,15 @@ import { ChatMessageList } from '@kirocrew/app-sdk'
 
 That renders the built-in rows. To change one, pass `renderers`.
 
+To show a running turn's reasoning, pass the slot read's `thinking` as
+`liveThinking` (level 65). The list draws it as one reasoning row in the turn's
+steps: above the turn's open reply text, or after the rows when the turn has none
+yet or has called a tool since:
+
+```jsx
+<ChatMessageList messages={read.messages} running={read.running} liveThinking={read.thinking} />
+```
+
 ### Adding a row the transcript does not draw
 
 Four roles are deliberately undrawn — `thinking`, `system`, `done` and `queued` — because the
@@ -2039,6 +2053,14 @@ a Claude Code Workflow run (the backend's own tool) nor a Crew workflow's result
 between the end of its run and its delivery is in it; and the rows are read before
 `running` and `activity`, so read once more when a read first looks finished, in
 case the last reply landed in between. An older Gateway omits `activity`.
+
+While a turn of the session runs, the read also carries `thinking`, the turn's
+reasoning so far (level 65). It is accumulated from the text the full chat
+receives as `chat_thinking` events, but is always redacted before every reader
+receives the same copy and then cut to its newest 50,000 characters or so, as a
+background run's `thinking` is bounded. The read omits it
+when the turn has not reasoned and once the turn ends: reasoning is not saved as
+a row, so a finished turn's reasoning is not in the read.
 
 ### WebSocket Events
 
@@ -4175,6 +4197,8 @@ backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
 [`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents,
 and level 64 adds [`require=`](#required-harness-guarantees) on
 `ctx.spawn.run` and `ctx.spawn.can_require`;
+and level 65 adds the running turn's reasoning to the slot read, which
+[`ChatEmbed`](#embedded-chat) and `ChatMessageList` draw;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

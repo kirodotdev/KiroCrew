@@ -851,6 +851,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
 
         folder_names = {f["id"]: f["name"] for f in load_cron_folders()}
         jobs = svc.list_jobs(include_disabled=True)
+        # A corrupt store lists as empty: refuse rather than print "No cron jobs."
+        svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
         if not jobs:
