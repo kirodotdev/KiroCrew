@@ -124,6 +124,7 @@ function CredentialRedactionCard() {
               message={i18nT('pages.settings.securityPanel.credential_redaction_write_failed', { state: i18nT(view.enabled ? 'pages.settings.securityPanel.credential_redaction_still_on' : 'pages.settings.securityPanel.credential_redaction_still_off') })}
               askAgent
               askAgentLabel={i18nT('pages.settings.securityPanel.credential_redaction_ask_agent')}
+              report={reportForError(set.error)}
               testId="credential-redaction-write-failed"
             />
           )}
@@ -145,6 +146,7 @@ function CredentialRedactionCard() {
           message={i18nT('pages.settings.securityPanel.credential_redaction_read_failed')}
           askAgent
           askAgentLabel={i18nT('pages.settings.securityPanel.credential_redaction_ask_agent')}
+          report={reportForError(error)}
           testId="credential-redaction-read-failed"
           footer={
             <Btn onClick={() => { void refetch() }} disabled={isFetching} data-testid="credential-redaction-retry">

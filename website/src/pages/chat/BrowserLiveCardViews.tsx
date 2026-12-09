@@ -11,6 +11,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
 import { isLoopbackHost } from '../../lib/loopbackHost'
+import { reportForError } from '../../utils/errorReport'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { BrowserKind, BrowserLiveTurn } from '../../hooks/useBrowserLive'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
@@ -341,7 +342,7 @@ export function BrowserLiveDoneRow({ turn, onScreen, canvasRef, onReplay, onOpen
   // still there, else Replay.
   // No frame in this page's memory (rebuilt after a reload or reconnect, or the
   // frames went to the recorder while no card showed): the recording's last one.
-  const { url: recorded, failed: recordedFailed, retry: retryRecorded } = useRecordedThumb(turn.sessionKey, turn.turnId, !turn.hasFrame && onScreen)
+  const { url: recorded, failed: recordedFailed, error: recordedError, retry: retryRecorded } = useRecordedThumb(turn.sessionKey, turn.turnId, !turn.hasFrame && onScreen)
   const replayable = turn.hasFrame || !!recorded
   const thumbAction = canOpenLive ? onOpenLive : replayable ? onReplay : undefined
   const thumbLabel = canOpenLive
@@ -400,7 +401,7 @@ export function BrowserLiveDoneRow({ turn, onScreen, canvasRef, onReplay, onOpen
         )}
         {recordedFailed && (
           <div className="flex flex-wrap items-center gap-2" data-testid="browser-live-recording-failed">
-            <ErrorNotice variant="inline" message={i18nT('pages.chat.browserLiveCard.recording_load_failed')} askAgent />
+            <ErrorNotice variant="inline" message={i18nT('pages.chat.browserLiveCard.recording_load_failed')} report={reportForError(recordedError)} askAgent />
             <Btn onClick={retryRecorded} data-testid="browser-live-recording-retry">
               {i18nT('pages.chat.browserLiveCard.recording_retry')}
             </Btn>

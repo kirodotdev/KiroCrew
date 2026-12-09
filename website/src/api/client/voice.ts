@@ -101,7 +101,8 @@ export function createVoiceEndpoints({ post, put, j, jfetch: fetch }: ClientTran
         // so the client fallback voices placeholders rather than raw markup. Only
         // consulted when a WS voice_error frame did not already own the outcome.
         const speakable = error instanceof ApiError ? parseErrorField(error.body, 'speakable') : undefined
-        window.dispatchEvent(new CustomEvent('voice-synthesis-failed', { detail: { slot, request_id, code: code || 'voice_synthesis_failed', speakable } }))
+        const status = error instanceof ApiError ? error.status : undefined
+        window.dispatchEvent(new CustomEvent('voice-synthesis-failed', { detail: { slot, request_id, code: code || 'voice_synthesis_failed', speakable, status } }))
         throw error
       })
     },

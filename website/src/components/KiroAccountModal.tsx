@@ -16,6 +16,7 @@ import { configuredAcpBackend, kasInUse, type AcpBackendConfig } from '../api/ac
 import { useKiroSignInOffered } from '../pages/developer/useKiroSignInOffered'
 import { failedWithNoData } from '../api/queryState'
 import { isPermissionRefusal } from '../api/apiError'
+import { reportForError } from '../utils/errorReport'
 import { fmtCurrency, fmtDateFields, fmtNumber, fmtPercent, fmtTime } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { usePersistedBool } from '../hooks/usePersistedBool'
@@ -192,6 +193,7 @@ function CreditForecastLine({
         <ErrorNotice
           impact="minor"
           message={i18nT('components.kiroAccountModal.forecast_unavailable')}
+          report={reportForError(error)}
           askAgent={handoff}
           onHandoff={handoff ? onClose : undefined}
         />
@@ -619,7 +621,7 @@ export function CreditUsage({
 }) {
   const queryClient = useQueryClient()
   const refresh = useUsageRefresh()
-  const { mainOnKas, signInQuery } = useKasHarness()
+  const { cfgQuery, mainOnKas, signInQuery } = useKasHarness()
   // The config read failed and nothing else retries it: the shared client
   // never lets a query go stale on its own, so without this the pill would
   // say "could not read the backend setting" until a reload. Opening the
@@ -684,6 +686,7 @@ export function CreditUsage({
           <ErrorNotice
             impact="partial"
             message={i18nT('components.kasLogin.sign_in_status_unavailable')}
+            report={reportForError(signInQuery.error)}
             askAgent={handoff}
             onHandoff={handoff ? onClose : undefined}
           />
@@ -775,6 +778,11 @@ export function CreditUsage({
     )
   }
   if (usage === 'failed' || usage === 'config-unreadable') {
+    // `failed` is the shared `['kiro-usage']` read's settled failure; its error
+    // is read from the cache here. shortcut: a data-less refetch clears that
+    // error while in flight, so a render in that window passes no report;
+    // keep the last error in the reading hook if that shows up as a flicker.
+    const usageReadError = usage === 'failed' ? queryClient.getQueryState(['kiro-usage'])?.error : undefined
     // One notice at a time: a refresh outcome REPLACES the standing notice
     // instead of stacking under it, so the box never carries two alerts. The
     // standing notice returns once the outcome clears. `config-unreadable`
@@ -790,6 +798,7 @@ export function CreditUsage({
               message={i18nT(usage === 'config-unreadable'
                 ? 'components.kiroAccountModal.credit_usage_config_unreadable'
                 : 'components.kiroAccountModal.credit_usage_unavailable')}
+              report={usage === 'config-unreadable' ? reportForError(cfgQuery.error) : usageReadError ? reportForError(usageReadError) : undefined}
               askAgent={handoff}
               onHandoff={handoff ? onClose : undefined}
             />
@@ -949,6 +958,7 @@ function SignInSettingsLink({ onClose, usage }: { onClose: () => void; usage: Ki
         askAgent
         onHandoff={onClose}
         message={i18nT('components.kiroAccountModal.sign_out_link_config_unreadable')}
+        report={reportForError(cfgQuery.error)}
         testId="kiro-account-sign-in-settings-error"
       />
     )

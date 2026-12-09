@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 import { VOICE_SPEED_PRESETS, formatVoiceSpeed, voiceSpeedMultiplier } from '../lib/voiceSpeed'
 import ErrorNotice from './ErrorNotice'
 import { Glass } from './Glass'
@@ -14,6 +15,7 @@ type VoiceSpeedSave = {
   saveRate: (rate: string) => Promise<unknown>
   saving: boolean
   saveFailed: boolean
+  saveError: unknown
   dismissSaveError: () => void
 }
 
@@ -65,6 +67,7 @@ export function VoiceSpeedProvider({ children }: { children: ReactNode }) {
       saveRate: setRate.mutateAsync,
       saving: setRate.isPending,
       saveFailed: setRate.isError,
+      saveError: setRate.error,
       dismissSaveError: setRate.reset,
     }}>
       {children}
@@ -76,7 +79,7 @@ export function VoiceSpeedProvider({ children }: { children: ReactNode }) {
  *  sits on the dock's `thick` glass, like the session-controls notice: bare
  *  text lets the transcript scrolling under the dock show through its words. */
 export function VoiceSpeedSaveNotice() {
-  const { saveFailed, dismissSaveError } = useVoiceSpeedSave()
+  const { saveFailed, saveError, dismissSaveError } = useVoiceSpeedSave()
   if (!saveFailed) return null
   return (
     <div className="pt-1.5">
@@ -84,6 +87,7 @@ export function VoiceSpeedSaveNotice() {
         <ErrorNotice
           variant="inline"
           message={i18nT('components.voicePlaybackBar.speedSaveFailed')}
+          report={reportForError(saveError)}
           askAgent
           actionPlacement="below-on-phone"
           onDismiss={dismissSaveError}
@@ -185,6 +189,7 @@ export default function VoiceSpeedControl({ children }: { children?: ReactNode }
           <ErrorNotice
             variant="inline"
             message={i18nT('components.voicePlaybackBar.speedLoadFailed')}
+            report={reportForError(voiceConfig.error)}
             askAgent
             actionPlacement="below-on-phone"
           />

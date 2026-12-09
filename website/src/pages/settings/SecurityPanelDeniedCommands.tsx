@@ -22,6 +22,7 @@ import {
 import { i18nT } from '../../i18n/t'
 import { compareText, fmtNumber } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import { trustFailureMessage } from './SecurityPanelTrust'
 
 /** Tooltip on every control an enterprise policy pins. A catalog KEY, resolved at each
@@ -411,7 +412,7 @@ type ConfirmTarget =
  */
 export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteDraftChange }: { draft: string; onDraftChange: (next: string) => void; noteDraft: string; onNoteDraftChange: (next: string) => void }) {
   const qc = useQueryClient()
-  const { data: dc, isError: dcError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
+  const { data: dc, isError: dcError, error: dcReadError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
   // One surface for the four rule writes below, keyed to the row (or the
   // disable-all switch) whose write was rejected so it renders BESIDE that
   // control — a long rule list puts a top-of-card banner off-screen from the
@@ -622,6 +623,7 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
         <ErrorNotice
           className="mb-3"
           message={i18nT('pages.settings.securityPanel.denied_commands_load_failed')}
+          report={reportForError(dcReadError)}
           askAgent={errorHandoff}
         />
       )}

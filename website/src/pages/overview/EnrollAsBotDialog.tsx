@@ -21,6 +21,7 @@ import { DEFAULT_CREWMATE_TEMPLATE } from '../members/NewCrewmateDialog'
 import { defaultLookFor } from '../../lib/avatarPoses'
 import { errMessage } from '../../utils/thunkError'
 import { queryReadFailed } from '../../utils/queryReadFailed'
+import { reportForError } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 
 /** A bot name no listed name already holds: `<agent>-bot`, then `-2`, `-3`, … */
@@ -157,6 +158,7 @@ export default function EnrollAsBotDialog({
               unsaved until the create succeeds. */}
           <ErrorNotice
             message={queryReadFailed(roster) ? i18nT('pages.overview.agentTemplatesTab.enroll_roster_failed') : ''}
+            report={queryReadFailed(roster) ? reportForError(roster.error) : undefined}
             className="mt-3"
             testId="enroll-roster-error"
           />

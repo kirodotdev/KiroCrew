@@ -137,5 +137,7 @@ export function useCrewWindowAgentMode({ instanceId, slotKey, slotPath, name, sl
     agents: !!caps?.unavailable?.agents,
     mode: approvalQ.isError || (!!peer && peer.yolo == null),
   }
-  return { chipProps, portal, error: errorText, clearError: mutation.reset, readFailed }
+  // The mode read's rejection, for its notice's report; null when the peer answered without `yolo`.
+  const modeReadError = approvalQ.isError ? approvalQ.error : null
+  return { chipProps, portal, error: errorText, clearError: mutation.reset, readFailed, modeReadError }
 }

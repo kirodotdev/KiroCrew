@@ -24,6 +24,7 @@ import { i18nT } from '../i18n/t'
 import MonitorRadar from './MonitorRadar'
 import MonitorAlsoWakeList from './MonitorAlsoWakeList'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { useQueryIsFetching } from '../hooks/useQueryIsFetching'
 
 interface Props {
@@ -886,6 +887,9 @@ export default function SessionAutomationPopover({
             {/* No hand-off: a failed refresh must preserve the unsaved monitor draft. */}
             <ErrorNotice
               message={i18nT('components.sessionAutomationPopover.snapshot_failed')}
+              // The snapshot read lives in the chat page; its error is read from the shared cache.
+              report={reportForError((ceilingFailed ? liveCeiling.error : null)
+                ?? queryClient.getQueryState(['session-automation', slotKey])?.error)}
               testId="monitor-read-error"
             />
             <Btn

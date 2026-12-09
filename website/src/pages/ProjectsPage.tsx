@@ -23,6 +23,7 @@ import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import ErrorNotice from '../components/ErrorNotice'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { useConfirm } from '../components/ConfirmDialog'
 import { useGuardedLeave, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import StatusNotice from '../components/StatusNotice'
@@ -47,10 +48,10 @@ const RAIL_COLLAPSE: CollapseConfig = {
 }
 
 
-function TextInputPanel({ text, setText, rows, placeholder, accept, onUpload, onRun, onPlan, disabled, isPlanning, onCancel, planError, banner }: {
+function TextInputPanel({ text, setText, rows, placeholder, accept, onUpload, onRun, onPlan, disabled, isPlanning, onCancel, planError, planReport, banner }: {
   text: string; setText: (v: string) => void; rows: number; placeholder: string; accept: string
   onUpload: (e: React.ChangeEvent<HTMLInputElement>) => void; onRun: () => void; onPlan: () => void
-  disabled: boolean; isPlanning: boolean; onCancel: () => void; planError: string | null; banner?: React.ReactNode
+  disabled: boolean; isPlanning: boolean; onCancel: () => void; planError: string | null; planReport?: ErrorReport; banner?: React.ReactNode
 }) {
   return (
     <div className="space-y-3">
@@ -66,7 +67,7 @@ function TextInputPanel({ text, setText, rows, placeholder, accept, onUpload, on
           unsaved local state (the `text` draft itself is mirrored to
           sessionStorage by the parent, so it is not what the hand-off would
           lose). */}
-      <ErrorNotice message={planError} className="mt-2" testId="projects-plan-error" />
+      <ErrorNotice message={planError} report={planReport} className="mt-2" testId="projects-plan-error" />
     </div>
   )
 }
@@ -134,6 +135,8 @@ export default function ProjectsPage() {
   const [defaultWorkspaceDir, setDefaultWorkspaceDir] = useState('')
   const [isPlanning, setIsPlanning] = useState(() => safeGetSessionItem('tr-planning') === '1')
   const [planError, setPlanError] = useState('')
+  // The gateway failure behind `planError`, when a call failed (not a plan the runner refused).
+  const [planReport, setPlanReport] = useState<ErrorReport | undefined>(undefined)
   const [editingName, setEditingName] = useState(false)
   const [editNameValue, setEditNameValue] = useState('')
   const [projectRenameAnnouncement, setProjectRenameAnnouncement] = useState('')
@@ -293,20 +296,23 @@ export default function ProjectsPage() {
     if (!isPlanning || activePlanRef.current) return
     let cancelled = false
     const poll = async () => {
+      // The last poll's rejection: a timeout after failed reads is a gateway failure.
+      let lastErr: unknown
       for (let i = 0; i < 60 && !cancelled; i++) {
         await new Promise(r => setTimeout(r, 2000))
         if (cancelled || !mountedRef.current) return
         try {
           const d = await api.taskRunnerStatus()
           if (!mountedRef.current || cancelled) return
+          lastErr = undefined
           setData(d)
           const found = d.runs?.findLast((r: ProjectRun) => r.status === 'planned')
           if (found) { setSelectedRun(found); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
           const latest = d.runs?.[d.runs.length - 1]
-          if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
-        } catch { /* retry */ }
+          if (latest?.status === 'failed' && latest.error) { setPlanError(latest.error); setPlanReport(undefined); setIsPlanning(false); safeRemoveSessionItem('tr-planning'); return }
+        } catch (e) { lastErr = e /* retry */ }
       }
-      if (!cancelled && mountedRef.current) { setIsPlanning(false); setPlanError(i18nT('pages.projectsPage.planning_timed_out_try_again')); safeRemoveSessionItem('tr-planning') }
+      if (!cancelled && mountedRef.current) { setIsPlanning(false); setPlanError(i18nT('pages.projectsPage.planning_timed_out_try_again')); setPlanReport(lastErr === undefined ? undefined : reportForError(lastErr)); safeRemoveSessionItem('tr-planning') }
     }
     poll()
     return () => { cancelled = true }
@@ -369,7 +375,7 @@ export default function ProjectsPage() {
     autoRun: boolean,
     composeAutoApproveIntent: boolean = false,
   ) => {
-    setIsPlanning(true); setPlanError(''); safeSetSessionItem('tr-planning', '1'); activePlanRef.current = true
+    setIsPlanning(true); setPlanError(''); setPlanReport(undefined); safeSetSessionItem('tr-planning', '1'); activePlanRef.current = true
     try {
       const r = await api.planTask(input, source, spec, agent, workspaceDir)
       if (r.ok) {
@@ -391,8 +397,8 @@ export default function ProjectsPage() {
         setData(d)
         const planned = d.runs?.find((run: ProjectRun) => run.task_id === r.task_id)
         if (planned) setSelectedRun(planned)
-      } else setPlanError(r.error || i18nT('pages.projectsPage.failed_to_generate_plan'))
-    } catch (e) { setPlanError(e instanceof Error ? e.message : i18nT('pages.projectsPage.planning_request_failed'))
+      } else { setPlanError(r.error || i18nT('pages.projectsPage.failed_to_generate_plan')); setPlanReport(undefined) }
+    } catch (e) { setPlanError(e instanceof Error ? e.message : i18nT('pages.projectsPage.planning_request_failed')); setPlanReport(reportForError(e))
     } finally { safeRemoveSessionItem('tr-planning'); activePlanRef.current = false; if (mountedRef.current) setIsPlanning(false) }
   }
 
@@ -417,9 +423,9 @@ export default function ProjectsPage() {
 
   const cancelPlan = async () => {
     // A refused cancel leaves the plan running, so the banner stays and says why.
-    setPlanError('')
+    setPlanError(''); setPlanReport(undefined)
     let r: ActionResult
-    try { r = await api.cancelPlan() } catch (e) { setPlanError(errText(e)); return }
+    try { r = await api.cancelPlan() } catch (e) { setPlanError(errText(e)); setPlanReport(reportForError(e)); return }
     if (r && r.ok === false) { setPlanError(r.error || i18nT('pages.projectsPage.action_failed')); return }
     setIsPlanning(false); safeRemoveSessionItem('tr-planning')
   }
@@ -641,7 +647,7 @@ export default function ProjectsPage() {
           {/* No hand-off: the `workspaceDir` override field and any edits to the
               `refined` textarea are unsaved local state (`userInput` is mirrored
               to sessionStorage, so it is not what the hand-off would lose). */}
-          <ErrorNotice message={planError} className="mt-2" testId="projects-plan-error" />
+          <ErrorNotice message={planError} report={planReport} className="mt-2" testId="projects-plan-error" />
           {/* Rendered outside the refined-spec block below so a refine that
               failed to START (kick-off rejected, status poll down) is reported
               too — those leave `refined` empty, and the old in-block row never
@@ -663,9 +669,9 @@ export default function ProjectsPage() {
           )}
         </div>
       ) : mode === 'spec' ? (
-        <TextInputPanel text={specText} setText={setSpecText} rows={6} placeholder={i18nT('pages.projectsPage.paste_spec_content_or_upload_a_file')} accept=".md,.txt" onUpload={handleFileUpload} onRun={() => handleRun(specText, 'spec')} onPlan={() => generatePlan(specText, 'spec')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError} />
+        <TextInputPanel text={specText} setText={setSpecText} rows={6} placeholder={i18nT('pages.projectsPage.paste_spec_content_or_upload_a_file')} accept=".md,.txt" onUpload={handleFileUpload} onRun={() => handleRun(specText, 'spec')} onPlan={() => generatePlan(specText, 'spec')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError} planReport={planReport} />
       ) : (
-        <TextInputPanel text={yamlText} setText={setYamlText} rows={8} placeholder={i18nT('pages.projectsPage.paste_yaml_workflow_or_upload_a_yaml_file')} accept=".yaml,.yml" onUpload={handleYamlUpload} onRun={() => handleRun(yamlText, 'yaml')} onPlan={() => generatePlan(yamlText, 'yaml')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError}
+        <TextInputPanel text={yamlText} setText={setYamlText} rows={8} placeholder={i18nT('pages.projectsPage.paste_yaml_workflow_or_upload_a_yaml_file')} accept=".yaml,.yml" onUpload={handleYamlUpload} onRun={() => handleRun(yamlText, 'yaml')} onPlan={() => generatePlan(yamlText, 'yaml')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError} planReport={planReport}
           banner={<div className="rounded-md border bg-bg-elevated px-3 py-2 text-[12px] text-text" style={{ borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)' }}><Settings className="lucide-inline" /> <Trans i18nKey="pages.projectsPage.yaml_workflows_hard_dag" components={{ field: <code>{i18nT('pages.projectsPage.depends_on')}</code> }} /></div>} />
       )}
     </div>

@@ -3,7 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 
 import { api } from '../api/client'
 import { useProvider } from '../providers'
-import { modelHealthKey, modelListRefetchInterval, useModelsDegraded } from '../providers/modelListHealth'
+import { modelHealthKey, modelListRefetchInterval, useModelsDegraded, useModelsDegradedReport } from '../providers/modelListHealth'
+import { reportForError } from '../utils/errorReport'
 import { withAutoFirst } from '../providers/modelList'
 import type { ModelInfo } from '../providers/types'
 
@@ -59,6 +60,9 @@ export function modelsQueryKey(providerId: string, backend?: string): readonly u
 export function useAvailableModelsQuery({ enabled, backend }: AvailableModelsOptions = {}) {
   const provider = useProvider()
   const isDegraded = useModelsDegraded(modelHealthKey(provider.id, backend))
+  // The adapter catches a failed fetch and marks the list degraded, so the query
+  // holds no error; the failure's report is kept with the mark.
+  const degradedReport = useModelsDegradedReport(modelHealthKey(provider.id, backend))
   // The harness and engine the configured list answers for; the saved list is
   // keyed by them. The entry every settings surface reads, so no extra request.
   const config = useQuery({
@@ -99,6 +103,8 @@ export function useAvailableModelsQuery({ enabled, backend }: AvailableModelsOpt
     get isSuccess() { return query.isSuccess && !query.isPlaceholderData },
     refetch: query.refetch,
     isDegraded,
+    /** The failed fetch's report, for a notice: the query's own error, or the degraded mark's. */
+    get failureReport() { return reportForError(query.error) ?? degradedReport },
   }
 }
 

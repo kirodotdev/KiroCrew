@@ -351,7 +351,11 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // the tag to (a) show a "Deleting…" state on its row and (b) poll the list so the
   // row disappears on its own when the teardown finishes.
   const [deletingTags, setDeletingTags] = useState<Set<string>>(new Set())
-  const [actionErr, setActionErr] = useState<string | null>(null)
+  const [actionErrState, setActionErrState] = useState<{ message: string; report?: ErrorReport } | null>(null)
+  // `cause` is the failed gateway call behind the message, when there is one.
+  const setActionErr = useCallback((message: string | null, cause?: unknown) =>
+    setActionErrState(message === null ? null : { message, report: cause === undefined ? undefined : reportForError(cause) }), [])
+  const actionErr = actionErrState?.message ?? null
   // The raw text a connect failure's plain sentence stands in for, shown folded under
   // `actionErr` only while `actionErr` is still that sentence (`for`).
   const [actionErrRaw, setActionErrRaw] = useState<{ for: string; text: string; report?: ErrorReport } | null>(null)
@@ -773,7 +777,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       // exists until a restart. The not-active banner already says how; the error
       // points at it, keyed on the gateway's code, instead of quoting its message.
       if (e instanceof ApiError && parseErrorCode(e.body) === 'instances_manager_unavailable') {
-        setActionErr(i18nT('pages.settings.instancesPanel.connect_needs_restart', { id }))
+        setActionErr(i18nT('pages.settings.instancesPanel.connect_needs_restart', { id }), e)
         return
       }
       // A failure the gateway names by code reads as a plain sentence, with its raw
@@ -782,7 +786,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       const summary = e instanceof ApiError ? tunnelErrorSummary(parseErrorField(e.body, 'error_code')) : null
       const text = i18nT('pages.settings.instancesPanel.connect_failed', { id, error: summary ?? raw })
       setActionErrRaw(summary ? { for: text, text: raw, report: reportForError(e) ?? tunnelErrorReport(raw) } : null)
-      setActionErr(text)
+      setActionErr(text, e)
     },
     onSettled: reloadInstances,
   })
@@ -790,7 +794,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     mutationFn: (id: string) => api.disconnectInstance(id),
     onMutate: () => setActionErr(null),
     onSuccess: (_r, id) => dispatch(removeWarm(id)),
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.disconnect_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.disconnect_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: reloadInstances,
   })
   const crewToggleMutation = useMutation({
@@ -799,7 +803,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     onError: (e, { id }) => setActionErr(i18nT('pages.settings.remoteCrewPanel.crew_toggle_failed', {
       name: instancesQuery.data?.instances?.find(i => i.id === id)?.name || id,
       error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')),
-    })),
+    }), e),
     onSettled: reloadInstances,
   })
   const removeMutation = useMutation({
@@ -812,7 +816,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       setDiagReport(null)
       setConfirmRemoveId(null)
     },
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: reloadInstances,
   })
   const diagnoseMutation = useMutation({
@@ -855,12 +859,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         fallbackMessage: kind === 'warn' ? reason || '' : '',
       }))
     },
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.diagnose_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.diagnose_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: reloadInstances,
   })
   const cancelMutation = useMutation({
     mutationFn: (id: string) => api.cloudLaunchCancel(id),
     onMutate: () => setActionErr(null),
+    // No report: the answer is a LaunchJob, which can hold a device sign-in code.
     onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
     // Pending until the list and the launch's polled copy have re-read the job, so
     // "Cancelling…" holds until `cancel_requested` arrives instead of "Yes, remove"
@@ -873,13 +878,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const stopMutation = useMutation({
     mutationFn: (v: { tag: string; coords: CloudCoords }) => api.cloudStop(v.tag, v.coords),
     onMutate: () => setActionErr(null),
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')), e),
     onSettled: () => { reloadInstances(); reloadLaunches() },
   })
   const startMutation = useMutation({
     mutationFn: (v: { tag: string; coords: CloudCoords }) => api.cloudStart(v.tag, v.coords),
     onMutate: () => setActionErr(null),
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')), e),
     onSettled: () => { reloadInstances(); reloadLaunches() },
   })
   const deleteMutation = useMutation({
@@ -889,7 +894,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     // remember the tag so its row shows "Deleting…" and the list polls until the
     // background watcher drops the row once AWS confirms.
     onSuccess: (_r, v) => setDeletingTags(prev => new Set(prev).add(v.tag)),
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')), e),
     onSettled: () => { reloadInstances(); reloadLaunches() },
   })
   // Fetches the pending device-code prompt for a job that is already awaiting
@@ -949,6 +954,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         reloadLaunches()
         return
       }
+      // No report: the answer is a LaunchJob, which can hold a device sign-in code.
       setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')))
     },
     onSettled: (_r, _e, id) => { void queryClient.invalidateQueries({ queryKey: ['cloud', 'launch', id] }) },
@@ -958,6 +964,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const signinSkipMutation = useMutation({
     mutationFn: (id: string) => api.cloudLaunchSigninSkip(id),
     onMutate: () => setActionErr(null),
+    // No report: the answer is a LaunchJob, which can hold a device sign-in code.
     onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
     onSettled: (_r, _e, id) => {
       reloadLaunches()
@@ -984,14 +991,14 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       const msg = errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))
       // Under the field only while the form is open and still holds the refused subnet.
       if (e instanceof ApiError && parseErrorCode(e.body) === 'invalid_subnet' && addMode === 'setup' && body.subnet_id === subnetId.trim()) setSubnetErr(msg)
-      else setActionErr(msg)
+      else setActionErr(msg, e)
     },
     onSettled: () => { sentLaunchDraft.current = null; sentLaunchKey.current = null },
   })
   const enableMutation = useMutation({
     mutationFn: () => api.patchConfig('instances.enabled', true),
     onSuccess: () => { setRestartPending(true); reloadInstances() },
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')), e),
   })
 
   const busy = connectMutation.isPending
@@ -1135,11 +1142,11 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           if (e instanceof ApiError && e.status === 404) return
           setActionErr(i18nT('pages.settings.remoteCrewPanel.launch_record_delete_failed', {
             error: errMsg(e, i18nT('pages.settings.remoteCrewPanel.launch_record_delete_unknown')),
-          }))
+          }), e)
         })
         .finally(reloadLaunches)
     }
-  }, [cardJob, closedBefore, dismissLaunch, errMsg, reloadLaunches])
+  }, [cardJob, closedBefore, dismissLaunch, errMsg, reloadLaunches, setActionErr])
   const cardTimerId = cardJob && launchCardDismissable(cardJob) ? cardJob.id : null
   const cardDoneAt = cardJob?.updated_at ?? 0
   useEffect(() => {
@@ -1273,7 +1280,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
             </Btn>
             <InfoTip text={i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')} />
           </div>
-          <ErrorNotice message={actionErr} askAgent className="mt-2" />
+          <ErrorNotice message={actionErr} report={actionErrState?.report} askAgent className="mt-2" />
         </Card>
         <SharedCrewsCards />
       </div>
@@ -1296,7 +1303,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           onDismiss={() => setActionErr(null)}
           className="mb-3"
           askAgent
-          report={actionErrRaw?.for === actionErr ? actionErrRaw.report : undefined}
+          report={actionErrRaw?.for === actionErr ? actionErrRaw.report : actionErrState?.report}
           footer={actionErrRaw?.for === actionErr ? <RawTunnelError text={actionErrRaw.text} /> : undefined}
         />
       )}
@@ -1358,7 +1365,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const setupForm = (
       <div className="space-y-4">
         {/* A rejected launch: said here too, since the modal covers the panel's notice. */}
-        {actionErr && <ErrorNotice message={actionErr} onDismiss={() => setActionErr(null)} askAgent />}
+        {actionErr && <ErrorNotice message={actionErr} report={actionErrRaw?.for === actionErr ? actionErrRaw.report : actionErrState?.report} onDismiss={() => setActionErr(null)} askAgent />}
         {/* The lane list could not be read. The built-in form below still
             renders (the list is presentation, not permission), but the
             failure is said rather than swallowed: a newer dashboard on an

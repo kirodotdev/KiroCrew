@@ -8,6 +8,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
 import { fetchConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import ErrorNotice from '../../components/ErrorNotice'
 
 // ── Constants matching backend _EDITABLE_CONFIG bounds ──
@@ -129,7 +130,7 @@ export function SettingsTab() {
   // is always the bare label; the description names the harness "Default" runs
   // whenever the schema says, whatever is picked, and quotes the option so it
   // never reads as the pick.
-  const { data: schema, isError: backendListFailed } = useQuery({
+  const { data: schema, isError: backendListFailed, error: backendListError } = useQuery({
     queryKey: ['config-schema'],
     queryFn: fetchConfigSchema,
     staleTime: 0,
@@ -188,7 +189,7 @@ export function SettingsTab() {
 
   return (
     <div className="max-w-xl space-y-1 animate-rise">
-      <ErrorNotice message={saveError} onDismiss={() => setSaveError('')} className="mb-4" />
+      <ErrorNotice message={saveError} report={patchMut.error ? reportForError(patchMut.error) : undefined} onDismiss={() => setSaveError('')} className="mb-4" />
       {cfgQ.isError && (
         <div className="mb-4 text-[13px] text-danger flex items-center gap-2">
           {i18nT('pages.knowledge.settings.load_failed')}
@@ -268,6 +269,7 @@ export function SettingsTab() {
               variant="inline"
               impact="partial"
               message={i18nT('pages.knowledge.settings.backend_list_failed')}
+              report={reportForError(backendListError)}
               testId="knowledge-backend-list-error"
               className="max-w-[16rem]"
             />
@@ -306,6 +308,7 @@ export function SettingsTab() {
               variant="inline"
               impact="partial"
               message={i18nT('pages.chatSidebar.model_list_failed')}
+              report={modelsQ.failureReport}
               testId="knowledge-model-list-error"
               className="max-w-[16rem]"
             />

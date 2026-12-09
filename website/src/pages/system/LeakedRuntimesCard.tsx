@@ -22,6 +22,7 @@ import InfoTip from '../../components/InfoTip'
 import { useArmedDelete } from '../../hooks/useArmedDelete'
 import { fmtBytes, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 const RECLAIM_ID = 'reclaim'
 
@@ -56,6 +57,7 @@ export default function LeakedRuntimesCard() {
         {/* No unsaved input lives on this card, so the hand-off cannot lose anything. */}
         <ErrorNotice
           message={i18nT('pages.servicesTab.leaked_load_failed')}
+          report={reportForError(loadError)}
           askAgent
           testId="leaked-runtimes-load-error"
         />

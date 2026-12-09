@@ -8,6 +8,7 @@ import { stringListLines } from '../../components/settingRef/envShellCommands'
 
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 type SkillsCfg = { auto_create_from_sessions?: boolean; approval_required?: boolean; extra_paths?: string[] }
 
 // The field below spells this key as a literal: the settings registry generator reads
@@ -44,6 +45,7 @@ const PENDING_QUEUE_ROUTE = '/capabilities?tab=skills'
 export function SkillsPanel() {
   const qc = useQueryClient()
   const [saveError, setSaveError] = useState('')
+  const [saveErrorReport, setSaveErrorReport] = useState<ErrorReport>()
   // Which path produced the current banner: a retry on the SAME path clears
   // its stale failure, but a save on the other toggle says nothing about
   // whether this one persisted, so its failure stays up.
@@ -52,6 +54,7 @@ export function SkillsPanel() {
   // generic banner below must not be mistaken for, and a toggle save says nothing
   // about whether this list persisted.
   const [extraPathsError, setExtraPathsError] = useState('')
+  const [extraPathsErrorReport, setExtraPathsErrorReport] = useState<ErrorReport>()
   // What the user has typed and not yet saved, or null while the field simply shows
   // the stored list. Null is what lets a refetch refresh the field without ever
   // replacing text the user is still editing.
@@ -83,12 +86,14 @@ export function SkillsPanel() {
     path: v => v.path,
     displayValue: v => v.value,
     applyToCache: (cached, { path, value }) => setConfigPathValue(cached as { skills?: SkillsCfg }, path, value),
-    onFailure: (_err, { path }) => {
+    onFailure: (err, { path }) => {
       if (path === EXTRA_PATHS_KEY) {
+        setExtraPathsErrorReport(reportForError(err))
         setExtraPathsError(i18nT('pages.settings.skillsPanel.failed_to_save_extra_skill_paths'))
         return
       }
       saveErrorPathRef.current = path
+      setSaveErrorReport(reportForError(err))
       setSaveError(i18nT('pages.settings.skillsPanel.failed_to_save_skills_setting'))
     },
     onSupersede: path => {
@@ -140,7 +145,7 @@ export function SkillsPanel() {
       {/* Load failure: the toggles below would otherwise show defaults as if they
           were the stored values. Toggle-only card, nothing to lose → hand-off on. */}
       {cfgQ.isError && (
-        <ErrorNotice message={i18nT('pages.settings.skillsPanel.config_load_failed')} className="mb-2" askAgent />
+        <ErrorNotice message={i18nT('pages.settings.skillsPanel.config_load_failed')} report={reportForError(cfgQ.error)} className="mb-2" askAgent />
       )}
       <SettingsCard>
         <SettingsToggle
@@ -175,7 +180,7 @@ export function SkillsPanel() {
         {/* No hand-off: the draft above is unsaved text, and the hand-off's navigation
             would unmount the panel and lose it. A failed save leaves the text in the
             field to retry. */}
-        <ErrorNotice message={extraPathsError} variant="inline" />
+        <ErrorNotice message={extraPathsError} report={extraPathsError ? extraPathsErrorReport : undefined} variant="inline" />
       </SettingsCard>
       {/* The way out. Naming a destination the reader has to find themselves is
           most of the friction here: the toggles decide what gets staged, and
@@ -185,7 +190,7 @@ export function SkillsPanel() {
           {i18nT('pages.settings.skillsPanel.review_pending_candidates_on_agent_capabilities')}
         </Link>
       </p>
-      <ErrorNotice message={saveError} className="mt-2" askAgent />
+      <ErrorNotice message={saveError} report={saveError ? saveErrorReport : undefined} className="mt-2" askAgent />
     </SettingsSection>
   )
 }

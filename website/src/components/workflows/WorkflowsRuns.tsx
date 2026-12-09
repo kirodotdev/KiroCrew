@@ -42,6 +42,7 @@ import WorkflowSourceCode from './WorkflowSourceCode'
 import { i18nT } from '../../i18n/t'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { apiTransport } from '../../api/apiTransport'
+import { reportForError } from '../../utils/errorReport'
 // Gateway CORE API base — distinct from the builtin-app proxy used by the
 // author/validate/run flow (`/apps/workflows/api/*`).
 const CORE_API_BASE = '/api/workflows'
@@ -513,7 +514,7 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
         {/* The dialog holds its own notice; this one covers a save whose dialog
             was closed before it failed. */}
         {saveFailedHere && !saveOpen ? (
-          <ErrorNotice message={i18nT('pages.overview.workflowLibrary.request_failed')} askAgent />
+          <ErrorNotice message={i18nT('pages.overview.workflowLibrary.request_failed')} report={reportForError(saveMutation.error)} askAgent />
         ) : null}
 
         {!selectedId && !detailError && (
@@ -657,6 +658,7 @@ export default function WorkflowsRuns({ embedded = false }: { embedded?: boolean
           {saveMutation.error ? (
             <ErrorNotice
               message={i18nT('pages.overview.workflowLibrary.request_failed')}
+              report={reportForError(saveMutation.error)}
               askAgent={!saveName && !saveDescription}
             />
           ) : null}

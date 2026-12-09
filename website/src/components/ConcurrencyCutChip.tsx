@@ -10,7 +10,7 @@ import { i18nT } from '../i18n/t'
 import { isMemoryWait } from '../pages/chat/subagentQueuedReason'
 import { cn } from '../lib/utils'
 import { useAppSelector } from '../store'
-import { findReport } from '../utils/errorReport'
+import { findReport, reportForError } from '../utils/errorReport'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 
 /**
@@ -361,8 +361,8 @@ export function ConcurrencyCutMenuItem({ Item }: { Item: CutMenuItemComponent })
       {/* As in the header: a reported read failure replaces the cut row. */}
       {error != null && (
         <>
-          <ErrorNotice id="concurrency-cut-menu-error" variant="inline" className="px-2 py-1.5" message={message} />
-          <ErrorNoticeMenuItem Item={Item} message={message} describedBy="concurrency-cut-menu-error" report={findReport(rawMessage(error))} />
+          <ErrorNotice id="concurrency-cut-menu-error" variant="inline" className="px-2 py-1.5" message={message} report={reportForError(error)} />
+          <ErrorNoticeMenuItem Item={Item} message={message} describedBy="concurrency-cut-menu-error" report={reportForError(error)} />
         </>
       )}
     </>

@@ -12,6 +12,7 @@ import { anchorFromRange } from '../utils/selectionAnchor'
 import { paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { useSelectionComposerAnchor } from '../hooks/useSelectionComposerAnchor'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
 import { pendingSubmitComments } from '../lib/commentFilter'
@@ -234,11 +235,15 @@ export function useFileArtifactComments({
   // list, which silently drops the user's text with no explanation. The
   // sidebar renders it beside the composer (no hand-off there — see the sidebar).
   const [mutationError, setMutationError] = useState<string | null>(null)
+  // The rejected write behind `mutationError`, for the notice's report: the
+  // fallback text matches no recorded gateway failure.
+  const [mutationCause, setMutationCause] = useState<unknown>(null)
   const onMutErr = useCallback((e: unknown) => {
+    setMutationCause(e)
     setMutationError(errMessage(e) || i18nT('components.commentsSidebar.comment_change_failed'))
     invalidate()
   }, [invalidate])
-  const clearMutationError = useCallback(() => setMutationError(null), [])
+  const clearMutationError = useCallback(() => { setMutationError(null); setMutationCause(null) }, [])
   const loadError = commentsQuery.isError
     ? (errMessage(commentsQuery.error) || i18nT('components.commentsSidebar.comments_load_failed'))
     : null
@@ -296,6 +301,8 @@ export function useFileArtifactComments({
   // A composer post refused after its box was closed: the box cannot say so,
   // the sidebar's failure line does (the draft waits in the store).
   const onRefusedAfterClose = useCallback((quote: string) => {
+    // Its cause is the composer post's own rejection (`postAnchoredMut.error`).
+    setMutationCause(null)
     setMutationError(i18nT('components.selectionToolbar.comment_post_failed_closed', { quote }))
   }, [])
   // Where the draft lives between teardowns the toolbar cannot guard — a
@@ -355,6 +362,7 @@ export function useFileArtifactComments({
           <ErrorNotice
             testId="artifact-comments-mutation-error"
             message={mutationError}
+            report={mutationError ? reportForError(mutationCause ?? postAnchoredMut.error) : undefined}
             onDismiss={clearMutationError}
           />
         </div>

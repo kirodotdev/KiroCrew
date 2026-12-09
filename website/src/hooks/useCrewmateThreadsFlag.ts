@@ -28,6 +28,8 @@ export type CrewmateThreadsFlag = {
   on: boolean
   /** The config read failed; `on` is then the last known value, or `false` with none. */
   failed: boolean
+  /** The failed read's error, for the notice's report; `null` when the read did not fail. */
+  error: unknown
   /** A read is in flight (the Retry control is held while it runs). */
   retrying: boolean
   /** Read the config again. */
@@ -43,6 +45,7 @@ export function useCrewmateThreadsFlag(): CrewmateThreadsFlag {
   return {
     on: q.data === true,
     failed: q.isError,
+    error: q.error,
     retrying: q.isFetching,
     retry: () => { void q.refetch() },
   }

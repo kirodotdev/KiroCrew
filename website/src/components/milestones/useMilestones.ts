@@ -313,7 +313,7 @@ function setPendingArrival(next: PendingArrival | null) {
 
 /** An arrival the server did not save (a failed write): kept so Explore can say
  *  so and post it again, with no second chat and no second prompt. */
-export interface FailedArrival { id: string; sessionKey: string | undefined }
+export interface FailedArrival { id: string; sessionKey: string | undefined; error?: unknown }
 let failedArrival: FailedArrival | null = null
 function setFailedArrival(next: FailedArrival | null) {
   failedArrival = next
@@ -325,7 +325,7 @@ export function __resetPendingArrival(): void { failedArrival = null; setPending
 
 function postArrival(queryClient: QueryClient, id: string, sessionKey: string | undefined): Promise<void> {
   return api.milestoneEvent(id, 'starter_arrived', sessionKey, 'panel')
-    .then(() => { if (failedArrival?.id === id) setFailedArrival(null) }, () => setFailedArrival({ id, sessionKey }))
+    .then(() => { if (failedArrival?.id === id) setFailedArrival(null) }, (error: unknown) => setFailedArrival({ id, sessionKey, error }))
     .finally(() => refreshMilestones(queryClient))
 }
 

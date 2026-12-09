@@ -19,6 +19,7 @@ import { api, type WebhookTokenEntry } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
+import { reportForError } from '../utils/errorReport'
 import { crewWebhooksQueryKey, webhookBoundToCrew, webhookCanCallIn, type CrewBindingLike } from './crew/wakesCrew'
 
 import { i18nT } from '../i18n/t'
@@ -83,7 +84,7 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
 }) {
   const navigate = useNavigate()
   const leaveFor = onNavigateAway ?? ((to: string) => navigate(to))
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: crewWebhooksQueryKey,
     queryFn: () => api.webhooks(),
   })
@@ -111,6 +112,7 @@ export default function CrewWebhookSection({ crew, onNavigateAway }: {
           <ErrorNotice
             askAgent={!onNavigateAway}
             testId="crew-webhook-load-error"
+            report={reportForError(error)}
             className="flex-1"
             message={i18nT('components.crewWebhookSection.could_not_load_webhooks')}
           />

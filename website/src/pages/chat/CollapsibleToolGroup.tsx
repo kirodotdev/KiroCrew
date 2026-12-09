@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, memo, type ReactNode } from 'react'
 import { CheckCircle, ChevronRight, Handshake, Ban, Wrench, AlertTriangle } from 'lucide-react'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { purposeFromToolArgs } from '../../utils/toolPurpose'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
 import { ToolInputText } from '../../components/ToolInputText'
@@ -134,7 +135,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   const shownApprovalId = useRef(permissionMeta?.approval_id)
   const [submitting, setSubmitting] = useState(false)
   const [localResolved, setLocalResolved] = useState<string | null>(null)
-  const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
+  const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string; report?: ErrorReport } | null>(null)
   const needsAttention = !!hasPermission && !localResolved
   // A press the server refused as gone leaves nothing to decide: the header
   // drops its pending dot and "Approval needed" and reads as a plain tool
@@ -242,6 +243,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
           terminal: isTerminalApprovalRefusal(err),
           message: refusal?.message ?? '',
           attempted: decision,
+          report: reportForError(err),
         })
       })
   }
@@ -343,7 +345,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         // saves it on slot switch) while the hand-off opens a FRESH slot.
         // No hand-off when the host passes `askAgent={false}`: ChatEmbed's
         // composer draft is unsaved local state the navigation would drop.
-        <ErrorNotice variant="inline" className="mt-1 ml-4 pl-3" askAgent={askAgent} message={failure.message
+        <ErrorNotice variant="inline" className="mt-1 ml-4 pl-3" askAgent={askAgent} report={failure.report} message={failure.message
           ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
           : i18nT('components.approvalCard.decision_failed')} />
       )}

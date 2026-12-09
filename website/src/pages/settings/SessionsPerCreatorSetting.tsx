@@ -13,6 +13,7 @@ import { SettingsInput } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { parseWholeNumber } from '../../utils/wholeNumber'
 import { FieldHint } from './ChatPanelLinkPatternsEditor'
 import {
@@ -104,6 +105,7 @@ export function SessionsPerCreatorSetting() {
       <ErrorNotice
         variant="inline"
         message={save.isError ? i18nT('pages.settings.chatPanel.failed_to_save_sessions_per_creator') : null}
+        report={reportForError(save.error)}
       />
     </>
   )

@@ -16,7 +16,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { useChannelFolderSave } from '../../hooks/useChannelFolderSave'
 import { useImeGuard } from '../../hooks/useImeGuard'
-import { parseErrorCode } from '../../utils/errorReport'
+import { parseErrorCode, reportForError } from '../../utils/errorReport'
 import { TagListEditor } from './SlackPanel'
 
 import { Trans } from 'react-i18next'
@@ -357,7 +357,7 @@ function GroupRow({
 export function WhatsAppPanel() {
   const ime = useImeGuard()
   const qc = useQueryClient()
-  const { data, isError } = useQuery({
+  const { data, isError, error } = useQuery({
     queryKey: ['whatsapp-config'],
     queryFn: api.getWhatsAppConfig,
     retry: false,
@@ -600,7 +600,7 @@ export function WhatsAppPanel() {
   // The joined-group list only exists while the channel is connected (the
   // endpoint answers with an empty list otherwise), so it is not fetched when it
   // could only return nothing.
-  const { data: joinedGroups, isError: joinedGroupsFailed } = useQuery({
+  const { data: joinedGroups, isError: joinedGroupsFailed, error: joinedGroupsError } = useQuery({
     queryKey: ['whatsapp-groups'],
     queryFn: api.getWhatsAppGroups,
     enabled: connected,
@@ -671,7 +671,7 @@ export function WhatsAppPanel() {
           // Read failure. askAgent ON: the only editable field on this panel is
           // the session-folder name, and it commits `onBlur` — moving focus to
           // the hand-off button is itself what saves it.
-          <ErrorNotice variant="inline" message={i18nT('pages.settings.whatsAppPanel.status_unavailable')} askAgent />
+          <ErrorNotice variant="inline" message={i18nT('pages.settings.whatsAppPanel.status_unavailable')} report={reportForError(error)} askAgent />
         ) : !badge ? (
           <span className="text-[12.5px] text-muted">{i18nT('pages.settings.channelsPanel.checking')}</span>
         ) : (
@@ -1006,6 +1006,7 @@ export function WhatsAppPanel() {
                 variant="inline"
                 className="text-[11.5px]"
                 message={i18nT('pages.settings.whatsAppPanel.groups_unavailable')}
+                report={reportForError(joinedGroupsError)}
                 askAgent
                 testId="whatsapp-groups-error"
               />

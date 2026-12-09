@@ -18,6 +18,7 @@ import {
 } from '../../api/client'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import BotChatStopActions from '../../components/appstore/BotChatStopActions'
@@ -115,7 +116,7 @@ export function ThirdPartyAppsCard() {
   const qc = useQueryClient()
   // Separate query from denied-commands: a different endpoint, a different
   // snapshot, and it must keep rendering when either of the two fails.
-  const { data: taRaw, isError: taError } = useQuery<TrustedAppsData>({
+  const { data: taRaw, isError: taError, error: taReadError } = useQuery<TrustedAppsData>({
     queryKey: ['trusted-apps'],
     queryFn: api.listTrustedApps,
   })
@@ -151,6 +152,7 @@ export function ThirdPartyAppsCard() {
   // "the thing you asked for did not happen" — silence here would reproduce, in
   // the UI, exactly the false-success the backend fixed.
   const [trustError, setTrustError] = useState<string | null>(null)
+  const [trustErrorCause, setTrustErrorCause] = useState<unknown>(null)
   // bot_chat_stop_incomplete (409): trust WAS removed, but some Bot chats are
   // still running.  Displayed WITHOUT the change_failed wrapper — the trust
   // change did succeed; this message names the bot chats that could not stop.
@@ -217,6 +219,7 @@ export function ThirdPartyAppsCard() {
         return
       }
       setTrustError(trustFailureMessage(err))
+      setTrustErrorCause(err)
     },
   })
   const untrust = useMutation({
@@ -266,6 +269,7 @@ export function ThirdPartyAppsCard() {
       // Any other refusal leaves a stop notice already on screen as it was: its
       // Bot chats are no more stopped than before, so the retry stays offered.
       setTrustError(trustFailureMessage(err, name))
+      setTrustErrorCause(err)
     },
   })
 
@@ -311,6 +315,7 @@ export function ThirdPartyAppsCard() {
             variant="inline"
             className="py-1.5"
             message={i18nT('pages.settings.securityPanel.third_party_apps_unavailable')}
+            report={reportForError(taReadError)}
             askAgent
           />
         ) : (
@@ -419,6 +424,7 @@ export function ThirdPartyAppsCard() {
           <ErrorNotice
             className="mt-2"
             message={i18nT('pages.settings.securityPanel.trustedApps.change_failed', { detail: trustError })}
+            report={reportForError(trustErrorCause)}
             askAgent
             onDismiss={() => setTrustError(null)}
           />
@@ -551,7 +557,7 @@ export function registryTrustFailureMessage(err: unknown): string {
  *  for one would offer a decision that is not the operator's to make. */
 export function TrustedRegistriesCard() {
   const qc = useQueryClient()
-  const { data: trRaw, isError: trError, isFetching, refetch } = useQuery<TrustedRegistriesData>({
+  const { data: trRaw, isError: trError, error: trReadError, isFetching, refetch } = useQuery<TrustedRegistriesData>({
     queryKey: ['trusted-registries'],
     queryFn: api.listTrustedRegistries,
   })
@@ -572,6 +578,7 @@ export function TrustedRegistriesCard() {
   // The registry awaiting its grant confirm. Null when no modal is open.
   const [confirm, setConfirm] = useState<TrustedRegistryRow | null>(null)
   const [changeError, setChangeError] = useState<string | null>(null)
+  const [changeErrorCause, setChangeErrorCause] = useState<unknown>(null)
 
   const applyRegistrySnapshot = (snap: TrustedRegistriesData) => {
     qc.setQueryData(['trusted-registries'], snap)
@@ -593,6 +600,7 @@ export function TrustedRegistriesCard() {
     // refetch below renders with the file's full path; a second copy here would
     // show the same problem twice.
     setChangeError(isRegistryTrustCorrupt(err) ? null : registryTrustFailureMessage(err))
+    setChangeErrorCause(err)
     qc.invalidateQueries({ queryKey: ['trusted-registries'] })
   }
   const grant = useMutation({
@@ -645,6 +653,7 @@ export function TrustedRegistriesCard() {
           <ErrorNotice
             className="mt-1"
             message={i18nT('pages.settings.securityPanel.trustedRegistries.unavailable')}
+            report={reportForError(trReadError)}
             askAgent
             footer={
               <Btn onClick={() => { void refetch() }} disabled={isFetching} data-testid="trusted-registries-retry">
@@ -755,6 +764,7 @@ export function TrustedRegistriesCard() {
           <ErrorNotice
             className="mt-2"
             message={i18nT('pages.settings.securityPanel.trustedRegistries.change_failed', { detail: changeError })}
+            report={reportForError(changeErrorCause)}
             askAgent
             onDismiss={() => setChangeError(null)}
           />

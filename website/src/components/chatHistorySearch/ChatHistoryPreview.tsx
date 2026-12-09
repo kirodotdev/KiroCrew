@@ -14,6 +14,7 @@ import SearchHighlightContext from '../../hooks/SearchHighlightContext'
 import { fmtDate } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import type { ChatMessage } from '../../types'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
 
@@ -50,6 +51,7 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
 }) {
   const [range, setRange] = useState<Range | null>(null)
   const [failed, setFailed] = useState(false)
+  const [failReport, setFailReport] = useState<ErrorReport | undefined>(undefined)
   const [loading, setLoading] = useState<'earlier' | 'later' | 'first' | null>('first')
   const scrollerRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -71,8 +73,8 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
         if (which === 'earlier') return { ...prev, start: got.start, total: got.total, hasEarlier: got.has_earlier, rows: [...got.messages, ...prev.rows] }
         return { ...prev, end: got.end, total: got.total, rows: [...prev.rows, ...got.messages] }
       })
-    } catch {
-      if (!ctl.signal.aborted) setFailed(true)
+    } catch (e) {
+      if (!ctl.signal.aborted) { setFailReport(reportForError(e)); setFailed(true) }
     } finally {
       if (!ctl.signal.aborted) setLoading(null)
     }
@@ -136,7 +138,7 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
         {failed && (
           <div className="px-3 py-2">
             {/* The hand-off loses nothing: the panel holds only a search. */}
-            <ErrorNotice variant="inline" message={i18nT('components.chatHistorySearch.preview_error')} askAgent onHandoff={onHandoff} testId="chat-history-preview-error" />
+            <ErrorNotice variant="inline" message={i18nT('components.chatHistorySearch.preview_error')} report={failReport} askAgent onHandoff={onHandoff} testId="chat-history-preview-error" />
           </div>
         )}
         {range && range.hasEarlier && !range.moved && (

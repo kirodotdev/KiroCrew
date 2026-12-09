@@ -354,10 +354,13 @@ export function useRecordedThumb(sessionKey: string, turnId: string, enabled: bo
   url: string | null
   /** The load failed (network, HTTP error): not the same as "no recording". */
   failed: boolean
+  /** The rejection behind `failed`, for the notice's report. */
+  error: unknown
   retry: () => void
 } {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<unknown>(undefined)
   const [attempt, setAttempt] = useState(0)
   // Every finished card of a chat reads the same list, so with a query client they
   // share one cached read with each other and with the big view. The app SDK embed
@@ -386,7 +389,7 @@ export function useRecordedThumb(sessionKey: string, turnId: string, enabled: bo
         // Anything else is shown, with a retry.
         if (ctl.signal.aborted) return
         if (isCancelledError(e)) setAttempt(n => n + 1)
-        else setFailed(true)
+        else { setError(e); setFailed(true) }
       })
     // A list read before the card first asked can predate the turn's end, so lack
     // it or still count its frames as it records: read that one again, once.
@@ -401,7 +404,7 @@ export function useRecordedThumb(sessionKey: string, turnId: string, enabled: bo
     return () => ctl.abort()
   }, [client, sessionKey, turnId, enabled, attempt])
   const retry = useCallback(() => setAttempt(n => n + 1), [])
-  return { url: enabled ? url : null, failed: enabled && failed, retry }
+  return { url: enabled ? url : null, failed: enabled && failed, error, retry }
 }
 
 /** The session's recordings list as one query, shared by the finished cards and the big view. */

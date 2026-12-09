@@ -5,6 +5,7 @@ import { api } from '../api/client'
 import ErrorNotice from './ErrorNotice'
 
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { LISTING_FAILURE_KEYS, searchErrorCause, type SearchErrorCause } from '../lib/searchErrorCause'
 
@@ -44,6 +45,9 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
   /** A request failure, from the backend or the transport. */
   const [requestError, setRequestError] = useState('')
   const [requestErrorCause, setRequestErrorCause] = useState<SearchErrorCause | null>(null)
+  /** The rejection behind `requestError`, for its notice's report: the translated text
+   *  matches no recorded gateway failure. */
+  const [requestFailure, setRequestFailure] = useState<unknown>(null)
   const [failedBrowsePath, setFailedBrowsePath] = useState<string | undefined>(undefined)
   const [creating, setCreating] = useState(false)
   // A listing request is unsettled for the CURRENT ticket. Set by every `browse`, cleared only by
@@ -72,6 +76,7 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
   const clearRequestFailure = useCallback(() => {
     setRequestError('')
     setRequestErrorCause(null)
+    setRequestFailure(null)
     setFailedBrowsePath(undefined)
   }, [])
 
@@ -103,6 +108,7 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
       // shows the listing the drill left from.
       setRequestError(path ? i18nT(NAMED_PATH_KEYS[cause], { path }) : i18nT(LISTING_FAILURE_KEYS[cause]))
       setRequestErrorCause(cause)
+      setRequestFailure(err)
       setFailedBrowsePath(path)
     })
   }, [clearRequestFailure])
@@ -165,7 +171,7 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
       if (res.error) { setRequestError(res.error); setCreating(false); return }
       onCreated(name)
       onOpenChange(false); setSelectedDir(''); setWsName('')
-    } catch { setRequestError(i18nT('components.workspacePicker.failed_to_create_workspace')) }
+    } catch (err) { setRequestError(i18nT('components.workspacePicker.failed_to_create_workspace')); setRequestFailure(err) }
     setCreating(false)
   }
 
@@ -200,7 +206,7 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
               <input autoFocus type="text" aria-label={i18nT('components.workspacePicker.workspace_name')} placeholder={i18nT('components.workspacePicker.workspace_name_2')} value={wsName} onChange={e => { setWsName(e.target.value); setError(''); clearRequestFailure() }} {...ime.bindEnter({ onEnter: create, onEscape: leaveCreateForm })} className="bg-bg-elevated border border-border rounded px-2 py-1.5 text-[13px] font-mono text-text placeholder:text-muted focus:outline-hidden focus-visible:border-accent" />
               {error && <div className="text-[11px] text-danger">{error}</div>}
               {/* No hand-off: the workspace name in `wsName` and the chosen directory are unsaved until Create. */}
-              <ErrorNotice message={requestError} />
+              <ErrorNotice message={requestError} report={requestFailure ? reportForError(requestFailure) : undefined} />
               <div className="flex gap-2 justify-end">
                 <button onClick={leaveCreateForm} className="px-3 py-1.5 text-[12px] text-muted hover:text-text rounded">{i18nT('components.workspacePicker.back')}</button>
                 <button onClick={create} disabled={creating} className="px-3 py-1.5 text-[12px] bg-accent text-accent-fg rounded hover:bg-accent/80 disabled:opacity-50">{creating ? i18nT('components.workspacePicker.creating') : i18nT('components.workspacePicker.create')}</button>
@@ -233,7 +239,7 @@ export default function WorkspacePicker({ open, onOpenChange, anchorRef, onCreat
                   that failed, since the surface has no Refresh of its own. */}
               {requestError && (
                 <div className="flex items-center gap-2 pr-2" aria-busy={browsing || undefined}>
-                  <ErrorNotice className="flex-1 min-w-0" message={requestError} />
+                  <ErrorNotice className="flex-1 min-w-0" message={requestError} report={requestFailure ? reportForError(requestFailure) : undefined} />
                   {canRetryBrowse && (
                     // Relabelled and inert while its request is in flight, so the wait is visible
                     // and a second press is impossible. Inert-but-focusable like FolderPanel's

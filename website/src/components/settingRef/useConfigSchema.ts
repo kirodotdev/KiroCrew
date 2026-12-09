@@ -9,6 +9,7 @@
  */
 import { useQuery } from '@tanstack/react-query'
 import type { AllSettingsRecord, SchemaEntry } from './resolveSettingRef'
+import { attachReport, recordError } from '../../utils/errorReport'
 
 interface RawSchemaEntry {
   path: string
@@ -27,7 +28,10 @@ interface RawSchemaEntry {
 
 export async function fetchConfigSchema(): Promise<Map<string, SchemaEntry>> {
   const res = await fetch('/api/config/schema')
-  if (!res.ok) throw new Error(`Config schema fetch failed: ${res.status}`)
+  if (!res.ok) {
+    const message = `Config schema fetch failed: ${res.status}`
+    throw attachReport(new Error(message), recordError({ source: 'api', message, status: res.status, endpoint: '/api/config/schema' }))
+  }
   const json = (await res.json()) as { entries: RawSchemaEntry[] }
   const map = new Map<string, SchemaEntry>()
   for (const entry of json.entries ?? []) {

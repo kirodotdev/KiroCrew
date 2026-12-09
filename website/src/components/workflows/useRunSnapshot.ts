@@ -13,6 +13,7 @@
  */
 import { useQuery } from '@tanstack/react-query'
 import type { WfEvent } from './runModel'
+import { attachReport, recordError, reportForError, type ErrorReport } from '../../utils/errorReport'
 
 const CORE_API_BASE = '/api/workflows'
 
@@ -46,6 +47,8 @@ interface UseRunSnapshotResult {
   snapshot: RunSnapshot | null
   loading: boolean
   error: string | null
+  /** The failed read's report, for a notice. */
+  report: ErrorReport | undefined
   refresh: () => void
 }
 
@@ -60,7 +63,10 @@ export function useRunSnapshot(
         `${CORE_API_BASE}/runs/${encodeURIComponent(run_id!)}`,
         { credentials: 'same-origin' },
       )
-      if (!r.ok) throw new Error(`GET /runs/${run_id} → ${r.status}`)
+      if (!r.ok) {
+        const message = `GET /runs/${run_id} → ${r.status}`
+        throw attachReport(new Error(message), recordError({ source: 'api', message, status: r.status, endpoint: `${CORE_API_BASE}/runs/${encodeURIComponent(run_id!)}` }))
+      }
       return (await r.json()) as RunSnapshot
     },
     enabled: enabled && !!run_id,
@@ -72,6 +78,7 @@ export function useRunSnapshot(
     snapshot: query.data ?? null,
     loading: query.isLoading,
     error: query.error instanceof Error ? query.error.message : query.error ? String(query.error) : null,
+    report: reportForError(query.error),
     refresh: () => {
       query.refetch()
     },

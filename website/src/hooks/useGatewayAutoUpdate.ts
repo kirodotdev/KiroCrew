@@ -37,7 +37,7 @@ import { failedWithNoData } from '../api/queryState'
 import { setConfigPathValue, useOptimisticConfigPaths } from '../pages/settings/useOptimisticConfigPaths'
 import { i18nT } from '../i18n/t'
 import { errMessage } from '../utils/thunkError'
-import { parseErrorCode } from '../utils/errorReport'
+import { parseErrorCode, type ErrorReport } from '../utils/errorReport'
 
 const AUTO_UPDATE_PATH = 'auto_update'
 const CONFIG_KEY = ['kirocrewConfig'] as const
@@ -114,6 +114,8 @@ export type SwitchState = {
   readError?: unknown
   set: (next: boolean) => void
   saveError: string | null
+  /** The failed save request behind `saveError`, when the switch reports one. */
+  saveReport?: ErrorReport
 }
 
 /** The switch's 409 refusal: config.local.json owns the key. */

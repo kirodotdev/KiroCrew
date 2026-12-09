@@ -18,6 +18,7 @@ import ErrorNotice from '../ErrorNotice'
 import MarkdownRenderer from '../MarkdownRenderer'
 import ThinkingBlock from '../../pages/chat/ThinkingBlock'
 import { sliceCodePoints } from '../../utils/codePoints'
+import { reportForError } from '../../utils/errorReport'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { i18nT } from '../../i18n/t'
 
@@ -73,7 +74,7 @@ export default function WorkflowStepTranscript({
     }
     return (
       <div className="px-3 pb-2 pl-8 flex flex-col gap-1.5 text-[12px]">
-        <ErrorNotice variant="inline" message={i18nT('apps.workflows.workflowRunTree.transcript_load_failed')} askAgent />
+        <ErrorNotice variant="inline" message={i18nT('apps.workflows.workflowRunTree.transcript_load_failed')} report={reportForError(query.error)} askAgent />
       </div>
     )
   }

@@ -8,6 +8,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { api, type WebhooksView } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 /**
  * Settings entry point for inbound webhooks.
@@ -24,7 +25,7 @@ export function WebhooksPanel() {
 
   // Partial `api/client` mocks are common in this suite, so a missing method
   // must not throw on mount. Same defensive shape the other panels use.
-  const { data, isLoading, isError } = useQuery<WebhooksView | null>({
+  const { data, isLoading, isError, error } = useQuery<WebhooksView | null>({
     // Shares the page's `webhooks` PREFIX, so the page invalidating ['webhooks']
     // after minting or revoking a token refreshes this badge too — but keeps its
     // own leaf, because the page's queryFn substitutes an empty view where this
@@ -88,6 +89,7 @@ export function WebhooksPanel() {
                 variant="inline"
                 askAgent
                 message={i18nT('pages.settings.webhooksPanel.could_not_read_webhook_status')}
+                report={reportForError(error)}
               />
             )}
           </div>

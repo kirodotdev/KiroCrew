@@ -15,6 +15,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { useFolderSortMode } from '../../hooks/useFolderSortMode'
 import { i18nT } from '../../i18n/t'
 import type { ChatFolder } from '../../types'
+import { reportForError } from '../../utils/errorReport'
 import { orderFoldersWithPaths } from '../../utils/folderTree'
 import type { DashboardConfig } from '../chat/ChatSettings'
 
@@ -22,7 +23,7 @@ import type { DashboardConfig } from '../chat/ChatSettings'
 const folderCanBeDefault = (folder: ChatFolder): boolean => !folder.owner_app
 
 export function DefaultSessionFolderSetting({ disabled }: { disabled?: boolean }) {
-  const { data: folders = [], isSuccess: foldersLoaded, isError: foldersFailed, refetch: refetchFolders, isFetching: foldersFetching } = useQuery<ChatFolder[]>({
+  const { data: folders = [], isSuccess: foldersLoaded, isError: foldersFailed, error: foldersError, refetch: refetchFolders, isFetching: foldersFetching } = useQuery<ChatFolder[]>({
     queryKey: ['chat-folders'],
     queryFn: () => api.chatFolders(),
   })
@@ -99,6 +100,7 @@ export function DefaultSessionFolderSetting({ disabled }: { disabled?: boolean }
             variant="inline"
             askAgent
             message={i18nT('pages.settings.chatPanel.default_session_folder_load_failed')}
+            report={reportForError(foldersError)}
           />
           <Btn onClick={() => { void refetchFolders() }} disabled={foldersFetching}>
             {i18nT('pages.settings.chatPanel.retry')}
@@ -111,6 +113,7 @@ export function DefaultSessionFolderSetting({ disabled }: { disabled?: boolean }
         variant="inline"
         askAgent
         message={error ? i18nT('pages.settings.chatPanel.default_session_folder_save_failed') : null}
+        report={error ? reportForError(error) : undefined}
       />
     </>
   )

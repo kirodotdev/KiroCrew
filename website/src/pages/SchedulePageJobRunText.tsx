@@ -3,6 +3,7 @@ import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
 import type { CronJob } from '../types'
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 
 /** The job dialog's last error or last output. The list sends a preview of a long
  * one; this reads them whole (re-read on each `crons` push), for the list row's run
@@ -17,7 +18,7 @@ export function JobRunText({ job }: { job: CronJob }) {
   return (
     <>
       {/* No hand-off: JobForm draft. Only while the list's preview stands in for the whole text. */}
-      {hasRunText && fullJob.isError && runText === job && <ErrorNotice message={i18nT('pages.schedulePage.full_run_text_load_failed')} testId="schedule-job-full-text-error" />}
+      {hasRunText && fullJob.isError && runText === job && <ErrorNotice message={i18nT('pages.schedulePage.full_run_text_load_failed')} report={reportForError(fullJob.error)} testId="schedule-job-full-text-error" />}
       {/* The run's persisted `last_error` is an error by origin (the job
           FAILED), so it takes the shared surface with the 'Last Error'
           label as its title. `whitespace-pre-wrap` on the notice body

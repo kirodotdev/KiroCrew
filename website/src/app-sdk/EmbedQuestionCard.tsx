@@ -36,6 +36,7 @@ import StatusNotice from '../components/StatusNotice'
 import { i18nT } from '../i18n/t'
 import { AcceptedBodyUnreadable, ApiError } from '../api/apiError'
 import { answerFailureKey, answerRestoredNotice, answersAsText } from '../utils/questionAnswers'
+import { reportForError } from '../utils/errorReport'
 import { answeredByIntermediary } from '../utils/sendDelivery'
 import type { AppApi } from './scopedApi'
 
@@ -215,7 +216,7 @@ export default function EmbedQuestionCard({ api, slot, pending, loadFailed, onRe
         <div className="shrink-0 px-3 pt-2">
           {/* No hand-off: the embed composer's unsent draft is local state the
               hand-off's navigation would discard; the poll retries on its own. */}
-          <ErrorNotice message={i18nT('components.pendingQuestionCard.load_failed')} testId="chat-embed-question-load-failed" />
+          <ErrorNotice message={i18nT('components.pendingQuestionCard.load_failed')} report={reportForError(queryClient.getQueryState(queryKey(slot))?.error)} testId="chat-embed-question-load-failed" />
         </div>
       )}
     </>

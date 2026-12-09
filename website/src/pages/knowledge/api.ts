@@ -1,4 +1,5 @@
 import { apiTransport } from '../../api/apiTransport'
+import { attachReport, recordError, requestPath } from '../../utils/errorReport'
 
 /** A failed knowledge request; `code` is the server's machine-readable reason, when it sent one. */
 export class KnowledgeApiError extends Error {
@@ -20,7 +21,8 @@ export async function knowledgeApi<T>(path: string, opts?: RequestInit): Promise
       if (body?.error) msg = body.error
       if (typeof body?.code === 'string') code = body.code
     } catch { /* non-JSON body — keep status line */ }
-    throw new KnowledgeApiError(msg, code)
+    // A gateway call that failed: journaled like the api client's, with the report pinned.
+    throw attachReport(new KnowledgeApiError(msg, code), recordError({ source: 'api', message: msg, status: r.status, code, endpoint: requestPath(`/api/knowledge${path}`) }))
   }
   return r.json()
 }

@@ -615,6 +615,8 @@ export interface ThemeContextValue {
   setSunSchedule: (sun: Pick<ThemeSchedule, 'method' | 'latitude' | 'longitude'>) => void
   /** The last `setSchedule` save was refused; this device still uses those times. */
   scheduleSaveFailed: boolean
+  /** The rejection behind `scheduleSaveFailed`, for its notice's report. */
+  scheduleSaveError?: Error | null
   colorTheme: ColorTheme
   /**
    * The theme the shell paints: `HIGH_CONTRAST_THEME` while the Contrast setting
@@ -1222,7 +1224,7 @@ function useThemeState(): ThemeContextValue {
     }) => api.updateThemeConfig(body),
   })
   // Its own observer: a mode or colour write right after would drop this save's onError.
-  const { mutate: persistSchedule } = useMutation({
+  const { mutate: persistSchedule, error: scheduleSaveError } = useMutation({
     mutationFn: (body: { schedule_light: string; schedule_dark: string }) => api.updateThemeConfig(body),
   })
   const { schedule, setSchedule, setSunSchedule, adoptSchedule, saveFailed: scheduleSaveFailed } = useThemeSchedule(mode, setResolved, persistSchedule)
@@ -1763,6 +1765,7 @@ function useThemeState(): ThemeContextValue {
     setSchedule,
     setSunSchedule,
     scheduleSaveFailed,
+    scheduleSaveError,
     colorTheme,
     paintedTheme: highContrast ? HIGH_CONTRAST_THEME : colorTheme,
     setColorTheme,

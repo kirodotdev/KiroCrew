@@ -16,6 +16,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import {
   argvLine,
   commandSetUnchanged,
@@ -231,7 +232,7 @@ function PreviewLaunch({ name }: { name: string }) {
     return <p className="m-0 text-[12px]">{i18nT('pages.mcpManagement.details_runs_loading')}</p>
   }
   if (q.isError) {
-    return <ErrorNotice variant="inline" message={i18nT('pages.mcpManagement.details_runs_failed')} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+    return <ErrorNotice variant="inline" message={i18nT('pages.mcpManagement.details_runs_failed')} report={reportForError(q.error)} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
   }
   return (
     <LaunchBlock

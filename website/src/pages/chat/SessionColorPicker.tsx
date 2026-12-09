@@ -6,6 +6,7 @@ import { colorName } from '../../utils/sessionColors'
 import { api } from '../../api/client'
 import { Popover, PopoverTrigger, PopoverContent } from '../../components/ui/popover'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 
 import { i18nT } from '../../i18n/t'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -14,6 +15,8 @@ export default function SessionColorPicker({ slotKey, colorIndex }: { slotKey?: 
   const { paletteColors } = useSessionPalette()
   const [open, setOpen] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  // The refused save call behind `saveError`, for its notice's report.
+  const [saveErrorCause, setSaveErrorCause] = useState<unknown>(null)
   // Generation counter for in-flight saves. Two rapid picks race: if the first
   // request fails AFTER the second succeeded, a naive rollback would overwrite
   // the newer, persisted colour. Only the latest write may close the popover,
@@ -50,11 +53,12 @@ export default function SessionColorPicker({ slotKey, colorIndex }: { slotKey?: 
         confirmed.current = idx
         setOpen(false)
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (gen !== writeGen.current) return
         writeGen.current = 0
         dispatch(sseSlotColor({ key: slotKey, color_index: confirmed.current }))
         setSaveError(i18nT('pages.chat.sessionColorPicker.save_failed'))
+        setSaveErrorCause(e)
       })
   }
 
@@ -75,7 +79,7 @@ export default function SessionColorPicker({ slotKey, colorIndex }: { slotKey?: 
         <div className="text-[11px] text-muted mt-1.5">{i18nT('pages.chat.sessionColorPicker.change_your_color_palette_in_display_settings')}</div>
         {/* askAgent on: the picker holds no draft — the store is already rolled
             back to the colour the server kept, so a hand-off loses nothing. */}
-        <ErrorNotice variant="inline" message={saveError} askAgent className="mt-1.5 max-w-[240px]" onDismiss={() => setSaveError(null)} />
+        <ErrorNotice variant="inline" message={saveError} report={saveErrorCause ? reportForError(saveErrorCause) : undefined} askAgent className="mt-1.5 max-w-[240px]" onDismiss={() => setSaveError(null)} />
       </PopoverContent>
     </Popover>
   )

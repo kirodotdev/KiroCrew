@@ -76,8 +76,8 @@ export interface FrameHostOptions {
   mint(appName: string, frameId?: string, providerId?: string): Promise<Minted>
   theme(): 'dark' | 'light'
   /** The frame could not load or activate the module. `why` is for the log;
-   *  `cause` is what the user is told. */
-  onFailed(frame: PreviewFrame, why: string, cause: FailureCause): void
+   *  `cause` is what the user is told; `error` is the mint's rejection, when it failed. */
+  onFailed(frame: PreviewFrame, why: string, cause: FailureCause, error?: unknown): void
   onTextPatternsOff(appName: string, ids: string[]): void
   /** Escape pressed inside a card. */
   onEscape(): void
@@ -277,11 +277,11 @@ export class FrameHost {
       left: 0, top: 0, width: DEFAULT_SIZE.width, height: DEFAULT_SIZE.height, anchor: null,
       overlay: false, regions: [], invocation: 0, rate: freshRate(),
     }
-    const fail = (why: string, cause: FailureCause) => {
+    const fail = (why: string, cause: FailureCause, error?: unknown) => {
       if (frame.state !== 'loading') return
       frame.state = 'failed'
       settle(false)
-      this.opts.onFailed(frame, why, cause)
+      this.opts.onFailed(frame, why, cause, error)
       this.destroy(frame)
     }
     const timer = window.setTimeout(() => fail('timeout', 'timeout'), READY_TIMEOUT_MS)
@@ -313,9 +313,9 @@ export class FrameHost {
         // Renew the capability well before it lapses, while the frame lives.
         this.renewals.set(frame, window.setInterval(() => { void this.renew(frame) }, renewIntervalMs(minted.ttl)))
       },
-      () => {
+      (error: unknown) => {
         window.clearTimeout(timer)
-        fail('mint', 'unavailable')
+        fail('mint', 'unavailable', error)
       },
     )
     return frame

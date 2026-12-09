@@ -158,5 +158,5 @@ export function useCrewWindowModelPicker({ instanceId, slotKey, slotPath, slot, 
   // A failed capability read hides the effort level, so say so (as a split
   // pane does) rather than let it look unsupported. A 404 is a slot the peer has
   // not registered yet, not a failure (`selectionCapabilitiesFailed`).
-  return { chipProps, portal, error, clearError: () => setError(null), effortCapsFailed: selectionCapabilitiesFailed(selectionQ) }
+  return { chipProps, portal, error, clearError: () => setError(null), effortCapsFailed: selectionCapabilitiesFailed(selectionQ), effortCapsError: selectionQ.error }
 }

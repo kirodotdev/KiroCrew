@@ -9,6 +9,7 @@ import { TagListEditor } from './SlackPanel'
 import { api, type IMessageConfigData, type IMessageConfigSave } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
 /** Brand name — do-not-translate, so it lives here rather than in the catalog. */
 const CHANNEL_NAME = "iMessage"
@@ -104,7 +105,7 @@ function connectionHint(config: IMessageConfigData): string {
 /** iMessage channel-integration settings. */
 export function IMessagePanel() {
   const qc = useQueryClient()
-  const { data, isLoading, isError } = useQuery<IMessageConfigData>({
+  const { data, isLoading, isError, error: loadError } = useQuery<IMessageConfigData>({
     queryKey: ['imessage-config'],
     queryFn: api.getIMessageConfig,
     retry: false,
@@ -187,7 +188,7 @@ export function IMessagePanel() {
 
   if (isLoading) return <p className="text-[13px] text-muted p-4">{i18nT('pages.settings.iMessagePanel.loading')}</p>
   // Nothing to lose here: the form is not mounted in this branch.
-  if (isError || !data || !draft) return <ErrorNotice className="m-4" message={i18nT('pages.settings.iMessagePanel.cannot_load')} askAgent />
+  if (isError || !data || !draft) return <ErrorNotice className="m-4" message={i18nT('pages.settings.iMessagePanel.cannot_load')} report={loadError ? reportForError(loadError) : undefined} askAgent />
 
   const upd = (patch: Partial<Draft>) => setDraft(d => (d ? { ...d, ...patch } : d))
   // Off macOS every input would persist a setting that can never take effect,

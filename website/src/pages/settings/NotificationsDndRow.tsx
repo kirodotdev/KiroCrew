@@ -10,6 +10,7 @@ import { SettingsSelect } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { fmtTime } from '../../i18n/format'
 import { NOTIFICATION_DND_KEY, useNotificationDnd } from '../../hooks/useNotificationDnd'
 import { MUTE_CHOICES, MUTED_NOW, muteEnd, muteLabel, type MuteChoice } from './muteChoices'
@@ -77,6 +78,7 @@ export function DoNotDisturbRow() {
         <ErrorNotice
           className="mt-1"
           message={i18nT('pages.settings.notificationsPanel.dnd_load_failed')}
+          report={reportForError(qc.getQueryState(NOTIFICATION_DND_KEY)?.error)}
           askAgent
         />
       )}
@@ -84,6 +86,7 @@ export function DoNotDisturbRow() {
         <ErrorNotice
           className="mt-1"
           message={i18nT('pages.settings.notificationsPanel.dnd_save_failed')}
+          report={reportForError(save.error)}
           onDismiss={() => save.reset()}
           askAgent
         />

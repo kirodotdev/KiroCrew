@@ -20,6 +20,7 @@ import { PostureDisclosureRow, CODE_BASE as POSTURE_CODE_BASE } from './PostureD
 import { MobileConnectMethodsReadError } from './MobileConnectMethodsReadError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 
 // Shared with PostureDisclosure so the repo URL lives in exactly one place.
 export const CODE_BASE = POSTURE_CODE_BASE
@@ -191,7 +192,7 @@ function SandboxRow({ sandbox, loading, platform }: {
 export function PostureSection() {
   const status = useAppSelector(s => s.dashboard.status)
   const yolo = status?.yolo ?? false
-  const { data: dc, isError: dcError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
+  const { data: dc, isError: dcError, error: dcReadError } = useQuery<DeniedCommandsData>({ queryKey: ['denied-commands'], queryFn: api.deniedCommands })
   // The posture registry supersedes the old flat `securityStats` counts — it
   // carries the same numbers PLUS the items behind them, so the panel reads one
   // endpoint instead of two. Long staleTime: the controls are code-derived and
@@ -199,7 +200,7 @@ export function PostureSection() {
   // comes from the `denied-commands` query above and is invalidated on mutation).
   // Its `sandbox` field follows config.json, so the config refresh frame and the
   // reconnect re-read both invalidate this key (`hooks/websocket/serverState.ts`).
-  const { data: posture, isLoading: postureLoading, isError: postureError } = useQuery<SecurityPostureData>({
+  const { data: posture, isLoading: postureLoading, isError: postureError, error: postureReadError } = useQuery<SecurityPostureData>({
     queryKey: ['security-posture'],
     queryFn: api.securityPosture,
     staleTime: 300_000,
@@ -238,6 +239,7 @@ export function PostureSection() {
             <ErrorNotice
               className="my-1"
               message={i18nT('pages.settings.securityPanel.security_posture_detail_is_temporarily_unavailab')}
+              report={reportForError(postureReadError)}
               askAgent
             />
           ) : postureLoading ? (
@@ -275,6 +277,9 @@ export function PostureSection() {
                 countOverride={control.key !== 'denied_commands'
                   ? undefined
                   : dc ? enabledBuiltins : dcError ? null : undefined}
+                // Only the denied-commands read is a gateway failure; a control the
+                // server itself flags unavailable has no failed call to report.
+                report={control.key === 'denied_commands' && !dc && dcReadError ? reportForError(dcReadError) : undefined}
                 // The custom-pattern sentence carries no count on purpose: a count
                 // here would need per-locale plural forms to say "1 pattern" vs
                 // "2 patterns" (the previous raw-English version read "1 custom

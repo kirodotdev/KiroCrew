@@ -37,6 +37,7 @@ import {
   stillSendingSentence,
 } from './decisionsProviderQuery'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 
 /**
@@ -671,6 +672,7 @@ export function DecisionsCard() {
               ? 'pages.developer.featurePreviewsTab.decisions_backend_required'
               : 'pages.developer.featurePreviewsTab.decisions_config_unavailable',
           )}
+          report={reportForError(configQ.error ?? dashCfgQ.error ?? consentQ.error ?? modelsQ.error)}
         />
       )}
       {(consentMut.isError || scopeMut.isError || configMut.isError || budgetMut.isError) && (
@@ -691,6 +693,7 @@ export function DecisionsCard() {
                 })
               : i18nT('pages.developer.featurePreviewsTab.decisions_save_failed')
           }
+          report={reportForError(scopeMut.error ?? consentMut.error ?? configMut.error ?? budgetMut.error)}
         />
       )}
       {view.supported && (

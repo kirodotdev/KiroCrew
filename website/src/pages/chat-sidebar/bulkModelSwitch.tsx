@@ -233,6 +233,7 @@ export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
               <ErrorNotice
                 className="flex-1 min-w-[12rem]"
                 message={i18nT('pages.chatSidebar.model_list_failed')}
+                report={bulkModelsQuery.failureReport}
                 testId="bulk-model-roster-error"
               />
               {/* Busy through aria-disabled and the click guard, never native

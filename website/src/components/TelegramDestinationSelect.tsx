@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { ConfiguredChannelTarget } from '../types'
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 import ErrorNotice from './ErrorNotice'
 import SimpleSelect from './SimpleSelect'
 
@@ -36,7 +37,7 @@ export function useTelegramDestinations() {
     ...chats.map(t => ({ id: t.target_id, label: i18nT('components.jobForm.telegram_private_chat', { id: t.target_id.slice(USER_PREFIX.length) }) })),
     ...(topics ?? []).map(t => ({ id: t.target_id, label: i18nT('components.jobForm.telegram_topic', { name: t.label }) })),
   ]
-  return { rows, connected: chats.length > 0, failed: !!(targetsError || topicsError) }
+  return { rows, connected: chats.length > 0, failed: !!(targetsError || topicsError), error: targetsError ?? topicsError }
 }
 
 /** Where on Telegram a scheduled job reports: the private chat, or one of its
@@ -49,11 +50,11 @@ export default function TelegramDestinationSelect({ value, onChange, labelled = 
   /** Show the field's label and hint above it (the form's vertical layout). */
   labelled?: boolean
 }) {
-  const { rows, connected, failed } = useTelegramDestinations()
+  const { rows, connected, failed, error } = useTelegramDestinations()
   // No hand-off: the notice sits beside the job form's unsaved input, which a
   // hand-off would discard.
   const notice = failed && (
-    <ErrorNotice variant="inline" message={i18nT('components.jobForm.telegram_destination_load_failed')} />
+    <ErrorNotice variant="inline" message={i18nT('components.jobForm.telegram_destination_load_failed')} report={reportForError(error)} />
   )
   if (!connected && !value) return notice || null
   // A saved destination the lists no longer carry is still shown, so opening the

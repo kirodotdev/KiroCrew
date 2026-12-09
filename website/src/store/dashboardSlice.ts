@@ -16,6 +16,7 @@ import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
 import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 
 /** A dashboard socket that the Kiro relay ended for a reason a reconnect cannot
  *  fix on its own: its token could not be renewed (`session_ended`), or the
@@ -124,7 +125,7 @@ export const confirmOrphanUnread = createAsyncThunk(
 export const changeApprovalMode = createAsyncThunk<
   string,
   { mode: string; slot?: string },
-  { rejectValue: { code: string; message: string } }
+  { rejectValue: { code: string; message: string; report?: ErrorReport } }
 >(
   'dashboard/changeApprovalMode',
   async ({ mode, slot }, { rejectWithValue, getState }) => {
@@ -147,6 +148,8 @@ export const changeApprovalMode = createAsyncThunk<
       return rejectWithValue({
         code,
         message: e instanceof Error ? e.message : String(e),
+        // The journal entry's plain fields, for the refusal notice's report.
+        report: reportForError(e),
       })
     }
     return mode

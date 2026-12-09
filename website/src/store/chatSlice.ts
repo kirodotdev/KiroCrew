@@ -24,6 +24,7 @@ import { isClosedIncarnation, watchCloseOutcome } from './dashboard/closeWatch'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { isNoteRow } from '../lib/noteContract'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
+import { reportForError } from '../utils/errorReport'
 import type { RootState } from './index'
 import type { ChatMessage, ChatSlot, SideSnapshot, TurnIdentityFields } from '../types'
 import { SOFT_STOP_DEBOUNCE_MS } from '../pages/chat/types'
@@ -787,7 +788,7 @@ export const deleteSlot = createAsyncThunk<
       // A refused discard is quiet: the caller never asked the user to close anything.
       if (discard) throw new Error('discard refused')
       if (uncoded) {
-        const notice = () => dispatch({ type: 'chat/setCloseRefused', payload: { key, title: refusedTitle, reason: 'failed' } })
+        const notice = () => dispatch({ type: 'chat/setCloseRefused', payload: { key, title: refusedTitle, reason: 'failed', report: reportForError(err) } })
         const shouldNotice = (readFailed: boolean) => {
           const dashboard = (getState() as RootState).dashboard
           const confirmedClose = (dashboard.closeConfirmations?.[key] ?? 0) !== confirmationsAtStart
@@ -809,7 +810,7 @@ export const deleteSlot = createAsyncThunk<
       } else {
         dispatch({
           type: 'chat/setCloseRefused',
-          payload: { key, title: refusedTitle, reason: closeRefusalIsHistoryWrite(err) ? 'historyWrite' : 'failed' },
+          payload: { key, title: refusedTitle, reason: closeRefusalIsHistoryWrite(err) ? 'historyWrite' : 'failed', report: reportForError(err) },
         })
       }
       throw new Error('save failed')

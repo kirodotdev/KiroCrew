@@ -8,6 +8,7 @@ import { fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { slotRowByKey } from '../../store/slotIndex'
 import { useAppSelector } from '../../store'
+import { reportForError } from '../../utils/errorReport'
 
 const ACTION_BTN =
   'inline-flex items-center gap-2 text-[12px] leading-5 font-medium text-balance px-3 py-1 rounded-md border-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-colors'
@@ -102,6 +103,7 @@ export function LimitContinueRow({ slot, resetAt, time, offer = true, children }
       {toggle.isError && (
         <ErrorNotice
           message={i18nT('pages.chat.errorCard.limit_continue_failed')}
+          report={reportForError(toggle.error)}
           variant="inline"
           noHandoffReason="This card exists because the chat's agent has no allowance left until the limit resets; an Ask-the-agent chat would be refused the same way."
           testId="error-card-limit-continue-failed"

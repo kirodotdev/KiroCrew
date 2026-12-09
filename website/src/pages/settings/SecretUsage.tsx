@@ -5,6 +5,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Card, CardTitle } from '../../components/ui'
 import { api, type SecretsUsageResponse, type SecretUsagePlace } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { fmtList } from '../../i18n/format'
 import { FieldRow, FieldRows } from '../../components/ui/field-row'
 
@@ -66,7 +67,7 @@ export function SecretUsageCard({ name, allowAgentHandoff, signInHosts = [] }: {
     <Card className="mb-0 py-3.5">
       <CardTitle>{i18nT('settings.secrets.usage_title')}</CardTitle>
       {isError ? (
-        <ErrorNotice variant="inline" askAgent={allowAgentHandoff} message={i18nT('settings.secrets.usage_error', { error: (error as Error).message })} />
+        <ErrorNotice variant="inline" askAgent={allowAgentHandoff} message={i18nT('settings.secrets.usage_error', { error: (error as Error).message })} report={reportForError(error)} />
       ) : isLoading ? (
         <p className="text-[13px] text-muted">{i18nT('settings.secrets.loading')}</p>
       ) : (

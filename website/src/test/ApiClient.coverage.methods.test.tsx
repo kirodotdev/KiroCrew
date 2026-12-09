@@ -600,7 +600,7 @@ describe('voice synthesis request ownership', () => {
       await expect(api.voiceSynthesize('slot-1', '你好', { request_id: 'request-1' })).rejects.toBeInstanceOf(ApiError)
       expect(failed).toHaveBeenCalledOnce()
       expect((failed.mock.calls[0][0] as CustomEvent).detail).toEqual({
-        slot: 'slot-1', request_id: 'request-1', code: 'voice_model_config_invalid',
+        slot: 'slot-1', request_id: 'request-1', code: 'voice_model_config_invalid', status: 502,
       })
     } finally {
       window.removeEventListener('voice-synthesis-failed', failed)

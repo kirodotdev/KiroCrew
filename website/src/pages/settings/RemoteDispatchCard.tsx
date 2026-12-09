@@ -9,6 +9,7 @@ import { SettingsCard, SettingsToggle } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
 import { saveFailureText } from '../../api/apiError'
+import { reportForError } from '../../utils/errorReport'
 
 /** The config path this card's switch writes, joined as `previewFlagConfigPath` does. */
 const configPath = ['work_ledger', 'remote_dispatch'].join('.')
@@ -50,6 +51,7 @@ export function RemoteDispatchCard() {
       <SettingsCard>
         <ErrorNotice
           message={i18nT('pages.developer.featurePreviewsTab.remote_dispatch_load_failed')}
+          report={reportForError(cfgQ.error)}
           variant="inline"
           askAgent
           testId="remote-dispatch-load-error"

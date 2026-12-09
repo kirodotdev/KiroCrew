@@ -23,6 +23,7 @@ import {
 import { i18nT } from '../../i18n/t'
 import { deriveLoadedMcpTools } from '../../lib/mcpLoadedTools'
 import { useAppSelector } from '../../store'
+import { reportForError } from '../../utils/errorReport'
 import type { ChatMessage, McpServer } from '../../types'
 import InitialPromptSubmenu from './InitialPromptSubmenu'
 import McpToolsPanel from './McpToolsPanel'
@@ -274,11 +275,13 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
                       variant="inline"
                       className="mt-2"
                       message={i18nT('pages.chat.mcpInfoButton.load_failed')}
+                      report={reportForError(serversQ.error ?? fullServersQ.error)}
                     />
                     <ErrorNoticeMenuItem
                       Item={DropdownMenuItem}
                       message={i18nT('pages.chat.mcpInfoButton.load_failed')}
                       describedBy={mcpServersErrorId}
+                      report={reportForError(serversQ.error ?? fullServersQ.error)}
                     />
                   </>
                 )}

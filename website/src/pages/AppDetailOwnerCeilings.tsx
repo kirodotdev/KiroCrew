@@ -20,6 +20,7 @@ import { apiErrorCode, isPermissionRefusal } from '../api/apiError'
 import { Btn, Card, CardTitle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { CeilingField, CeilingFormProblem, toForm, toWire, type CeilingFormValue } from './appDetailOwnerCeilingFields'
 
 /** The fragment an app's page links to; the page scrolls here once the ceilings load. */
@@ -68,6 +69,7 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState('')
+  const [errorReport, setErrorReport] = useState<ErrorReport>()
   // A new revision or declaration (a save here, the page reading a change made elsewhere,
   // an app update) replaces the form in this same render, so no control ever renders
   // against a draft made for other fields.
@@ -85,11 +87,13 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
     if (problem) return
     setSaved(false)
     setError('')
+    setErrorReport(undefined)
     setSaving(true)
     try {
       onSaved(await api.setAppOwnerCeiling(appName, ceiling.file, values, ceiling.revision))
       setSaved(true)
     } catch (e) {
+      setErrorReport(reportForError(e))
       if (apiErrorCode(e) === 'owner_ceiling_changed') {
         setError(i18nT('pages.appDetailPage.owner_ceilings_changed'))
         onStale()
@@ -135,7 +139,7 @@ function OwnerCeilingCard({ appName, ceiling, onSaved, onStale }: {
               `!sticky` because the card positions each of its children `relative`. */}
           <div className="!sticky bottom-0 z-10 mt-3 grid gap-2 border-t border-border bg-card py-2" data-testid="owner-ceiling-save-row">
             {/* No hand-off: the unsaved form is local state that the hand-off's navigation would discard. */}
-            {error && <ErrorNotice message={error} variant="inline" />}
+            {error && <ErrorNotice message={error} report={errorReport} variant="inline" />}
             <div className="flex items-center gap-2">
               <Btn primary onClick={() => void save()} disabled={saving || !dirty || Boolean(problem)} busy={saving}>{i18nT('pages.appDetailPage.owner_ceilings_save')}</Btn>
               {problem && (

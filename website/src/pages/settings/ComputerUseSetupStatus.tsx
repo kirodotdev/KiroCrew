@@ -5,6 +5,7 @@ import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import type { ComputerUsePermissions, ComputerUseSetupDoc } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import { blockedKey, openSystemSettings, problemText, readinessFor, sessionKindKey, type Readiness, type SetupPane } from './computerUseSetup'
 
@@ -112,7 +113,7 @@ export function ComputerUseSetupStatus({
     if (part === 'details') return null
     return wrap(
       <div className="flex flex-wrap items-center gap-3">
-        <ErrorNotice className="flex-1 min-w-[16rem]" askAgent={handoff} message={i18nT('pages.settings.computerUseSetup.status_load_error')} />
+        <ErrorNotice className="flex-1 min-w-[16rem]" askAgent={handoff} message={i18nT('pages.settings.computerUseSetup.status_load_error')} report={reportForError(setupQ.error)} />
         <Btn onClick={() => setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
       </div>,
     )
@@ -143,7 +144,7 @@ export function ComputerUseSetupStatus({
   // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
   const rereadFailed = setupQ.isError && summary ? (
     <div className="mb-2 flex flex-wrap items-center gap-3" data-testid="cu-status-reread-error">
-      <ErrorNotice className="flex-1 min-w-[16rem]" askAgent={handoff} message={i18nT('pages.sessionsTab.could_not_refresh')} />
+      <ErrorNotice className="flex-1 min-w-[16rem]" askAgent={handoff} message={i18nT('pages.sessionsTab.could_not_refresh')} report={reportForError(setupQ.error)} />
       <Btn onClick={() => setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
     </div>
   ) : null
@@ -264,7 +265,7 @@ export function ComputerUseSetupStatus({
                 <p className="m-0 pt-1 text-[12px] text-muted" data-testid="cu-restart-hint">{i18nT('pages.settings.computerUseSetup.restart_hint')}</p>
               )}
               {/* Restart driver and Run check are this instance's mutation, so its failure shows here. */}
-              <ErrorNotice variant="inline" askAgent={handoff} message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null} />
+              <ErrorNotice variant="inline" askAgent={handoff} message={actionMut.isError ? i18nT('pages.settings.computerUseSetup.action_failed') : null} report={actionMut.isError ? reportForError(actionMut.error) : undefined} />
               {part === 'all' && readiness !== 'off' && readiness !== 'unavailable' && (
                 <p className="m-0 pt-1 text-[12px] text-muted">{i18nT('pages.settings.computerUseSetup.turn_off_hint')}</p>
               )}

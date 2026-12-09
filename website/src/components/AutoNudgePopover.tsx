@@ -9,6 +9,7 @@ import { cronJobsQuery } from '../api/cronJobsQuery'
 import { runBelongsToSlot } from '../components/workflows/runModel'
 import { loadGoalDraft, saveGoalDraft, type GoalDraft } from '../utils/goalDrafts'
 import { DRAFT_SAVE_DEBOUNCE_MS } from '../utils/draftConstants'
+import { reportForError } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
 import { fmtTimeNumeric } from '../i18n/format'
@@ -152,7 +153,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
   // consumer of the same key. `enabled: open` keeps a zero-token watch from
   // costing a request on every chat render just to say "still nothing".
   const queryClient = useQueryClient()
-  const { data: cronJobs, isError: watchesFailed, refetch: refetchWatches } = useQuery({
+  const { data: cronJobs, isError: watchesFailed, error: watchesError, refetch: refetchWatches } = useQuery({
     ...cronJobsQuery,
     enabled: open && content === undefined,
   })
@@ -833,6 +834,7 @@ export default function AutoNudgePopover({ slotKey, loop, open, onOpenChange, on
             <ErrorNotice
               variant="inline"
               testId="auto-nudge-watches-error"
+              report={reportForError(watchesError)}
               message={i18nT('components.autoNudgePopover.watches_load_failed')}
             />
             <button

@@ -8,6 +8,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { api } from '../../api/client'
 import type { ComputerUseConfigData, ComputerUseSetupAction, ComputerUseSetupDoc, ComputerUseSetupStep } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { COMPUTER_USE_SETUP_QK, useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import {
   sessionKindKey,
@@ -426,7 +427,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   // the one action that can fix it.
   if (setupQ.isError && !doc) {
     title = i18nT('pages.settings.computerUseSetup.error_title')
-    body = <ErrorNotice askAgent message={i18nT('pages.settings.computerUseSetup.status_load_error')} />
+    body = <ErrorNotice askAgent message={i18nT('pages.settings.computerUseSetup.status_load_error')} report={reportForError(setupQ.error)} />
     actions = checkAgainBtn
   }
 

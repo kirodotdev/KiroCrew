@@ -16,6 +16,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn, Input } from '../../components/ui'
 import { fmtPercent, fmtUnit } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { useKiroSignInOffered } from '../developer/useKiroSignInOffered'
 import { useOpenKiroSignIn } from '../developer/useOpenKiroSignIn'
 import { DecisionsHostedKeyField } from './DecisionsHostedKeyField'
@@ -204,6 +205,7 @@ function SageMakerFields({
             sageMakerRefusal(testMut.error) ??
             i18nT('pages.developer.featurePreviewsTab.decisions_provider_sagemaker_test_request_failed')
           }
+          report={reportForError(testMut.error)}
         />
       )}
     </div>
@@ -481,6 +483,7 @@ export function DecisionsProviderPicker({
         variant="inline"
         askAgent
         message={i18nT('pages.developer.featurePreviewsTab.decisions_provider_unavailable')}
+        report={reportForError(providerQ.error)}
       />
     )
   }
@@ -721,6 +724,7 @@ export function DecisionsProviderPicker({
         <ErrorNotice
           variant="inline"
           message={i18nT('pages.developer.featurePreviewsTab.decisions_provider_unavailable')}
+          report={reportForError(providerQ.error)}
         />
       )}
       {/* Without the memory figure no preset can be marked recommended; say so
@@ -730,6 +734,7 @@ export function DecisionsProviderPicker({
           variant="inline"
           askAgent
           message={i18nT('pages.developer.featurePreviewsTab.decisions_provider_memory_unavailable')}
+          report={reportForError(memQ.error)}
         />
       )}
       {/* Every option is refused: one plain sentence above them, so a list of greyed
@@ -828,6 +833,7 @@ export function DecisionsProviderPicker({
               variant="inline"
               askAgent
               message={i18nT('pages.developer.featurePreviewsTab.decisions_runtime_poll_unavailable')}
+              report={reportForError(runtimeQ.error)}
             />
           )}
           {chosenRuntime ? (
@@ -909,6 +915,7 @@ export function DecisionsProviderPicker({
           variant="inline"
           askAgent
           message={i18nT('pages.developer.featurePreviewsTab.decisions_provider_remove_failed')}
+          report={reportForError(removeMut.error)}
         />
       )}
     </div>

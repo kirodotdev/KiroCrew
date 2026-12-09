@@ -7,6 +7,7 @@ import StatusNotice from './StatusNotice'
 import { ApiError } from '../api/client'
 import { isTerminalApprovalRefusal } from '../api/apiError'
 import { baseCommandLabel } from '../utils/trustPatterns'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { haptic } from '../lib/haptic'
 
 import { Trans } from 'react-i18next'
@@ -59,7 +60,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   // clear; `message` is the server's own refusal text ('' = a response-less
   // transport failure, which renders the generic hedged copy — raw fetch
   // internals like "Failed to fetch" are not user vocabulary).
-  const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
+  const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string; report?: ErrorReport } | null>(null)
   const buttonsRef = useRef<HTMLDivElement | null>(null)
   // The decided state flips optimistically so the buttons collapse on click,
   // but a rejected decision request rolls it back: a card must never read
@@ -85,6 +86,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
         terminal: isTerminalApprovalRefusal(err),
         message: refusal && refusal.message ? refusal.message : '',
         attempted: d,
+        report: reportForError(err),
       })
     })
   }
@@ -154,7 +156,7 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
       {failure !== null && !failure.terminal && (
         // The card holds no draft: the pending buttons are not user input and the
         // failed decision is retryable, so the hand-off loses nothing.
-        <ErrorNotice variant="inline" className="mt-1.5" askAgent testId="approval-card-failure" message={failure.message
+        <ErrorNotice variant="inline" className="mt-1.5" askAgent testId="approval-card-failure" report={failure.report} message={failure.message
           ? i18nT('components.approvalCard.decision_not_recorded_error', { error: failure.message })
           : i18nT('components.approvalCard.decision_failed')} />
       )}

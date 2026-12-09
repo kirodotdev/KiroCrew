@@ -23,6 +23,7 @@ import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendNam
 import { clearCachedModels } from '../providers/adapters/acp'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { outsideAppSaveFailureText } from '../api/apiError'
@@ -769,6 +770,7 @@ function OtherCodingAgents({
   backends,
   loading,
   failed,
+  failedReport,
   onRetryBackends,
 }: {
   status: KiroPrerequisiteStatus
@@ -776,6 +778,7 @@ function OtherCodingAgents({
   backends: AcpBackendProbe[]
   loading: boolean
   failed: boolean
+  failedReport?: ErrorReport
   onRetryBackends: () => void
 }) {
   const qc = useQueryClient()
@@ -993,6 +996,7 @@ function OtherCodingAgents({
             <>
               <ErrorNotice
                 message={i18nT('components.kiroPrerequisiteGate.other_agents_unavailable')}
+                report={failedReport}
                 testId="other-agents-probe-error"
                 noHandoffReason="this prerequisite gate also blocks /chat, and with no confirmed ready harness there is no agent to diagnose the probe failure"
                 footer={<Btn type="button" onClick={onRetryBackends}>{i18nT('components.kiroPrerequisiteGate.try_again')}</Btn>}
@@ -1129,11 +1133,13 @@ function SetupMarkerWriteNotice({
   failed,
   retrying,
   message,
+  report,
   onRetry,
 }: {
   failed: boolean
   retrying: boolean
   message: string | null
+  report?: ErrorReport
   onRetry: () => void
 }) {
   const [dismissed, setDismissed] = useState(false)
@@ -1161,6 +1167,7 @@ function SetupMarkerWriteNotice({
         className="pointer-events-auto w-full max-w-lg shadow-lg"
         title={i18nT('components.kiroPrerequisiteGate.setup_completion_not_recorded')}
         message={message ?? i18nT('components.kiroPrerequisiteGate.setup_marker_retry_body')}
+        report={report}
         messagePlacement="below"
         testId="kiro-gate-marker-write-error"
         onDismiss={() => setDismissed(true)}
@@ -1482,6 +1489,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         failed={persistMarkerMut.isError}
         retrying={persistMarkerMut.isPending}
         message={setupMarkerErrorMessage(persistMarkerMut.error)}
+        report={reportForError(persistMarkerMut.error)}
         onRetry={() => { if (configuredBackend) persistMarker(configuredBackend) }}
       />,
     )
@@ -1661,6 +1669,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
               <ErrorNotice
                 className="mb-5"
                 message={i18nT('components.kiroPrerequisiteGate.could_not_check_coding_agent')}
+                report={reportForError(configQuery.error)}
                 testId="kiro-gate-config-error"
                 footer={
                   <Btn type="button" disabled={configQuery.isFetching} onClick={() => void configQuery.refetch()}>
@@ -1734,6 +1743,7 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
             backends={backendsQuery.data?.backends ?? []}
             loading={backendsQuery.isPending && backendsQuery.fetchStatus !== 'idle'}
             failed={backendsQuery.isError}
+            failedReport={reportForError(backendsQuery.error)}
             onRetryBackends={() => { void backendsQuery.refetch() }}
           />
           )}

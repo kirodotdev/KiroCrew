@@ -6,7 +6,7 @@ import { ArrowRight } from 'lucide-react'
 import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { FeaturePreviewIntroButton, type FeaturePreviewIntro } from '../../components/FeaturePreviewIntroDialog'
 import { usePreviewFlag, useRemoteCrewChat } from '../../hooks/usePreviewFlag'
-import { clearPreviewFlagWriteError, usePreviewFlagWriteError } from '../../hooks/usePreviewFlagServerSync'
+import { clearPreviewFlagWriteError, previewFlagWriteErrorCause, usePreviewFlagWriteError } from '../../hooks/usePreviewFlagServerSync'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
 import { api } from '../../api/client'
@@ -21,6 +21,7 @@ import { EditionPreviewRows } from './EditionPreviewRows'
 import { ReplyThreadsRow } from './ReplyThreadsRow'
 import { ChatRuntimeSharingHarnessRows } from './ChatRuntimeSharingHarnessRows'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { LOCKED_FEATURE_PREVIEWS, useControlLocked } from '../../utils/editionLocks'
@@ -294,6 +295,7 @@ export function FeaturePreviewsSection() {
           message={writeError.denied
             ? i18nT('pages.settings.developerPanel.feature_previews_save_denied', { name: previewFlagLabel(writeError.flag) })
             : i18nT('pages.settings.developerPanel.feature_previews_save_failed', { name: previewFlagLabel(writeError.flag) })}
+          report={reportForError(previewFlagWriteErrorCause(writeError))}
           onDismiss={clearPreviewFlagWriteError}
           // The hand-off is safe here: this section holds no draft input, and the
           // refused switch already shows its stored value, so leaving loses nothing.
@@ -334,9 +336,9 @@ export function FeaturePreviewsSection() {
               </div>
             )}
             {/* The hand-off is safe here: the section holds no draft input. */}
-            {sharedCrewPreview.loadError && <ErrorNotice variant="inline" askAgent message={i18nT('sharedCrew.preview_load_failed')} testId="shared-crew-preview-load-error" />}
-            {sharedCrewPreview.saveFailed && <ErrorNotice variant="inline" askAgent message={i18nT('sharedCrew.preview_save_failed')} testId="shared-crew-preview-save-error" />}
-            {restartFailed && <ErrorNotice variant="inline" askAgent message={i18nT('sharedCrew.preview_restart_failed')} testId="shared-crew-preview-restart-error" />}
+            {sharedCrewPreview.loadError && <ErrorNotice variant="inline" askAgent message={i18nT('sharedCrew.preview_load_failed')} report={sharedCrewPreview.loadErrorCause ? reportForError(sharedCrewPreview.loadErrorCause) : undefined} testId="shared-crew-preview-load-error" />}
+            {sharedCrewPreview.saveFailed && <ErrorNotice variant="inline" askAgent message={i18nT('sharedCrew.preview_save_failed')} report={sharedCrewPreview.saveErrorCause ? reportForError(sharedCrewPreview.saveErrorCause) : undefined} testId="shared-crew-preview-save-error" />}
+            {restartFailed && <ErrorNotice variant="inline" askAgent message={i18nT('sharedCrew.preview_restart_failed')} report={restartGateway.error ? reportForError(restartGateway.error) : undefined} testId="shared-crew-preview-restart-error" />}
           </div>
         )}
         {/* A chat dispatched to another MACHINE over the instances tunnel.

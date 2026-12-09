@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { downloadBlob } from '../utils/download'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { streamingSupported, useStreamingStt } from './useStreamingStt'
 import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, createAudioSample, getPreferredMicId, setPreferredMicId } from './mic'
 import { beginTranscription, settleTranscription, subscribeTranscripts, failedCapture, discardFailedCapture, takeFailedCapture } from './voiceTranscriptInbox'
@@ -89,7 +90,7 @@ async function transcribeCapture(blob: Blob, ext: string, sessionId: string | nu
   } catch (err) {
     // eslint-disable-next-line no-console -- surface transcription failures for debugging
     console.error('[voice] transcription failed:', err)
-    settleTranscription({ id: request.id, error: i18nT('hooks.useVoiceInput.transcription_request_failed'), sessionId, capture: { blob, ext, retryable: retryableFailure(err) } })
+    settleTranscription({ id: request.id, error: i18nT('hooks.useVoiceInput.transcription_request_failed'), report: reportForError(err), sessionId, capture: { blob, ext, retryable: retryableFailure(err) } })
   }
 }
 
@@ -106,6 +107,8 @@ function recordingFileName(ext: string, now = new Date()): string {
 export interface KeptRecording {
   /** False when the gateway refused the audio itself; the notice offers no Retry. */
   retryable: boolean
+  /** The gateway failure behind the notice, when the request to the gateway failed. */
+  report?: ErrorReport
   /**
    * True while the microphone is held for another capture: Retry is shown but
    * cannot run, because only one transcription request runs at a time.
@@ -181,7 +184,7 @@ export function useVoiceInput(
   // from `error` so a microphone failure on the next start does not cost the
   // user the recording; the returned `error` shows that failure first and this
   // notice again once it is dismissed.
-  const [kept, setKept] = useState<{ id: number; retryable: boolean; message: string } | null>(null)
+  const [kept, setKept] = useState<{ id: number; retryable: boolean; message: string; report?: ErrorReport } | null>(null)
   const keptRef = useRef(kept)
   keptRef.current = kept
   const errorRef = useRef(error)
@@ -430,7 +433,7 @@ export function useVoiceInput(
         // lasts as long as the audio does; any other failure is a plain error.
         const capture = failedCapture(result.id)
         if (capture) {
-          const next = { id: result.id, retryable: capture.retryable, message: result.error }
+          const next = { id: result.id, retryable: capture.retryable, message: result.error, report: result.report }
           keptRef.current = next
           setKept(next)
         } else setError(result.error)
@@ -889,7 +892,7 @@ export function useVoiceInput(
     setKept(null)
   }, [])
   const keptRecording = useMemo<KeptRecording | null>(
-    () => kept ? { retryable: kept.retryable, retry: retryKept, save: saveKept, discard: discardKept } : null,
+    () => kept ? { retryable: kept.retryable, report: kept.report, retry: retryKept, save: saveKept, discard: discardKept } : null,
     [kept, retryKept, saveKept, discardKept],
   )
   // One notice at a time: a microphone failure is about what the user is doing

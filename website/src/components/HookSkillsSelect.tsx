@@ -10,6 +10,7 @@ import { api } from '../api/client'
 import { Btn } from './ui'
 import { useFilteredDropdown } from '../hooks/useFilteredDropdown'
 import { usePressActivation } from '../hooks/usePressActivation'
+import { reportForError } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import HookSkillsDropdown from './HookSkillsDropdown'
 import ErrorNotice from './ErrorNotice'
@@ -35,6 +36,7 @@ export default function SkillsMultiSelect({ selected, onChange }: Props) {
   const {
     data: catalog = [],
     isError: catalogFailed,
+    error: catalogError,
     status: catalogStatus,
   } = useQuery<CatalogSkill[]>({
     queryKey: ['skills'],
@@ -74,6 +76,7 @@ export default function SkillsMultiSelect({ selected, onChange }: Props) {
       <ErrorNotice
         askAgent={false}
         testId="hook-skills-catalog-error"
+        report={reportForError(catalogError)}
         message={catalogFailed ? i18nT('components.agentSkillsEditor.could_not_load_the_skill_catalog') : ''}
       />
       <div className="flex flex-wrap items-center gap-1.5 min-h-[32px]">

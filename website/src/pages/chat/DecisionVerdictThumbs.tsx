@@ -38,6 +38,7 @@ import { queryClient } from '../../api/queryClient'
 import ErrorNotice from '../../components/ErrorNotice'
 import { IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { nextVerdict, recordedVerdict, rememberVerdict } from './decisionRecord'
 
 export default function DecisionVerdictThumbs({
@@ -99,6 +100,7 @@ export default function DecisionVerdictThumbs({
           branch. */}
       <ErrorNotice
         message={mut.isError ? i18nT('pages.chat.decisionStrip.feedback_failed') : null}
+        report={reportForError(mut.error)}
         variant="inline"
         testId={`${testIdStem}-feedback-error-${side}`}
       />

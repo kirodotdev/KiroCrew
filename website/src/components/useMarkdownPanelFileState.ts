@@ -7,6 +7,7 @@ import { filePopoutSlot } from '../utils/filePopout'
 import { i18nT } from '../i18n/t'
 import { pathBasename } from '../utils/pathBasename'
 import { apiTransport } from '../api/apiTransport'
+import { attachReport, recordError, reportForError, requestPath, type ErrorReport } from '../utils/errorReport'
 
 /**
  * The open file's place in the two libraries, for `MarkdownPanel`: whether it
@@ -19,7 +20,13 @@ import { apiTransport } from '../api/apiTransport'
 
 /** Report a failure to the panel, which renders it through the shared
  *  ErrorNotice (replacing the blocking `alert()` these paths used to raise). */
-export type ReportError = (message: string) => void
+export type ReportError = (message: string, report?: ErrorReport) => void
+
+/** A failed gateway call these hooks make through `fetch` or `apiTransport.request`, which
+ *  record no answered failure: the report names it, so the panel's notice can say so. */
+function gatewayError(message: string, status: number, endpoint: string): Error {
+  return attachReport(new Error(message), recordError({ source: 'api', message, status, endpoint }))
+}
 
 /**
  * File-level knowledge-library state: query for the config + already-added
@@ -75,7 +82,8 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
       // imported bundle and is otherwise only validated as a non-empty string,
       // so an id like `../../../sessions` would otherwise resolve to a
       // different route and land an irreversible DELETE on it.
-      const res = await apiTransport.request(`/api/knowledge/sources/${encodeURIComponent(sourceId)}`, { method: 'DELETE' })
+      const sourcePath = `/api/knowledge/sources/${encodeURIComponent(sourceId)}`
+      const res = await apiTransport.request(sourcePath, { method: 'DELETE' })
       // 404 just means the source is already gone — removing an absent thing
       // is success, so the panel falls back to the Add affordance instead of
       // reporting a failure dressed as an error.
@@ -85,7 +93,7 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
         // are raw English diagnostics; the panel reports the localized string
         // instead so the error notice reads consistently in every locale.
         await res.json().catch(() => null)
-        throw new Error(i18nT('components.markdownPanel.failed_to_remove_source'))
+        throw gatewayError(i18nT('components.markdownPanel.failed_to_remove_source'), res.status, sourcePath)
       }
       return 'removed' as const
     },
@@ -95,7 +103,7 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
       resetAddRef.current()
       queryClient.invalidateQueries({ queryKey: ['knowledge-config', filePath] })
     },
-    onError: (err) => onError((err as Error).message),
+    onError: (err) => onError((err as Error).message, reportForError(err)),
   })
   const { mutate: add, isPending: adding, isSuccess: added, data: addResult, reset } = useMutation({
     mutationFn: async () => {
@@ -108,14 +116,14 @@ export function useFileKnowledgeState(filePath: string, onError: ReportError) {
       if (res.status === 409) return 'exists' as const
       if (!res.ok) {
         const err = await res.json().catch(() => ({ error: 'failed' }))
-        throw new Error(err.error || i18nT('components.markdownPanel.failed_to_add_source'))
+        throw gatewayError(err.error || i18nT('components.markdownPanel.failed_to_add_source'), res.status, '/api/knowledge/sources')
       }
       return 'created' as const
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['knowledge-config', filePath] })
     },
-    onError: (err) => onError((err as Error).message),
+    onError: (err) => onError((err as Error).message, reportForError(err)),
   })
   // Keep the ref pointed at the live add-reset so the remove's onSuccess
   // (declared above the add mutation) can clear a stale add-success.
@@ -162,8 +170,9 @@ export function useFileArtifactState(filePath: string, content: string, onError:
       // and a disposable file is COPIED, so nothing would reference the
       // original and the loss would be silent and permanent. Reading here also
       // means the artifact captures the file as it is at promote time.
-      const res = await fetch(fileReadUrl(filePath))
-      if (!res.ok) throw new Error(i18nT('components.markdownPanel.cannot_read_file'))
+      const readUrl = fileReadUrl(filePath)
+      const res = await fetch(readUrl)
+      if (!res.ok) throw gatewayError(i18nT('components.markdownPanel.cannot_read_file'), res.status, requestPath(readUrl) ?? '/api/file-read')
       if (res.headers.get('X-Truncated') === 'true') {
         throw new Error(i18nT('components.markdownPanel.file_too_large_to_add'))
       }
@@ -198,7 +207,7 @@ export function useFileArtifactState(filePath: string, content: string, onError:
       queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path', filePath] })
       queryClient.invalidateQueries({ queryKey: ['artifacts'] })
     },
-    onError: (err) => onError((err as Error).message),
+    onError: (err) => onError((err as Error).message, reportForError(err)),
   })
   const { mutate: snapshot, isPending: snapshotting, isSuccess: snapshotted } = useMutation({
     mutationFn: async () => {
@@ -211,7 +220,7 @@ export function useFileArtifactState(filePath: string, content: string, onError:
       queryClient.invalidateQueries({ queryKey: ['artifact-versions', existing?.slug] })
       queryClient.invalidateQueries({ queryKey: ['artifact-events', existing?.slug] })
     },
-    onError: (err) => onError((err as Error).message),
+    onError: (err) => onError((err as Error).message, reportForError(err)),
   })
   const { mutate: toggleSave, isPending: toggling } = useMutation({
     mutationFn: async () => {
@@ -246,7 +255,7 @@ export function useFileArtifactState(filePath: string, content: string, onError:
       queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path', filePath] })
       queryClient.invalidateQueries({ queryKey: ['artifacts'] })
     },
-    onError: (err) => onError((err as Error).message),
+    onError: (err) => onError((err as Error).message, reportForError(err)),
   })
   const saved = !!existing?.pinned
   return { existing, add, adding, added, resetAdd, snapshot, snapshotting, snapshotted, toggleSave, toggling, saved, queryError }

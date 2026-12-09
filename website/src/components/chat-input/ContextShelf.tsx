@@ -19,6 +19,7 @@ const HarnessLogo = lazy(() => import('../HarnessLogo').then(m => ({ default: m.
 const harnessMarkPlaceholder = <span className="inline-block w-[13px] h-[13px]" aria-hidden="true" />
 import { fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import type { ComposerControl } from '../composerControl'
 import { usePressActivation } from '../../hooks/usePressActivation'
 import { useActionShortcutHint } from '../../hooks/useActionShortcutHint'
@@ -252,7 +253,7 @@ function CacheHitRate({ slot }: { slot: string }) {
     return (
       <div className="mt-2 pt-2 border-t border-border">
         {/* No hand-off: the composer draft below is unsaved. */}
-        <ErrorNotice variant="inline" testId="cache-hit-rate-load-error" message={i18nT('components.chatInput.cache_hit_rate_load_failed')} />
+        <ErrorNotice variant="inline" testId="cache-hit-rate-load-error" message={i18nT('components.chatInput.cache_hit_rate_load_failed')} report={reportForError(error)} />
       </div>
     )
   }
@@ -388,6 +389,7 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
                       variant="inline"
                       testId="auto-compact-load-error"
                       message={i18nT('components.chatInput.auto_compact_load_failed')}
+                      report={reportForError(autoCompactQuery.error)}
                     />
                   </div>
                 )}

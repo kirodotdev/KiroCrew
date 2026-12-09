@@ -8,6 +8,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { BotChannelPanel, type BotChannelSpec } from './BotChannelPanel'
 
 const SETUP_GUIDE = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/discord-integration.md'
@@ -167,6 +168,7 @@ function MessageContentStatus() {
         {/* No hand-off: the panel's fields below can hold edits not yet saved. */}
         <ErrorNotice
           message={i18nT('pages.settings.discordPanel.message_content_unknown', { error: reason || '?' })}
+          report={error ? reportForError(error) : undefined}
           impact="partial"
         />
         {botPageLink}

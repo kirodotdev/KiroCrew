@@ -27,6 +27,7 @@ import {
 import { ChevronDown, ChevronRight, ChevronUp, MemoryStick, Columns3, TriangleAlert } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
 import { queryReadFailed } from '../../utils/queryReadFailed'
+import { reportForError } from '../../utils/errorReport'
 import { api } from '../../api/client'
 import { Btn, Card, ContentSkeleton, EmptyState, IconButton, SearchInput } from '../../components/ui'
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover'
@@ -130,7 +131,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
     planeStateRef.current = { ...planeStateRef.current, sessions: state }
   }, [sorting, groupBy, filter, visibility, planeStateRef])
 
-  const { data, isPending, isError, isFetching, errorUpdateCount, refetch } = useQuery<Payload>({
+  const { data, error: sessionsError, isPending, isError, isFetching, errorUpdateCount, refetch } = useQuery<Payload>({
     queryKey: ['sessionsMemory'],
     queryFn: () => api.sessionsMemory(),
     refetchInterval: 5000,
@@ -416,6 +417,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
             askAgent
             className="flex-1 min-w-0"
             message={i18nT('pages.sessionsTab.could_not_refresh')}
+            report={reportForError(sessionsError)}
           />
           {/* The banner stays up while its retry runs (the old rows keep
               `isError`), so `aria-disabled` plus the guard, NOT `disabled`,
@@ -511,6 +513,7 @@ export default function SessionsTab({ planeStateRef }: Props) {
                 variant="inline"
                 askAgent
                 message={i18nT('pages.sessionsTab.could_not_read_sessions_hint')}
+                report={reportForError(sessionsError)}
               />
               {/* Relabelled off `isFetching`, not decorative: the default retry +
                   backoff leaves the screen pixel-identical for several seconds

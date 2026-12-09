@@ -6,6 +6,7 @@ import modelTokensRaw from '../../model_tokens.json'
 import { markModelsDegraded, markModelsAuthRequired, markModelsCold, modelHealthKey } from '../modelListHealth'
 import { isPricedMultiplier } from '../modelList'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import type {
   ProviderAdapter,
   ProviderCapabilities,
@@ -663,7 +664,7 @@ export class AcpAdapter implements ProviderAdapter {
       // failure. Any other cause clears the auth flag — only this code means a
       // sign-in wall. Another backend's list does not speak for the configured
       // backend's sign-in, so only the configured list sets the flag.
-      markModelsDegraded(health, true, err instanceof Error ? err.message : '')
+      markModelsDegraded(health, true, err instanceof Error ? err.message : '', reportForError(err))
       if (configured) markModelsAuthRequired(this.id, apiErrorCode(err) === 'kiro_prerequisite_required')
       return (configured ? readCachedModels() : null) ?? this._defaultModels()
     }

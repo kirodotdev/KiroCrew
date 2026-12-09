@@ -5,6 +5,7 @@ import { Badge, SearchInput } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import type { PostureControl, PostureItem } from '../../api/client'
+import type { ErrorReport } from '../../utils/errorReport'
 
 import { i18nT } from '../../i18n/t'
 /* ── Expandable security-posture row ──
@@ -113,11 +114,14 @@ export function PostureDisclosureRow({
   countOverride,
   /** Extra note rendered under the summary, e.g. "N of M enabled". */
   note,
+  /** The failed read behind a null `countOverride`, for the notice's report. */
+  report,
 }: {
   control: PostureControl
   icon: React.ReactNode
   countOverride?: number | null
   note?: string
+  report?: ErrorReport
 }) {
   const [open, setOpen] = useState(false)
   const [filter, setFilter] = useState('')
@@ -244,6 +248,7 @@ export function PostureDisclosureRow({
             variant="inline"
             askAgent
             message={i18nT('pages.settings.postureDisclosure.live_count_unavailable')}
+            report={report}
           />
         </div>
       )}

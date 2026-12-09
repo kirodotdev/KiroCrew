@@ -43,6 +43,8 @@ export function useSandboxDoc(srcdoc: string | null | undefined): {
   url: string | null
   /** The last mint attempt failed. `url` may still hold a working document. */
   failed: boolean
+  /** The rejection behind `failed`, for a notice's report; null while `failed` is off. */
+  error: unknown
   /** A mint is in flight. Callers use this to disable their recovery action:
    *  a re-mint can resolve with the SAME url string (a React no-op that fires
    *  no new `load`), so a caller that hides its notice at click time can end up
@@ -58,6 +60,7 @@ export function useSandboxDoc(srcdoc: string | null | undefined): {
 } {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<unknown>(null)
   const [pending, setPending] = useState(false)
   const [stalled, setStalled] = useState(false)
   const [attempt, setAttempt] = useState(0)
@@ -66,6 +69,7 @@ export function useSandboxDoc(srcdoc: string | null | undefined): {
     if (!srcdoc) {
       setUrl(null)
       setFailed(false)
+      setError(null)
       setPending(false)
       setStalled(false)
       return
@@ -89,13 +93,15 @@ export function useSandboxDoc(srcdoc: string | null | undefined): {
         clearTimeout(ceiling)
         setUrl(r.url)
         setFailed(false)
+        setError(null)
         setPending(false)
         setStalled(false)
       })
-      .catch(() => {
+      .catch((e: unknown) => {
         if (!alive) return
         clearTimeout(ceiling)
         // The previous url is deliberately left in place — see the contract above.
+        setError(e)
         setFailed(true)
         setPending(false)
       })
@@ -106,5 +112,5 @@ export function useSandboxDoc(srcdoc: string | null | undefined): {
   }, [srcdoc, attempt])
 
   const retry = useCallback(() => setAttempt((n) => n + 1), [])
-  return { url, failed, pending, stalled, retry }
+  return { url, failed, error, pending, stalled, retry }
 }

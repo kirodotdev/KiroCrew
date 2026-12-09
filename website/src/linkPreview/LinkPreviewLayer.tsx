@@ -21,6 +21,7 @@ import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn } from '../components/ui'
 import { activeElementIsEditable, isEditableTarget } from '../utils/editableTarget'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { i18nT } from '../i18n/t'
 import { resolveLinkPreviews, providerFor, setServedLinkPreviews, type ResolvedLinkPreview } from './linkPreviewRegistry'
@@ -56,6 +57,8 @@ interface FailedNotice {
   top: number
   width: number
   retrying: boolean
+  /** The failed mint's report, when the frame's mint call failed. */
+  report?: ErrorReport
 }
 
 type Timer = { current: number | undefined }
@@ -91,7 +94,7 @@ export function setLinkPreviewMintForTest(mint?: FrameHostOptions['mint']): void
 }
 
 export default function LinkPreviewLayer() {
-  const { data, isError, errorUpdateCount, refetch } = useQuery({
+  const { data, error, isError, errorUpdateCount, refetch } = useQuery({
     queryKey: ['apps'],
     queryFn: () => (typeof api?.listApps === 'function' ? api.listApps() : []),
     select: selectProviders,
@@ -112,7 +115,7 @@ export default function LinkPreviewLayer() {
     return () => setServedLinkPreviews(NONE)
   }, [providers])
   // key -> when its frame last failed, and why
-  const failedAt = useRef(new Map<string, { at: number; cause: FailureCause }>())
+  const failedAt = useRef(new Map<string, { at: number; cause: FailureCause; report?: ErrorReport }>())
   // The hover whose card could not be shown: the frame failed to load or the
   // module threw. Drawn as a card where the app's card would be, until the
   // pointer leaves the link and the card, or the card is closed.
@@ -142,13 +145,14 @@ export default function LinkPreviewLayer() {
     const host = new FrameHost({
       mint: (app, frameId, providerId) => mintForFrames(app, frameId, providerId),
       theme: currentTheme,
-      onFailed: (frame, why, cause) => {
+      onFailed: (frame, why, cause, error) => {
         // eslint-disable-next-line no-console -- an app's link preview failing to load is otherwise silent
         console.error(`[link-preview] ${frame.key} failed to load: ${why}`)
-        failedAt.current.set(frame.key, { at: Date.now(), cause })
+        const report = error === undefined ? undefined : reportForError(error)
+        failedAt.current.set(frame.key, { at: Date.now(), cause, report })
         const a = anchorRef.current
         if (a && a.key === frame.key && a.el.isConnected) {
-          setNotice({ key: frame.key, cause, ...spotFor(a.el), retrying: false })
+          setNotice({ key: frame.key, cause, ...spotFor(a.el), retrying: false, report })
         }
       },
       onTextPatternsOff: (app, ids) => setTextPatternsOff(app, ids),
@@ -267,7 +271,7 @@ export default function LinkPreviewLayer() {
         timer = window.setTimeout(() => {
           pending = false
           if (current?.a !== hit.a || !hit.a.isConnected) return
-          setNotice({ key, cause: lastFailed.cause, ...spotFor(hit.a), retrying: false })
+          setNotice({ key, cause: lastFailed.cause, ...spotFor(hit.a), retrying: false, report: lastFailed.report })
         }, HOVER_DELAY_MS)
         return
       }
@@ -526,7 +530,7 @@ export default function LinkPreviewLayer() {
           onPointerLeave={(e) => leaveCardRef.current(e.relatedTarget)}
         >
           {/* No hand-off: the chat composer's unsent draft sits beside this card, and the hand-off navigates away from it. */}
-          <ErrorNotice variant="inline" className="w-full" messageClassName="flex-1" message={i18nT(FAILED_LINE[notice.cause])} onDismiss={() => closeCardRef.current()} />
+          <ErrorNotice variant="inline" className="w-full" messageClassName="flex-1" message={i18nT(FAILED_LINE[notice.cause])} report={notice.key === '' ? (error ? reportForError(error) : undefined) : notice.report} onDismiss={() => closeCardRef.current()} />
           <div className="flex justify-end">
             <Btn onClick={retry} disabled={notice.retrying} aria-busy={notice.retrying} data-testid="link-preview-retry">
               <RotateCw className="lucide-inline" aria-hidden="true" />

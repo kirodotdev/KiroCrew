@@ -14,6 +14,7 @@ import type { CrewPause } from '../../../types'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { i18nT } from '../../../i18n/t'
+import { reportForError } from '../../../utils/errorReport'
 import { crewWorkersQueryKey } from './CrewWorkerList'
 
 const BTN = 'shrink-0 inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[12px] font-semibold disabled:opacity-50 disabled:cursor-default'
@@ -30,6 +31,7 @@ export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = fa
   const { confirm, confirmDialog } = useConfirm()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<'pause' | 'resume' | null>(null)
+  const [failure, setFailure] = useState<unknown>(null)
   const act = async (which: 'pause' | 'resume') => {
     if (which === 'pause' && !await confirm({
       title: i18nT('components.crewMode.conductor_mode_pause_confirm_title'),
@@ -41,11 +43,13 @@ export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = fa
     })) return
     setBusy(true)
     setFailed(null)
+    setFailure(null)
     try {
       if (which === 'pause') await api.crewPause(root)
       // A session the resume could not hand back stays paused, and says so.
       else if ((await api.crewResume(root)).failed?.length) setFailed('resume')
-    } catch {
+    } catch (e) {
+      setFailure(e)
       setFailed(which)
     } finally {
       setBusy(false)
@@ -80,7 +84,7 @@ export function CrewPauseRow({ root, paused, running, needsYou, leadRunning = fa
           </button>
         )}
       </div>
-      {failed && <div className="pt-1.5"><ErrorNotice variant="inline" askAgent message={i18nT(failed === 'pause' ? 'components.crewMode.conductor_mode_pause_failed' : 'components.crewMode.conductor_mode_resume_failed')} /></div>}
+      {failed && <div className="pt-1.5"><ErrorNotice variant="inline" askAgent report={failure ? reportForError(failure) : undefined} message={i18nT(failed === 'pause' ? 'components.crewMode.conductor_mode_pause_failed' : 'components.crewMode.conductor_mode_resume_failed')} /></div>}
       {confirmDialog}
     </div>
   )
@@ -91,12 +95,14 @@ export function CrewMemberContinue({ root, worker }: { root: string; worker: str
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [failure, setFailure] = useState<unknown>(null)
   const go = async () => {
     setBusy(true)
     setFailed(false)
     try {
       await api.continueSlot(worker)
-    } catch {
+    } catch (e) {
+      setFailure(e)
       setFailed(true)
     } finally {
       setBusy(false)
@@ -114,7 +120,7 @@ export function CrewMemberContinue({ root, worker }: { root: string; worker: str
           {i18nT('components.crewMode.conductor_mode_paused_continue')}
         </button>
       </span>
-      {failed && <ErrorNotice variant="inline" askAgent message={i18nT('components.crewMode.conductor_mode_continue_failed')} />}
+      {failed && <ErrorNotice variant="inline" askAgent report={reportForError(failure)} message={i18nT('components.crewMode.conductor_mode_continue_failed')} />}
     </span>
   )
 }

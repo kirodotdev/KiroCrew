@@ -98,6 +98,7 @@ import { useEmbedSendRefocus } from './useEmbedSendRefocus'
 import { useAnsweredReadError, useEmbedStatus } from './useEmbedStatus'
 import type { ChatPanelStatus } from './ChatPanel'
 import { isMissingSlotError } from '../utils/thunkError'
+import { reportForError } from '../utils/errorReport'
 import { sendFailureCopy, deliveryUnconfirmedCopy } from '../chat-core/transport/receiptCopy'
 import { mergeRecoveredDraft } from '../utils/chatDrafts'
 import { drainEmbedRecovery, stashEmbedRecovery, subscribeEmbedRecovery, type PendingEmbedRecovery } from './embedSendRecovery'
@@ -597,7 +598,7 @@ function ChatEmbed({
   // only re-renders on a connection change, so the cadence moves at once then.
   const slotPush = useSlotPush()
   const [, setPushLive] = useState(() => slotPush?.connected(slotKey) ?? false)
-  const { data: slotData, refetch, isPlaceholderData, isError, isFetching, isFetchedAfterMount, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
+  const { data: slotData, error: slotError, refetch, isPlaceholderData, isError, isFetching, isFetchedAfterMount, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: ['app-sdk-embed', slotKey, limit],
     // Incremental: the held page's cursor is echoed, and only the rows after
     // it come back while the rest still render the same (see
@@ -1677,7 +1678,7 @@ function ChatEmbed({
             earlier: { hasMore: canWiden, loading: widening, failed: widenFailed, onLoad: widenFailed ? retryWiden : widen, handOff: false },
             aboveRows: loadFailed ? (
               <div className="mx-4 my-3 flex items-start gap-2">
-                <ErrorNotice className="flex-1" testId="chat-embed-load-error" message={i18nT('components.chatPane.history_load_failed')} />
+                <ErrorNotice className="flex-1" testId="chat-embed-load-error" message={i18nT('components.chatPane.history_load_failed')} report={reportForError(slotError)} />
                 <button
                   type="button"
                   className="text-[12px] text-accent underline bg-transparent border-none cursor-pointer hover:text-accent-hover"
@@ -1726,7 +1727,7 @@ function ChatEmbed({
           the main chat would discard them. */}
       {stalled && (
         <div className="shrink-0 mx-3 my-2 flex items-start gap-2">
-          <ErrorNotice key={reconnectFailures} className="flex-1" testId="chat-embed-stalled" message={i18nT('appSdk.chatEmbed.connection_lost')} />
+          <ErrorNotice key={reconnectFailures} className="flex-1" testId="chat-embed-stalled" message={i18nT('appSdk.chatEmbed.connection_lost')} report={reportForError(slotError)} />
           <button
             type="button"
             className="text-[12px] text-accent underline bg-transparent border-none cursor-pointer hover:text-accent-hover disabled:cursor-default disabled:opacity-60"

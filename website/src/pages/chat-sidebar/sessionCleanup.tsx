@@ -16,6 +16,7 @@ import type { AppDispatch } from '../../store'
 import type { SidebarScope } from './scope'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { reportForError } from '../../utils/errorReport'
 import { jobsLine, reportingJobNames } from '../../lib/closeConfirmPrompt'
 
 /** Inactivity windows offered by the cleanup panel, in days. The backend accepts any
@@ -37,7 +38,7 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
   const [cleanupDays, setCleanupDays] = useState(3)
   const [cleanupExpanded, setCleanupExpanded] = useState(false)
   const [cleanupError, setCleanupError] = useState('')
-  const { data: cleanupPreviewData, isLoading: cleanupPreviewLoading, isError: cleanupPreviewError } = useQuery({
+  const { data: cleanupPreviewData, isLoading: cleanupPreviewLoading, isError: cleanupPreviewError, error: cleanupPreviewFailure } = useQuery({
     queryKey: ['cleanup-preview', cleanupDays, activeSlot],
     queryFn: () => api.cleanupSessions(cleanupDays, activeSlot || '', true),
     enabled: cleanupOpen,
@@ -61,14 +62,14 @@ export function useSessionCleanup({ cleanupOpen, setCleanupOpen, activeSlot, dis
     },
     onError: (e) => setCleanupError(e instanceof Error ? e.message : i18nT('pages.chatSidebar.archive_failed')),
   })
-  return { cleanupDays, setCleanupDays, cleanupExpanded, setCleanupExpanded, cleanupError, setCleanupError, cleanupPreview, cleanupPreviewLoading, cleanupPreviewError, activeIsStale, cleanupMutation }
+  return { cleanupDays, setCleanupDays, cleanupExpanded, setCleanupExpanded, cleanupError, setCleanupError, cleanupPreview, cleanupPreviewLoading, cleanupPreviewError, cleanupPreviewFailure, activeIsStale, cleanupMutation }
 }
 
 /** The cleanup panel. */
 export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode {
   const { localSlots, queryClient, setCleanupOpen } = shell
   const { activeIsStale, cleanupDays, cleanupError, cleanupExpanded, cleanupMutation, cleanupPreview,
-    cleanupPreviewError, cleanupPreviewLoading, setCleanupDays, setCleanupError, setCleanupExpanded } = shell.sessionCleanup
+    cleanupPreviewError, cleanupPreviewFailure, cleanupPreviewLoading, setCleanupDays, setCleanupError, setCleanupExpanded } = shell.sessionCleanup
         const archivable = cleanupPreview ? cleanupPreview.map(k => localSlots.find(s => s.key === k)).filter(Boolean) as Slot[] : []
         const noStale = cleanupPreview != null && cleanupPreview.length === 0 && !activeIsStale
         return (
@@ -91,7 +92,7 @@ export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode 
                     // lose, so the hand-off is on. Retry stays a separate button
                     // rather than being the error surface itself.
                     <span className="inline-flex items-center gap-2 flex-wrap">
-                      <ErrorNotice message={i18nT('pages.chatSidebar.failed_to_load_preview')} variant="inline" askAgent testId="cleanup-preview-error" />
+                      <ErrorNotice message={i18nT('pages.chatSidebar.failed_to_load_preview')} report={reportForError(cleanupPreviewFailure)} variant="inline" askAgent testId="cleanup-preview-error" />
                       <Btn className="text-[12px] px-2 py-0.5" onClick={() => queryClient.invalidateQueries({ queryKey: ['cleanup-preview'] })}>{i18nT('pages.chatSidebar.retry')}</Btn>
                     </span>
                   )
@@ -129,7 +130,7 @@ export function renderSessionCleanupPanel(shell: SidebarScope): React.ReactNode 
                 pick, not a draft), so nothing is lost by handing off. Its own
                 line, above the Cancel/Archive pair: a third control in that row
                 would break max-two-buttons-per-row. */}
-            <ErrorNotice message={cleanupError} askAgent className="mb-2" testId="cleanup-error" />
+            <ErrorNotice message={cleanupError} report={cleanupMutation.error ? reportForError(cleanupMutation.error) : undefined} askAgent className="mb-2" testId="cleanup-error" />
             <div className="flex items-center gap-2 justify-end">
               <Btn className="text-[12px] px-3 py-1" onClick={() => setCleanupOpen(false)}>{i18nT('pages.chatSidebar.cancel')}</Btn>
               <Btn primary className="text-[12px] px-3 py-1" disabled={archivable.length === 0 || cleanupMutation.isPending || cleanupPreviewLoading} onClick={() => {

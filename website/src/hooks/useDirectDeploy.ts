@@ -39,6 +39,7 @@ import { useCallback, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { i18nT } from '../i18n/t'
 import { apiTransport } from '../api/apiTransport'
+import { recordError, reportForError, type ErrorReport } from '../utils/errorReport'
 
 const BASE = '/api/deploy'
 const _sk = { 'X-Session-Key': 'dashboard:ui' }
@@ -100,19 +101,21 @@ export type DeployPhase =
   | { kind: 'checking' }
   | { kind: 'ack'; preview: DeployPreview; overrideScan: boolean }
   | { kind: 'deploying' }
-  | { kind: 'scan-blocked'; block: ScanBlock; preview: DeployPreview | null }
+  // `report` (here, on `refused` and on `failed`) is the gateway failure behind
+  // the notice: a non-2xx answer, or a request that got none.
+  | { kind: 'scan-blocked'; block: ScanBlock; preview: DeployPreview | null; report?: ErrorReport }
   // `preview` rides along so a retry at a different TTL can re-acknowledge the
   // SAME previewed content instead of confirming blind: the exposure window is
   // part of what the human acknowledged, so changing it requires a fresh
   // acknowledgment, and dropping the bindings would let content that changed
   // since the preview be published under the old consent.
-  | { kind: 'refused'; refusal: DeployRefusal; preview: DeployPreview | null }
-  | { kind: 'failed'; message: string }
+  | { kind: 'refused'; refusal: DeployRefusal; preview: DeployPreview | null; report?: ErrorReport }
+  | { kind: 'failed'; message: string; report?: ErrorReport }
   | { kind: 'done'; url: string }
 
 interface Body { [k: string]: unknown }
 
-async function callDeploy(body: Body): Promise<{ status: number; data: Record<string, unknown> }> {
+async function callDeploy(body: Body): Promise<{ status: number; data: Record<string, unknown>; report?: ErrorReport }> {
   const r = await apiTransport.request(BASE + '/deploy', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ..._sk },
@@ -126,7 +129,16 @@ async function callDeploy(body: Body): Promise<{ status: number; data: Record<st
     // rather than throwing past the caller's error handling.
     data = {}
   }
-  return { status: r.status, data }
+  // `apiTransport.request` records nothing for an answered failure, so a
+  // refusal's notice would match no gateway failure without this.
+  const report = r.ok ? undefined : recordError({
+    source: 'api',
+    message: str(data.error) || str(data.findings) || i18nT('components.directDeploy.deploy_failed'),
+    status: r.status,
+    code: str(data.code) || undefined,
+    endpoint: BASE + '/deploy',
+  })
+  return { status: r.status, data, report }
 }
 
 function str(v: unknown): string {
@@ -212,12 +224,12 @@ export function useDirectDeploy(slug: string) {
   const start = useCallback(async (profile: string) => {
     setPhase({ kind: 'checking' })
     try {
-      const { status, data } = await callDeploy({
+      const { status, data, report } = await callDeploy({
         site_id: slug, artifact_slug: slug, profile, ttl_hours: ttlHours,
       })
       const refusal = readRefusal(data)
       if (refusal) {
-        setPhase({ kind: 'refused', refusal, preview: null })
+        setPhase({ kind: 'refused', refusal, preview: null, report })
         return
       }
       if (status === 409 && data.blocked && data.reason === 'scan') {
@@ -236,6 +248,7 @@ export function useDirectDeploy(slug: string) {
               region: str(data.region), bytes: 0, scan: str(data.findings), site_id: slug,
             }
             : null,
+          report,
         })
         return
       }
@@ -254,9 +267,9 @@ export function useDirectDeploy(slug: string) {
         })
         return
       }
-      setPhase({ kind: 'failed', message: str(data.error) || i18nT('components.directDeploy.unexpected_response') })
+      setPhase({ kind: 'failed', message: str(data.error) || i18nT('components.directDeploy.unexpected_response'), report })
     } catch (e: unknown) {
-      setPhase({ kind: 'failed', message: e instanceof Error ? e.message : i18nT('components.directDeploy.deploy_failed') })
+      setPhase({ kind: 'failed', message: e instanceof Error ? e.message : i18nT('components.directDeploy.deploy_failed'), report: reportForError(e) })
     }
   }, [slug, ttlHours])
 
@@ -289,16 +302,17 @@ export function useDirectDeploy(slug: string) {
       }
       if (preview.region) body.expected_region = preview.region
       if (overrideScan) body.override_scan = true
-      const { status, data } = await callDeploy(body)
+      const { status, data, report } = await callDeploy(body)
       const refusal = readRefusal(data)
       if (refusal) {
-        setPhase({ kind: 'refused', refusal, preview })
+        setPhase({ kind: 'refused', refusal, preview, report })
         return
       }
       if (str(data.code) === 'stale_preview') {
         setPhase({
           kind: 'failed',
           message: str(data.error) || i18nT('components.directDeploy.stale_preview_retry'),
+          report,
         })
         return
       }
@@ -311,11 +325,12 @@ export function useDirectDeploy(slug: string) {
             credential: data.credential === true,
           },
           preview,
+          report,
         })
         return
       }
       if (data.error) {
-        setPhase({ kind: 'failed', message: str(data.error) })
+        setPhase({ kind: 'failed', message: str(data.error), report })
         return
       }
       // A non-2xx has to fail even with nothing to quote. `callDeploy` turns a
@@ -324,7 +339,7 @@ export function useDirectDeploy(slug: string) {
       // reports a deploy that never happened AND writes the deployed state back
       // onto the artifact. The status is the only thing such a reply still has.
       if (status < 200 || status >= 300) {
-        setPhase({ kind: 'failed', message: i18nT('components.directDeploy.deploy_failed') })
+        setPhase({ kind: 'failed', message: i18nT('components.directDeploy.deploy_failed'), report })
         return
       }
       const url = str(data.url) || str(data.public_url)
@@ -334,7 +349,7 @@ export function useDirectDeploy(slug: string) {
       setPhase({ kind: 'done', url })
       settleAfterDeploy(data)
     } catch (e: unknown) {
-      setPhase({ kind: 'failed', message: e instanceof Error ? e.message : i18nT('components.directDeploy.deploy_failed') })
+      setPhase({ kind: 'failed', message: e instanceof Error ? e.message : i18nT('components.directDeploy.deploy_failed'), report: reportForError(e) })
     } finally {
       inFlight.current = false
     }

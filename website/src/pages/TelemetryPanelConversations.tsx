@@ -18,6 +18,7 @@ import { Btn, Card, CardTitle, EmptyState } from '../components/ui'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { fmtDateNumeric, fmtList, fmtNumber, fmtPercent, fmtTimeNumeric, fmtUnit } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 import { formatCost } from '../utils/formatCost'
 import {
   type ContextSession,
@@ -150,6 +151,7 @@ function SessionTurnsDrilldown({ slot, unit }: { slot: string; unit: SpendUnit }
         <ErrorNotice
           variant="inline"
           message={i18nT('pages.telemetryPanel.turns_error')}
+          report={reportForError(q.error)}
           askAgent
           testId="telemetry-turns-error"
         />

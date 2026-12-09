@@ -15,6 +15,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { SettingsCard, SettingsSection, SettingsToggle } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { withOverlayReason } from './useChatPanelModels'
 
 type KirocrewConfigShape = { agent?: { session_control?: boolean } }
@@ -44,6 +45,7 @@ export function SessionControlSection() {
       {cfgQ.isError && (
         <ErrorNotice
           message={i18nT('pages.settings.sessionControlSection.failed_to_load')}
+          report={reportForError(cfgQ.error)}
           askAgent
           className="mb-2"
           testId="session-control-config-error"

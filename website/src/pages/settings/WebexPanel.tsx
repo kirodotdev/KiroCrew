@@ -8,6 +8,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { TagListEditor } from './SlackPanel'
 import { api, type WebexConfigData, type WebexConfigSave } from '../../api/client'
+import { reportForError } from '../../utils/errorReport'
 
 import { i18nT } from '../../i18n/t'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
@@ -105,7 +106,7 @@ function connectionHint(config: WebexConfigData): string {
 /** Webex channel-integration settings. */
 export function WebexPanel() {
   const qc = useQueryClient()
-  const { data, isLoading, isError } = useQuery<WebexConfigData>({
+  const { data, isLoading, isError, error } = useQuery<WebexConfigData>({
     queryKey: ['webex-config'],
     queryFn: api.getWebexConfig,
     retry: false,
@@ -248,7 +249,7 @@ export function WebexPanel() {
 
   if (isLoading) return <p className="text-[13px] text-muted p-4">{i18nT('pages.settings.webexPanel.loading_webex_config')}</p>
   // Nothing to lose here: the form is not mounted in this branch.
-  if (isError || !data || !draft) return <ErrorNotice className="m-4" message={i18nT('pages.settings.webexPanel.cannot_load_webex_config_is_the_gateway_running')} askAgent />
+  if (isError || !data || !draft) return <ErrorNotice className="m-4" message={i18nT('pages.settings.webexPanel.cannot_load_webex_config_is_the_gateway_running')} report={reportForError(error)} askAgent />
 
   const upd = (patch: Partial<Draft>) => setDraft(d => (d ? { ...d, ...patch } : d))
   const ro = data.read_only

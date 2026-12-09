@@ -33,6 +33,7 @@ import WorkflowSourceCode from '../../components/workflows/WorkflowSourceCode'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, switchSlot } from '../../store/chatSlice'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { reportForError } from '../../utils/errorReport'
 import type { ChatMessage } from '../../types'
 
 import { i18nT } from '../../i18n/t'
@@ -120,6 +121,7 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
     snapshot,
     loading: sourceLoading,
     error: sourceError,
+    report: sourceReport,
   } = useRunSnapshot(runId, { enabled: run?.status !== 'running' })
   const status = snapshot?.status || run?.status
   const [saveOpen, setSaveOpen] = useState(false)
@@ -351,10 +353,12 @@ const WorkflowRunCard = memo(function WorkflowRunCard({
           <ErrorNotice
             variant="inline"
             message={sourceError ? i18nT('pages.chat.workflowRunCard.source_unavailable') : null}
+            report={sourceError ? sourceReport : undefined}
           />
           <ErrorNotice
             variant="inline"
             message={saveDefinition.error ? i18nT('pages.overview.workflowLibrary.request_failed') : null}
+            report={reportForError(saveDefinition.error)}
           />
         </div>
       </Modal>

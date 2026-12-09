@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { ApiError, apiErrorCode } from '../api/apiError'
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 import ErrorNotice from './ErrorNotice'
 
 // — One muted line on the Skills page when project skills cannot load here.
@@ -36,6 +37,7 @@ export default function ProjectSkillsPlatformHint() {
     return (
       <ErrorNotice
         message={i18nT('components.projectSkillsPlatformHint.load_failed')}
+        report={reportForError(error)}
         className="mb-3"
         testId="project-skills-platform-hint-error"
       />

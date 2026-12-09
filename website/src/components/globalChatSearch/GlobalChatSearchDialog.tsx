@@ -23,6 +23,7 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { useDoneFlash } from '../../hooks/useDoneFlash'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { i18nT } from '../../i18n/t'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { copySessionLink } from '../../utils/shareUrl'
@@ -76,6 +77,7 @@ function GlobalChatSearchBody() {
   const [when, setWhen] = useState<WhenPreset>('any')
   const [active, setActive] = useState(0)
   const [openError, setOpenError] = useState(false)
+  const [openReport, setOpenReport] = useState<ErrorReport | undefined>(undefined)
   // The hit whose link was just copied, and whether the last copy was refused.
   const [copied, flashCopied] = useDoneFlash<string>()
   const [copyError, setCopyError] = useState(false)
@@ -96,7 +98,7 @@ function GlobalChatSearchBody() {
   const since = useMemo(() => sinceFor(when, Date.now()), [when, query]) // eslint-disable-line react-hooks/exhaustive-deps
   const params: MessageSearchParams = { q: query, agent: agent || undefined, role: who || undefined, since }
   const enabled = query.length >= SEARCH_MIN_CHARS
-  const { data, isFetching, isError } = useQuery({
+  const { data, isFetching, isError, error } = useQuery({
     queryKey: ['global-chat-search', params],
     queryFn: ({ signal }) => api.sessionsSearchMessages(params, signal),
     enabled,
@@ -159,7 +161,7 @@ function GlobalChatSearchBody() {
       closeShownCrewWindow()
       if (!hit.ts) return
       requestMessageJump({ slotKey: payload.key, ts: hit.ts, mid: hit.mid })
-    }, () => { openingRef.current = false; if (mountedRef.current) setOpenError(true) })
+    }, (e: unknown) => { openingRef.current = false; if (mountedRef.current) { setOpenReport(reportForError(e)); setOpenError(true) } })
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -255,6 +257,7 @@ function GlobalChatSearchBody() {
             <ErrorNotice
               variant="inline"
               message={i18nT('components.globalChatSearch.error')}
+              report={reportForError(error)}
               askAgent
               onHandoff={closeGlobalChatSearch}
               testId="global-chat-search-error"
@@ -266,6 +269,7 @@ function GlobalChatSearchBody() {
             <ErrorNotice
               variant="inline"
               message={i18nT('components.globalChatSearch.open_failed')}
+              report={openReport}
               askAgent
               onHandoff={closeGlobalChatSearch}
               testId="global-chat-search-open-error"

@@ -19,6 +19,7 @@ import { api } from '../api/client'
 import { Badge, Btn, IconButton, SendBtn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
+import { reportForError } from '../utils/errorReport'
 import { fmtRelative } from '../i18n/format'
 import type { CronJob } from '../types'
 import { useCronActions } from '../hooks/useCronActions'
@@ -283,7 +284,7 @@ export default function CrewWakeSection({ crew, memberId, memberStore, agentTemp
   const savingChangeRef = useRef(onSavingChange)
   savingChangeRef.current = onSavingChange
   useEffect(() => () => { draftChangeRef.current?.(false); savingChangeRef.current?.(false) }, [])
-  const { data, isLoading, isError, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: crewWakeQueryKey(crew),
     queryFn: () => api.crons(),
   })
@@ -317,6 +318,7 @@ export default function CrewWakeSection({ crew, memberId, memberStore, agentTemp
           <ErrorNotice
             askAgent={!creating && !onNavigateAway}
             testId="crew-wake-load-error"
+            report={reportForError(error)}
             className="flex-1"
             message={i18nT('components.crewWakeSection.could_not_load_this_crew_s_schedules_so_what_wak')}
           />

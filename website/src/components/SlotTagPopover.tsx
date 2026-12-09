@@ -9,6 +9,7 @@ import { useTagPopover } from '../hooks/useTagPopover'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { usePointerMotion } from '../hooks/usePointerMotion'
 import { isTouchDevice } from '../utils/isTouchDevice'
+import { reportForError } from '../utils/errorReport'
 import { offlineProps } from '../utils/offline'
 import { Input } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -157,7 +158,7 @@ export default function SlotTagPopover() {
   // The latest render's add-only path, so a create that resolves after
   // re-renders assigns through the current overlay and write queue.
   const addRef = useRef<(tagId: string) => void>(() => {})
-  const { data: tagsData, errorUpdateCount, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags(), enabled: !!slotKey })
+  const { data: tagsData, error: tagsError, errorUpdateCount, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags(), enabled: !!slotKey })
   const tags = tagsData ?? []
   // A read failed and no tags are in hand. Still set while Retry asks again
   // (a fetch with no data puts the status back to pending), so Retry stays on
@@ -816,7 +817,7 @@ export default function SlotTagPopover() {
             Retry leaves focus where it was. */}
         {tagsUnread && (
           <span className="flex items-center gap-1.5 flex-wrap px-2 py-1">
-            <ErrorNotice variant="inline" className="text-[11px]" message={i18nT('components.folderConfigModal.tags_error_hint')} testId="slot-tag-load-error" />
+            <ErrorNotice variant="inline" className="text-[11px]" message={i18nT('components.folderConfigModal.tags_error_hint')} report={reportForError(tagsError)} testId="slot-tag-load-error" />
             <button type="button" onMouseDown={e => e.preventDefault()}
               onClick={e => {
                 retryHadFocus.current = document.activeElement === e.currentTarget
