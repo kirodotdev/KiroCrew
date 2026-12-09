@@ -291,7 +291,8 @@ def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "
 
     pin_only = {rule.id for rule in PIN_ONLY_DENIED_RULES}
     try:
-        pins = set(security.pinned_builtin_command_ids())
+        # A profile that failed to load may have pinned them with its bind lost.
+        pins = security.pinned_builtin_command_ids() | security.unloadable_profile_pin_ids()
         if profiles._on_event_loop():
             pins |= pin_only
         else:
