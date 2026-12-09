@@ -1928,9 +1928,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   text and one resolved `color`, so any JSON Canvas reader (Obsidian) opens the
   board. What JSON Canvas has no field for rides along as added fields: `shape`,
   `swatch` (the named colour), `hex`, `fill`, `weight`, `border`, `borderColor`,
-  `borderHex`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
+  `borderHex`, `shadow`, `ink`, `inkHex`, `fontSize`, `bold`, `italic`, `underline`, `strike`, `align`, `locked`
   on nodes, and `swatch`, `line`, `dashed`, `route` on edges. Array order is
-  stacking order, back to front.
+  stacking order, back to front. `shadow` is a boolean on shapes and stickies only:
+  unset (a board saved before the option) keeps the drop shadow, `false` is off
+  and `true` is on; new shapes and stickies are stored with `false`, and a
+  see-through or dashed shape never draws one.
 - **Default styles** (`canvasDefaults.ts`) ride in one optional top-level
   `defaultStyles` field, `{"shape": {...}, "sticky": {...}, "text": {...}}`: the
   look a new object of that group starts with. `shape` covers rectangles,

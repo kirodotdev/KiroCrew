@@ -192,7 +192,6 @@ def _live_runtime(harness: KasHarness, offered: list) -> SimpleNamespace:
 
     return SimpleNamespace(
         acp_backend="kas",
-        is_cloud_sandbox=False,
         _agent=AGENT,
         is_alive=lambda: True,
         evict_session=AsyncMock(),
