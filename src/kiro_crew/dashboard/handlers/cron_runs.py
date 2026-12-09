@@ -40,6 +40,7 @@ from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
     require_owner_dashboard_request,
 )
+from kiro_crew.dashboard.handlers._shared_member_scope import _audit_member_scope_decision
 from kiro_crew.dashboard.handlers.cron_shared import (
     _CRON_BUSY_BODY,
     _CRON_BUSY_STATUS,
@@ -77,6 +78,15 @@ def _member_own_job_guard(operation: str, fallback: RouteGuard) -> RouteGuard:
     including a missing one, gets the owner-surface refusal unchanged. The read
     is strict: a store that cannot confirm the owner answers 409, never admits.
     A caller with no member store goes to ``fallback`` as before.
+
+    Every member decision here writes one SEL row through the member-scope writer
+    (``_audit_member_scope_decision``), off the event loop as every member denial
+    is, with ``session=<key> job_id=<id>`` in its resources: allowed, denied, or
+    error for a store that could not confirm the owner. The other returns write
+    their own row: ``internal_memory_scope`` for an unverified identity, and for a
+    caller that is not a member, ``fallback`` and the route behind it (the app gate's
+    ``_audit_app_cron`` rows; the owner check's refusal row; the owner's own call is
+    not a member decision).
     """
 
     async def guard(request: web.Request) -> web.Response | None:
@@ -87,11 +97,15 @@ def _member_own_job_guard(operation: str, fallback: RouteGuard) -> RouteGuard:
             return await fallback(request)
         session = (await member_request_scope(request)).session or ""
         job_id = request.match_info.get("job_id", "")
-        if session and _invalid_path_id_response(job_id, "job_id") is None:
+        valid_id = _invalid_path_id_response(job_id, "job_id") is None
+        # A path id that fails the shape check is left out of the row.
+        named = f"session={session} job_id={job_id if valid_id else ''}"
+        if session and valid_id:
             state: DashboardState = request.app["state"]
             try:
                 job = await state.crons.get_job_async(job_id, strict=True)
             except CronStoreBusy:
+                await _audit_member_scope_decision(operation, "error", "cron store busy", named)
                 return web.json_response(
                     {
                         "error": _CRON_BUSY_BODY["error"],
@@ -101,10 +115,14 @@ def _member_own_job_guard(operation: str, fallback: RouteGuard) -> RouteGuard:
                     status=409,
                 )
             except CronStoreUnreadable as exc:
+                await _audit_member_scope_decision(
+                    operation, "error", "cron store unreadable", named
+                )
                 return _cron_unreadable_response(exc)
             if job is not None and getattr(job, "session_key", None) == session:
+                await _audit_member_scope_decision(operation, "allowed", "", named)
                 return None
-        return await member_scope_denied_refusal(operation)
+        return await member_scope_denied_refusal(operation, named)
 
     return guard
 

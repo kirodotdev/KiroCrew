@@ -18,6 +18,7 @@ import pytest
 from member_memory_helpers import env  # noqa: F401  (fixture)
 from member_memory_helpers import make_request
 
+from kiro_crew import sel as sel_module
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.handlers import cron
 
@@ -68,6 +69,67 @@ async def test_a_member_is_refused_another_job_or_a_missing_one(
     response = await cron.api_cron_history(_history_request(env, job_id))
     assert response.status == 403, response.text
     assert json.loads(response.text)["code"] == "member_scope_denied"
+
+
+def _capture_sel(monkeypatch) -> list[dict]:
+    events: list[dict] = []
+    monkeypatch.setattr(
+        sel_module, "sel", lambda: SimpleNamespace(log_api_access=lambda **e: events.append(e))
+    )
+    return events
+
+
+def _member_rows(events: list[dict]) -> list[tuple[str, str, str, str]]:
+    return [
+        (e["operation"], e["outcome"], e["caller"], e.get("resources", ""))
+        for e in events
+        if e.get("source") == "member_memory"
+    ]
+
+
+def _route_request(env, route: str, job_id: str):  # noqa: F811
+    return make_request(
+        env.state,
+        f"/api/crons/{job_id}/{route}",
+        method="POST" if route == "run" else "GET",
+        internal=True,
+        session="dashboard:alice",
+        match_info={"job_id": job_id},
+    )
+
+
+def _handler(route: str):
+    return cron.api_cron_run if route == "run" else cron.api_cron_history
+
+
+@pytest.mark.parametrize("route", ["run", "history"])
+async def test_every_member_decision_writes_one_row_naming_its_session_and_job(
+    env, monkeypatch, route: str  # noqa: F811
+) -> None:
+    events = _capture_sel(monkeypatch)
+    env.state.crons = _crons(AsyncMock(side_effect=lambda jid, **_kw: _JOBS.get(jid)))
+    env.state.push_refresh = lambda _name: None
+    assert (await _handler(route)(_route_request(env, route, "own"))).status == 200
+    assert (await _handler(route)(_route_request(env, route, "other"))).status == 403
+    op = f"api_cron_{route}"
+    assert _member_rows(events) == [
+        (op, "allowed", "internal", "session=dashboard:alice job_id=own"),
+        (op, "denied", "internal", "session=dashboard:alice job_id=other"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "error", [CronStoreBusy("held"), CronStoreUnreadable("bad")], ids=["busy", "unreadable"]
+)
+async def test_a_store_that_cannot_confirm_the_owner_writes_an_error_row(
+    env, monkeypatch, error: Exception  # noqa: F811
+) -> None:
+    events = _capture_sel(monkeypatch)
+    env.state.crons = _crons(AsyncMock(side_effect=error))
+    assert (await cron.api_cron_history(_history_request(env, "own"))).status == 409
+    assert _member_rows(events) == [
+        ("api_cron_history", "error", "internal", "session=dashboard:alice job_id=own")
+    ]
 
 
 async def test_a_member_runs_its_own_job_and_not_another(env) -> None:  # noqa: F811
