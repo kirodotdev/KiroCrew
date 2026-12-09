@@ -252,7 +252,8 @@ from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
     RegenerateTarget,
     release_regenerate_on_done,
 )
-from kiro_crew.dashboard.chat_turn.segment_flush import (
+from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
+    _TOOL_GROUP_ROLES,
     _commit_reveals,
     _flush_segment,
     _redact_segment_text,

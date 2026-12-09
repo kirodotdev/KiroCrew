@@ -312,6 +312,23 @@ def _result_written_at(agent_dir: Path) -> float:
         return 0.0
 
 
+def resumed_as_of(tombstone: dict | None) -> str:
+    """The run id a restart's resume continues this run under, or ``""``.
+
+    ``resume_and_settle`` writes ``recovery_action: "resumed"`` and ``resumed_as``
+    on the old run's tombstone. Only an id-shaped value is returned, so a read that
+    echoes it never carries a path or free text.
+    """
+    resumed_as = (tombstone or {}).get("resumed_as")
+    if (
+        (tombstone or {}).get("recovery_action") == "resumed"
+        and isinstance(resumed_as, str)
+        and resumed_as.isalnum()
+    ):
+        return resumed_as
+    return ""
+
+
 def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict | None:
     """One panel record, or ``None`` when the folder supplies no usable one."""
     state = read_state(agent_id)
@@ -376,6 +393,10 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,
     }
+    # The run a restart's resume carries this work on under, as the single-card
+    # read reports it, so a listing does not show resumed work as a failure.
+    if resumed_as := resumed_as_of(tombstone):
+        record["resumed_as"] = resumed_as
     if include_result:
         record["result"] = _panel_result_text(agent_dir)
     return record

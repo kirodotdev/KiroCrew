@@ -124,7 +124,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     # worker in a thirty-minute build from being flagged. Derived for the compact
     # read too: a patrol that reads only the status columns must still see a dead
     # worker.
-    conductor_alive = _slot_open(state, key)
+    conductor_alive = _conductor_slot_open(state, key)
     # One read for the whole board: an open item whose conductor holds no active
     # work-ledger watch has nobody reading its reports, and the flag puts that in
     # front of the conductor's next turn.
@@ -674,6 +674,27 @@ def _find_slot(state: DashboardState, key: str):
         if slot is not None:
             return slot
     return None
+
+
+def _conductor_slot_open(state: DashboardState, key: str) -> bool:
+    """Whether the conductor *key* (a ledger key) still has an open slot.
+
+    :func:`_slot_open` answers for a dashboard tab, whose slot key is the ledger key
+    (or its ``dashboard_`` spelling). An owner-DM channel conductor's tab is named by
+    its key's filename fold and linked to the channel key, which is the key its MCP
+    process presents and its board is filed under; ``caller_slot_key`` is the
+    resolver every session-control verb uses to find a caller's slot, and it finds
+    that tab. Anything unreadable answers False, as :func:`_slot_open` does.
+    """
+    if _slot_open(state, key):
+        return True
+    if not key:
+        return False
+    try:
+        return bool(session_control.caller_slot_key(state, key))
+    except Exception:  # pragma: no cover - a slot-table read must not fail a read
+        logger.debug("conductor slot lookup failed for %s", key, exc_info=True)
+        return False
 
 
 def _slot_open(state: DashboardState, key: str) -> bool:

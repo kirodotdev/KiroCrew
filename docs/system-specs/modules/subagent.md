@@ -5506,7 +5506,10 @@ and does not start the work again. The count and the old run's tombstone,
 the API, the logs and the agent's own `spawn_status` reads. `GET /api/spawn/{id}` for the old id carries `resumed_as`, and `spawn_status` on it
 answers with the notice's own two lines (`resumed_lines`) in place of the
 `[ENDED WITH ERROR · …]` header, so an agent that reads the old id later still
-tracks the new one. Pinned by `test_spawn_status_resumed_run.py`. Known
+tracks the new one. Pinned by `test_spawn_status_resumed_run.py`. `GET /api/spawn`
+carries the same `resumed_as` on the old id's durable row (`_panel_record` reads it
+from the tombstone it already opened), and `spawn_list` shows that row as
+`[continues as <new id>]` with no error. Pinned by `test_spawn_list_resumed_run.py`. Known
 limits: a backend that writes a turn to disk only when it ends (the fake ACP
 backend in resume mode) leaves a first turn cut mid-way unresumable, so that run
 gets the notice; the old run's task-queue row still settles `unknown_side_effect`
