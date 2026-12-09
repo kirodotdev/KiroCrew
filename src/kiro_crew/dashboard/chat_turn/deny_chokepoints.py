@@ -15,6 +15,7 @@ from kiro_crew.dashboard.state import (
     REFUSAL_INBAND_RECOVERY_PREFIX,
     build_refusal_steer_notice,
 )
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.tool_row_prefix import tool_row
 
 if TYPE_CHECKING:
@@ -189,9 +190,10 @@ async def _reject_attributed(
     the branch it leaves alone). Keyword-only and required, so a new site that
     omits it is a mypy error; test_refusal_inband_notice.py checks the value.
 
-    *reason* is what the person typed with an interactive rejection, passed on
-    only when given, and only by a caller whose event takes one
-    (``AcpEvent.takes_rejection_reason``): no other provider accepts it.
+    *reason* is what the person typed with an interactive rejection, or Crew's
+    own :func:`~kiro_crew.deny_notice.host_reject_reason` for a host
+    auto-decline, passed on only when given, and only by a caller whose event
+    takes one (``AcpEvent.takes_rejection_reason``): no other provider accepts it.
     """
     await client.reject_tool(request_id, **({"reason": reason} if reason else {}))
 
@@ -247,7 +249,7 @@ async def _reject_hook_blocked(
     # turn is still in flight, so the steer is queued rather than dropped.
     if refusal_notices is not None:
         await _steer_policy_notice(client, title, reason, refusal_notices, slot)
-    await client.reject_tool(event.request_id)
+    await client.reject_tool(event.request_id, **host_reject_kwargs(event, reason))
     slot.append(
         "tool",
         tool_row("refused", f"{title} (hook blocked)"),
@@ -319,7 +321,9 @@ async def _reject_invalid_tool(
             state,
             cause=DENY_CAUSE_INVALID_NAME,
         )
-    await client.reject_tool(event.request_id)
+    await client.reject_tool(
+        event.request_id, **host_reject_kwargs(event, _reason, cause=DENY_CAUSE_INVALID_NAME)
+    )
     slot.append(
         "tool",
         tool_row("refused", f"{title} (invalid: {error})"),
@@ -387,7 +391,9 @@ async def _reject_hook_error(
             state,
             cause=DENY_CAUSE_HOOK_ERROR,
         )
-    await client.reject_tool(event.request_id)
+    await client.reject_tool(
+        event.request_id, **host_reject_kwargs(event, _safe_error, cause=DENY_CAUSE_HOOK_ERROR)
+    )
     slot.append(
         "tool", tool_row("refused", f"{title} (hook error)"), "msg msg-tool", meta=_tool_meta(event)
     )
