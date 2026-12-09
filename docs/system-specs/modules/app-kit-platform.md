@@ -16888,7 +16888,8 @@ schema the arguments are checked before anything is sent, and a tool missing fro
 cache is looked up again. The arguments are checked against the tool's `inputSchema` with
 `validation.validate_mcp_tool_arguments`, off the event loop (a `pattern` check runs in a
 bounded subprocess), before the `tools/call` (400
-`connection_invalid_arguments`); a tool the server does not list is 404
+`connection_invalid_arguments`, with a fixed message: the validator's text quotes the
+schema, which the vendor wrote); a tool the server does not list is 404
 `connection_tool_missing`. Tool annotations are vendor-supplied and never an authorization
 input. A reply is JSON or an event stream, read only up to the JSON-RPC response with the
 request's `id`, at most 8 MiB on `Content-Length` and on the bytes read (502

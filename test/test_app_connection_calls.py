@@ -1117,3 +1117,15 @@ async def test_an_unexpected_failure_still_answers_a_code_and_is_audited(
     assert (err.value.status, err.value.code) == (502, "connection_bad_reply")
     assert TOKEN not in json.dumps(err.value.body())
     assert [(r["outcome"], r["error"]) for r in rows] == [("error", "connection_bad_reply")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_schema_refusal_quotes_nothing_the_vendor_wrote(vendor: FakeMcp) -> None:
+    schema = {"type": "object", "properties": {TOKEN: {"type": "string"}}, "required": [TOKEN]}
+    vendor.tools = [{"name": "getJiraIssue", "inputSchema": schema}]
+    for _ in range(2):  # the fresh tool list, then the cached one
+        with pytest.raises(connection_calls.ConnectionCallError) as err:
+            await _call(arguments={})
+        assert err.value.code == "connection_invalid_arguments"
+        assert TOKEN not in json.dumps(err.value.body())

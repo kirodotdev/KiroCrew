@@ -197,14 +197,21 @@ def governance_denial(app: str, slug: str, tool: str) -> str | None:
 
 
 def validate_arguments(arguments: dict[str, Any], schema: Any) -> None:
-    """Check *arguments* against the tool's ``inputSchema``. Raises ConnectionCallError."""
+    """Check *arguments* against the tool's ``inputSchema``. Raises ConnectionCallError.
+
+    The refusal names no part of the schema: every word of it is vendor text, and only
+    vendor text that has passed the credential pass reaches the app.
+    """
     from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments  # noqa: PLC0415
 
     try:
         validate_mcp_tool_arguments(arguments, schema)
-    except ValidationError as exc:
+    except ValidationError:
+        # A fixed message: the validator's text quotes the schema, which the vendor wrote.
         raise ConnectionCallError(
-            400, "connection_invalid_arguments", f"The arguments do not fit the tool: {exc}"
+            400,
+            "connection_invalid_arguments",
+            "The arguments do not fit the tool's input schema.",
         ) from None
 
 
