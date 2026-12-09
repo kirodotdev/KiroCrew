@@ -1195,7 +1195,11 @@ its own once the cache refreshes with a list that carries it.
   (`chat_handlers._try_live_model_switch`) reads `provider_model_pin_refused` after
   the call and raises `AcpModelUnavailable` itself, so the handler answers 400 and
   the slot keeps its old model instead of reporting a switch the session never
-  made. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
+  made. The Webex `/model` pick (`webex/transport_dispatch_commands._apply_model`)
+  reads `provider_model_pin_refused` after the call the same way and answers a
+  refusal with its failed-switch reply ("Couldn't switch this conversation … it
+  applies to your next conversation"), keeping the stored preference for the next
+  session. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
   The same raise reaches `session_control.apply_deferred_model_switch` when a pick
   taken mid-turn lands at the turn boundary; with no request left to answer it arms
   the deferred reset instead, and the cold start's withheld-pin handling is what
