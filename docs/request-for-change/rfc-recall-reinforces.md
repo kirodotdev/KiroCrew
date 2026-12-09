@@ -20,7 +20,7 @@ Revision 1 (#43081, guard rewritten in #43099) made a recall that relevance
 earned slow a V1 experience's fade; the maintainer approved that design on
 2026-11-26. Revision 2 changes what counts: **retrieval counts for nothing.**
 Only an agent's own verdict, given after it used the memory, moves ranking.
-The verdict is "helped" or "wrong or out of date". Every `file:line` was read at
+The verdict is "helped" or "wrong or out of date". Code was read at
 `9f02d2b313`.
 
 ## Summary
@@ -28,9 +28,9 @@ The verdict is "helped" or "wrong or out of date". Every `file:line` was read at
 | # | Change | Kind |
 |---|---|---|
 | 1 | A new tool, `memory_rate(id, verdict, replaced_by?)`: after the agent used a memory, it says the memory helped, or that it was wrong or out of date (optionally naming the memory that replaced it) | new tool |
-| 2 | Verdicts live in a table of their own, `memory_verdicts`, in the store's database. Retrieval never writes it | new derived table |
-| 3 | Recall adds a verdict lift to a row's score, between `-MARGIN` and `+MARGIN` (0.02), on V1 and V2. Helped lifts; wrong drops, and lifts the row it names as the replacement | changed ranking |
-| 4 | A row marked out of date carries a short note in the recall reply, naming the replacement | changed recall text |
+| 2 | Verdicts live in a table of their own, `memory_verdicts`, in the store's database. Retrieval never writes it. An edit to the memory clears its verdicts | new derived table |
+| 3 | Recall adds a verdict lift to a row's score, at most 2% of that scoring site's range up or down, on V1 and V2. Helped lifts; wrong drops, and lifts the row it names as the replacement | changed ranking |
+| 4 | A row whose latest verdict is `wrong` carries a short note in the recall reply, naming the replacement | changed recall text |
 | 5 | On V1, helped verdicts (not recalls) slow an experience's fade, with revision 1's formula | changed ranking |
 | 6 | Nothing changes for a memory that has no verdict | migration |
 
@@ -62,15 +62,23 @@ the agent that hit the conflict says so.
 memory_rate(id: str, verdict: "helped" | "wrong", replaced_by?: str)
 ```
 
-- `id`: a memory reference the agent was shown, as printed:
-  `[memory:<id>]` or its inner `<id>` (`key:<key>` for a fact or lesson).
+- `id`: a memory in the store this session's `memory_recall` reads, in any
+  form the agent is shown: `[memory:<id>]`, `<id>`, `key:<key>`, or a pinned
+  label `<kind> <key>` (`pinned_memory._label`).
 - `verdict`: `helped` (the agent used it and it was right and useful) or
   `wrong` (the agent used it and found it false or out of date).
-- `replaced_by`: only with `wrong`; the memory that holds the current value.
+- `replaced_by`: only with `wrong`; a memory in the same store that holds the
+  current value.
 - One memory per call. Rating two memories is two calls in the same step,
   which costs no extra model call (section 6).
-- Answer: one line, `rated` or the reason it was not (`not shown in this
-  session`, `no such memory`, `already rated today`, `private session`).
+- Answer: one line: `rated`, `changed to wrong`, or why nothing was written
+  (`no such memory`, `already rated today`, `private session`).
+
+The tool does not check that this session was shown the id. The gateway does
+not keep a per-session record of the ids it rendered on every path (the
+session-start blocks only touch `last_accessed_at`), such a record would be
+lost on a restart, and a redacted id can differ from the stored one. The
+per-row daily cap (section 3) bounds what a stray rating can do instead.
 
 There is no "not helpful" verdict. A memory that was shown and not used is
 already the common case and carries no information about the memory: the task
@@ -81,9 +89,14 @@ agent acted on it and found it false.
 
 ## 3. When the agent calls it, and how it learns to
 
-**When:** after the work that used the memory, never at retrieval. At most one
-verdict per memory per session per UTC day; a second call answers `already
-rated today` and changes nothing.
+**When:** after the work that used the memory, never at retrieval.
+
+**Cap: one verdict per memory per UTC day, across all sessions of the store.**
+A cron that starts a fresh session every wake, or a conductor's sixteen
+workers, still add one verdict a day to a row. A second call the same day
+answers `already rated today`, with one exception: a `wrong` after that day's
+`helped` replaces it (`changed to wrong`), so an agent can correct itself. The
+cap is kept in the table (section 5), so a restart does not reset it.
 
 **Today agents rarely use optional memory features.** They recall on their own
 in 1.4% of worker turns (57 of 4,005). In 503 recall calls they chose `latest`
@@ -91,84 +104,127 @@ twice and `exact` never, though 40 of the 105 questions asked for the newest
 value and 20 named an identifier. A tool the agent is only told about in its
 description will mostly not be called.
 
-**How the call gets made anyway.** One line at the end of each `memory_recall`
-reply that returned at least one row, beside the existing `Took N s.` line
-(`TOOK` in `kiro_crew.mcp_tools.learn`):
+**How the call gets made anyway.** A one-sentence hint in each `memory_recall`
+reply that holds at least one row of a Crew store:
 
 > After you use a row: memory_rate(id, "helped"), or "wrong" with replaced_by, in your next tool step.
 
-- It reaches the agent exactly when it holds rows it may rate, and nowhere else.
-- It adds about 30 tokens to a recall reply and no model call.
-- No line is added to any system prompt or block a person reads.
+- In `mode` auto the reply is one JSON value, so the hint is a field of it,
+  `rate_hint`, counted against the reply's size like `took_seconds`. In the
+  other modes it is a line beside `Took N s.` (`TOOK` in
+  `kiro_crew.mcp_tools.learn`).
+- It is left out when the reply holds only rows that cannot be rated: notebook
+  rows (`markdown:<path>`) and rows from a provider that replaces Crew memory
+  (`memory_provider.render.recall_rows`).
+- It adds about 30 tokens to such a reply and no model call. No line is added
+  to any system prompt or block a person reads.
 
 A turn-end reminder (the gateway asks again after the turn) was weighed and is
 not proposed: it costs one more model call per such turn and comes after the
-agent has finished. If phase 1's shadow numbers show agents still do not rate
+agent has finished. If phase 1's numbers show agents still do not rate
 (section 13), the next step is one line at the start of the next turn
 naming the rows recalled last turn: about 40 tokens, no extra model call.
 
-**Which memories can be rated.** Only ids this session was shown: rows of a
-`memory_recall` reply, the V2 session-start experience block, and pinned
-memory. Lessons in the injected lessons blocks carry no
-id (`memory_provider.render._lines` and the store route's lesson lines in
-`vector_memory_runtime/lessons.py` print `- <text>`)
-and cannot be rated in this revision (section 13).
+**Which memories carry an id the agent can pass.** Rows of a `memory_recall`
+reply (facts and episodes in every mode; lessons in the modes other than
+auto), the V2 session-start experience block, and pinned memory, lessons
+included. Lessons in the injected lessons blocks, and in the auto-mode
+`lessons_context`, carry no id (`memory_provider.render._lines` and the store
+route's lesson lines in `vector_memory_runtime/lessons.py` print `- <text>`),
+and stay so in this revision (section 13).
 
 ## 4. Verdicts and ranking
 
 | Verdict | When the agent gives it | What ranking does |
 |---|---|---|
-| `helped` | It used the memory and the memory was right and useful | Lifts the row by at most `MARGIN` on near-ties; on V1 also slows its fade |
-| `wrong` | It used the memory and found it false or out of date | Drops the row by at most `MARGIN`; the reply notes it as out of date |
+| `helped` | It used the memory and the memory was right and useful | Lifts the row on near-ties; on V1 it slows the row's fade instead |
+| `wrong` | It used the memory and found it false or out of date | Drops the row on near-ties; the reply notes it as wrong or out of date |
 | `wrong` + `replaced_by` | As above, and it knows which memory holds the current value | As above, and the named row counts one `helped` |
 
-**Weights.** Each verdict decays with a half-life of `HALF_LIFE` = 60 days. Per row:
+**Verdicts belong to one version of the memory.** Each verdict row records the
+memory's last-edit stamp (`rev`). When the memory is edited, its verdicts no
+longer apply: they read as none, and the next verdict starts from zero. So a
+fact rated `wrong` and then rewritten with the right value does not inherit
+the `wrong`.
+
+**Weights.** Each verdict decays with a half-life of `HALF_LIFE` = 60 days. Per
+row, counting only verdicts on its current version:
 
 - `h` = decayed helped verdicts (a `replaced_by` pointer counts as one).
 - `w` = decayed wrong verdicts.
 - `net = h - 2w`. A wrong verdict weighs twice a helped one: it is rarer, and
   it is a claim the agent tested.
-- `lift = MARGIN × net / (1 + |net|)`. So `lift` is 0 with no verdict, `+0.01`
-  after one helped, `-0.013` after one wrong, and never reaches `±MARGIN`.
+- `f = net / (1 + |net|)`, between -1 and 1: 0 with no verdict, 0.5 after one
+  helped, -0.67 after one wrong.
 
 **Where it applies.** After the relevance floor admitted the row, never before:
-`lift` reorders rows that recall already found, and never moves a row across
-the admission floor in either direction.
+the verdict never moves a row across the admission floor. It does change which
+of several near-tie rows make the reply's row limit and size budget.
 
-- **V2:** `score = rank_score(...) + lift` (`memory_v2.rank_score`,
-  whose one caller is the V2 branch of `vector_memory_runtime/episodic_search.py`). V2 still does not
-  decay memories; only the verdicts decay.
-- **V1:** revision 1's formula, with `n` = helped verdicts instead of counted
-  recalls and `t₀` = the latest of written, last helped, last edit:
-  `S = min(S₀ × (1 + G)ⁿ, S_MAX)`, `G = 0.5`, `S_MAX = 4 × S₀`,
-  `strength(t) = b × exp(-(days from t₀) / S)`, and
-  `score = min(cosine × strength(now), today(now) + MARGIN) + lift`.
+Each scoring site adds `f × MARGIN_site`, with `MARGIN_site` = 2% of that
+site's score range:
 
-**Out-of-date note.** A row whose `w` is above its `h` gets one line under it
-in every recall reply: `marked wrong or out of date by an agent on <day>; current:
-[memory:<replaced_by>]` (the replacement part only when one was named). This
-is what helps the two-values case: a 0.02 lift cannot pick a value, but an
-agent reading both rows can.
+| Store | Kind | Scoring site | Score range | `MARGIN_site` |
+|---|---|---|---|---|
+| V2 | episodes | `memory_v2.rank_score`, called by `search_episodic_v2` | about 0-1 | 0.02 |
+| V2 | facts, preferences, lessons | `cosine + weighted_coverage` in `vector_memory_runtime/semantic.py`'s search | 0-2 | 0.04 |
+| V1 | experiences | `episodic_search.recall_score`, see below | 0-1 | 0.02 |
+
+**V1.** On V1 a `helped` works through one channel only, the fade, so a verdict
+never adds twice. With `importance` and the tag `rate` as today:
+
+- `b = 0.7 + 0.3 × importance`, `S₀ = 1 / rate` days (a rate of 0: never fades).
+- `today = recall_score(cosine, importance, rate, days since written)`
+  `= cosine × b × exp(-days since written / S₀)`, the production score.
+- `n` = helped verdicts on the current version, undecayed;
+  `S = min(S₀ × (1 + G)ⁿ, S_MAX)`, `G = 0.5`, `S_MAX = 4 × S₀`.
+- `t₀` = the latest of written, last helped, last edit.
+- `strength = cosine × b × exp(-days since t₀ / S)`.
+- `score = min(strength, today + MARGIN_site) - MARGIN_site × max(0, -f)`.
+
+With no verdict, `n = 0` and `t₀` = written (or the last edit), so the score is
+today's. A V1 score fades toward 0, so a fixed 0.02 weighs more on old rows;
+phase 3 measures that and tunes `MARGIN_site` for V1.
+
+**Out-of-date note.** A row whose latest verdict on its current version is
+`wrong` gets one line under it in every recall reply:
+`marked wrong or out of date by an agent on <day>; current: [memory:<id>]`.
+The `current:` part appears only when `replaced_by` names a memory that is
+still in the store. A later `helped` on the same version, or any edit, removes
+the note. This is what helps the two-values case: a small lift cannot pick a
+value, but an agent reading both rows can. Two rows that each point at the
+other (A wrong, current B; later B wrong, current A) each show the note; the
+next verdict on either settles it.
 
 **Cold start.** A row with no verdict scores exactly as today, so a new memory
-competes on relevance alone. `lift` only settles near-ties, so it can never
-keep a new, clearly more relevant row down.
+competes on relevance alone. The lift only settles near-ties, so it never keeps
+a new row down that is more relevant by more than `MARGIN_site`.
 
-`MARGIN`, `HALF_LIFE`, `G` and `S_MAX` are module constants, tuned in the
-ranking PR with the measures in section 9, never config keys.
+`MARGIN`, `HALF_LIFE`, `G` and `S_MAX` are module constants, tuned with the
+measures in section 9, never config keys.
 
 ## 5. The table
 
-`memory_verdicts(ident TEXT PRIMARY KEY, helped REAL, wrong REAL, at TEXT,
-replaced_by TEXT)`, in the store's own database (V1 and V2), created on first
-write as `memory_usage` is (`memory_usage.record`).
+`memory_verdicts(ident TEXT PRIMARY KEY, rev TEXT, helped REAL, wrong REAL,
+at TEXT, last_verdict TEXT, last_day TEXT, replaced_by TEXT)`, in the store's
+own database (V1 and V2), created on first write as `memory_usage` is
+(`memory_usage.record`).
 
-- `helped` and `wrong` hold the decayed sums as of `at`. A write first decays
-  them to now (`× 0.5^(days / HALF_LIFE)`), then adds 1. A read decays them
-  the same way. One row per memory, whatever the number of verdicts.
-- `replaced_by` is the latest pointer named with a `wrong` verdict.
-- The write is one upsert, done in the tool's request, not buffered: verdicts
-  are rare (section 6) and a lost verdict cannot be recomputed.
+- `helped` and `wrong` hold the decayed sums as of `at`. `last_verdict` and
+  `last_day` hold the latest verdict and its UTC day, for the note and the cap.
+  `replaced_by` is the pointer named with the latest `wrong`.
+- A write runs in one `BEGIN IMMEDIATE` transaction, so two processes cannot
+  lose each other's update: read the row; if `rev` is not the memory's current
+  last-edit stamp, start from zero; apply the daily cap; decay both sums to now
+  in Python (`× 0.5^(days / HALF_LIFE)`, days clamped at 0 so a clock jump
+  never grows them); add the verdict; write. A `replaced_by` adds one `helped`
+  to the named row in the same transaction.
+- A read decays the sums the same way.
+- The write happens in the tool's request, not buffered: verdicts are rare
+  (section 6) and a lost verdict cannot be recomputed.
+- A deleted memory's verdict row is left in place and ignored: recall never
+  ranks a deleted row, and the note drops a `current:` that is gone. No delete
+  path changes (as with `memory_usage` today).
 - It is derived: dropping it returns every row to today's score.
 - `memory_usage` stays as it is: a retrieval reading for the records API. The
   two tables never mix, so no retrieval can turn into a verdict.
@@ -177,11 +233,12 @@ write as `memory_usage` is (`memory_usage.record`).
 
 | What | Cost |
 |---|---|
-| The nudge line | about 30 tokens per recall reply that returned rows |
+| The hint | about 30 tokens per recall reply that holds a Crew store row |
 | A `memory_rate` call sent with another call in the same step | no extra model call; its own few tokens |
-| A `memory_rate` call sent alone | one more model call (Kiro bills one credit entry per model call, `docs/system-specs/modules/acp-client.md:5383`) |
+| A `memory_rate` call sent alone | one more model call (Kiro bills one credit entry per model call, `docs/system-specs/modules/acp-client.md`, per-call context readings) |
 | How often | at most once per recalled row, and recall happens in 1.4% of worker turns |
 | Recall | one indexed read of `memory_verdicts` for the rows it already ranks |
+| Phase 1's split (section 9) | none stored: a session's half is a hash of its key |
 
 ## 7. Feedback loop
 
@@ -191,10 +248,11 @@ was shown. Revision 2 keeps #43099's guards and makes the first one stronger.
 
 1. **No retrieval counts** (was: count only earned recalls). Only the tool
    writes `memory_verdicts`. Being shown, ranked or injected writes nothing.
-2. **Relevance first.** `lift` is inside `±MARGIN`, so neither verdict lifts or
-   sinks a row past a candidate more relevant by more than 0.02.
-3. **Caps.** One verdict per row per session per UTC day; `net / (1 + |net|)`
-   saturates; verdicts decay with `HALF_LIFE`; V1 stability stops at `S_MAX`.
+2. **Relevance first.** The lift stays under `MARGIN_site`, so neither verdict
+   lifts or sinks a row past a candidate more relevant by more than that.
+3. **Caps.** One verdict per row per UTC day, whatever the number of sessions;
+   `f` saturates; verdicts decay with `HALF_LIFE` and reset on an edit; V1
+   stability stops at `S_MAX`.
 4. **Dashboard and private sessions never count.** The Memory page, Test
    recall, the graph and the API do not call the tool, and an incognito or
    temporary session records nothing (`injection_receipts.records_session`).
@@ -203,32 +261,35 @@ What is left, for each verdict:
 
 - **Helped.** A lifted row is shown a little more often, so it has more chances
   to be rated. The loop exists, but each turn of it needs an agent to use the
-  row and say it helped, and it moves only near-ties.
-- **Wrong.** A dropped row is shown a little less often, so it has fewer
-  chances to win back a `helped`. Decay ends that: after 60 days a wrong
-  verdict weighs half. A dropped row that is clearly the most relevant is still
-  shown first, with its note.
+  row and say it helped, at most once a day, and it moves only near-ties.
+- **Wrong.** The note can make agents skip a row, so it earns no `helped` to
+  clear it, and decay does not clear it either: the note follows the latest
+  verdict, not the sums. What clears it: an edit of the memory, a later
+  `helped`, or a person. The note carries its day, so a reader can weigh an old
+  one. Phase 1 measures how many notes are wrong (section 9, measure 2) before
+  phase 2 shows any.
 
 **Acceptance check (rank concentration)** stays as #43099 wrote it, with
 verdicts in place of counted recalls: replay a simulated month of the recall
 benchmark's situations with verdicts off, verdicts with no guard, and verdicts
-with guards 1-3. Verdicts in the replay come from the dataset's labels (label
-1 → `helped` with the measured rating rate from phase 1; a row a label marks
-stale → `wrong`). **Pass:** with guards, gold recall stays within 2 points of
-"off", and the top-10 share of verdicts stays below 2× its day-1 value.
+with guards 1-3. The replay draws verdicts at the rates and the
+helped/wrong mix phase 1 measured, never from the labels it is scored on.
+**Pass:** with guards, gold recall stays within 2 points of "off", and the
+top-10 share of verdicts stays below 2× its day-1 value.
 
 ## 8. Mistakes and abuse
 
 | Case | What happens |
 |---|---|
-| An agent rates every row it was shown `helped` | Each counts, so `helped` turns back into a retrieval count for that agent. Phase 1 measures the share of calls that rate every row of a reply; the description says "only the rows you used". The `±MARGIN` bound keeps the harm to near-ties |
-| An agent marks a correct memory `wrong` | The row drops by at most 0.013 and gets a note. A person sees nothing new; the memory is never edited or deleted by a verdict. One helped verdict brings `net` back to -1; decay does the rest |
-| A wrong or made-up id | `no such memory` or `not shown in this session`; nothing written |
-| An id the session was not shown | `not shown in this session`. The gateway keeps the ids it sent each session for the session's life; the map is the only new memory cost, about one short string per shown row |
-| A memory deleted after the verdict | The verdict row is left; recall never ranks a deleted row, so it reads nothing. Deleting the memory deletes its verdict row in the same transaction |
+| An agent rates every row it was shown `helped` | Each row still gains at most one verdict a day. Phase 1 measures the share of calls that rate every row of a reply; the description says "only the rows you used". The lift bound keeps the harm to near-ties |
+| An agent marks a correct memory `wrong` | The row drops on near-ties and gets a dated note. The memory is never edited or deleted by a verdict. A later `helped` or an edit clears the note |
+| A memory used a lot, then out of date | Its many `helped` keep `net` up, but the note follows the latest verdict, so the first `wrong` shows the note at once |
+| A wrong or made-up id | `no such memory`; nothing written |
+| An agent rates `helped`, then finds the memory wrong the same day | The `wrong` replaces the `helped` (`changed to wrong`) |
+| A memory deleted after the verdict | The verdict row is ignored (section 5) |
 | `replaced_by` names a row that does not exist, or the same row | Refused with a reason; the `wrong` part is still recorded |
-| A memory copied to another bot | The copy has its own ident in its own store, and starts with no verdicts. Verdicts never cross stores |
-| A worker of a bot | Rates in the store its session is bound to, the same store `memory_recall` read |
+| A memory copied to another bot | Verdicts live in each store's own database and never cross. The copy starts with none |
+| A worker of a bot | Rates in the store its session's `memory_recall` reads |
 
 ## 9. Measuring whether it helps
 
@@ -242,32 +303,35 @@ hand-labelled "answers the query"), ranked by production `score` today:
 
 What these say: 43 of 61 calls found nothing that answers, and a ranking change
 cannot help those. The ceiling for a perfect reorder is 0.195 on dev (already
-reached) and 0.500 on test. So the ranking gain is small on this set. The
-larger gain is that each verdict is a real after-use label.
+reached) and 0.500 on test. So the ranking gain on this set is small, and it
+is not the bar (below). The larger gain is that each verdict is a real
+after-use label.
 
 Three measures, in order:
 
-1. **Do agents rate?** Share of recall replies with rows that are followed by
-   at least one `memory_rate` within the turn, and the share of calls that rate
-   every row (section 8). From phase 1's shadow period, read from the table and
-   the session transcripts. During that period the nudge line is left out for
-   a random half of sessions, so the rating rate with and without it is
-   measured, not assumed.
-2. **Are the verdicts right?** For a sample of verdicts, two models of
-   different families label blind whether the row answered the turn's need.
-   Bar: at least 0.8 agreement with `helped`, at least 0.8 with `wrong`.
-3. **Does ranking improve?** Replay the `agent_recall` test split, and the 40
-   "which is newest" questions of the 105-question set, with verdicts applied:
-   MRR on the first, good answers on the second, against the baseline above.
-   Bar: MRR not lower on dev; newest-value answers up, none of the other 65
-   down by more than 2.
+1. **Do agents rate?** Share of recall replies with Crew rows that are followed
+   by at least one `memory_rate` in the same turn, and the share of calls that
+   rate every row (section 8). From phase 1's 7 days, read from the table and
+   the session transcripts. The hint is left out for half of the sessions, by
+   a hash of the session key, so its effect is measured, not assumed.
+2. **Are the verdicts right?** Precision of `helped` and of `wrong`, each on
+   its own sample: every `wrong` up to 50, and 50 `helped` drawn at random. Two
+   models of different families label blind, from the turn's transcript,
+   whether the agent used the memory and the memory was correct. Report each
+   class's base rate beside its precision. Bar: at least 0.8 for each.
+3. **Does ranking improve?** Use the verdicts from the first half of phase 1
+   only. Score on recall calls from the second half that were not rated,
+   labelled blind the way `agent_recall` was, and on the 40 "which is newest"
+   questions of the 105-question set. The bar is set before the run: MRR +0.05
+   on the held-out calls, and at least 4 more good answers on the 40, with no
+   more than 2 fewer on the other 65.
 
 ## 10. What a person sees
 
-Nothing new on the Memory page. The records API carries `helped`, `wrong` and
-`replaced_by` beside the existing `last_used` and `uses`
-(`member_memory_records._last_used`), for a later page change if a
-person would use it by hand.
+Nothing new on the Memory page. The records API carries `helped`, `wrong`,
+`last_verdict` and `replaced_by` beside the existing `last_used` and `uses`
+(`member_memory_records._last_used`), for a later page change if a person
+would use it by hand.
 
 ## 11. Phases
 
@@ -276,9 +340,9 @@ before it is on main. No stacked PRs.
 
 | Phase | Change | Exit criteria |
 |---|---|---|
-| P1 | `memory_rate` tool, the `memory_verdicts` table, the shown-ids check, the nudge line, the records API fields. No ranking change | Tests: a rated shown row writes one row; a second call the same day writes nothing; an id not shown, a made-up id, a private session write nothing; recall scores are unchanged with any table content. Shadow numbers 1 and 2 of section 9 collected for 7 days |
-| P2 | V2 `lift` and the out-of-date note | With an empty table every recall-ranking test passes unchanged. `lift` is inside `±MARGIN` for any table content. Measure 3 and the rank-concentration check pass |
-| P3 | V1: `lift`, the out-of-date note, and the helped-driven stability | As P2, on V1's scoring sites; revision 1's P2 tests with `n` = helped verdicts |
+| P1 | `memory_rate` tool, the `memory_verdicts` table with the daily cap and the version reset, the hint (with the half split), the records API fields. No ranking change | Tests: a rating writes one row; a second the same day writes nothing, from another session too; `helped` then `wrong` the same day changes to `wrong`; an edit resets the row; a made-up id and a private session write nothing; two processes rating at once keep both; recall scores are unchanged with any table content. Measures 1 and 2 of section 9 collected for 7 days |
+| P2 | V2: the lift at both scoring sites, and the note | With an empty table every recall-ranking test passes unchanged. The lift stays under `MARGIN_site` for any table content. Measure 3 and the rank-concentration check pass |
+| P3 | V1: the stability, the `wrong` drop and the note, as section 4 states them | As P2, on V1's scoring sites |
 
 ## 12. Not a goal
 
@@ -296,13 +360,13 @@ The maintainer settled these on 2026-12-09:
 1. **A `replaced_by` pointer counts as one full `helped`** for the named row:
    the agent tested the old value against the new one.
 2. **The next-turn line is decided on phase 1's numbers.** It is added when
-   fewer than one in five recall replies with rows is followed by a verdict.
+   fewer than one in five recall replies with Crew rows is followed by a
+   verdict.
 3. **Injected lessons get no id now.** An id on every lesson line costs about
    20 characters per line on every turn, and lessons already have re-teach and
    pinning signals.
 
 ## 14. Open questions
 
-1. Revision 1's questions stand: count edits made before ship (recommend yes,
-   as written); let a bot session's verdict move a Global-store row (recommend
-   yes: the verdict is about the row, whoever used it).
+1. Count edits made before ship as a fresh start for V1 (revision 1's
+   question)? Recommend yes, as revision 1 wrote it.
