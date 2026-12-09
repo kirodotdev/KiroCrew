@@ -233,5 +233,7 @@
  * `attachments=True` on the backend's `ctx.host_exports.sessions`, which adds the chat's
  * pictures to the sessions copy: a raster image's bytes as they are, a picture that is
  * text redacted, and anything else left out; a page gains nothing at that level.
+ * Level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
+ * `submit` never waits on a thread start; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 67
+export const APP_SDK_LEVEL = 68

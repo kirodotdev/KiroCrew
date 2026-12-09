@@ -4251,6 +4251,8 @@ and level 66 adds [`ctx.seams`](#core-seams-ctxseams), your provider for a seam 
 declares;
 and level 67 adds the `export.sessions.attachments` entry and `attachments=True` on the
 [host exports](#host-exports-ctxhost_exports)' `sessions`;
+and level 68 adds the backend SDK's `blocking_pool`, a thread pool of your own whose
+`submit` never waits on a thread start;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4276,8 +4278,9 @@ public-address check for a URL your backend fetches, a publish verdict, a verifi
 download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
 open and a no-replace rename, a local-path redaction for an error body, a fenced-code
 scan, the exceptions `ctx.job`, `ctx.spawn`, `ctx.aws_cli` and `ctx.artifact_library` raise, the stdio server for your
-app's own MCP tools, a read of your app's sealed record, and the venv checks a pull and
-rebuild of a Kiro Crew checkout asks. Each name calls the control the
+app's own MCP tools, a read of your app's sealed record, the venv checks a pull and
+rebuild of a Kiro Crew checkout asks, and a thread pool of your own for blocking calls.
+Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -4422,6 +4425,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `open_create_or_existing(path, flags, mode=0o600, *, dir_fd=None)` | Level 22. Opens `path`, creating it when absent, so two processes that race to create it both get the same file. `flags` carries everything but the create bits. Returns the raw descriptor; close it yourself. |
 | `stat_owned_by_current_user(st)` | Level 22. `True` when the `os.stat_result` you hold (an `fstat` of an open descriptor) is owned by your process's user. Always `True` on Windows, which reports no owner there. |
 | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX` | The platform flags. |
+| `blocking_pool(max_workers, thread_name_prefix)` | Level 68. A new thread pool of your own (a `concurrent.futures.ThreadPoolExecutor`) for the blocking calls your backend hands off its event loop, such as a `git` or service-manager command: `await loop.run_in_executor(pool, fn, *args)`. It is the Gateway's own pool class: its `submit` only queues the call and never waits while a worker thread starts. The stdlib pool's `submit` holds one lock shared by every pool in the process while it starts a worker, and on a Windows host near its memory commit limit that start can take seconds, so a hooks backend that submits from the Gateway's event loop could stall the loop for that long and get the Gateway stopped by its stall watchdog. Each call builds a new pool, never one the Gateway uses itself, so while the Gateway runs a call of yours that hangs takes up only your own threads. Pass it to `run_in_executor` and never make it the loop's default executor (`loop.set_default_executor`): an in-process app runs on the Gateway's loop, and once your pool is shut down every `asyncio.to_thread` call and DNS lookup of the Gateway would be refused. Building it starts its first worker thread, so build it once when your backend loads, and shut it down when your app stops (`pool.shutdown(wait=False, cancel_futures=True)` in `on_shutdown`): a call already running finishes and one still queued is cancelled, and with `cancel_futures=False` the queued calls run first. Shutting down without `wait` does not let the process exit past a call still running: at exit the process waits for it, as it does for the Gateway's own pools, so a call that never returns holds the exit. Give each blocking call a timeout of its own. `max_workers` is an `int` from 1 to 32 and `thread_name_prefix` a non-empty printable `str` of at most 64 characters (your threads are named `<prefix>_<n>`); anything else raises `TypeError` or `ValueError` and builds nothing. On a Gateway older than level 68, `getattr(sdk, "blocking_pool", None)` is `None`. |
 | `awake_now()` | Level 22. Now, in seconds, on a clock that stands still while the computer sleeps (`time.monotonic` counts the sleep on Windows). Measure a heartbeat gap on it, so a laptop that slept does not look like a stalled job. Only the difference between two readings means anything. |
 | `address_covers_loopback(address)` | Level 18. `True` when a listener bound to `address` answers a connect to `127.0.0.1`: `127.0.0.1` (also in its `::ffff:` spelling) and the wildcards `0.0.0.0`, `*` and `::`. `::1` answers `False`. It only reads the string you pass. |
 | `trusted_git_bin()` | Level 18. The `git` the Gateway itself runs, found only in the fixed system directories (and Git for Windows' install folders), never through `PATH`, or `None`. Treat `None` as "do not run git"; never fall back to a bare `"git"`. |
