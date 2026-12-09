@@ -136,6 +136,13 @@ _KNOWN_OVER_REFUSED = (
     "func }(){ echo hi; }",
     "python3 - <<'EOF'\nimport re\nprint(re.sub(r'@(\\w+)', r'\\1', '@(ss)'))\nEOF",
     "shopt -s extglob\n@(ss|x)h -p 22 example.com id",
+    # A [ that starts no plain class (a subscript, a regex class) before a *( or ?( makes the
+    # word anything: the opener may sit inside a class.
+    "arr[$((i*(j+1)))]=x",
+    "a[n+(1)]=x",
+    "echo ${arr[$((i*(j+1)))]}",
+    "\\b(?:curl|wget)\\b[^#]*\\|\\s*(?:ba|z)?sh\\b",
+    "python3 -c \"import requests; print(requests.get('http://localhost:8000/n').json()['n']*(1 + 1))\"",
 )
 
 # A bracket range beside or inside a group names every character between its ends.
