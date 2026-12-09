@@ -37,7 +37,13 @@ from kiro_crew.platform_compat_links import (
     lstat_is_name_surrogate,
     unlink_link_or_junction,
 )
-from kiro_crew.platform_compat_native import IS_LINUX, IS_MACOS, IS_POSIX, IS_WINDOWS
+from kiro_crew.platform_compat_native import (
+    IS_LINUX,
+    IS_MACOS,
+    IS_POSIX,
+    IS_WINDOWS,
+    _FileBasicInfo,
+)
 
 if not IS_POSIX:
     import msvcrt  # type: ignore[import-not-found]
@@ -303,6 +309,86 @@ def birth_time(
         return None
     sec, nsec = struct.unpack_from("<qI", buf.raw, 80)
     return sec + nsec / 1e9
+
+
+#: 100 ns ``FILETIME`` ticks from the Windows epoch (1601-01-01) to the Unix epoch.
+_WIN_EPOCH_OFFSET_TICKS = 116_444_736_000_000_000
+
+
+@functools.lru_cache(maxsize=1)
+def _change_time_kernel32(win_dll: Any) -> Any:
+    """``kernel32`` with the three prototypes :func:`win_change_time_ns` calls.
+
+    Bound once per loader object rather than on every call: the skill fingerprint
+    reads a change time per row of every listing. Keyed on the ``WinDLL`` it was
+    built from, so a loader substituted later gets its own binding.
+    """
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    return kernel32
+
+
+def win_change_time_ns(path: str | os.PathLike[str], *, follow_symlinks: bool = True) -> int | None:
+    """The NTFS change time of *path* in nanoseconds since the Unix epoch, or None.
+
+    Windows ``stat`` reports no change time (its ``st_ctime`` is creation time),
+    so it is read from the handle's ``FILE_BASIC_INFO``; every write and every
+    timestamp set moves it. The handle asks only for ``FILE_READ_ATTRIBUTES`` and
+    shares read, write and delete, so a writer or a delete in another process is
+    never refused while it is open, and no byte of the file is read.
+    *follow_symlinks* False opens a link as itself. None when the handle does not
+    open, the read fails, the filesystem reports no change time (0), or the
+    platform has no ``kernel32``.
+    """
+    try:
+        kernel32 = _change_time_kernel32(ctypes.WinDLL)  # type: ignore[attr-defined]
+        flags = 0x02000000  # FILE_FLAG_BACKUP_SEMANTICS
+        if not follow_symlinks:
+            flags |= 0x00200000  # FILE_FLAG_OPEN_REPARSE_POINT
+        handle = kernel32.CreateFileW(
+            os.fspath(path),
+            0x0080,  # FILE_READ_ATTRIBUTES
+            0x0007,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+            None,
+            3,  # OPEN_EXISTING
+            flags,
+            None,
+        )
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            return None
+        try:
+            basic = _FileBasicInfo()
+            if not kernel32.GetFileInformationByHandleEx(
+                handle,
+                0,  # FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo
+                ctypes.byref(basic),
+                ctypes.sizeof(basic),
+            ):
+                return None
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, ImportError, OSError, OverflowError, ValueError):
+        return None
+    if basic.ChangeTime <= 0:
+        return None
+    return (basic.ChangeTime - _WIN_EPOCH_OFFSET_TICKS) * 100
 
 
 # ── macOS TCC-protected home subdirectories ──

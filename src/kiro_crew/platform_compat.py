@@ -283,12 +283,14 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _STATX_SIZE,
         _SYS_RENAMEAT2_BY_MACHINE,
         _SYS_STATX_BY_MACHINE,
+        _WIN_EPOCH_OFFSET_TICKS,
         _WIN_ERROR_SHARING_VIOLATION,
         _WIN_FILE_SHARE_READ_WRITE_DELETE,
         _WINDOWS_RUNNABLE_HOOK_SUFFIXES,
         RENAME_NOREPLACE_AVAILABLE,
         TCC_PROTECTED_HOME_DIRS,
         _build_renameat2_via_syscall,
+        _change_time_kernel32,
         _clear_readonly_and_retry,
         _open_root,
         _retry_within_root,
@@ -312,6 +314,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         rmtree_force,
         tcc_protected_dirs_for_walk,
         tcc_prune_walk_dirs,
+        win_change_time_ns,
     )
     from kiro_crew.platform_compat_identity import (  # noqa: F401
         _ANCESTRY_MAX_DEPTH,

@@ -20,6 +20,7 @@ a directory pytest has already removed.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 import types
@@ -50,6 +51,25 @@ def _skill(root: Path, key: str, *, description: str = "a skill", body: str = "s
         encoding="utf-8",
     )
     return path
+
+
+def _set_change_time(path: Path, seconds: int) -> None:
+    """Set *path*'s NTFS change time, which no ``os`` call can set (Windows only)."""
+    import ctypes
+    import msvcrt
+
+    from kiro_crew.platform_compat_native import _FileBasicInfo
+
+    info = _FileBasicInfo(0, 0, 0, (seconds + 11_644_473_600) * 10_000_000, 0)
+    fd = os.open(path, os.O_RDWR)
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = ctypes.c_void_p(msvcrt.get_osfhandle(fd))
+        assert kernel32.SetFileInformationByHandle(
+            handle, 0, ctypes.byref(info), ctypes.sizeof(info)
+        ), ctypes.get_last_error()
+    finally:
+        os.close(fd)
 
 
 class _Walk:
@@ -1367,6 +1387,38 @@ class TestListingCost:
         assert second._catalog_fingerprint_hint(None) == {}
         rows = second.list_skills()
         assert [row["description"] for row in rows] == ["edited out of band"]
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="st_ctime is the creation time on Windows")
+    def test_a_same_size_rewrite_in_place_with_its_times_put_back_is_noticed(
+        self, harness, patient_budget
+    ):
+        # A copy or restore tool can rewrite a SKILL.md in place, keep its size and
+        # set its times back. ``st_ctime_ns`` is the creation time on Windows, so
+        # only the file's own change time can tell the stored row is stale there.
+        path = _skill(harness.root, "alpha", description="from the first walk")
+        # Set well in the past, so the rewrite cannot land in the same clock tick.
+        _set_change_time(path, 1_600_000_000)
+        first = harness.loader()
+        assert [row["description"] for row in first.list_skills()] == ["from the first walk"]
+        _await(lambda: first._load_catalog_snapshot("") is not None, "the snapshot")
+
+        before = path.stat()
+        old = path.read_bytes()
+        new = old.replace(b"from the first walk", b"edited in place now")
+        assert len(new) == len(old)
+        with open(path, "r+b") as handle:
+            handle.write(new)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = path.stat()
+        assert (after.st_ino, after.st_ctime_ns, after.st_mtime_ns, after.st_size) == (
+            before.st_ino,
+            before.st_ctime_ns,
+            before.st_mtime_ns,
+            before.st_size,
+        )
+
+        rows = harness.loader().list_skills()
+        assert [row["description"] for row in rows] == ["edited in place now"]
 
     @pytest.mark.parametrize(
         "gated",

@@ -8272,9 +8272,17 @@ bodies are never persisted in this global index. The index stores each skill's d
 `recall_terms` tokenizer the query goes through. Indexed bodies are admitted through
 `safe_read_file_bytes_nolink`, so a link, hardlink, sensitive target, non-regular file
 or file swapped between validation and open cannot place terms in SQLite. Rows use a
-`device:inode:ctime_ns:mtime_ns:size` fingerprint: the added inode identity and change
-time distinguish a same-path replacement that preserves modification time and byte
-size, while keeping the warm path metadata-only. These properties are load-bearing:
+`device:inode:ctime_ns:mtime_ns:size` fingerprint, one spelling
+(`skill_search_index.stat_fingerprint`) shared by the listing, the catalog walk, the
+gate prime and the budget: the added inode identity and change time distinguish a
+same-path replacement, and the change time an in-place rewrite, even when either
+preserves modification time and byte size, while keeping the warm path metadata-only.
+On Windows, where `st_ctime_ns` is the creation time, the third field is the file's
+NTFS change time (`platform_compat.win_change_time_ns`: an attribute-only handle, no
+byte read). A tool that sets that time itself (some file-sync tools do), a filesystem
+that records none (FAT, exFAT), or a second change inside the same clock tick (as with
+`st_ctime_ns` on POSIX) leaves such a rewrite unseen there until the file's next
+ordinary change. These properties are load-bearing:
 
 - **Confined project bodies are never indexed.** A project skill is read through the
   descriptor-pinned reader under `PROJECT_SKILL_BODY_CAP`, and its text belongs to
@@ -9088,7 +9096,8 @@ the event loop; the authoritative resolved check stays at the write boundary in
 owned in the listing and is still refused on write — the failure mode is a toggle
 that reports an error, never a foreign file being rewritten. For the same reason
 `size_bytes` reuses the stat the frontmatter cache already needed for an unconfined
-skill's mtime, so those rows still cost one stat. A confined project row never stats
+skill's mtime, so those rows still cost one stat (on Windows plus the attribute-only
+change-time read of `stat_fingerprint`). A confined project row never stats
 its cached path: a checkout can replace that name with a Windows UNC link after
 enumeration, and a stat would initiate the outbound connection before confinement ran.
 Its size and content-digest cache token instead come from bytes admitted by the

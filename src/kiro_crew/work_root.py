@@ -148,70 +148,13 @@ def _is_plain_dir(path: Path) -> bool:
     return stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info)
 
 
-#: Seconds from the Windows ``FILETIME`` epoch (1601-01-01) to the Unix epoch.
-_WIN_EPOCH_OFFSET_SECONDS = 11_644_473_600
-
-
 def _win_change_time(path: str | os.PathLike[str]) -> float | None:
     """The NTFS change time of *path* (a link opened as itself), or None if unreadable.
 
-    Windows ``stat`` reports no change time (its ``st_ctime`` is creation time), so
-    it is read from the handle's ``FILE_BASIC_INFO``. The handle asks only for
-    ``FILE_READ_ATTRIBUTES`` and shares read, write and delete, so a writer or a
-    delete in another process is never refused while it is open.
+    Read through :func:`platform_compat.win_change_time_ns`.
     """
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        from kiro_crew.platform_compat_native import _FileBasicInfo
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        kernel32.CreateFileW.argtypes = [
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.HANDLE,
-        ]
-        kernel32.CreateFileW.restype = wintypes.HANDLE
-        kernel32.GetFileInformationByHandleEx.argtypes = [
-            wintypes.HANDLE,
-            ctypes.c_int,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-        ]
-        kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel32.CreateFileW(
-            os.fspath(path),
-            0x0080,  # FILE_READ_ATTRIBUTES
-            0x0007,  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-            None,
-            3,  # OPEN_EXISTING
-            0x02000000 | 0x00200000,  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-            None,
-        )
-        if handle is None or handle == wintypes.HANDLE(-1).value:
-            return None
-        try:
-            basic = _FileBasicInfo()
-            if not kernel32.GetFileInformationByHandleEx(
-                handle,
-                0,  # FILE_INFO_BY_HANDLE_CLASS.FileBasicInfo
-                ctypes.byref(basic),
-                ctypes.sizeof(basic),
-            ):
-                return None
-        finally:
-            kernel32.CloseHandle(handle)
-    except (AttributeError, ImportError, OSError, OverflowError, ValueError):
-        return None
-    if basic.ChangeTime <= 0:
-        return None
-    return basic.ChangeTime / 10_000_000 - _WIN_EPOCH_OFFSET_SECONDS
+    changed = platform_compat.win_change_time_ns(path, follow_symlinks=False)
+    return None if changed is None else changed / 1_000_000_000
 
 
 def _activity_time(

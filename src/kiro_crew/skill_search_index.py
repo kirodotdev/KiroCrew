@@ -39,9 +39,10 @@ enumerated to. That is what lets a fresh process answer a turn without walking t
 tree, and it is why a snapshot records only what EXISTS — never who may read it, and
 never what a file CONTAINED. Mapping scope, disabled apps, project consent and
 ``repo_scope`` are re-evaluated live on top of a served snapshot, metadata freshness
-is still decided by a live stat against ``skill_metadata``, and every body still goes
-through the descriptor-pinned no-link reader. So a stored row can neither widen what
-an agent reaches nor vouch for bytes that changed since; the worst it can do is name
+is still decided by a live stat (:func:`stat_fingerprint`) against ``skill_metadata``,
+and every body still goes through the descriptor-pinned no-link reader. So a stored
+row can neither widen what an agent reaches nor vouch for bytes that changed since
+(short of the residuals :func:`stat_fingerprint` names); the worst it can do is name
 a file whose own read then refuses it.
 """
 
@@ -51,11 +52,13 @@ import hashlib
 import json
 import logging
 import math
+import os
 import threading
 import time
 from pathlib import Path
 from typing import Iterable, NamedTuple, Sequence
 
+from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.memory_recall import recall_terms
@@ -228,20 +231,35 @@ def _is_transient(exc: BaseException) -> bool:
     return "locked" in text or "busy" in text
 
 
-def body_fingerprint(path: str | Path) -> str | None:
-    """Cheap body-file identity for staleness checks.
+def stat_fingerprint(path: str | Path, stat: os.stat_result) -> str:
+    """The ``device:inode:change:mtime:size`` identity of *path*, whose stat is *stat*.
 
-    Device, inode and change time distinguish a same-path replacement even when
-    it preserves modification time and byte size. Reading a digest here would
-    defeat the warm-index path by reading every body before deciding whether it
-    changed. An unreadable path returns ``None``, which the caller treats as
-    "cannot index this one".
+    Every reader that stores or matches a skill row builds it here, so they share
+    one spelling. Device, inode and change time distinguish a same-path
+    replacement, and the change time also an in-place rewrite, even when either
+    keeps the modification time and byte size. ``st_ctime_ns`` is the creation
+    time on Windows, so the change time there is the file's own NTFS change time
+    (:func:`platform_compat.win_change_time_ns`, no byte read); a filesystem that
+    records none, or a read that fails, keeps ``st_ctime_ns``. Reading a digest
+    here would defeat the warm-index path by reading every body before deciding
+    whether it changed.
+    """
+    changed = platform_compat.win_change_time_ns(path) if platform_compat.IS_WINDOWS else None
+    ctime = stat.st_ctime_ns if changed is None else changed
+    return f"{stat.st_dev}:{stat.st_ino}:{ctime}:{stat.st_mtime_ns}:{stat.st_size}"
+
+
+def body_fingerprint(path: str | Path) -> str | None:
+    """Cheap body-file identity for staleness checks (:func:`stat_fingerprint`).
+
+    An unreadable path returns ``None``, which the caller treats as "cannot index
+    this one".
     """
     try:
         stat = Path(path).stat()
     except OSError:
         return None
-    return f"{stat.st_dev}:{stat.st_ino}:{stat.st_ctime_ns}:" f"{stat.st_mtime_ns}:{stat.st_size}"
+    return stat_fingerprint(path, stat)
 
 
 class SyncOutcome(NamedTuple):

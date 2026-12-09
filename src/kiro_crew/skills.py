@@ -123,6 +123,7 @@ from kiro_crew.skill_search_index import (  # noqa: F401
     SKILL_SEARCH_INDEX_FILENAME,
     SkillSearchIndex,
     body_fingerprint,
+    stat_fingerprint,
 )
 from kiro_crew.skill_usage import names_skill_file  # noqa: F401  (read_credit reads it via sk)
 from kiro_crew.skill_usage import SKILL_USAGE_FILENAME, SkillUsageLedger

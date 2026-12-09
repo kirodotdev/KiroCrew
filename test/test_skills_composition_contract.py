@@ -350,8 +350,8 @@ file_lock get_recorder hooks_module is_link_or_junction is_sensitive_path
 is_sensitive_resolved_path live open_access_control_source parse_frontmatter
 pinned_directory pinned_fs pinned_parent_replace_supported project_scope_satisfied
 recall_terms redact_credentials redact_exfiltration_urls referenced_skill_names
-rmtree_force safe_read_file safe_read_file_bytes_nolink sel skill_trust trigger_score
-validate_file_path validate_scripts words_of
+rmtree_force safe_read_file safe_read_file_bytes_nolink sel skill_trust stat_fingerprint
+trigger_score validate_file_path validate_scripts words_of
 """.split()
 
 

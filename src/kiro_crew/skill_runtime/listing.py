@@ -206,8 +206,9 @@ def list_skills(
     must not offer a toggle the endpoint will refuse.
 
     This is blocking filesystem/SQLite work; async callers must offload it.
-    Unconfined rows take exactly one stat and reuse its mtime for
-    the frontmatter cache. Confined project rows perform no path stat; their
+    Unconfined rows take exactly one stat (on Windows plus the attribute-only
+    change-time read of ``skill_search_index.stat_fingerprint``) and reuse its
+    mtime for the frontmatter cache. Confined project rows perform no path stat; their
     size and cache token come from bytes admitted by the no-link reader.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
@@ -280,9 +281,7 @@ def list_skills(
                     # any syscall, and the index is agent-writable.
                     _warn_unreadable_skill(str(skill_file), "", f"could not stat: {exc}")
                     return None
-                fingerprint = (
-                    f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_mtime_ns}:{st.st_size}"
-                )
+                fingerprint = sk.stat_fingerprint(skill_file, st)
                 if mapping_root:
                     fingerprint += f":{mapping_root}"
                 mtime = st.st_mtime
