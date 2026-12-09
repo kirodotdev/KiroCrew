@@ -102,10 +102,12 @@ def read_instance(slug: str, member: str) -> dashboard_agentic.Instance | None:
     except Exception:
         logger.warning("the dashboard instance for %s could not be read", slug, exc_info=True)
         return None
-    if getattr(record, "package_slug", ""):
+    if getattr(record, "package_slug", "") or dashboard_agentic.package_on_screen(slug):
         # THE CREWMATE'S OWN PACKAGE IS IN FORCE, so its fields are the ones listed:
         # the same Model the write is checked against (`read_package_model`). Asked
-        # only when the record pins a package, so a template page costs no library scan.
+        # when the record pins a package, or when an OLDER record's bound package a
+        # person cut is on screen (the rule the write and the page keep for it); a
+        # record that released packages costs no library scan.
         try:
             package = dashboard_package.read_package_model(slug)
         except dashboard_package.PackageReadError:
