@@ -222,6 +222,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         chmod_safe
         claude_code_managed_settings_dir
         _clear_readonly_and_retry _retry_within_root _open_root rmtree_force
+        _add_owner_rwx_at _grant_owner_access_at grant_owner_dir_access
         _WIN_FILE_SHARE_READ_WRITE_DELETE
         _SHARING_VIOLATION_WINERRORS _RMTREE_MAX_ATTEMPTS _RMTREE_BACKOFF_SECONDS
         remove_with_retry

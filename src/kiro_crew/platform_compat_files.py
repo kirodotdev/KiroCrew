@@ -705,51 +705,60 @@ def _grant_owner_access_at(root_fd: int, root: str) -> list[str]:
     against the listing's ``lstat``), adds ``S_IRWXU`` to one that lacks it and
     whose owner is this process's effective user (:func:`_add_owner_rwx_at`), and
     then descends. A link is never followed or changed, and nothing outside the
-    tree is reached. Returns the paths, spelled under *root*, of the directories
-    it could not open; never raises.
+    tree is reached. A descriptor is held only for each directory on the path
+    from the root to the one being read, so a directory with more subdirectories
+    than the descriptor limit is walked whole. Returns the paths, spelled under
+    *root*, of the directories it could not open; never raises.
     """
     uid = os.geteuid()
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     stuck: list[str] = []
+    stack: list[tuple[int, str, list[str]]] = []
+
+    def _enter(fd: int, where: str) -> None:
+        try:
+            with os.scandir(fd) as listing:
+                names = [entry.name for entry in listing]
+        except OSError:
+            os.close(fd)
+            stuck.append(where)
+            return
+        stack.append((fd, where, names))
+
     try:
         first = os.open(os.curdir, flags, dir_fd=root_fd)
     except OSError:
         return [root]
-    stack = [(first, root)]
     try:
+        _enter(first, root)
         while stack:
-            fd, where = stack.pop()
-            try:
-                try:
-                    with os.scandir(fd) as listing:
-                        names = [entry.name for entry in listing]
-                except OSError:
-                    stuck.append(where)
-                    continue
-                for name in names:
-                    path = os.path.join(where, name)
-                    try:
-                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                        if not stat.S_ISDIR(info.st_mode):
-                            continue
-                        if info.st_mode & stat.S_IRWXU != stat.S_IRWXU and info.st_uid == uid:
-                            _add_owner_rwx_at(fd, name, info)
-                        sub = os.open(name, flags, dir_fd=fd)
-                    except FileNotFoundError:
-                        continue
-                    except OSError:
-                        stuck.append(path)
-                        continue
-                    opened = os.fstat(sub)
-                    if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
-                        os.close(sub)
-                        stuck.append(path)
-                        continue
-                    stack.append((sub, path))
-            finally:
+            fd, where, names = stack[-1]
+            if not names:
+                stack.pop()
                 os.close(fd)
+                continue
+            name = names.pop()
+            path = os.path.join(where, name)
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode):
+                    continue
+                if info.st_mode & stat.S_IRWXU != stat.S_IRWXU and info.st_uid == uid:
+                    _add_owner_rwx_at(fd, name, info)
+                sub = os.open(name, flags, dir_fd=fd)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                stuck.append(path)
+                continue
+            opened = os.fstat(sub)
+            if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                os.close(sub)
+                stuck.append(path)
+                continue
+            _enter(sub, path)
     finally:
-        for fd, _where in stack:
+        for fd, _where, _names in stack:
             with contextlib.suppress(OSError):
                 os.close(fd)
     return stuck
