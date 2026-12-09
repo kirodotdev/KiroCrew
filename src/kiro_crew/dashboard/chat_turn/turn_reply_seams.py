@@ -467,7 +467,14 @@ def _settle_held(turn, wire: str, *, continued: bool) -> str:
         _give_back_run(state, slot, row, wire, variant_idx)
         _log_given_back(turn, wire, step)
         return ""
-    turn.assistant_text = _open_segment_with(slot, turn.assistant_text, run)
+    pending = turn.assistant_text
+    turn.assistant_text = _open_segment_with(slot, pending, run)
+    if turn._deferred_cut_text:
+        # The run stands in front of the pending text, so it stands in front of
+        # the deferred segment's record too: a compaction terminal keeps the
+        # pending text only while it starts with that record.
+        head = turn.assistant_text[: len(turn.assistant_text) - len(pending)]
+        turn._deferred_cut_text = head + turn._deferred_cut_text
     return wire
 
 
