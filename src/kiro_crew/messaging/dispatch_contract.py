@@ -422,8 +422,9 @@ class TurnRecord:
     ``reply_text`` is exactly what the driver accumulated (the partial text when
     ``failed``), so an adapter that files whitespace as no reply normalizes it
     itself; a turn the handle cut at its time limit also carries the
-    ``UNFINISHED_TURN_NOTICE`` the chat was sent after that text. ``is_new`` is whether THIS message opened the conversation (the first
-    acquire, never a replay's, never a resumed session). ``notice`` is the
+    ``UNFINISHED_TURN_NOTICE`` the chat was sent after that text. ``is_new`` is
+    whether THIS message opened the conversation (the first acquire, never a
+    replay's, never a resumed session). ``notice`` is the
     driver's empty-turn verdict; ``error`` the exception a ``failed`` turn died
     with, unredacted: the adapter that writes it owns its redaction.
     """

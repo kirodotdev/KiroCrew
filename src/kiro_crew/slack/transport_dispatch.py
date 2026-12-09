@@ -52,6 +52,7 @@ from kiro_crew.messaging.dispatch import (
     session_stop_generation,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
@@ -1391,6 +1392,13 @@ async def handle_message_transport(
         # The user's row already landed at receipt, so only the reply is added
         # here. If that receipt write failed we fall back to the combined write
         # so a turn is never persisted reply-only.
+        # The driver posted the time-limit sentence after the partial text (or
+        # alone) but leaves it out of what it returns, so the reply recorded
+        # here adds it, as the thread showed it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             if conversation_log and not _is_slack_restricted(session_key):
                 # Skipped only when the stamp above already wrote this turn (an
@@ -1400,13 +1408,13 @@ async def handle_message_transport(
                 if _stamped_turn:
                     pass
                 elif _logged_user_turn:
-                    if accumulated:
+                    if recorded_reply:
                         # Same off-loop reasoning as the receipt write above.
                         await asyncio.to_thread(
                             conversation_log.append,
                             session_key,
                             "assistant",
-                            accumulated,
+                            recorded_reply,
                             source_thread=session_key,
                             source_user=user_id,
                             agent=_agent,
@@ -1416,7 +1424,7 @@ async def handle_message_transport(
                         conversation_log,
                         session_key,
                         text,
-                        accumulated,
+                        recorded_reply,
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
