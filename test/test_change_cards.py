@@ -990,6 +990,34 @@ def test_a_poll_in_flight_at_restart_is_admitted_again(tmp_path):
     assert loaded["status"] == "applying" and not loaded.get("inflight")
 
 
+@pytest.mark.parametrize(
+    ("poll", "code"),
+    [
+        ({"state": "failed", "reason": "mint_no_sign_in_request"}, "mint_no_sign_in_request"),
+        ({"state": "failed", "reason": "mint_timeouterror"}, "authorization_not_completed"),
+        ({"state": "failed", "reason": "mint_server_failed"}, "authorization_not_completed"),
+        ({"state": "failed"}, "authorization_not_completed"),
+        # Defensive: the mint writes this reason only with "failed" (connections/mint.py).
+        ({"state": "expired", "reason": "mint_no_sign_in_request"}, "mint_no_sign_in_request"),
+        ({"state": "expired"}, "authorization_not_completed"),
+        ({"state": "idle"}, "authorization_not_completed"),
+        ({"state": "failed", "reason": ["mint_no_sign_in_request"]}, "authorization_not_completed"),
+    ],
+)
+def test_a_connect_card_names_a_server_that_asked_no_sign_in(tmp_path, poll, code):
+    store = CardStore(tmp_path / "c.json", clock=Clock())
+    params = catalog.validate_params("connection.connect", {"slug": "gmail"})
+    rec = _propose(store, "connection.connect", params, {"known": True, "granted": False})
+    store.begin_step(rec, revision=1, op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={})
+    store.begin_step(rec, revision=1, op="apply", index=1)
+    evidence = catalog.extract_evidence("connection.connect", "apply", 1, {"slug": "gmail", **poll})
+    store.record_success(rec, op="apply", index=1, evidence=evidence)
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == code
+    assert rec["error"]["message"] == "not completed"
+
+
 def test_a_strict_flush_raises_when_the_write_fails(tmp_path, monkeypatch):
     store = CardStore(tmp_path / "c.json", clock=Clock())
     _propose(store)
