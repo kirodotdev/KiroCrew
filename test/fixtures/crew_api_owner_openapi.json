@@ -33,6 +33,64 @@
         }
       }
     },
+    "/v1/crew/owner/chats": {
+      "get": {
+        "operationId": "get_v1_crew_owner_chats",
+        "summary": "The dashboard's chat list, the rows GET /api/chat/slots returns",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/chat/slots",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "responses": {
+          "200": {
+            "description": "One row per chat",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerChatList"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/chats/{slot}": {
+      "get": {
+        "operationId": "get_v1_crew_owner_chats_slot",
+        "summary": "One dashboard chat's transcript page, the body GET /api/chat/slots/{slot} returns",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/chat/slots/{slot}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of the chat's rows",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerChatPage"}}
+            }
+          },
+          "304": {"description": "Not modified: the If-None-Match header names this answer's ETag"},
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/grant-requests": {
       "get": {
         "operationId": "get_v1_crew_owner_grant_requests",
@@ -582,6 +640,24 @@
         "required": ["decision"],
         "additionalProperties": false,
         "properties": {"decision": {"enum": ["allow", "deny"]}}
+      },
+      "OwnerChatList": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["key"],
+          "additionalProperties": true,
+          "properties": {"key": {"type": "string"}}
+        }
+      },
+      "OwnerChatPage": {
+        "type": "object",
+        "required": ["key", "messages"],
+        "additionalProperties": true,
+        "properties": {
+          "key": {"type": "string"},
+          "messages": {"type": "array", "items": {"type": "object"}}
+        }
       },
       "BotRoster": {
         "type": "object",

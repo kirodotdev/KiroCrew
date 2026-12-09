@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.js';
-import type { CancelResponseData, CancelResponseErrors, CancelResponseResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses } from './types.gen.js';
+import type { CancelResponseData, CancelResponseErrors, CancelResponseResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerChatData, GetOwnerChatErrors, GetOwnerChatResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerChatsData, ListOwnerChatsErrors, ListOwnerChatsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -553,6 +553,36 @@ export const listOwnerBots = <ThrowOnError extends boolean = false>(options?: Op
             type: 'http'
         }],
     url: '/v1/crew/owner/bots',
+    ...options
+});
+
+/**
+ * The dashboard's chat list (Owner view, dashboard-internal shape)
+ *
+ * The chat list the dashboard's sidebar reads, for the dashboard's Feature Preview "Load data through the Crew API" (crew_api_data). It returns the same body as GET /api/chat/slots, from the same handler: the dashboard's own row shape, which changes whenever the dashboard needs it to. There is no compatibility promise for this shape yet, and an app never gets it: the Public GET /v1/crew/chats is the list built for apps. The owner gate is the Bot roster's; a caller it refuses gets 403 owner_only, and the dashboard then reads GET /api/chat/slots instead (proposed amendment, 2026-12-08).
+ */
+export const listOwnerChats = <ThrowOnError extends boolean = false>(options?: Options<ListOwnerChatsData, ThrowOnError>): RequestResult<ListOwnerChatsResponses, ListOwnerChatsErrors, ThrowOnError> => (options?.client ?? client).get<ListOwnerChatsResponses, ListOwnerChatsErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/owner/chats',
+    ...options
+});
+
+/**
+ * One dashboard chat's transcript page (Owner view, dashboard-internal shape)
+ *
+ * One chat's transcript as the dashboard's chat page reads it, for the dashboard's Feature Preview "Load data through the Crew API" (crew_api_data). It returns the same body, ETag and status as GET /api/chat/slots/{slot}, from the same handler, and takes the same query parameters, the dashboard's incremental cursor (cursor, from, since, digest, page_bytes) and prompt_above included. The body is the dashboard's own row shape, with no compatibility promise yet. An error keeps the handler's own code in error.code: slot_not_found (404) for a chat that does not exist, invalid_query_params and limit_out_of_range (400) for a bad query, and a 503 when the history cannot be read; these codes are the dashboard's and are not in the error table. The owner gate is the Bot roster's; a caller it refuses gets 403 owner_only, and the dashboard then reads GET /api/chat/slots/{slot} instead (proposed amendment, 2026-12-08).
+ */
+export const getOwnerChat = <ThrowOnError extends boolean = false>(options: Options<GetOwnerChatData, ThrowOnError>): RequestResult<GetOwnerChatResponses, GetOwnerChatErrors, ThrowOnError> => (options.client ?? client).get<GetOwnerChatResponses, GetOwnerChatErrors, ThrowOnError>({
+    security: [{
+            key: 'firstPartySession',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/owner/chats/{slot}',
     ...options
 });
 

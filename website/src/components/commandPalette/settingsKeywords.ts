@@ -303,6 +303,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
+  'developer.load-data-through-the-crew-api': ['crew api data', 'read chats through the api', 'owner api chats', 'dashboard on the crew api'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],

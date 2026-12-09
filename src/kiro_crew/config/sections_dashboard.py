@@ -73,6 +73,7 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
+    "crew_api_data",
     # Has server behavior: kiro_crew.auth.login.endpoints asks the edition for its
     # IAM Identity Center sign-in profiles only while it is on.
     "crew_client",

@@ -9,7 +9,8 @@ import type { ChatMessage, ChatSlot, ChatSlotDetailResponse, CrewPause, CrewTime
 import type { SessionSummary } from '../../types/sessionSummary'
 import type { DynamicDashboardCard } from '../../types/dynamicDashboard'
 import { getStoredConsent } from '../../utils/themeConsent'
-import { chatSlotDetailPath } from '../chatSlotPaths'
+import { chatReadsUseCrewApi, chatSlotDetailPath, chatSlotListPath, noteChatOwnerTwinRefused } from '../chatSlotPaths'
+import { isOwnerOnlyRefusal } from '../crewApiError'
 import { isLookPreviewFrame } from '../../utils/lookPreview'
 import { lookPreviewSlotDetail, lookPreviewSlots } from '../../utils/lookPreviewFixtures'
 import { resolveDefaultMemoryMode } from '../queryClient'
@@ -240,6 +241,18 @@ async function readNewestPage(slot: string, limit: number, read: SlotDetailRead)
 }
 
 export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetch: fetch, sessionKeyHeader: _sk, sendResponseAuthRecovery }: ClientTransport) {
+  // One chat read (the list or a transcript page), sent to its Crew API Owner twin
+  // while the `crew_api_data` preview is on. A caller the Owner tier refuses
+  // `owner_only` reads the `/api/*` route instead, as `api.members` does, and the
+  // page keeps doing so (`noteChatOwnerTwinRefused`). Off, this is main's request.
+  const chatRead = async (path: (crewApi: boolean) => string, init?: RequestInit): Promise<Response> => {
+    const send = (crewApi: boolean) => (init === undefined ? fetch(path(crewApi)) : fetch(path(crewApi), init))
+    if (!chatReadsUseCrewApi()) return send(false)
+    const r = await send(true)
+    if (!(await isOwnerOnlyRefusal(r))) return r
+    noteChatOwnerTwinRefused()
+    return send(false)
+  }
   // A bounded page also asks for the newest prompt above it (`prompt_above=1`)
   // and records the answer for the pinned-prompt banner (api/promptAbove). The
   // whole-history read has nothing above it, so it does not ask.
@@ -249,7 +262,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     if (before !== undefined) p.set('before', String(before))
     if (limit) p.set('prompt_above', '1')
     const seq = nextPromptAboveRead()
-    const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
+    const page: ChatSlotDetailResponse = await chatRead(crewApi => chatSlotDetailPath(slot, crewApi) + '?' + p, { signal }).then(j)
     notePromptAbove(slot, page, seq)
     return page
   }
@@ -317,7 +330,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     // `crew=all` keeps a Crew Mode root's workers in the answer: these reads look a
     // session up by key (a worker opened from the side panel included), and the
     // person's own list leaves workers out on the client (`crewModeView`).
-    chatSlots: () => isLookPreviewFrame() ? Promise.resolve(lookPreviewSlots()) : fetch('/api/chat/slots?crew=all').then(j),
+    chatSlots: () => isLookPreviewFrame() ? Promise.resolve(lookPreviewSlots()) : chatRead(crewApi => chatSlotListPath(crewApi) + '?crew=all').then(j),
     /** One Crew Mode root's workers: every session it dispatched, directly or
      *  through another worker (`GET /api/chat/slots/{root}/crew-workers`). */
     /** A closed root (its tab gone) still answers, from saved data:
@@ -443,7 +456,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
           q.set('page_bytes', '1')
           q.set('prompt_above', '1')
         }
-        const r = await fetch(chatSlotDetailPath(slot) + '?' + q, {
+        const r = await chatRead(crewApi => chatSlotDetailPath(slot, crewApi) + '?' + q, {
           signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
         })
         if (r.status === 304 && etag) return { page: null, etag }

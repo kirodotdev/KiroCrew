@@ -11996,6 +11996,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.crew_api_data",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: crew_api_data",
+      "help": "Turn on the 'crew_api_data' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.crew_client",
       "kind": "core",
       "type": "boolean",

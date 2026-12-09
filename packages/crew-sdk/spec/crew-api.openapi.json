@@ -4807,6 +4807,50 @@
           "expired"
         ]
       },
+      "OwnerChatList": {
+        "description": "The chat list as the dashboard reads it (GET /v1/crew/owner/chats, which wraps GET /api/chat/slots). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).",
+        "items": {
+          "$ref": "#/components/schemas/OwnerChatRow"
+        },
+        "type": "array"
+      },
+      "OwnerChatPage": {
+        "additionalProperties": true,
+        "description": "One page of a chat's rows as the dashboard reads it (GET /v1/crew/owner/chats/{slot}, which wraps GET /api/chat/slots/{slot}). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).",
+        "properties": {
+          "key": {
+            "description": "The chat's key.",
+            "type": "string"
+          },
+          "messages": {
+            "description": "The rows of this page, oldest first, in the dashboard's own row shape.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "messages"
+        ],
+        "type": "object"
+      },
+      "OwnerChatRow": {
+        "additionalProperties": true,
+        "description": "One chat as GET /api/chat/slots returns it. Only key is described here; the other fields are the dashboard's and change with it.",
+        "properties": {
+          "key": {
+            "description": "The chat's key; GET /v1/crew/owner/chats/{slot} takes it as slot.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
       "Quota": {
         "description": "This grant's quota and usage.",
         "properties": {
@@ -5265,7 +5309,7 @@
     }
   },
   "info": {
-    "description": "The 40 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 42 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -8528,6 +8572,205 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "GET /api/members"
+      }
+    },
+    "/v1/crew/owner/chats": {
+      "get": {
+        "description": "The chat list the dashboard's sidebar reads, for the dashboard's Feature Preview \"Load data through the Crew API\" (crew_api_data). It returns the same body as GET /api/chat/slots, from the same handler: the dashboard's own row shape, which changes whenever the dashboard needs it to. There is no compatibility promise for this shape yet, and an app never gets it: the Public GET /v1/crew/chats is the list built for apps. The owner gate is the Bot roster's; a caller it refuses gets 403 owner_only, and the dashboard then reads GET /api/chat/slots instead (proposed amendment, 2026-12-08).",
+        "operationId": "listOwnerChats",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "all keeps a conductor's workers in the list, as the dashboard asks; without it they are left out, as GET /api/chat/slots does.",
+            "in": "query",
+            "name": "crew",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerChatList"
+                }
+              }
+            },
+            "description": "One row per chat, the rows GET /api/chat/slots returns",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "The dashboard's chat list (Owner view, dashboard-internal shape)",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "instance:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_chats",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/chat/slots"
+      }
+    },
+    "/v1/crew/owner/chats/{slot}": {
+      "get": {
+        "description": "One chat's transcript as the dashboard's chat page reads it, for the dashboard's Feature Preview \"Load data through the Crew API\" (crew_api_data). It returns the same body, ETag and status as GET /api/chat/slots/{slot}, from the same handler, and takes the same query parameters, the dashboard's incremental cursor (cursor, from, since, digest, page_bytes) and prompt_above included. The body is the dashboard's own row shape, with no compatibility promise yet. An error keeps the handler's own code in error.code: slot_not_found (404) for a chat that does not exist, invalid_query_params and limit_out_of_range (400) for a bad query, and a 503 when the history cannot be read; these codes are the dashboard's and are not in the error table. The owner gate is the Bot roster's; a caller it refuses gets 403 owner_only, and the dashboard then reads GET /api/chat/slots/{slot} instead (proposed amendment, 2026-12-08).",
+        "operationId": "getOwnerChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The chat's key, as the chat list gives it.",
+            "in": "path",
+            "name": "slot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The most rows to return, 1 to 500. Without it and without a cursor, the whole history.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Return the rows before this index, for an older page.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerChatPage"
+                }
+              }
+            },
+            "description": "One page of the chat's rows, the body GET /api/chat/slots/{slot} returns",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "ETag": {
+                "description": "A validator of this answer's body.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified. The If-None-Match header names this answer's ETag; no body.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "ETag": {
+                "description": "The same validator.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "One dashboard chat's transcript page (Owner view, dashboard-internal shape)",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "instance:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_chats_slot",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/chat/slots/{slot}"
       }
     },
     "/v1/crew/owner/grant-requests": {

@@ -213,6 +213,13 @@ describe('LTS: Feature Previews off', () => {
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
+  it('Settings search offers no Load data through the Crew API card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.load-data-through-the-crew-api')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
   it('Settings search offers no Visual refresh card', () => {
     const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.visual-refresh')
     expect(entry).toBeDefined()

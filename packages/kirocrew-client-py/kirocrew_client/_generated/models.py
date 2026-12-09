@@ -588,6 +588,38 @@ class OwnerApprovalDecision(BaseModel):
     decision: Literal["allow", "deny"]
 
 
+class OwnerChatPage(BaseModel):
+    """
+    One page of a chat's rows as the dashboard reads it (GET /v1/crew/owner/chats/{slot}, which wraps GET /api/chat/slots/{slot}). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    key: str
+    """
+    The chat's key.
+    """
+    messages: list[dict[str, Any]]
+    """
+    The rows of this page, oldest first, in the dashboard's own row shape.
+    """
+
+
+class OwnerChatRow(BaseModel):
+    """
+    One chat as GET /api/chat/slots returns it. Only key is described here; the other fields are the dashboard's and change with it.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    key: str
+    """
+    The chat's key; GET /v1/crew/owner/chats/{slot} takes it as slot.
+    """
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -1371,6 +1403,17 @@ class OwnerApprovalList(BaseModel):
     has_more: bool
     last_id: str | None = None
     object: Literal["list"]
+
+
+class OwnerChatList(RootModel[list[OwnerChatRow]]):
+    """
+    The chat list as the dashboard reads it (GET /v1/crew/owner/chats, which wraps GET /api/chat/slots). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).
+    """
+
+    root: list[OwnerChatRow]
+    """
+    The chat list as the dashboard reads it (GET /v1/crew/owner/chats, which wraps GET /api/chat/slots). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).
+    """
 
 
 class Quota(BaseModel):

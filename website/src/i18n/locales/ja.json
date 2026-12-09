@@ -12870,7 +12870,10 @@
         "bot_chat_app_tools_desc_summary": "許可したアプリが Bot のチャットにツールを追加できるようにします。各呼び出しは、その Bot 自身の承認設定に従います。",
         "crew_reply_status": "返信の下にワーカーの状態",
         "crew_reply_status_desc": "conductor の最新の完了した返信の下に、対応が必要なワーカー、停滞中、実行中、待機中の数を 1 行で表示します。クリックするとサイドパネルでワーカーを開きます。サイドバーを閉じているとき、スマートフォン、分割表示で役立ちます。古い返信には表示されず、忙しいワーカーがいなければ行は消えます。",
-        "crew_reply_status_desc_summary": "conductor の最新の返信に、ワーカーの様子を表示します。"
+        "crew_reply_status_desc_summary": "conductor の最新の返信に、ワーカーの様子を表示します。",
+        "crew_api_data": "Crew API 経由でデータを読み込む",
+        "crew_api_data_desc": "サイドバーのチャット一覧と各チャットのメッセージを、ダッシュボード独自のルートではなく Crew API の Owner エンドポイントから読み込みます。Bot 一覧は変わりません。",
+        "crew_api_data_desc_summary": "チャットもメッセージも同じで、読み込み方だけが変わります。メッセージの送信とライブ更新は変わりません。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",

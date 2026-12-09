@@ -13542,7 +13542,10 @@
         "bot_chat_app_tools_desc_summary": "Permite que las apps que autorices añadan sus herramientas al chat de un Bot. Cada llamada sigue la configuración de aprobación del propio Bot.",
         "crew_reply_status": "Estado de los trabajadores bajo la respuesta",
         "crew_reply_status_desc": "Bajo la última respuesta terminada de un conductor, una línea dice cuántos de sus trabajadores te necesitan, están detenidos, en curso o esperando. Haz clic para abrir Trabajadores en el panel lateral. Útil con la barra lateral cerrada, en un teléfono o en vista dividida. Las respuestas anteriores no muestran nada, y la línea desaparece cuando ningún trabajador está ocupado.",
-        "crew_reply_status_desc_summary": "La última respuesta de un conductor dice qué hacen sus trabajadores."
+        "crew_reply_status_desc_summary": "La última respuesta de un conductor dice qué hacen sus trabajadores.",
+        "crew_api_data": "Cargar datos a través de la Crew API",
+        "crew_api_data_desc": "La lista de chats de la barra lateral y los mensajes de cada chat se leen desde los endpoints Owner de la Crew API en lugar de las rutas propias del panel. La lista de Bot no cambia.",
+        "crew_api_data_desc_summary": "Los mismos chats y mensajes, cargados de otra forma. Enviar mensajes y las actualizaciones en vivo no cambian."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",

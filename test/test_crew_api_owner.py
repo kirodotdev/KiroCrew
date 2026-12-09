@@ -31,6 +31,7 @@ CONTRACT = json.loads(
     (Path(__file__).parent / "fixtures" / "crew_api_owner_openapi.json").read_text(encoding="utf-8")
 )
 BOTS = "/v1/crew/owner/bots"
+CHATS = "/v1/crew/owner/chats"
 CREW = "code-reviewer"
 OWNER = "U_OWNER"
 
@@ -250,6 +251,121 @@ def test_the_bot_prune_gate_holds_the_owner_roster_like_its_twin():
 
     assert server_mod._crewmate_prune_gate_holds_path("/api/members")
     assert server_mod._crewmate_prune_gate_holds_path(BOTS)
+
+
+def test_the_bot_prune_gate_treats_each_chat_twin_as_its_old_route():
+    from kiro_crew.dashboard import server as server_mod
+
+    holds = server_mod._crewmate_prune_gate_holds_path
+    assert holds(CHATS) is holds("/api/chat/slots") is False
+    assert holds(CHATS + "/talk") is holds("/api/chat/slots/talk") is False
+
+
+def _chat_app(state: Any) -> web.Application:
+    """The chat routes of ``chat_test_helpers._make_app`` (its owner claims), with the twins."""
+    from chat_test_helpers import _make_app
+
+    app = _make_app(state)
+    served = _owner_routes()
+    app.router.add_get(CHATS, served[("GET", CHATS)])
+    app.router.add_get(CHATS + "/{slot}", served[("GET", CHATS + "/{slot}")])
+    return app
+
+
+def _chat_state(tmp_path: Path) -> Any:
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    state = _make_state(tmp_path)
+    slot = _ChatSlot("talk")
+    for n in range(3):
+        slot.append("user", f"question {n}", "msg msg-u")
+        slot.append("assistant", f"answer {n}", "msg msg-a")
+    state._slots[slot.key] = slot
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param("?crew=all", id="list-crew-all"),
+        pytest.param("", id="list"),
+        pytest.param("/talk", id="whole-history"),
+        pytest.param("/talk?limit=2", id="page"),
+        pytest.param("/talk?limit=2&before=2", id="older-page"),
+        pytest.param("/talk?limit=4&cursor=1&page_bytes=1&prompt_above=1", id="cursor-page"),
+        pytest.param("/nope", id="no-such-chat"),
+        pytest.param("/talk?limit=x", id="bad-query"),
+        pytest.param("/talk?limit=0", id="limit-out-of-range"),
+    ],
+)
+async def test_a_chat_read_answers_on_the_twin_as_on_its_old_route(tmp_path, target):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    state = _chat_state(tmp_path)
+    async with TestClient(TestServer(_chat_app(state))) as client:
+        old = await client.get("/api/chat/slots" + target)
+        twin = await client.get(CHATS + target)
+        old_body, twin_body = await old.json(), await twin.json()
+        assert twin.status == old.status
+        if old.status < 400:
+            assert twin_body == old_body
+            assert twin.headers.get("ETag") == old.headers.get("ETag")
+        else:
+            # The contract body keeps the handler's own code.
+            _validator("#/components/schemas/Error").validate(twin_body)
+            assert twin_body["error"]["code"] == old_body["code"]
+        assert twin.headers["X-Request-Id"].startswith("req_")
+        assert "X-Request-Id" not in old.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("query", "loads"), [("", 1), ("?limit=2", 0)])
+async def test_the_transcript_twin_loads_a_pending_window_off_the_loop_as_its_old_route(
+    tmp_path, monkeypatch, query, loads
+):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard import slot_ownership
+
+    loaded: list[str] = []
+
+    async def _load(slot):
+        loaded.append(slot.key)
+
+    monkeypatch.setattr(slot_ownership, "load_window_off_loop", _load)
+    state = _chat_state(tmp_path)
+    async with TestClient(TestServer(_chat_app(state))) as client:
+        for path in ("/api/chat/slots/talk", CHATS + "/talk"):
+            assert (await client.get(path + query)).status == 200
+    assert loaded == ["talk"] * (2 * loads)
+
+
+@pytest.mark.asyncio
+async def test_a_transcript_etag_from_the_old_route_is_a_304_on_the_twin(tmp_path):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    state = _chat_state(tmp_path)
+    async with TestClient(TestServer(_chat_app(state))) as client:
+        first = await client.get("/api/chat/slots/talk?limit=4&cursor=1")
+        etag = first.headers["ETag"]
+        again = await client.get(CHATS + "/talk?limit=4&cursor=1", headers={"If-None-Match": etag})
+        assert again.status == 304
+        assert again.headers["X-Request-Id"].startswith("req_")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pattern", "match"), [(CHATS, {}), (CHATS + "/{slot}", {"slot": "talk"})])
+async def test_a_non_owner_dashboard_user_is_refused_on_each_chat_twin(tmp_path, pattern, match):
+    app = web.Application()
+    app["state"] = _chat_state(tmp_path)
+    app["state"].owner_id = OWNER
+    req = make_mocked_request("GET", pattern.format(**match), app=app, match_info=match)
+    req["app"] = ""
+    req["user"] = "123456789"
+    resp = await _owner_routes()[("GET", pattern)](req)
+    assert resp.status == 403
+    assert json.loads(resp.body)["error"]["code"] == "owner_only"
 
 
 def _app_credential_request(state: Any, method: str, pattern: str):
