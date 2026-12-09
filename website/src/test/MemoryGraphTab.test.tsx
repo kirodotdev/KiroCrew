@@ -879,9 +879,16 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByTestId('memory-graph-canvas')).toBeTruthy()
   })
 
-  it('shows no pan hint, with a mouse or on a touch screen: a plain drag pans', async () => {
+  it.each([false, true])('shows no pan hint (touch screen: %s): a plain drag pans', async touchy => {
+    if (touchy) {
+      const was = window.matchMedia
+      window.matchMedia = ((q: string) => ({ matches: q === '(pointer: coarse)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+      onTestFinished(() => { window.matchMedia = was })
+    }
     renderTab()
     await drawn()
+    // The touch layout is the one drawn on a touch screen: the controls sit in its row.
+    expect(screen.getByRole('button', { name: 'Fit to view' }).className.includes('h-10')).toBe(touchy)
     expect(screen.queryByTestId('memory-graph-pan-hint')).toBeNull()
     expect(screen.queryByText('Hold Space to pan')).toBeNull()
   })

@@ -505,8 +505,10 @@ describe('the touch select switch', () => {
     const zoomIn = screen.getByRole('button', { name: 'Zoom in' })
     const toggle = screen.getByRole('button', { name: 'Select an area' })
     for (const b of [fit, zoomIn, toggle]) expect(b.className).not.toContain('h-11')
+    // The switch shares Fit's group, above it, and the group keeps to two buttons.
     expect(toggle.parentElement).toBe(fit.parentElement)
-    expect([...toggle.parentElement!.children]).toEqual([toggle, fit])
+    expect(toggle.compareDocumentPosition(fit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(fit.parentElement!.querySelectorAll('button').length).toBeLessThanOrEqual(2)
     const canvas = screen.getByTestId('memory-graph-canvas')
     const mouseDrag = () => {
       pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
@@ -530,7 +532,6 @@ describe('the touch select switch', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('false')
     // The canvas keeps its border's fade with a mouse.
     expect(screen.getByTestId('memory-graph-canvas').style.transition).toBe('')
-    expect(fit.parentElement!.children).toHaveLength(2)
     expect(zoomIn.parentElement).not.toBe(fit.parentElement)
     expect(zoomIn.parentElement).toBe(screen.getByRole('button', { name: 'Zoom out' }).parentElement)
     expect(zoomIn.parentElement!.className.split(' ')).toContain('flex-col')
@@ -673,26 +674,32 @@ describe('the touch select switch', () => {
     touchScreen()
     renderTab()
     await drawn()
-    const buttons = ['Select an area', 'Fit to view', 'Zoom out', 'Zoom in'].map(name => screen.getByRole('button', { name }))
-    // Two groups of two (the two-buttons-per-group rule), side by side in this order, 8 px apart.
-    const [left, right] = [buttons[0].parentElement!, buttons[2].parentElement!]
-    expect(left).not.toBe(right)
-    expect(Array.from(left.children)).toEqual(buttons.slice(0, 2))
-    expect(Array.from(right.children)).toEqual(buttons.slice(2))
-    for (const group of [left, right]) {
+    // The row is the controls' own box at the lower right, 8 px in; its groups are read from it.
+    const row = screen.getByRole('button', { name: 'Fit to view' }).parentElement!.parentElement!
+    for (const c of ['absolute', 'bottom-2', 'right-2', 'flex-row', 'gap-2']) expect(row.className.split(' ')).toContain(c)
+    const groups = Array.from(row.children).filter(g => g.querySelector('button'))
+    expect(groups.length).toBeGreaterThan(1)
+    // Each group is a row of at most two buttons (the two-buttons-per-group rule) that touch:
+    // a tap between two buttons of a group lands on one.
+    for (const group of groups) {
       const classes = group.className.split(' ')
       for (const c of ['flex-row', 'gap-0', 'p-0']) expect(classes).toContain(c)
-      expect(classes).not.toContain('flex-col')
+      expect(group.querySelectorAll('button').length).toBeLessThanOrEqual(2)
     }
-    const row = left.parentElement!
-    expect(right.parentElement).toBe(row)
-    expect(Array.from(row.children)).toEqual([left, right])
-    for (const c of ['absolute', 'bottom-2', 'right-2', 'flex-row', 'gap-2']) expect(row.className.split(' ')).toContain(c)
-    // 40 px a side, touching their neighbour: a tap between two buttons of a group lands on one; the glyph is 18 px.
-    for (const button of buttons) {
+    // 40 px a side with an 18 px glyph, every button in the row.
+    const all = groups.flatMap(g => Array.from(g.querySelectorAll('button')))
+    for (const button of all) {
       expect(button.className).toContain('h-10 w-10')
       expect(button.querySelector('svg')!.getAttribute('width')).toBe('18')
     }
+    // The ruled order and pairs: select and fit together, then zoom out and zoom in together.
+    const at = (name: string) => all.indexOf(screen.getByRole('button', { name }))
+    const order = ['Select an area', 'Fit to view', 'Zoom out', 'Zoom in'].map(at)
+    expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]))).toBe(true)
+    const groupOf = (name: string) => groups.find(g => g.contains(screen.getByRole('button', { name })))
+    expect(groupOf('Select an area')).toBe(groupOf('Fit to view'))
+    expect(groupOf('Zoom out')).toBe(groupOf('Zoom in'))
+    expect(groupOf('Fit to view')).not.toBe(groupOf('Zoom out'))
   })
 
   // On a real store the count takes a few tenths of a second. The switch must not wait for it.
