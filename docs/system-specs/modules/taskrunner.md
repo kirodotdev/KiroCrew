@@ -1227,6 +1227,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 - **State summary**: `git log --oneline` + `git diff --stat` is injected when git coordination is active.
 - **Review diff**: the step's diff (`git_coord.get_step_diff`, capped at 8000 characters) feeds the independent review session; only a non-git run or a step whose commit failed uses the generic review prompt.
 - **Finalize**: an owned worktree is cleaned up when the run exits, except when a gateway stop cut the run short (§ Crash Recovery): that worktree is kept for the resume.
+- **Review chat**: once the worktree is gone (`git_coord.workspace_is_valid` fails), the review `POST /api/taskrunner/{task_id}/to-chat` opens names the repository and the run's branch instead, says the branch is not checked out there, and tells the agent to work in a separate worktree of it and remove that worktree when done, so a retry can add the run's own again. A worktree still in place (a retried run keeps it) is named as before.
 - **Resume recovery**: a retry — and a restart of a run that already had a
   worktree — validates the saved worktree's path, repository,
   and branch before dispatching more steps. A lost worktree is recreated from
