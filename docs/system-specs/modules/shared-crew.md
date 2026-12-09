@@ -2336,7 +2336,9 @@ The sidebar's interrupted-session count is unchanged.
 | a takeover fails (preview only) | inline `ErrorNotice` with the agent hand-off under the banner; still locked | kept, read-only |
 
 A memory change in a shared Crew shows in its session as one info notice row
-("Bob changed a Crew preference: Always reply in English"). The frame is kept in
+("Bob changed a Crew preference: Always reply in English"). The row lands
+mid-turn and stays in view after the turn ends: a collapsed turn never folds it
+with the steps (`TurnBlock`'s `isAlwaysVisible`). The frame is kept in
 the client cache, newest first, at most 20 (`sharedCrewKeys.memoryChanges`).
 
 People names everyone by the identity their source verified, each row with that
