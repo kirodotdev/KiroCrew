@@ -63,9 +63,9 @@ export function Item({ label, selected, onClick, children }: { label: string; se
 }
 
 /** A toggle; `'mixed'` is a selection where only some elements have the style. */
-function Toggle({ on, label, onClick, children }: { on: boolean | 'mixed'; label: string; onClick: () => void; children: ReactNode }) {
+function Toggle({ on, label, title = label, onClick, children }: { on: boolean | 'mixed'; label: string; title?: string; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick}
+    <button type="button" aria-label={label} title={title} aria-pressed={on} onClick={onClick}
       className={`relative rounded-lg p-1.5 ${on === 'mixed' ? 'bg-accent-subtle text-accent' : picked(on)}`}>
       {children}
       {on === 'mixed' && <span aria-hidden="true" data-testid="toggle-mixed-dot" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-accent" />}
@@ -106,13 +106,14 @@ interface Props {
   /** A free colour for the fill or the border; *final* is false while it is still being dragged or typed. */
   onHex: (hex: string, final: boolean, fresh: boolean) => void
   onBorderHex: (hex: string, final: boolean, fresh: boolean) => void
+  onShadow: (on: boolean) => void
   onAlign: (a: TextAlign) => void
   onSize: (px: number) => void
   onEmphasis: (style: EmphasisStyle, on: boolean) => void
   onDelete: () => void
 }
 
-export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onAlign, onSize, onEmphasis, onDelete }: Props) {
+export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight, onBorder, onBorderColor, onHex, onBorderHex, onShadow, onAlign, onSize, onEmphasis, onDelete }: Props) {
   const { t } = useTranslation()
   const kinds: { kind: ShapeKind; label: string; icon: ReactNode }[] = [
     { kind: 'rect', label: t('components.canvas.tool_rect'), icon: <Square size={16} /> },
@@ -159,6 +160,9 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
   const anyHex = shapes.some(s => s.hex)
   const borderHex = same(s => s.borderHex)
   const anyBorderHex = shapes.some(s => s.borderHex)
+  // Only a solid shape casts a shadow; unset (an older canvas) reads as on.
+  const shadable = painted.filter(s => s.kind === 'sticky' || (s.kind !== 'section' && (s.fill ?? 'solid') === 'solid' && s.border !== 'dashed'))
+  const shadowOn: boolean | 'mixed' = shadable.every(s => s.shadow !== false) ? true : shadable.every(s => s.shadow === false) ? false : 'mixed'
   const ownBorder = shapes.some(s => s.borderColor || s.borderHex)
   return (
     <div className="flex flex-wrap items-center justify-center gap-0.5 rounded-2xl bg-bg-elevated px-1.5 py-1 text-text md:flex-nowrap md:justify-start" data-testid="canvas-toolbar" style={{ boxShadow: FLOAT_SHADOW }}>
@@ -201,6 +205,14 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
           )} />
       )}
       {painted.some(s => s.kind !== 'sticky') && rule}
+      {shadable.length > 0 && (
+        <>
+          <Toggle on={shadowOn} label={t('components.canvas.shadow')} title={shadowOn === 'mixed' ? t('components.canvas.shadow_mixed') : undefined} onClick={() => onShadow(shadowOn !== true)}>
+            <span className="px-1 text-[13px]">{t('components.canvas.shadow')}</span>
+          </Toggle>
+          {rule}
+        </>
+      )}
       {texted.length > 0 && (
         <>
           <Menu label={t('components.canvas.align')} icon={aligns.find(a => a.align === align)?.icon ?? <AlignCenter size={16} />}>

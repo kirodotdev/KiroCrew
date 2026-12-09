@@ -742,7 +742,19 @@ directory out of `.quarantine` before that date (copying files out of it does
 not delay the delete), or commit and push it from there; to restore it for its
 session, move it back beside the others under its original name.
 
-One directory does not: the background runtime's tree is shared by every
+Git records a linked worktree (one made with `git worktree add`) and its
+repository by their full paths, so moving the directory breaks that link. Git
+fails with `fatal: not a git repository` in a worktree whose repository moved
+with it, and in a worktree elsewhere whose repository is in it; a worktree in
+it whose repository is elsewhere still works, but that repository lists it as
+`prunable`, and a `git worktree prune` there drops it. Before you commit or
+push from such a worktree, in `.quarantine` or after you move the directory
+out, run `git -C <repository> worktree repair <worktree>` with the paths they
+have now, once for each worktree; the move line in the gateway log names this
+command. A directory moved back under its original name needs no repair,
+unless you already ran the repair in `.quarantine`: then run it again.
+
+One directory is never reclaimed this way: the background runtime's tree is shared by every
 dashboard session and is handed on from one runtime to its replacement, so it
 lives as long as the gateway does and is never pruned while a session might
 still need it. It is usually the oldest and largest directory there, and its
