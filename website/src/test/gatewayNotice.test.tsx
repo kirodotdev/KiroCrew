@@ -377,6 +377,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
   it('keeps a reconnect, rebuild or admission row on the red ErrorCard, localized', () => {
     expect(resolveGatewayNotice(row('error', 'session_reconnect_give_up'), [], 0)).toEqual({ card: 'error', text: GN.session_reconnect_give_up })
     expect(resolveGatewayNotice(row('error', 'compaction_retrying'), [], 0)).toEqual({ card: 'error', text: GN.compaction_retrying })
+    expect(resolveGatewayNotice(row('error', 'compaction_failed_turn_ended'), [], 0)).toEqual({ card: 'error', text: GN.compaction_failed_turn_ended })
     expect(resolveGatewayNotice(row('error', 'crew_name_undispatchable'), [], 0)).toEqual({ card: 'error', text: GN.crew_name_undispatchable })
     expect(resolveGatewayNotice(row('error', 'code_channel_worktree_not_ready'), [], 0)).toEqual({ card: 'error', text: GN.code_channel_worktree_not_ready })
   })
@@ -472,6 +473,9 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       GN.filter_retry_cancelled_stopped,
     )
     expect(resolveGatewayNotice(legacy('error', '⟳ Compaction failed — retrying…'), [], 0)?.text).toBe(GN.compaction_retrying)
+    expect(
+      resolveGatewayNotice(legacy('error', 'Compaction failed, so this turn was ended. Send a message to continue.'), [], 0)?.text,
+    ).toBe(GN.compaction_failed_turn_ended)
     expect(
       resolveGatewayNotice(legacy('notice', '⟳ The last tool call was refused for lack of gateway capacity — retrying it in 9s (attempt 3).'), [], 0)?.text,
     ).toBe('The last tool call was refused because the gateway was at capacity — retrying it in 9s (attempt 3).')

@@ -10845,6 +10845,7 @@
         "image_history_restarting": "Il servizio del modello ha conservato un’immagine che non può più elaborare — riavvio della sessione del modello senza la cronologia delle immagini e prosecuzione…",
         "conversation_rejected_restarting": "Il servizio del modello continua a rifiutare questa conversazione — riavvio della sessione del modello e nuovo tentativo (i messaggi di questa chat restano e il modello ricostruisce da essi il proprio contesto di lavoro)…",
         "compaction_retrying": "Compattazione non riuscita — nuovo tentativo…",
+        "compaction_failed_turn_ended": "Compattazione non riuscita, quindi questo turno è stato terminato. Invia un messaggio per continuare.",
         "session_reset_continuing": "Sessione reimpostata — esecuzione del messaggio successivo con la cronologia di questa chat",
         "auto_continue_cancelled_superseded": "Prosecuzione automatica annullata — il tuo messaggio prende il suo posto.",
         "auto_continue_cancelled_rebound": "Prosecuzione automatica annullata — questa chat è passata a un’altra sessione, non è stato eseguito nulla.",

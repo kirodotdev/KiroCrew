@@ -47,8 +47,8 @@ STOP_REASON_TOOL_STALL = "error: tool stall"
 # and the backend then abandoned the turn (no prompt response, no
 # end_turn) past the post-failure budget. Kept in the "error:" family so
 # callers without a dedicated branch fall back to generic error handling;
-# it deliberately triggers NO retry — the user-visible compaction notice
-# already explains what happened, and this only releases the slot.
+# it triggers NO generic retry. The dashboard replays a turn only on a
+# transient verdict, and otherwise closes it with a row saying it ended.
 STOP_REASON_COMPACTION_FAILED = "error: compaction failed"
 # Signalled by the session handle when a session/cancel got no ack within the
 # cancel grace window and the runtime is still up: the caller is unblocked with

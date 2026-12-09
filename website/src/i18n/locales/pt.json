@@ -10845,6 +10845,7 @@
         "image_history_restarting": "O serviço do modelo manteve uma imagem que não consegue mais processar — reiniciando a sessão do modelo sem o histórico de imagens e continuando…",
         "conversation_rejected_restarting": "O serviço do modelo continua rejeitando esta conversa — reiniciando a sessão do modelo e tentando de novo (as mensagens deste chat são mantidas e o modelo reconstrói o contexto de trabalho a partir delas)…",
         "compaction_retrying": "A compactação falhou — tentando de novo…",
+        "compaction_failed_turn_ended": "A compactação falhou, então este turno foi encerrado. Envie uma mensagem para continuar.",
         "session_reset_continuing": "Sessão redefinida — executando a próxima mensagem com o histórico deste chat",
         "auto_continue_cancelled_superseded": "Continuação automática cancelada — sua mensagem assume.",
         "auto_continue_cancelled_rebound": "Continuação automática cancelada — este chat mudou para outra sessão e nada foi executado.",

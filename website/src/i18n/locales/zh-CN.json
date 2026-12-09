@@ -10367,6 +10367,7 @@
         "image_history_restarting": "模型服务保留了一张它已无法处理的图片 — 正在不带图片历史重启模型会话并继续…",
         "conversation_rejected_restarting": "模型服务一直拒绝此对话 — 正在重启模型会话并重试（此聊天的消息会保留，模型会据此重建工作上下文）…",
         "compaction_retrying": "压缩失败 — 正在重试…",
+        "compaction_failed_turn_ended": "压缩失败，因此本轮已结束。发送消息即可继续。",
         "session_reset_continuing": "会话已重置 — 正在使用此聊天的历史运行下一条消息",
         "auto_continue_cancelled_superseded": "已取消自动继续 — 改为处理你的消息。",
         "auto_continue_cancelled_rebound": "已取消自动继续 — 此聊天已切换到另一个会话，未运行任何内容。",

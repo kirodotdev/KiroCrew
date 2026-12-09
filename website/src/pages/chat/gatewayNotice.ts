@@ -78,6 +78,7 @@ const NOTICE_FAMILIES = {
   image_history_restarting: { role: 'error', card: 'error' },
   conversation_rejected_restarting: { role: 'error', card: 'error' },
   compaction_retrying: { role: 'error', card: 'error' },
+  compaction_failed_turn_ended: { role: 'error', card: 'error' },
   session_reset_continuing: { role: 'error', card: 'error' },
   auto_continue_cancelled_superseded: { role: 'notice', card: 'notice', tone: 'info' },
   auto_continue_cancelled_rebound: { role: 'notice', card: 'notice', tone: 'info' },
@@ -190,6 +191,7 @@ const COPY_KEY = {
   image_history_restarting: 'pages.chat.gatewayNotice.image_history_restarting',
   conversation_rejected_restarting: 'pages.chat.gatewayNotice.conversation_rejected_restarting',
   compaction_retrying: 'pages.chat.gatewayNotice.compaction_retrying',
+  compaction_failed_turn_ended: 'pages.chat.gatewayNotice.compaction_failed_turn_ended',
   session_reset_continuing: 'pages.chat.gatewayNotice.session_reset_continuing',
   auto_continue_cancelled_superseded: 'pages.chat.gatewayNotice.auto_continue_cancelled_superseded',
   auto_continue_cancelled_rebound: 'pages.chat.gatewayNotice.auto_continue_cancelled_rebound',
@@ -502,6 +504,10 @@ const LEGACY: readonly Legacy[] = [
     token: 'conversation_rejected_restarting',
   },
   { re: /^⟳ Compaction failed — retrying…$/u, token: 'compaction_retrying' },
+  {
+    re: /^Compaction failed, so this turn was ended\. Send a message to continue\.$/u,
+    token: 'compaction_failed_turn_ended',
+  },
   { re: /^⟳ Session reset — processing next message with conversation history$/u, token: 'session_reset_continuing' },
   { re: /^ℹ\uFE0F? Auto-continue cancelled — your message takes over\.$/u, token: 'auto_continue_cancelled_superseded' },
   {

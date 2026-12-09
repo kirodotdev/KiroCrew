@@ -10845,6 +10845,7 @@
         "image_history_restarting": "Le service du modèle a conservé une image qu’il ne peut plus traiter — redémarrage de la session du modèle sans l’historique d’images, puis reprise…",
         "conversation_rejected_restarting": "Le service du modèle rejette encore cette conversation — redémarrage de la session du modèle et nouvel essai (les messages de ce chat sont conservés et le modèle reconstruit son contexte de travail à partir d’eux)…",
         "compaction_retrying": "Échec de la compaction — nouvel essai…",
+        "compaction_failed_turn_ended": "La compaction a échoué, ce tour a donc été arrêté. Envoie un message pour continuer.",
         "session_reset_continuing": "Session réinitialisée — le message suivant s’exécute avec l’historique de ce chat",
         "auto_continue_cancelled_superseded": "Poursuite automatique annulée — ton message prend le relais.",
         "auto_continue_cancelled_rebound": "Poursuite automatique annulée — ce chat est passé à une autre session, rien n’a été exécuté.",

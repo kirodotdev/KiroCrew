@@ -10367,6 +10367,7 @@
         "image_history_restarting": "모델 서비스가 더 이상 처리할 수 없는 이미지를 보관하고 있습니다 — 이미지 기록 없이 모델 세션을 다시 시작하고 계속하는 중…",
         "conversation_rejected_restarting": "모델 서비스가 이 대화를 계속 거부합니다 — 모델 세션을 다시 시작하고 재시도하는 중(이 채팅의 메시지는 유지되며 모델이 이를 바탕으로 작업 컨텍스트를 다시 만듭니다)…",
         "compaction_retrying": "압축에 실패했습니다 — 재시도하는 중…",
+        "compaction_failed_turn_ended": "압축에 실패하여 이 턴을 종료했습니다. 계속하려면 메시지를 보내 주세요.",
         "session_reset_continuing": "세션을 재설정했습니다 — 이 채팅 기록으로 다음 메시지를 실행하는 중",
         "auto_continue_cancelled_superseded": "자동 계속을 취소했습니다 — 보낸 메시지가 이어서 실행됩니다.",
         "auto_continue_cancelled_rebound": "자동 계속을 취소했습니다 — 이 채팅이 다른 세션으로 옮겨져 아무것도 실행하지 않았습니다.",

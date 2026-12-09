@@ -4832,6 +4832,7 @@
         "image_history_restarting": "The model service kept an image it can no longer process — restarting the model session without image history and continuing…",
         "conversation_rejected_restarting": "The model service keeps rejecting this conversation — restarting the model session and retrying (this chat's messages are kept; the model rebuilds its working context from them)…",
         "compaction_retrying": "Compaction failed — retrying…",
+        "compaction_failed_turn_ended": "Compaction failed, so this turn was ended. Send a message to continue.",
         "session_reset_continuing": "Session reset — running the next message with this chat's history",
         "auto_continue_cancelled_superseded": "Auto-continue cancelled — your message takes over.",
         "auto_continue_cancelled_rebound": "Auto-continue cancelled — this chat moved to another session, nothing was run.",

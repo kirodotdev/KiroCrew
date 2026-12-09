@@ -10606,6 +10606,7 @@
         "image_history_restarting": "Der Modelldienst hat ein Bild behalten, das er nicht mehr verarbeiten kann — die Modellsitzung wird ohne Bildverlauf neu gestartet und fortgesetzt…",
         "conversation_rejected_restarting": "Der Modelldienst lehnt diese Unterhaltung wiederholt ab — die Modellsitzung wird neu gestartet und erneut versucht (die Nachrichten dieses Chats bleiben erhalten, das Modell baut seinen Arbeitskontext daraus neu auf)…",
         "compaction_retrying": "Komprimierung fehlgeschlagen — neuer Versuch…",
+        "compaction_failed_turn_ended": "Komprimierung fehlgeschlagen, daher wurde dieser Durchlauf beendet. Sende eine Nachricht, um fortzufahren.",
         "session_reset_continuing": "Sitzung zurückgesetzt — die nächste Nachricht läuft mit dem Verlauf dieses Chats",
         "auto_continue_cancelled_superseded": "Automatisches Fortsetzen abgebrochen — deine Nachricht übernimmt.",
         "auto_continue_cancelled_rebound": "Automatisches Fortsetzen abgebrochen — dieser Chat ist in eine andere Sitzung gewechselt, es wurde nichts ausgeführt.",

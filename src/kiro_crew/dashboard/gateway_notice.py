@@ -72,6 +72,7 @@ GATEWAY_NOTICE_REASONING_MISMATCH_REBUILDING = "reasoning_mismatch_rebuilding"
 GATEWAY_NOTICE_IMAGE_HISTORY_RESTARTING = "image_history_restarting"
 GATEWAY_NOTICE_CONVERSATION_REJECTED_RESTARTING = "conversation_rejected_restarting"
 GATEWAY_NOTICE_COMPACTION_RETRYING = "compaction_retrying"
+GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED = "compaction_failed_turn_ended"
 GATEWAY_NOTICE_SESSION_RESET_CONTINUING = "session_reset_continuing"
 
 # A cancelled recovery replay (``recovery_replays.cancel_notice``): one token per
@@ -237,6 +238,9 @@ GATEWAY_TURN_STALLED_GIVE_UP_TEXT = "⟳ Turn stalled — please retry."
 GATEWAY_TOOL_STALLED_RECOVERING_TEXT = "⟳ Tool appeared stalled — recovering…"
 GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry."
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
+GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT = (
+    "Compaction failed, so this turn was ended. Send a message to continue."
+)
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."
 )

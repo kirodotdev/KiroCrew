@@ -10367,6 +10367,7 @@
         "image_history_restarting": "モデルサービスが処理できなくなった画像を保持しています — 画像履歴なしでモデルセッションを再起動して続行しています…",
         "conversation_rejected_restarting": "モデルサービスがこの会話を拒否し続けています — モデルセッションを再起動して再試行しています（このチャットのメッセージは保持され、モデルはそこから作業コンテキストを再構築します）…",
         "compaction_retrying": "圧縮に失敗しました — 再試行しています…",
+        "compaction_failed_turn_ended": "圧縮に失敗したため、このターンを終了しました。続けるにはメッセージを送信してください。",
         "session_reset_continuing": "セッションをリセットしました — このチャットの履歴で次のメッセージを実行しています",
         "auto_continue_cancelled_superseded": "自動続行をキャンセルしました — あなたのメッセージが引き継ぎます。",
         "auto_continue_cancelled_rebound": "自動続行をキャンセルしました — このチャットは別のセッションに移ったため、何も実行していません。",

@@ -37,10 +37,24 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
 from kiro_crew.dashboard.state import STALE_RECOVERY_PREFIX, TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.testing.wait import await_until
+
+
+def _assert_turn_ended_row(slot) -> None:
+    """The compaction failure that queued no retry closed its turn with one row."""
+    rows = [
+        m for m in slot.messages if m.get("content") == gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT
+    ]
+    assert len(rows) == 1, slot.messages
+    meta = rows[0].get("meta") or {}
+    assert meta.get("notice") == gn.GATEWAY_NOTICE_COMPACTION_FAILED_TURN_ENDED
+    # Terminal: no retry is queued, so the row is not tagged as one.
+    assert meta.get("kind") is None
+
 
 #: A native sub-agent row of the turn's own roster, already finished.
 _DONE_CHILD = {
@@ -1148,13 +1162,14 @@ class TestRunChatRecoveryLadders:
         assert not any("Session stuck" in err for err in errors), errors
         assert slot._acp_pipe_death_retries == 0
         assert slot._queue == []
-        # The failure is still explained — by the compaction notice the status
-        # path appended, which is the only message this turn needs.
+        # The failure is explained by the compaction notice the status path
+        # appended, and the turn is closed by a row saying it ended.
         assert any(
             "Compaction failed" in m.get("content", "")
             and "context window exceeded" in m.get("content", "")
             for m in slot.messages
         ), slot.messages
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_compaction_failure_resets_the_abandoned_backend_session(self, tmp_path):
@@ -1408,6 +1423,8 @@ class TestRunChatRecoveryLadders:
 
         assert slot._compaction_failed_retries == 0
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        # The person's Stop already says the turn ended.
+        assert gn.GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT not in _errors(slot)
 
     @pytest.mark.asyncio
     async def test_a_user_followup_outranks_the_throttle_requeue(self, tmp_path):
@@ -1426,6 +1443,7 @@ class TestRunChatRecoveryLadders:
 
         assert slot._compaction_failed_retries == 0
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_the_throttle_requeue_is_bounded(self, tmp_path):
@@ -1444,6 +1462,7 @@ class TestRunChatRecoveryLadders:
         assert slot._compaction_failed_retries == chat_runner._COMPACTION_FAILED_RETRIES
         assert slot._queue == []
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_a_transient_failure_after_output_is_not_replayed(self, tmp_path):
@@ -1467,6 +1486,7 @@ class TestRunChatRecoveryLadders:
         assert slot._compaction_failed_retries == 0
         assert slot._queue == []
         assert not any("retrying" in err for err in _errors(slot)), _errors(slot)
+        _assert_turn_ended_row(slot)
 
     @pytest.mark.asyncio
     async def test_tool_stall_recovery_names_the_stalled_tool(self, tmp_path):
