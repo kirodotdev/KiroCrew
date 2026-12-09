@@ -941,6 +941,9 @@ async def _run_chat(
     _synthetic_payload: bool = False,
     # Text the person did not write: it goes out as injected context (_segment_user_span).
     _text_injected: bool = False,
+    # The words typed beside an @mention whose prompt body is context: the only
+    # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
+    _typed_beside_mention: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1092,6 +1095,8 @@ async def _run_chat(
     _queued_entries: "tuple[dict, ...]" = (),
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
+    # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
+    _app_wrote = bool(_grant_of(slot))
     turn = _ChatTurn(
         state=state,
         slot=slot,
@@ -1101,7 +1106,8 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
-        _text_injected=_text_injected,
+        _text_injected=_text_injected or _app_wrote,
+        _typed_beside_mention=_typed_beside_mention,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1109,7 +1115,7 @@ async def _run_chat(
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,
-        _directive_user_origin=_directive_user_origin,
+        _directive_user_origin=_directive_user_origin and not _app_wrote,
         _turn_provenance_restored=_turn_provenance_restored,
         _turn_start_background=_turn_start_background,
         _directive_self_wake=_directive_self_wake,
@@ -1117,17 +1123,19 @@ async def _run_chat(
         _directive_loop_gen=_directive_loop_gen,
         _recovered_wake=_recovered_wake,
         _skill_trigger_text=_skill_trigger_text,
-        _directive_channel_origin=_directive_channel_origin,
+        _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
-        _directive_owner_origin=_directive_owner_origin,
-        _commands_off=_commands_off,
-        _expansions_off=_expansions_off,
+        _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        # Nor is its first word a dashboard command, nor do its mentions name the
+        # owner's prompts or skills.
+        _commands_off=_commands_off or _app_wrote,
+        _expansions_off=_expansions_off or _app_wrote,
         _recovery_echo_owed=_recovery_echo_owed,
-        _card_origin=_card_origin or bool(_grant_of(slot)),
+        _card_origin=_card_origin or _app_wrote,
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _slack_voice=_slack_voice,
-        _turn_actor=_turn_actor,
+        _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
@@ -1136,7 +1144,7 @@ async def _run_chat(
         _current_message=_current_message,
         _agent_started=_agent_started,
         _queued_entries=_queued_entries,
-        _message_is_typed=_message_is_typed,
+        _message_is_typed=_message_is_typed and not _app_wrote,
     )
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.

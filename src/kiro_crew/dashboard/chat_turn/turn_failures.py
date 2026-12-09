@@ -24,6 +24,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTH_REQUIRED_KIND,
     KIRO_CLI_SIGN_IN_KIND,
+    MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
@@ -700,6 +701,7 @@ def _chat_harness_name(session_key: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - the row must still be written
         logger.debug("Reading %s's harness failed", session_key, exc_info=True)
@@ -762,6 +764,10 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
         # earlier messages), goes out as context again: the queue can hand it back as
         # plain text, which would read as the person's own.
         meta[TEXT_INJECTED_META_KEY] = True
+    elif (typed_words := getattr(turn, "_mention_typed_words", None)) is not None:
+        # A prompt body that is context stays context: only the words typed beside
+        # its mention are the person's on the re-send too.
+        meta[MENTION_TYPED_WORDS_META_KEY] = typed_words
     return text, meta
 
 

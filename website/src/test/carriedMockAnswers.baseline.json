@@ -492,9 +492,6 @@
       "api.defaultMcpSetAdd",
       "api.defaultMcpSetRemove"
     ],
-    "src/pages/settings/MobileLoginCard.test.tsx": [
-      "api.mobileLoginLink"
-    ],
     "src/pages/settings/RemoteCrewPanelResources.test.tsx": [
       "mocks.kirocrewConfig",
       "mocks.patchConfig"
@@ -799,7 +796,6 @@
       "mockGet"
     ],
     "src/test/ChatHeaderMenu.mcpSubmenu.test.tsx": [
-      "api.mcpActive",
       "sendTurn"
     ],
     "src/test/ChatHeaderMenu.slack.test.tsx": [
@@ -1506,21 +1502,6 @@
       "api.memoryEditPreview",
       "api.memoryGraphOverview"
     ],
-    "src/test/MemoryGraphTab.loading.test.tsx": [
-      "api.memoryGraphOverview"
-    ],
-    "src/test/MemoryGraphTab.revision.test.tsx": [
-      "api.memoryGraphNodes",
-      "api.memoryGraphSearch"
-    ],
-    "src/test/MemoryGraphTab.test.tsx": [
-      "api.memoryEditApply",
-      "api.memoryEditPreview",
-      "api.memoryGraphNodes",
-      "api.memoryGraphOverview",
-      "api.memoryGraphSearch",
-      "api.memoryGraphSelect"
-    ],
     "src/test/MemoryPageShell.test.tsx": [
       "api.createLesson",
       "api.vectorSemanticWrite"
@@ -1683,8 +1664,7 @@
       "api.restartGateway"
     ],
     "src/test/RemoteCrewPanel.layout.test.tsx": [
-      "api.cloudLaunchSignin",
-      "api.relayViewerCrews"
+      "api.cloudLaunchSignin"
     ],
     "src/test/RemoteCrewPanel.offline.test.tsx": [
       "api.connectInstance",
@@ -2072,9 +2052,6 @@
     "src/test/canvasNavigation.test.tsx": [
       "api.artifact",
       "api.createChatSlot",
-      "api.updateArtifact"
-    ],
-    "src/test/canvasReadonlyChange.test.tsx": [
       "api.updateArtifact"
     ],
     "src/test/chatHeaderStopDot.test.tsx": [

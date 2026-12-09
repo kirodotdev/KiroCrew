@@ -166,6 +166,7 @@ def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
 
 def _registry_mode_off_line() -> str:
     """How to turn registry mode off: the local setting, unless the security policy sets it."""
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
     from kiro_crew.platform.governance import registry_mode_set_by_policy
 
     if registry_mode_set_by_policy():
@@ -176,7 +177,8 @@ def _registry_mode_off_line() -> str:
         )
     return (
         "If your Kiro profile is not registry-governed, run "
-        "`kirocrew config set agent.mcp_registry_mode false` and start a new session."
+        "`kirocrew config set agent.mcp_registry_mode false` and start a new session. "
+        + REGISTRY_GOVERNED_ANSWER
     )
 
 

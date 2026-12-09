@@ -50,6 +50,30 @@ too.
 
 ## Common Issues
 
+### Codex replies in chat, but shell commands fail under WSL
+
+Codex can reply in chat even when shell commands fail. Look for this notice:
+
+> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
+
+A command may report `bwrap: Failed to make / …: Operation not permitted`
+when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+may then ask to run the command outside its own sandbox; Crew asks you first,
+and the command still runs inside Crew's sandbox.
+
+Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
+the `codex-acp:` row for the adapter Crew actually finds. Crew checks
+`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
+`command -v codex-acp` checks only `PATH` and can report a different copy.
+
+If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
+installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+run `kirocrew doctor` again and verify that the row shows a Linux path.
+
+If the Linux adapter still shows the notice, keep Crew's sandbox enabled
+and use another backend for tasks that need shell commands. Track
+[external sandbox support in codex-acp](https://github.com/agentclientprotocol/codex-acp/pull/732).
+
 ### Claude models missing on Windows when using a proxy
 
 On Windows, Kiro Crew may show fewer models than Kiro IDE or
@@ -691,6 +715,9 @@ there under any other name is left alone (a dated name such as
 `backup-20261105` is not a Kiro Crew name), as is any folder with no `.owner`
 file under `KIROCREW_SCRATCH_ROOT` (Windows only, below), which can hold folders
 of your own.
+`kirocrew doctor` counts the ownerless folders the sweep keeps this way, under
+**Unowned scratch folders**, with their total size and how long ago the oldest was
+last written. It deletes nothing: remove the ones you no longer need yourself.
 On Linux such a directory is also kept while a running process still uses it,
 as above; macOS and Windows have no such check, so a process that uses one
 without writing to it for a week finds it moved.

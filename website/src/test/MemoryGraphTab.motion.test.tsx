@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // The graph's position motions (memories opening out of their topic, a re-read
@@ -67,7 +68,9 @@ const cosmos = vi.hoisted(() => {
     setLinkColors() { this.staged.add('links') }
     setPointActivity(at: Float32Array) { this.activity = at }
     renderOneFrame() {}
-    setConfigPartial(c: Record<string, unknown>) { Object.assign(this.config, c) }
+    /** When the zoom's dot size (pointSizeScale) was last handed over. */
+    scaledAt = 0
+    setConfigPartial(c: Record<string, unknown>) { Object.assign(this.config, c); if ('pointSizeScale' in c) this.scaledAt = performance.now() }
     setViewTransform(t: { k: number; x: number; y: number }) { if (t.k !== this.view.k || t.x !== this.view.x || t.y !== this.view.y) this.viewedAt = performance.now(); this.view = t }
     destroy() { this.destroyed = true; this.motion = null }
     private signal(name: string, ...args: unknown[]) { (this.config[name] as ((...a: unknown[]) => void) | undefined)?.(...args) }
@@ -98,6 +101,8 @@ const cosmos = vi.hoisted(() => {
         requestAnimationFrame(this.tick)
       } else if (this.staged.has('positions')) { this.drawn = this.positions; this.see(now) }
       this.staged.clear()
+      // The patched draw's hook: the tab shows its controls after the first frame of dots.
+      this.signal('kcAfterDraw')
     }
   }
   return { instances, FakeGraph, state }
@@ -105,32 +110,39 @@ const cosmos = vi.hoisted(() => {
 type FakeGraph = InstanceType<typeof cosmos.FakeGraph>
 vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 vi.mock('../api/client', () => ({ api: {
-  memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
+  memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(), memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
   memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
 } }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => false }))
 
 import { api } from '../api/client'
-import MemoryGraphTab, { MORPH_MS, MOTION_GRACE_MS, MOTION_MS } from '../pages/overview/MemoryGraphTab'
+import { captureMockDefaults } from './mockDefaults'
+
+// The picture's dots pages answer as these tests' node pages do.
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { restoreApi() })
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
+import MemoryGraphTab, { MORPH_MS, MOTION_GRACE_MS, MOTION_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MEMORY_ACTIVITY_EVENT } from '../pages/overview/memoryGraph/graphActivityRunner'
 import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
-import { dotPxAt, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 const node = (id: string, x: number, y: number, kind = 'fact') =>
   ({ id, kind, x, y, cluster: 0, weight: 1, label: `${id} text`, ref: `${id}-ref`, record: { kind: kind === 'lesson' ? 'directive' : kind, id } })
 const NODES = [node('aa', -50, 0), node('bb', 50, 0, 'lesson'), node('cc', 0, 40)]
-const PLACES = NODES.flatMap(n => [n.x, n.y])
 /** A motion's last mark reaches its place within its length plus a few late frames. */
 const LATE_MS = 100
 const OVERVIEW = { status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r: 60, count: 75000, label: 't' }], totals: { fact: 74999, lesson: 1 }, bounds: [-60, -60, 60, 60] }
 
 /**
- * A store too large to draw as memories with the whole store in view: its one topic,
- * then zoomed in its memories, then zoomed back out to the topic, so the next zoom in
- * opens the cached memories out of it.
+ * A store of 75,000 rows (three of them answered), drawn as memories at every zoom:
+ * opened, then zoomed in four steps and back out again, unless `whole` stops at the
+ * first picture.
  */
 async function open(whole = false) {
-  // A whole store (three memories) is drawn as memories at every zoom, never as its topic.
   vi.mocked(api.memoryGraphOverview).mockResolvedValue((whole ? { ...OVERVIEW, clusters: [{ ...OVERVIEW.clusters[0], count: 3 }], totals: { fact: 2, lesson: 1 } } : OVERVIEW) as never)
   // One clock from before the first render: every timer the tab arms, every Date React
   // Query stamps on a read and every performance.now() is fake, and every time is an
@@ -141,17 +153,17 @@ async function open(whole = false) {
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
   // The tab's last swap and last move start at 0: begin a second later, so no throttle reads them as just now.
   vi.advanceTimersByTime(1000)
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+  const client = graphClient({ staleTime: Infinity })
   onTestFinished(() => { vi.useRealTimers(); client.clear() })
   const tree = (store: string) => <QueryClientProvider client={client}><MemoryGraphTab store={store} /></QueryClientProvider>
   const view = render(tree('s'))
   const frame = async (ms = 16) => { await act(async () => { vi.advanceTimersByTime(ms); frames.step(performance.now()) }) }
   /** Time passes with no frame delivered: a hidden tab. */
   const wait = async (ms: number) => { await act(async () => { await vi.dynamicImportSettled(); vi.advanceTimersByTime(ms) }) }
-  // The overview query, then the dynamic graph import: the one topic (two coordinates) is drawn.
-  // For a whole store, the tile read and the timed swap too: its three memories (six coordinates).
-  for (let i = 0; i < 100 && cosmos.instances.at(-1)?.positions.length !== (whole ? 6 : 2); i++) await wait(16)
-  expect(cosmos.instances.at(-1)?.positions.length).toBe(whole ? 6 : 2)
+  // The overview query, the dynamic graph import, the tile read and the timed swap: the
+  // three memories (six coordinates) are drawn.
+  for (let i = 0; i < 100 && cosmos.instances.at(-1)?.positions.length !== 6; i++) await wait(16)
+  expect(cosmos.instances.at(-1)?.positions.length).toBe(6)
   const g = cosmos.instances.at(-1)!
   const press = async (name: string) => { fireEvent.click(screen.getByRole('button', { name })); for (let i = 0; i < 30; i++) await frame() }
   const canvas = screen.getByTestId('memory-graph-canvas')
@@ -171,21 +183,28 @@ async function open(whole = false) {
   const result = { g, frame, wait, pinch, press, client, rerender: (store: string) => view.rerender(tree(store)) }
   if (whole) return result
   for (let n = 0; n < 4; n++) await press('Zoom in')
-  // The tile read and the timed swap: all three memories (six coordinates) are drawn.
-  for (let i = 0; i < 60 && g.positions.length !== 6; i++) await frame(50)
-  expect(g.positions.length).toBe(6)
   for (let n = 0; n < 4; n++) await press('Zoom out')
   for (let i = 0; i < 20; i++) await frame(50)
-  expect(g.drawn.length).toBe(2)
+  // No stage swaps on the way: the memories stay drawn.
+  expect(g.drawn.length).toBe(6)
   return result
 }
 
-/** Two + presses in flight; then frames until a motion of `ms` starts, running `during` in that frame. */
-async function flyIn(g: FakeGraph, frame: (ms?: number) => Promise<void>, ms = MOTION_MS, during?: () => void) {
+/** Two + presses, flown to their end: the camera moves, and no motion of the marks starts. */
+async function flyIn(g: FakeGraph, frame: (ms?: number) => Promise<void>) {
   g.cuts = 0
   fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
   fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-  await started(g, frame, ms, during)
+  for (let i = 0; i < Math.ceil(MOTION_MS / 16) + 4; i++) await frame()
+  expect(g.motion).toBeNull()
+}
+/** A re-read that moves every memory 8 to the right: frames until its morph starts. */
+async function morph(g: FakeGraph, frame: (ms?: number) => Promise<void>) {
+  const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
+  vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
+  await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
+  await started(g, frame, MORPH_MS)
+  return moved
 }
 async function started(g: FakeGraph, frame: (ms?: number) => Promise<void>, ms: number, during?: () => void) {
   for (let i = 0; i < 60 && !g.renders.some(r => r.ms === ms && r.at >= g.startedAt && g.motion); i++) await frame()
@@ -198,11 +217,15 @@ async function finish(g: FakeGraph, frame: (ms?: number) => Promise<void>, ms = 
   for (let i = 0; i < Math.ceil((ms + LATE_MS) / 16) + 1 && performance.now() < end; i++) await frame()
   expect(performance.now()).toBeGreaterThanOrEqual(end)
 }
-/** The sizes a paint hands over for these memories at the canvas's zoom now, on the tab's 800 x 420 canvas (jsdom lays nothing out). */
-const zoomSizes = (g: FakeGraph, nodes: typeof NODES) => {
+/** The zoom's dot size and ink at the canvas's zoom now, on the tab's 800 x 420 canvas (jsdom lays nothing out), for
+ *  a store whose one topic holds `count` memories. The tab hands them over as pointSizeScale and, in this stand-in
+ *  with no shader patch, pointOpacity; each memory's own size is its kind's factor. */
+const zoomScale = (g: FakeGraph, count: number) => {
   const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, OVERVIEW.bounds as [number, number, number, number]))
-  return [...Float32Array.from(nodes, n => px * KIND_SIZE[n.kind as 'fact' | 'lesson'])]
+  return [px, viewInk([{ r: OVERVIEW.clusters[0].r, count }], px, g.view.k)]
 }
+const scaleOf = (g: FakeGraph) => [g.config.pointSizeScale, g.config.pointOpacity]
+const kindSizes = (nodes: typeof NODES) => [...Float32Array.from(nodes, n => KIND_SIZE[n.kind as 'fact' | 'lesson'])]
 const at = (g: FakeGraph, id: string) => {
   const n = NODES.find(x => x.id === id)!
   for (let i = 0; i < g.drawn.length / 2; i++) if (g.drawn[i * 2] === n.x && g.drawn[i * 2 + 1] === n.y) return i
@@ -210,6 +233,7 @@ const at = (g: FakeGraph, id: string) => {
 }
 
 beforeEach(() => {
+  dropKeptTiles()
   vi.clearAllMocks()
   cosmos.instances.length = 0
   cosmos.state.dropEnd = false
@@ -220,35 +244,15 @@ beforeEach(() => {
 })
 
 describe('a position motion while the view still moves', () => {
-  it('brings every memory to its place when it opens during a + button flight', async () => {
-    const { g, frame } = await open()
-    await flyIn(g, frame)
-    await finish(g, frame)
-    expect([...g.drawn]).toEqual(PLACES)
-    expect(g.placedAt - g.startedAt).toBeLessThanOrEqual(MOTION_MS + LATE_MS)
-    expect(g.cuts).toBe(0)
-  })
-
-  it('brings every memory to its place when it opens as a pinch settles', async () => {
-    const { g, frame, pinch } = await open()
-    g.cuts = 0
-    await pinch(20, 120)
-    await started(g, frame, MOTION_MS)
-    await finish(g, frame)
-    expect([...g.drawn]).toEqual(PLACES)
-    expect(g.placedAt - g.startedAt).toBeLessThanOrEqual(MOTION_MS + LATE_MS)
-    expect(g.cuts).toBe(0)
-  })
-
   it('keeps a motion through a hover, and draws the hover itself after the motion ends', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
     // A re-read morph with the view still: the hover is the one draw that waits for it.
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     g.cuts = 0
     const before = g.renders.length
@@ -262,13 +266,13 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('keeps a re-read morph through a repaint, and ends it at its places', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
     g.cuts = 0
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     await finish(g, frame, MORPH_MS)
@@ -277,49 +281,45 @@ describe('a position motion while the view still moves', () => {
     expect(g.cuts).toBe(0)
   })
 
-  it.each(['store', 'ready'])('lets the next graph draw after a %s change during a motion', async change => {
-    const { g, frame, client, rerender } = await open()
-    await flyIn(g, frame)
-    if (change === 'store') rerender('other')
-    else {
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue({ status: 'building' } as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-      for (let i = 0; i < 5 && !g.destroyed; i++) await frame()
-      expect(g.destroyed).toBe(true)
-      vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
-      await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    }
+  it.each(['store'])('lets the next graph draw after a %s change during a motion', async change => {
+    const { g, frame, rerender } = await open()
+    await morph(g, frame)
+    expect(change).toBe('store')
+    rerender('other')
     for (let i = 0; i < 20 && cosmos.instances.at(-1) === g; i++) await frame()
     const next = cosmos.instances.at(-1)!
     expect(next).not.toBe(g)
     for (let i = 0; i < 20 && next.renders.length === 0; i++) await frame()
     // Its first picture is drawn, and a zoom repaints it.
-    expect(next.drawn.length).toBe(2)
+    for (let i = 0; i < 40 && next.drawn.length !== 6; i++) await frame(50)
+    expect(next.drawn.length).toBe(6)
     const renders = next.renders.length
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
-    for (let i = 0; i < 20; i++) await frame()
+    // A zoom frame renders nothing (it sizes and inks by uniform): the settle after the flight draws.
+    for (let i = 0; i < 30; i++) await frame()
     expect(next.renders.length).toBeGreaterThan(renders)
   })
 
   it.each(['the end signal is dropped', 'frames stop'])('puts every memory at its place by the deadline when %s, and draws again', async how => {
     const { g, frame, wait } = await open()
+    const moved = await morph(g, frame)
     cosmos.state.dropEnd = how === 'the end signal is dropped'
-    await flyIn(g, frame)
-    const deadline = g.startedAt + MOTION_MS + MOTION_GRACE_MS
+    const deadline = g.startedAt + MORPH_MS + MOTION_GRACE_MS
     if (how === 'frames stop') await wait(deadline - performance.now() + 20)
-    else for (let i = 0; i < 60 && performance.now() < deadline + 20; i++) await frame()
-    expect([...g.drawn]).toEqual(PLACES)
+    else for (let i = 0; i < 120 && performance.now() < deadline + 20; i++) await frame()
+    expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
     expect(g.placedAt).toBeLessThanOrEqual(deadline)
     cosmos.state.dropEnd = false
     const renders = g.renders.length
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
-    for (let i = 0; i < 20; i++) await frame()
+    // A zoom frame renders nothing (it sizes and inks by uniform): the settle after the flight draws.
+    for (let i = 0; i < 30; i++) await frame()
     expect(g.renders.slice(renders).some(r => r.ms === 0)).toBe(true)
   })
 
   it('names and opens the memory under the pointer while a kind change waits for the motion', async () => {
     const { g, frame } = await open()
-    await flyIn(g, frame)
+    await morph(g, frame)
     // Facts only: bb leaves the set. The canvas still holds it until the motion ends.
     fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
     await frame()
@@ -330,7 +330,7 @@ describe('a position motion while the view still moves', () => {
     for (let i = 0; i < 3; i++) await act(async () => { await Promise.resolve() })
     expect(api.memoryRecords).toHaveBeenCalled()
     expect(vi.mocked(api.memoryRecords).mock.calls.at(-1)![1]).toMatchObject({ filters: { ref: ['bb-ref'] } })
-    await finish(g, frame)
+    await finish(g, frame, MORPH_MS)
     for (let i = 0; i < 10; i++) await frame()
     // The change runs whole once the motion ends.
     expect(g.positions.length).toBe(4)
@@ -338,7 +338,7 @@ describe('a position motion while the view still moves', () => {
   })
 
   it('keeps a recall light on its memory while a forget waits for a morph, then moves it with its memory', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'write', ids: ['cc'], ts: 1 } }))
@@ -348,14 +348,14 @@ describe('a position motion while the view still moves', () => {
     // A re-read moves every memory: a morph.
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     const firstRead = Date.now()
     await started(g, frame, MORPH_MS)
     // While it runs, aa is forgotten: the next re-read leaves bb and cc where they are. Its
     // overview reply is the same as the first's, read at a later time, so the overview effect runs again.
     expect(Date.now()).toBeGreaterThan(firstRead)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved.slice(1), cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     for (let i = 0; i < 10; i++) await frame()
     // Until the morph ends the canvas holds three marks, and the light stays on cc's, the third.
     expect(g.motion?.ms).toBe(MORPH_MS)
@@ -369,42 +369,23 @@ describe('a position motion while the view still moves', () => {
     expect(lit()).toEqual([1])
   })
 
-  it('lets a re-read morph cut an opening and finish at its places; the opening\'s deadline does nothing', async () => {
-    const { g, frame, client, pinch } = await open()
-    await pinch(20, 120)
-    await started(g, frame, MOTION_MS)
-    const opened = g.startedAt
-    g.cuts = 0
-    const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    await started(g, frame, MORPH_MS)
-    // The morph started inside the opening and ended it: one cut, its own.
-    expect(g.startedAt).toBeLessThan(opened + MOTION_MS)
-    expect(g.cuts).toBe(1)
-    await finish(g, frame, MORPH_MS)
-    // The opening's deadline fell inside the morph: no second cut, no early places.
-    expect(opened + MOTION_MS + MOTION_GRACE_MS).toBeLessThan(g.startedAt + MORPH_MS)
-    expect(g.cuts).toBe(1)
-    expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
-    expect(g.placedAt - g.startedAt).toBeLessThanOrEqual(MORPH_MS + LATE_MS)
-  })
-
   // The hold the timer belongs to is released before its morph starts, and a motion starts
   // only once a hold is released, so the timer of a hold still waiting finds no motion.
   it('does nothing when a released hold\'s timer fires during a morph', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'write', ids: ['cc'], ts: 1 } }))
     for (let i = 0; i < 3; i++) await frame()
     const lit = () => [...g.activity].flatMap((v, i) => (v >= 0 ? [i] : []))
     expect(lit()).toEqual([2])
+    // The view settles first (its names and links), so the morph is the only change in flight.
+    for (let i = 0; i < 20; i++) await frame(50)
     const timers = vi.spyOn(window, 'setTimeout')
     onTestFinished(() => timers.mockRestore())
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     // The re-read's tiles came back, so its hold is released; its morph runs.
     await started(g, frame, MORPH_MS)
     // The hold-end timer: HOLD_MAX_MS (15 s) plus 50 ms.
@@ -421,150 +402,91 @@ describe('a position motion while the view still moves', () => {
     expect(lit()).toEqual([2])
   })
 
-  it('runs a waiting change that starts a morph of its own when the opening ends, once', async () => {
-    const { g, frame, client } = await open()
-    await flyIn(g, frame)
-    const opened = g.startedAt
-    // During the opening: facts only (waits), then a re-read that moves every memory (a hold).
-    fireEvent.click(screen.getByRole('radio', { name: /^Facts/ }))
-    const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    expect(g.motion?.ms).toBe(MOTION_MS)
-    const starts = g.starts.length, uploads = g.uploads.length
-    await started(g, frame, MORPH_MS)
-    expect(g.startedAt).toBeGreaterThanOrEqual(opened + MOTION_MS)
-    await finish(g, frame, MORPH_MS)
-    for (let i = 0; i < 40; i++) await frame(50)
-    const facts = moved.filter(n => n.kind === 'fact')
-    expect([...g.drawn]).toEqual(facts.flatMap(n => [n.x, n.y]))
-    // From the release on, one morph: one start, from the facts' old places to their new
-    // ones. The facts' tiles that arrive during it swap in after it at those same places.
-    expect(g.starts.slice(starts)).toEqual([MORPH_MS])
-    const old = NODES.filter(n => n.kind === 'fact').flatMap(n => [n.x, n.y]), places = facts.flatMap(n => [n.x, n.y])
-    const after = g.uploads.slice(uploads)
-    expect(after.slice(0, 2)).toEqual([old, places])
-    expect(after.slice(2).every(p => p.join() === places.join())).toBe(true)
-    expect(g.motion).toBeNull()
-  })
-
   it('sizes and inks the memories for a zoom out that waits on a new pick during a motion', async () => {
-    const { g, frame, client, press } = await open(true)
+    const { g, frame, press } = await open(true)
     for (let n = 0; n < 4; n++) await press('Zoom in')
     for (let i = 0; i < 20; i++) await frame(50)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     // While the morph runs, a pan carries the view out of the box the memories were picked
     // for, so every frame of the zoom out that follows asks for a new pick that waits.
     const canvas = screen.getByTestId('memory-graph-canvas')
     for (let i = 0; i < 4; i++) { act(() => { canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: 400, clientX: 400, clientY: 210 })) }); await frame() }
-    const before = [...g.sizes]
+    const before = scaleOf(g)
     fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
     for (let i = 0; i < 30; i++) await frame()
+    // The pick still waits for the morph, and the dot size and ink already follow the camera:
+    // a pick that waits drew nothing, so its zoom frames are sized and inked like any other.
     expect(g.motion?.ms).toBe(MORPH_MS)
+    expect(scaleOf(g)).toEqual(zoomScale(g, 3))
+    expect(g.scaledAt).toBeGreaterThanOrEqual(g.viewedAt)
     await finish(g, frame, MORPH_MS)
     for (let i = 0; i < 10; i++) await frame()
-    // The sizes handed over last are the settled zoom's, and came after the camera's last move.
+    // The morph ran whole, and the memories end sized and inked for the settled zoom.
+    expect(g.cuts).toBe(0)
     expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
-    expect([...g.sizes]).toEqual(zoomSizes(g, moved))
-    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
-    expect(before).not.toEqual(zoomSizes(g, moved))
+    expect([...g.sizes]).toEqual(kindSizes(moved))
+    expect(scaleOf(g)).toEqual(zoomScale(g, 3))
+    expect(before).not.toEqual(zoomScale(g, 3))
   })
 
-  it('keeps a waiting tile swap over a later camera pick of the same memories, and uploads their places at the release', async () => {
-    const { g, frame, client } = await open()
-    await flyIn(g, frame)
-    await finish(g, frame)
+  it('sizes and inks every frame of a zoom whose camera pick keeps the same memories', async () => {
+    const { g, frame, press } = await open(true)
+    for (let n = 0; n < 4; n++) await press('Zoom in')
     for (let i = 0; i < 20; i++) await frame(50)
-    const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
-    const reply = { status: 'ready', layout: 'L1', nodes: moved, cursor: null }
-    // The re-read's tiles answer at once, except the margin's far corner, out of view: it
-    // answers during the morph, when the test lets it, and brings the same memories.
-    const late: (() => void)[] = []
-    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) =>
-      box[0] >= 60 && box[1] >= 60 ? new Promise(r => { late.push(() => r(reply)) }) : Promise.resolve(reply)) as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    await started(g, frame, MORPH_MS)
-    expect(late.length).toBeGreaterThan(0)
-    // Their swap waits for the morph; then a zoom settles and its camera pick waits too.
-    // The tile swap is the stronger change.
-    await act(async () => { for (const r of late) r() })
-    for (let i = 0; i < 25; i++) await frame()
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
-    for (let i = 0; i < 20; i++) await frame()
-    expect(g.motion?.ms).toBe(MORPH_MS)
-    const uploads = g.uploads.length
-    await finish(g, frame, MORPH_MS)
-    for (let i = 0; i < 10; i++) await frame()
-    // The same memories stay drawn, and the tile swap uploads their places again (a camera
-    // pick of the same memories would keep the canvas's positions).
-    const places = moved.flatMap(n => [n.x, n.y])
-    expect([...g.drawn]).toEqual(places)
-    expect(g.uploads.slice(uploads)).toEqual([places])
+    expect(g.motion).toBeNull()
+    // Each zoom out grows the view past the box the memories were picked for, so its frames
+    // ask for a new pick. No motion runs; the pick finds the same three memories and draws
+    // nothing (no new places are handed over), so the frame itself is sized and inked.
+    const before = scaleOf(g), uploads = g.uploads.length
+    let zoomFrames = 0
+    for (let n = 0; n < 4; n++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }))
+      for (let i = 0; i < 30; i++) {
+        const k = g.view.k
+        await frame()
+        if (g.view.k !== k) { zoomFrames++; expect(scaleOf(g)).toEqual(zoomScale(g, 3)) }
+      }
+    }
+    expect(zoomFrames).toBeGreaterThan(4)
+    expect(g.uploads.length).toBe(uploads)
+    expect(scaleOf(g)).not.toEqual(before)
   })
 
   it('sizes and inks the memories for a zoom that settled during a motion', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     // Two steps in, well past the drawn set, settled while the morph still runs.
-    const before = [...g.sizes]
+    const before = scaleOf(g)
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
     for (let i = 0; i < 30; i++) await frame()
+    // The zoom settled while the morph runs: the dot size and ink are the settled zoom's already.
     expect(g.motion?.ms).toBe(MORPH_MS)
+    expect(scaleOf(g)).toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
+    expect(g.scaledAt).toBeGreaterThanOrEqual(g.viewedAt)
     await finish(g, frame, MORPH_MS)
     for (let i = 0; i < 10; i++) await frame()
-    // The sizes handed over last are the settled zoom's, and came after the camera's last move.
+    // The morph ran whole, and the memories end sized and inked for the settled zoom.
+    expect(g.cuts).toBe(0)
     expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
-    expect([...g.sizes]).toEqual(zoomSizes(g, moved))
-    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
-    expect(before).not.toEqual(zoomSizes(g, moved))
-  })
-})
-
-describe('a re-read that holds the last picture', () => {
-  it('sizes and inks the memories for a zoom that settles while the hold waits for a tile', async () => {
-    const { g, frame, client } = await open()
-    await flyIn(g, frame)
-    await finish(g, frame)
-    for (let i = 0; i < 20; i++) await frame(50)
-    // A write: the store is read again, and every tile's reply waits.
-    const held: unknown[] = []
-    vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { held.push(r) })) as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
-    for (let i = 0; i < 5; i++) await frame()
-    expect(held.length).toBeGreaterThan(0)
-    // Two pinch steps in, one frame apart (inside one repaint's throttle), past twice the
-    // drawn set's zoom; the view settles while the hold still keeps the picture.
-    const canvas = screen.getByTestId('memory-graph-canvas')
-    const before = [...g.sizes], uploads = g.uploads.length
-    for (let i = 0; i < 2; i++) {
-      const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 })
-      // jsdom's WheelEvent constructor drops these: without them the pinch pans, or zooms about no point.
-      for (const [key, value] of [['ctrlKey', true], ['clientX', 400], ['clientY', 210]] as const) Object.defineProperty(e, key, { value })
-      act(() => { canvas.dispatchEvent(e) }); await frame()
-    }
-    for (let i = 0; i < 10; i++) await frame(50)
-    // The held memories stay, sized for the settled zoom, after the camera's last move.
-    expect(g.uploads.length).toBe(uploads)
-    expect([...g.sizes]).toEqual(zoomSizes(g, NODES))
-    expect(g.sizedAt).toBeGreaterThan(g.viewedAt)
-    expect(before).not.toEqual(zoomSizes(g, NODES))
+    expect([...g.sizes]).toEqual(kindSizes(moved))
+    expect(scaleOf(g)).toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
+    expect(before).not.toEqual(zoomScale(g, OVERVIEW.clusters[0].count))
   })
 })
 
 describe('the names through a re-read morph', () => {
   it('takes the names of moving memories down for the move and places them where it ends; the others stay', async () => {
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
@@ -578,7 +500,7 @@ describe('the names through a re-read morph', () => {
     // A re-read moves bb toward the middle, where its name still fits; aa keeps its place.
     const moved = NODES.map(n => (n.id === 'bb' ? { ...n, x: n.x - 8 } : n))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     // Every frame of the move: only aa is named, by the same name in the same place.
     for (let i = 0; i < Math.floor(MORPH_MS / 16) - 2; i++) {
@@ -598,7 +520,7 @@ describe('the names through a re-read morph', () => {
     // aa and dd stand on one spot, so only one of them is named: aa, the heavier.
     const pair = [{ ...node('aa', -50, 0), weight: 2 }, node('bb', 50, 0, 'lesson'), { ...node('dd', -50, 0.5), weight: 1 }]
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: pair, cursor: null } as never)
-    const { g, frame, client } = await open()
+    const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
     for (let i = 0; i < 20; i++) await frame(50)
@@ -608,7 +530,7 @@ describe('the names through a re-read morph', () => {
     // A re-read moves aa a little and makes dd the heavier; dd keeps its place.
     const moved = [{ ...pair[0], x: -49.5, weight: 1 }, pair[1], { ...pair[2], weight: 2 }]
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
-    await act(async () => { await client.invalidateQueries({ queryKey: ['memory-graph'] }) })
+    await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     await started(g, frame, MORPH_MS)
     expect(shown()).toEqual(['bb text'])
     await finish(g, frame, MORPH_MS)

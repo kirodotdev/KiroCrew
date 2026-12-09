@@ -1001,8 +1001,13 @@ def _notify_nudge_expired(self: GatewayOrchestrator, loop: NudgeLoop) -> bool:
             merged = decided == "success"
             if getattr(loop.monitor, "kind", "") == "work-ledger":
                 # A work-ledger patrol ends when every item is closed; there is no
-                # pull request, so the wording below would invent one. An accepted
-                # board needs nothing from the user and stays passive like a merge.
+                # pull request, so the wording below would invent one. Both ends land
+                # passive like a merge: the conductor closed every item itself and
+                # sent its final report in the turn that closed the last one, so the
+                # owner has nothing new to act on. The not-accepted end counts every
+                # item the ledger holds, so one item abandoned days earlier would
+                # otherwise ring the owner at each later finish.
+                merged = True
                 if decided == "success":
                     title = "Patrol finished — every task was accepted"
                     body = (

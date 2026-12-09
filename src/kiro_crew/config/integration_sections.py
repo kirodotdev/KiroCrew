@@ -2,11 +2,13 @@
 
 Owns the DTOs and defaults for ``mcp`` and ``mcp_gateway`` (including the MCP stub
 roster readers the gateway seed shares), ``instances``, ``tunnel``, ``publish``,
-``computer_use``, ``aws``, the external app ``registries`` and the per-app user
-settings ``apps``. The computer-use and
-instance bounds come from ``computer_use.types`` and ``instances.constants``.
-``config.sections`` re-exports every name; this module never imports it, the
-loader, schema or validation.
+``aws``, the external app ``registries`` and the per-app user settings ``apps``. The
+instance bounds come from ``instances.constants``. ``config.sections`` re-exports
+every name; this module never imports it, the loader, schema or validation.
+
+``ComputerUseConfig`` is defined in ``config.sections_computer_use``. It is imported
+here so ``config.integration_sections.ComputerUseConfig`` stays the same class for
+any caller that imports it by this path.
 """
 
 from __future__ import annotations
@@ -14,14 +16,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
-from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
-from kiro_crew.computer_use.types import (
-    DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-)
-from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
-from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import (
     _meta,
     _safe_bool,
@@ -29,6 +23,7 @@ from kiro_crew.config.fields import (
     _safe_list,
     field_default,
 )
+from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
 from kiro_crew.instances.constants import CONNECT_TIMEOUT_CEILING_SECS as _CONNECT_TIMEOUT_CEILING
 from kiro_crew.instances.constants import DEFAULT_MAX_RECOVERY_ATTEMPTS as _DEFAULT_MAX_RECOVERY
 from kiro_crew.instances.constants import DEFAULT_PROBE_FAILURE_THRESHOLD as _DEFAULT_PROBE_FAILS
@@ -468,73 +463,6 @@ class ExternalRegistryConfig:
 
 
 @dataclass
-class ComputerUseConfig:
-    """Computer-use DISPLAY and LIMIT knobs — deliberately no ``enabled`` field.
-
-    The primary enable is NOT here. It lives on the keystone
-    ``computer_use.json`` (see :func:`computer_use_state_path`) because turning
-    computer use on grants full desktop observation plus input synthesis, which
-    is a security ceiling rather than a preference: ``config.json`` is writable
-    by an auto-approved agent shell (``is_sensitive_bash_command`` does NOT block
-    ``echo … > config.json``), so an enable stored here could be flipped by
-    prompt injection. Adding an ``enabled`` field to this dataclass would
-    silently re-open that hole — do not.
-
-    Everything modelled here is safe for the agent to read and, at worst,
-    annoying for it to change: how many accessibility nodes one walk returns, how
-    deep it goes, how much text per node, and the screenshot's size/quality. The
-    ceilings (``*_LIMIT`` in ``computer_use.types``) are enforced independently by
-    the MCP tool schemas, so a hand-edited config cannot ask for an unbounded
-    walk.
-    """
-
-    max_tree_nodes: int = field(
-        default=_CU_DEFAULT_MAX_TREE_NODES,
-        metadata=_meta(
-            "Max Tree Nodes",
-            "Accessibility nodes one window walk may return before truncating.",
-        ),
-    )
-    max_tree_depth: int = field(
-        default=_CU_DEFAULT_MAX_TREE_DEPTH,
-        metadata=_meta("Max Tree Depth", "How deep one accessibility walk descends."),
-    )
-    text_limit: int = field(
-        default=_CU_DEFAULT_TEXT_LIMIT,
-        metadata=_meta("Text Limit", "Characters kept per element title/value."),
-    )
-    attach_screenshot: bool = field(
-        default=_CU_DEFAULT_ATTACH_SCREENSHOT,
-        metadata=_meta(
-            "Attach Screenshots",
-            "Capture the target window and relay the image path alongside the tree. "
-            "The accessibility tree is always the primary channel.",
-        ),
-    )
-    screenshot_max_px: int = field(
-        default=_CU_DEFAULT_SCREENSHOT_MAX_PX,
-        metadata=_meta(
-            "Screenshot Width",
-            "Longest edge of the downscaled screenshot, in pixels.",
-        ),
-    )
-    screenshot_jpeg_quality: int = field(
-        default=_CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-        metadata=_meta("Screenshot Quality", "JPEG quality 1-100 for the screenshot."),
-    )
-    cursor_motion: bool = field(
-        default=False,
-        metadata=_meta(
-            "Cursor Motion",
-            "Draw a visible cursor gliding to each target before a real-pointer "
-            "click, so the operator can see what the agent is doing. macOS only; "
-            "purely visual and never a permit — the drawn cursor is not the pointer, "
-            "and turning this on grants no new capability.",
-        ),
-    )
-
-
-@dataclass
 class McpResourceSubscriptionsConfig:
     """``mcp_gateway.resource_subscriptions``: sessions holding MCP resource subscriptions.
 
@@ -763,7 +691,8 @@ class McpGatewayConfig:
             "Ceiling on MCP backend processes the broker is answerable for on this "
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
-            "from available memory at broker start, never below max_backends.",
+            "from this machine's memory (total RAM, or a container's memory limit "
+            "when lower) at about 150 MB per backend, never below max_backends.",
             restart=True,
         ),
     )

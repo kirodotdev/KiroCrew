@@ -130,7 +130,8 @@ describe('ThinkingBlock live preview', () => {
     fireEvent.click(screen.getByRole('button'))
 
     expect(liveLine()).toBeNull()
-    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true')
+    // An expanded block also carries the Copy button, after the toggle.
+    expect(screen.getAllByRole('button')[0].getAttribute('aria-expanded')).toBe('true')
   })
 
   it('labels a settled block as a finished thought, not an in-progress one', () => {
@@ -248,7 +249,8 @@ describe('ThinkingBlock expanded follow-tail', () => {
   let writes: number[] = []
 
   const body = () => screen.getByTestId('thinking-body')
-  const expand = () => fireEvent.click(screen.getByRole('button'))
+  // The toggle is the first button; an expanded block adds Copy after it.
+  const expand = () => fireEvent.click(screen.getAllByRole('button')[0])
   /** Move the panel as a READER would, then let the component observe it. */
   const readerScrollsTo = (px: number) => {
     body().scrollTop = px

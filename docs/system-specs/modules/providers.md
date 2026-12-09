@@ -1665,15 +1665,29 @@ name their `[CURRENT ASSIGNMENT]` section, the part `save_notes` rewrites. A
 span that does not occur exactly once in the envelope and in its native form is
 ignored, and the bind digests the whole envelope as before.
 
+A member's essentials scope names the model the session serves and the model's
+context window. Both are unknown before the backend answers the first turn (on
+`auto`, `""` and `None`), so each goes through `EssentialDelivery.settled`: the
+first known value after an unknown one keeps the value the scope already named,
+as does an unknown reading later, and only a change between two known values (a
+model or window switch) changes the scope and re-sends the essentials. The
+essentials text takes no window input, and a change in it re-sends through the
+text digest whatever the scope says. Invalidation forgets what was settled.
+
 A cancel voids every receipt, before the cancel is sent and again when the turn
 ends without a real `end_turn`, except on a harness whose
-`SessionCapabilities.keeps_history_on_cancel` is set (KAS): there a turn the
-engine ends `cancelled` leaves the earlier acknowledgments standing, because the
-conversation they describe is still there, and what the cancelled message
-carried itself stays unacknowledged. KAS evidence: in a 41-hour Bot conductor
-session (601 turns, 30 cancels) no cancel was followed by a history revert,
-while both `checkpoint_revert` tombstones in the same log followed `error`
-turns, which therefore keep voiding every receipt on every harness.
+`SessionCapabilities.keeps_history_on_cancel` is set (KAS and Claude Code): there
+a turn the engine ends `cancelled` leaves the earlier acknowledgments standing,
+because the conversation they describe is still there, and what the cancelled
+message carried itself stays unacknowledged. KAS evidence: in a 41-hour Bot
+conductor session (601 turns, 30 cancels) no cancel was followed by a history
+revert, while both `checkpoint_revert` tombstones in the same log followed `error`
+turns, which therefore keep voiding every receipt on every harness. Claude Code
+evidence (claude-agent-acp 0.113.0 with Claude Code 2.1.331, and 2.1.323): after a
+turn cancelled before the model answered, while it streamed, or while a tool ran,
+the next model request still carried every earlier turn and the cancelled prompt,
+followed by Claude Code's `[Request interrupted by user]` line, or
+`[Request interrupted by user for tool use]` when a tool ran.
 
 A delivery holds one envelope per slot, each with its own acknowledgment. A turn
 that carries member essentials binds those (`ESSENTIALS_SLOT`, the default). Any

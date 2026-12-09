@@ -340,8 +340,8 @@ one needs to approve that. Details:
 - **Your feature PR does not touch `CHANGELOG.md`.** The release PR writes the
   section covering everything that shipped.
 - **Never delete or edit a shipped section.** A release PR prepends one section and
-  leaves every earlier one byte-identical. This has already cost 322 lines of
-  released history once, which no test caught.
+  leaves every earlier one byte-identical; `scripts/check_changelog_history.py`
+  fails a PR that edits or drops one.
 - **A stable release must never ship a version carrying a prerelease suffix.**
 
 When, how, the heading shape and the format budget:
@@ -422,9 +422,8 @@ keeps AWS key IDs visible. Rule:
 
 ## Cross-platform
 
-Route POSIX calls through `platform_compat`: `fcntl`, `termios`, `resource` and
-`pty` do not exist on Windows, and **`os.kill(pid, 0)` TERMINATES the target
-there** — it is not a liveness probe. The full helper-per-call table:
+Route POSIX calls through `platform_compat`. On Windows **`os.kill(pid, 0)`
+TERMINATES the target** — it is not a liveness probe. The full helper-per-call table:
 [platform-compat](docs/system-specs/common/platform-compat.md). Verify process,
 signal, file-lock and metrics changes on macOS + Linux.
 

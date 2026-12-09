@@ -188,6 +188,20 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
         except Exception:
             logger.debug("self-change undo block skipped", exc_info=True)
+        # Memories the user sent into this bot's memory with a ``memory.send``
+        # card: told once, as counts only, so the bot knows they are there.
+        try:
+            from kiro_crew.context_blocks import render_memory_received
+            from kiro_crew.dashboard import memory_send_notice
+
+            # Counted again now: copies an undo, a delete or an edit took away
+            # since the send are not named.
+            _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            if _received or _dropped:
+                _request_prefix_context += render_memory_received(_received, _dropped)
+                turn._request_prefix_context = _request_prefix_context
+        except Exception:
+            logger.debug("memory received block skipped", exc_info=True)
 
     # Ensure the mirror-source message is always bound before both the Slack
     # and channel-neutral user-message mirror legs run. The assignment in _turn_build_prompt's
@@ -450,11 +464,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # state resets only when the cycle lands or terminates), and a
     # post-token CONTINUE replay is a runner-authored continuation of an
     # interrupted turn — restoring there would swap the model mid-answer.
+    # The first prompt after a model-access swap is that swap's own replay
+    # (the user's message, or an owed completion requeued as a completion),
+    # and its walk index is 0 because that swap is no chain walk: restoring
+    # there would re-send it to the model that just refused the account.
+    _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
+    if _sends_prompt:
+        slot._model_access_swap_unserved = False
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
+        and not _model_access_unserved
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 

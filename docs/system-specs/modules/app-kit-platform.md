@@ -164,7 +164,9 @@ exactly one non-empty segment of the path at that place, and the rest of the
 entry keeps its own rule: `/api/crons/*/enable` admits `/api/crons/<id>/enable`
 and refuses `/api/crons/<id>`, `/api/crons/<id>/run` and `/api/crons/<id>/x/enable`,
 so an app can hold one route of each of its own jobs (the cron handlers already
-refuse another app's job). It is seam level 23: below it the entry matches only a
+refuse another app's job). Such an entry also refuses a path with an escaped `/`
+(`%2F`) the router keeps inside one segment: `/api/crons/j1%2Fenable` reads as
+`/api/crons/j1/enable` but routes as `/api/crons/{job_id}`. It is seam level 23: below it the entry matches only a
 segment that is literally `*`, which no job id is, so the call is refused there.
 The trust prompt's host-path box and the app page's box of held-back paths add one
 sentence saying what such a `*` stands for (`hasOneSegmentWildcard`), and
@@ -256,7 +258,9 @@ travels with -- the same text a send without a file carries. The refusal notice 
 label (`nav.sessions`), as text, never a link that would leave the unsaved
 draft. While an upload runs, the composer shows the files' names, refuses the
 picker (its label reads "Uploading files…") and refuses Send through the Send
-atom's `uploading` input; staged files reach the atom as `hasAttachments`, so
+atom's `uploading` input; a Cancel beside the names aborts every upload still
+running (`cancelUploads`, the composer's own "Cancel uploading" label), stages
+nothing and raises no notice; staged files reach the atom as `hasAttachments`, so
 a file-only turn sends, or queues while a turn runs. Wherever
 the send-recovery path hands a composer submit's text back (a refused send, an
 unconfirmed one, a host `onSend` that rejects), its staged files come back with
@@ -635,7 +639,10 @@ definite no), or `lost` (no answer). Both hosts pass `turnScoped` with the
 slot's turn identity (`turn_gen:turn`), so a reply to a press made in one turn
 is dropped once that turn is over: a slow refusal never shows its notice on
 the next turn. Only the embed passes the backend's `stop_declined`
-marker.
+marker. A remote crew's chat window (`CrewChatWindow`) runs the same hook
+and the embed's transport over its crew proxy, turn-scoped and with the
+peer's `stop_declined` marker, so a double-click on its Stop reaches the
+crew as one press rather than a queue-clearing hard kill.
 The embed has no WebSocket, so it reads
 the stop phase from the `stop_state` field of `GET /api/chat/slots/{slot}`, and
 it holds its own soft press as an optimistic `soft_pending` until the poll
@@ -726,9 +733,11 @@ generic `stop_failed` message, with the raw `API <status>: <body>` text as its
 detail.
 Writers: `website/src/chat-core/stop/useStopPress.ts`, `website/src/app-sdk/embedStopTransport.ts`,
 `website/src/app-sdk/ChatEmbed.tsx`, `website/src/components/useChatPaneTurnControl.ts`,
+`website/src/pages/chat/crew-window/CrewChatWindow.tsx`,
 `src/kiro_crew/dashboard/chat_api/slot_detail.py` (`stop_declined`).
 Tests: `website/src/test/useStopPress.test.ts`, `website/src/test/ChatEmbed.stop.test.tsx`,
-`website/src/test/ChatPane.stopEscalation.test.tsx`, `test/test_slot_detail_stop_state.py`.
+`website/src/test/ChatPane.stopEscalation.test.tsx`, `website/src/test/CrewChatWindow.stopDoubleTap.test.tsx`,
+`test/test_slot_detail_stop_state.py`.
 
 ## ChatEmbed live updates
 
@@ -1038,7 +1047,9 @@ user's record, data and enablement kept, so everything this document says about
 `origin: builtin` holds for those apps until each one's move lands. A capability an
 app could only get by being built in is a seam gap in these contracts, and the fix
 is a seam every app can use ([decision](../../decisions/2026-11-01-kiro-crew-accepts-no-new-built-in-apps.md);
-gated by `no-new-builtin-apps` in `AUTOSDE.yaml`).
+gated by `no-new-builtin-apps` in `AUTOSDE.yaml`, and the per-app directories and
+`app.json` manifests that still ship are pinned shrink-only by
+`test/test_no_new_builtin_apps.py`).
 
 Behaviour hangs off `resources` and `lifecycle`, never off `origin`:
 
@@ -2157,6 +2168,12 @@ entries stay as they were, the record and the app directory stay untouched, and 
 backend does not start. Nothing is deleted on evidence that cannot be read. Once the
 record is repaired, the next start reconciles the app normally. Test:
 `test_app_bridges_agent_configs.py::TestRegisterPrunesUpgradedAwayResources::test_an_unreadable_record_keeps_registered_resources`.
+The same record makes `install_app` and `update_app` refuse with code
+`app_record_damaged`, leaving the file untouched: `GET /api/apps/{name}` and
+`POST /api/apps/{name}/update` answer 409 and `POST /api/apps/install` answers 400
+with that code. `get_app` itself raises, so no caller reads the record as absent.
+Tests: `test_app_manager_installed_record.py::TestRecordThatIsNotAnObject` and
+`test_app_routes.py::test_a_record_that_is_not_an_object_gets_a_coded_refusal`.
 
 Enablement also decides which of an app's **`kirocrew-core` tools are advertised**.
 The four apps reached through that server (Dev Fleet, Ops Mission Control, and Issue
@@ -2506,6 +2523,54 @@ Writers: `apps/routes_lifecycle.py` (`_app_may_run_after_install`,
 `apps/routes_install.py::handle_install_app`, `apps/default_installs.py`,
 `cli_commands_app.py`. Pinned by
 `test/test_apps_install_registers_nothing_disabled.py`.
+
+### 7.4 A hook load that keeps failing is retried on a backoff
+
+An app whose hooks did not load (an `on_startup` that raised, was refused or timed
+out, a `routes` hook that failed to import, an enable that raised) is left
+unrecorded in the shared loaded-signature registry, so the hook reconciler loads it
+again on a later tick and a transient fault clears without the operator. Each
+attempt runs the app's `on_startup` and, on the degraded path, its `on_shutdown`,
+so retrying on every 15-second tick would turn a fault that never clears into an
+endless loop of third-party code, audit rows and tracebacks.
+
+The reconciler therefore keeps a per-app backoff. After the Nth failed load the
+next attempt waits `FIRST_RETRY_DELAY_SECS * 2 ** (N - 1)` seconds, at most
+`MAX_RETRY_DELAY_SECS`: the first retry is still the next tick (15 s, equal to
+`hook_reconcile.POLL_INTERVAL_SECS`), then 30, 60, 120, 240, 480, and one attempt
+every 600 s from then on. A tick before the retry is due runs nothing for that app.
+The state lives in the gateway process, one entry per app whose load failed, and
+an entry ends, so the next load is attempted at once, when:
+
+- the app's hooks load (`record_loaded_hook_signature`, or the anti-churn record
+  of a denied app);
+- its hook signature changes, since new code or a rotated secret is a fresh start;
+- it is enabled from the dashboard (`handle_enable_app`), whether it was off or
+  already on;
+- it is disabled or uninstalled (`on_app_disable`, or the reconciler finding it
+  off, hookless or gone);
+- the reconciler stops (`stop_hook_reconciler`).
+
+**One traceback per distinct error.** A startup failure, or an enable that raised,
+logs its traceback only when its exception type and message differ from the app's
+previous failure since its last fresh start; a repeat is logged at DEBUG without
+it. Every failed attempt adds one WARNING line from the reconciler naming the app,
+the attempt count and the delay to the next attempt. A failure at boot or from the
+dashboard counts for the dedupe, so the reconciler's first retry of a boot failure
+does not log the same traceback a second time.
+
+**Audit rows are not deduplicated.** Every attempt that runs still writes its
+`lifecycle_hook_invoke` rows (startup `failed`, shutdown `ok`) and its
+`app_hooks_enable` row. The SEL records what third-party code ran; each attempt runs
+the app's hooks again, so suppressing a repeat row would hide an execution. The
+backoff bounds the volume instead: about 144 attempts a day at the cap rather than
+5,760, so a failing app no longer pushes older evidence out of the rotated log.
+
+Writers: `apps/hook_load_backoff.py` (the schedule and the dedupe key),
+`apps/hook_reconcile.py::_reconcile_app` (the gate and the attempt line),
+`apps/lifecycle.py::LifecycleDispatcher._invoke` (the startup log),
+`apps/hooks_integration.py` and `apps/routes_enable.py::handle_enable_app` (the
+resets). Pinned by `test/test_hook_load_backoff.py`.
 
 ## 8. An app's EventBus only exists with a real broadcast function
 
@@ -3432,7 +3497,9 @@ the flag either: the protected store alone decides what is approved
 a reader that only stats `app.json` where the consent check would parse it, so
 the check leaves the flag as decoded, the manifest is not opened or parsed
 there, and a stat that raises from `Path.is_file()` raises from the grant check
-where it did before.
+where it did before. `held_back_app_grants`, which words a refusal (and may
+make a legacy set's one-time freeze), hands its record read the same reader for
+the same reason.
 `_write_installed` judges the record on disk, not the
 caller's copy: it never turns one that is key-less or already pending into
 "no consent needed" unless the write is `enable_app`'s consent write or the
@@ -7017,7 +7084,9 @@ and dispatches the row; no app markup or code runs in the menu.
   host then POSTs `{ item_id }` to the endpoint (no session key, `redirect: 'error'`).
   A 2xx answer must be `{ project_dir, title? }` with an absolute `project_dir`; the
   host creates the session through `createSlot({ project, projectAtCreate: true,
-  title })`, which sends `project` on `POST /api/chat/slots` itself. The server judges
+  title, sessionCreateItem })`, which sends `project` on `POST /api/chat/slots` itself,
+  and with it `session_create_item: { app, id }`, the row it ran, for the title
+  notice below (`createChatSlot` sends the field only when a row is named). The server judges
   it as the project route judges a pick (`probe_project_dir`: real path, a directory,
   not sensitive; then not inside the data home), the overlap judged for the backend
   the new chat will launch on (`slot_birth_project._birth_spawn_backend`), so a
@@ -7031,11 +7100,50 @@ and dispatches the row; no app markup or code runs in the menu.
 - **No session on failure.** An endpoint error, an unusable answer or a refused bind
   leaves no session; the failure shows in the sidebar's existing New chat error
   notice (`newChatError`).
+- **Title notice** (`dashboard/app_title_notice.py`). An app that declares
+  `backend.hooks.on_session_title_ready` hears the first automatic title of a
+  session its row created, once. `session_create_item` is a claim the server cannot
+  prove, so it is only checked for plausibility and otherwise ignored, with no new
+  refusal or error code: `title_notice_claim` (awaited only by a create that resolved
+  a birth `project`) needs no `title` on the body, an app name and a row id by
+  grammar, and an enabled app whose live manifest declares that row and the hook;
+  `record_title_notice` keeps `{app, item_id, project_dir}` on the slot only for a
+  new slot on a new conversation (not a tab `joined_agent_holder` minted onto a live
+  one), of USER origin, holding the birth project. The record is the slot-owned
+  metadata field `session_title_notice` (a `metadata_codec.FIELDS` row read by
+  `read_title_notice`, in `SLOT_OWNED_META_KEYS`); the create writes no line for it,
+  the first turn's forced full save does, and a restart restores it. A fork never
+  copies it. `chat_title.title_then_refresh` ends with `after_title_check`, which
+  reads the title state then standing: a title call in flight, no title yet, or a
+  low-signal title whose early refresh has not reached its attempt keep the record;
+  a non-`auto` origin (any `apply_manual_title`), the placeholder, or a project moved
+  since birth drop it; anything else sends. "Regenerate title" drops it in
+  `apply_regenerated_title`. A drop clears it in memory on every tab of the
+  conversation and then merges `None` with the turn marker's pattern
+  (`update_metadata_if(..., require_existing=True)` fenced to the slot, a guarded
+  history write, no write and `_dirty` for a closing slot); a refused merge marks
+  the slot dirty. A send first clears it on every tab of the conversation, then
+  awaits that merge, and only once it committed starts a background task that
+  checks the RAW approved `permissions.events` (`staged_app_grants`,
+  `session_title_ready` or `"*"`), redacts the title with `redacted_for_app_off_loop`
+  and calls `dispatch_app_event(app,
+  "on_session_title_ready", {"event", "item_id", "project_dir", "title"})`. A clear
+  that did not commit sends nothing and puts the record back while the slot is the
+  same one, holds no record and kept its title epoch; otherwise it marks the slot
+  dirty. Every failure is logged and swallowed, so a notice never changes a title or
+  a session and never delays titling.
 
 Writers: `apps/manifest_session_create.py`, `apps/manifest_contributes.py`,
-`apps/manifest.py`, `dashboard/chat_api/slot_birth_project.py` (`_birth_project`),
+`apps/manifest.py`, `apps/manifest_sections.py` (`HooksConfig.on_session_title_ready`),
+`apps/hooks_integration.py` (the hook-signature keys),
+`dashboard/chat_api/slot_birth_project.py` (`_birth_project`),
+`dashboard/chat_api/slot_create.py` (the claim and the record),
+`dashboard/app_title_notice.py`, `dashboard/chat_title.py` (`title_then_refresh`),
+`dashboard/chat_title_explicit.py` (`apply_regenerated_title`),
+`dashboard/slot_persistence/metadata_codec.py`, `history_schema.py`,
 `website/src/apps/sessionCreateContributions.tsx`, `website/src/store/chat/lifecycle.ts`,
-`website/src/pages/chat-sidebar/create.ts`, `website/src/pages/chat-sidebar/SidebarHeader.tsx`.
+`website/src/api/client/chat.ts`, `website/src/pages/chat-sidebar/create.ts`,
+`website/src/pages/chat-sidebar/SidebarHeader.tsx`.
 
 ## 18n. The project file tree reaches an app through the SDK, behind the declared tree read
 
@@ -7169,7 +7277,7 @@ change lands in its owner.
 | Module under `src/kiro_crew/apps/` | Owns |
 |---|---|
 | `registry.py` | The facade: the only import path and patch surface, plus the build step (`_run_app_build`) and the two index-entry name gates (`_admit_cached_index_entries`, `_admit_fetched_index_entries`) |
-| `registry_pipeline/subprocess_env.py` | The environments registry children start with: `minimal_env`, the credential-free `anonymous_git_env`, the `detectInstalled` probe env, and `_git_network_env`, which adds the operator's proxy and CA-bundle variables (`_GIT_NETWORK_ENV_KEYS`) to the git clone/fetch/pull spawn only, never to an install, build or app child, because a proxy URL can carry credentials. `_git_network_step_env` builds that environment for one network step from the ssh-agent forward the step's own `wrap_argv` applied (`forward_ssh_auth_sock_out`), not the one it asked for. Kept, it repairs a stale `SSH_AUTH_SOCK` off the event loop (`resolve_ssh_auth_sock`, the agent-session spawn's repair): the gateway's own value names the agent socket of the login session it was started in. A socket the repair finds is used only when it is the operator's own (`_found_agent_socket`, through `agent_socket_refusal`). Not kept, it runs no repair and removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. A fetch, pull or clone that cannot reach the remote appends the fixed `_GIT_NETWORK_FAILURE_HINT` (`git_targets.py`), which names the variables and never their values. The `_SAFE_ENV_KEYS` allowlist that `minimal_env` and `anonymous_git_env` share carries `ProgramData`, a path rather than a credential, because Win32-OpenSSH exits 255 with no output when it is unset and every ssh:// clone on Windows then fails. Masking system and global git config drops a user's `core.longpaths=true`, so on Windows `_with_windows_longpaths` appends it as a command-scope `GIT_CONFIG_*` entry to `anonymous_git_env` (index installs, manifest and blob-proxy clones) and to the store-art prewarm's `mask_local_git_config` steps in `checkout.py`; the key names no program, so the masking keeps its purpose, and a checkout of a path past 260 characters works (the env is pinned by `test_registry_git_hooks_neutralized.py`) |
+| `registry_pipeline/subprocess_env.py` | The environments registry children start with: `minimal_env`, the credential-free `anonymous_git_env`, the `detectInstalled` probe env, and `_git_network_env`, which adds the operator's proxy and CA-bundle variables (`_GIT_NETWORK_ENV_KEYS`) to the git clone/fetch/pull spawn only, never to an install, build or app child, because a proxy URL can carry credentials. `_git_network_step_env` builds that environment for one network step from the ssh-agent forward the step's own `wrap_argv` applied (`forward_ssh_auth_sock_out`), not the one it asked for. Kept, it repairs a stale `SSH_AUTH_SOCK` off the event loop (`resolve_ssh_auth_sock`, the agent-session spawn's repair): the gateway's own value names the agent socket of the login session it was started in. A socket the repair finds is used only when it is the operator's own (`_found_agent_socket`, through `agent_socket_refusal`). Not kept, it runs no repair and removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. A fetch, pull or clone that cannot reach the remote appends the fixed `_GIT_NETWORK_FAILURE_HINT` (`git_targets.py`), which names the variables and never their values. The `_SAFE_ENV_KEYS` allowlist that `minimal_env` and `anonymous_git_env` share carries `ProgramData`, a path rather than a credential, because Win32-OpenSSH exits 255 with no output when it is unset and every ssh:// clone on Windows then fails. It also carries `HOMEDRIVE` and `HOMEPATH`: with `HOME` unset, Git for Windows takes its home (global config, `~/.ssh`) from them before `USERPROFILE`, so an owner clone reads the same home as the operator's own git. Masking system and global git config drops a user's `core.longpaths=true`, so on Windows `_with_windows_longpaths` appends it as a command-scope `GIT_CONFIG_*` entry to `anonymous_git_env` (index installs, manifest and blob-proxy clones) and to the store-art prewarm's `mask_local_git_config` steps in `checkout.py`; the key names no program, so the masking keeps its purpose, and a checkout of a path past 260 characters works (the env is pinned by `test_registry_git_hooks_neutralized.py`) |
 | `registry_pipeline/git_targets.py` | Clone-target text: the target an entry names, host and SSH parsing, the unsupported query, fragment and ambiguous SSH/SCP forms, userinfo stripping, normalization and comparison, the one-shot credential environment, the fixed classes credentialed git output is reduced to, and the fixed cause a failed registry index fetch is classified into (`_classify_registry_fetch_failure`). ssh's `Permission denied (<methods>)` is matched by `kiro_crew/ssh_auth_refusal.py`, which the remote crew token mint shares. This owner binds its names (`_is_ssh_auth_refusal`, `_ssh_method_list_closes`, `_SSH_REFUSAL_PREFIX`, `_SSH_METHOD_CHARS`) for the facade and `manifests.py` |
 | `registry_pipeline/gh_credential.py` | The second attempt at a private `https://github.com/<owner>/<repo>` source: the URL check that is the only repository text reaching a `gh` argv (`_github_https_repo`), the output shape that reads like a private repository (`_private_github_shaped`), the argv-only access check through the hardened `github_runner` (`_gh_access`, causes `gh_missing`, `gh_signed_out`, `gh_no_access`, and `gh_strict_mode` when strict provider-binary mode is on), the network-step env that makes `gh` git's only credential helper (`_gh_credential_env`), and the install banner sentence. Kiro Crew never reads the token; an index-originated fetch never reaches it |
 | `registry_pipeline/caches.py` | Everything under `cache/app-manifests`: manifest-cache and index-cache identity, paths, TTLs, reads and writes, expiry, garbage collection, and the legacy-filename migration |
@@ -7773,6 +7881,14 @@ Writers: `apps/manifest_sections.py` (`PlatformConfig.validate`), `apps/manifest
 `test/test_app_manifest_platform_vocabulary.py`,
 `test/test_builtin_app_platform_declarations.py`.
 
+A cron entry's `env` that names one of the scheduler's reserved governance keys
+(`CRON_RESERVED_ENV_KEYS` in `cron_reserved_env.py`, which
+`slack/gateway_runtime/cron_dispatch.py` also reads; matched in any case) is refused by `AppManifest.validate` the same way, one error naming the job and the
+key, because `cron_job_env_without_reserved` strips it before every run and accepting it
+would let Sync and install report success over an entry that never applies. An installed
+app is not re-validated at load: its crons keep firing, with the key stripped, until its
+next update reports it. Test: `test/test_app_cron_reserved_env_manifest.py`.
+
 ## 26. The app manifest and the Job SDK are composed by owner
 
 The manifest parser and validator (`apps/manifest.py`) and the Job SDK
@@ -7904,7 +8020,7 @@ which module owns which part, so a change lands in its owner.
 | `manager_builtins.py` | `register_builtin_apps` and the definitions it reads, the default-on backfill, `resolve_mcp_backend_url`, orphan detection with its cache, and the migrated-builtin cleanup |
 | `manager_external.py` | `register_external_app`, the record of a self-managed app |
 | `manager_uninstall.py` | `uninstall_app` and the `agent.apps_trusted` grant it drops and restores (`trust_grant_removal_blocked`, `_drop_trust_grant`, `_restore_trust_grant`) |
-| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
+| `manager_lookup.py` | `list_apps` (with `grant_rows=False` it leaves out the per-family grant rows and keeps the listing's own record and manifest reads; the hook reconcile tick, which uses only `name`, `enabled` and `manifest`, is the only production caller that passes it), `get_app`, the enablement reads (`app_enabled_state`, `is_app_enabled`), the source and provenance setters, and which installed app owns an agent (`owning_app_for_agent`, `app_command_agent_refusal`, `missing_agent_reason`; with `stop_after=`, which a session start passes, the walk is the same up to the last entry named in it and ends there, so an owner only past that entry answers None); inside one KAS session start (`build_reuse.one_build`) each app's manifest is read once for all its sub-agent targets and only its label, state and agent names are kept (`_declared_agents`) |
 | `manager_adopt.py` | `adopt_builtin_record`, `recover_interrupted_adoption`, and the sweep of what a killed update left (`sweep_interrupted_updates`, `sweep_completed_swap_leftovers`) |
 
 Imports only point down, in the facade's `_OWNERS` order: records, tree, install,
@@ -8182,10 +8298,13 @@ when the app's approved set holds the tool's entry in the `agentTools` grant fam
 the app of a tool `shipped_tools` returns) is never third party, so the first-party
 names, which read every built-in's install record, are read only when another name is
 asked, as for a third-party app's row in `list_apps`. An entry is
-`<tool name>@<digest>`, the digest the first
-12 hex characters of SHA-256 over the canonical JSON of the block's `route` and the
+`<tool name>@<digest>`, the digest the whole
+SHA-256 (64 hex characters) over the canonical JSON of the block's `route` and the
 tool's `title`, `description`, input schema, `timeoutSeconds`, `result`, `strictSession`
-and `maxResultChars`, so any change to those is a new entry. The family is a top-level
+and `maxResultChars`, so any change to those is a new entry. The whole digest is kept
+because the app author writes both sides of an update and could search a short prefix
+for a collision; an approval stored under the earlier 12-hex entry matches nothing, so
+each such tool is held back once and the owner approves it again. The family is a top-level
 manifest family (`point_grants.register_manifest_grants`, read by `grant_source`) and
 explicit-only: a set stored before this host knew it approves no tool. It is also an
 owner-approved family (`manager_records._OWNER_APPROVED_FAMILIES`), so no install, first
@@ -8424,7 +8543,7 @@ declaration's schema subset cannot say: the exact (method, path) allowlist of th
 a body only on POST and only a JSON object, the decoded body sanitized and then
 redacted before a handler reads it, and the hold of `POST /rotation/arm` for a caller
 whose forwarded `X-Session-Key` is a channel agent's (`channel:...`), refused with 403
-`channel_agent_refused` and audited. An allowed call is answered by the handler the
+(an error code the app defines) and audited. An allowed call is answered by the handler the
 app's own route serves. The core holds
 no row for the tool: no descriptor, handler or `apps`-domain entry, no validation
 schema or allowlist in `validation_parts`, no internal-secret admission of the routes
@@ -8488,6 +8607,11 @@ every call, as the token check re-reads the marker on every request. Only an own
 action writes the marker (`enable_app`, including its "already enabled" branch, and
 `register_external_app`), and every disabling write and uninstall removes it; a marker
 left on a disabled record holds nothing either, because `enabled` is read first.
+The same folder holds each app's sealed `<app>.record.json`, so `host_exec_granted`,
+`grant_host_exec` and `revoke_host_exec` each check the name with `_is_app_name` (a
+kebab-case string, the grammar only, not the reserved names) before building a path: a
+dotted name is no grant (`False`), is not granted (`False`, logged, nothing written),
+and revokes as the no-grant no-op (`True`, nothing removed).
 
 A built-in approves what it ships (`register_builtin_apps`, every start), and an
 adopted copy keeps the record's approved set and its `enabled` flag; the marker is
@@ -8760,6 +8884,21 @@ For the same reason `update_status.published_index` gives a `market:` install
 no `update` field: `GET /api/apps/<name>`, the installed list and the App SDK
 never tell such an app that a git version is out.
 
+An installed app's row whose `minKiroCrewVersion` is newer than this build
+carries no `updateAvailable` either (`_enrich_with_install_status`, through
+`version.check_min_version`, the check that refuses the install), so the Updates
+list, its count, Update All, the rail badge and the update notes do not offer an
+update the install would refuse; the app's detail page and Library menu show
+Sync instead, which gets the same refusal. A catalog row reads the minimum from
+the published entry beside its `version` (`official_catalog.list_catalog_rows`)
+and has none while the catalog does not publish one. A row dressed from an
+`app.json` reads that file's, which for an installed app is usually its
+checkout's copy and so names the installed version's minimum. The App SDK
+`update` stamp and the automatic updater compare versions only: they still
+report the newer published version, and an `on` app's updater tries it and notes
+the refusal once. A note announced before the version was hidden stays until the
+installed version catches up.
+
 The `update` stamp reads the cached rows of the apps it stamps, and a registry
 row's cached `app.json` only for those apps, never for every name the caches
 hold: `GET /api/apps/<name>` reads one app's rows, the installed list the
@@ -8943,10 +9082,15 @@ edited on its page in core and never by the app (§59);
 level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable` (§40);
 level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
 `ArtifactValidationError`, the classes `ctx.aws_cli` and `ctx.artifact_library` raise
-(§40, §51, §55).
+(§40, §51, §55);
+level 62 adds the backend SDK's `copy_file_nofollow` (§40);
+level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
+through the Bot editor's Add abilities (§54);
+level 64 adds `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`, a run started only on
+a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and level 48 has one name, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10506,10 +10650,19 @@ not adopt. A host without git adopts from the verified pin archive, but every la
 registry fetch needs git, so it can neither update the adopted app nor reinstall it
 after an uninstall (N-1 brought an uninstalled built-in back; N keeps the name
 released, so only a registry install brings it back). Both refuse with
-`git_unavailable` and a sentence that says to install git, before anything
-changes: the install before its trust gate, the update before it stops the
-backend, so the app keeps running. Pin-follow is deferred to the first release
-that bumps a pin.
+`git_unavailable`, a sentence that says to install git and git's download page
+for the gateway host's OS (`downloadUrl`), before anything changes: the install
+before its trust gate, the update before it stops the backend, so the app keeps
+running. The App Store detail page shows that refusal as its own notice
+(`GitMissingNotice`, wired by `AppDetailPageGitMissingNotice`), with the download
+link and a Retry that runs the same install or update again. On Windows the
+gateway's `PATH` predates a git installed after it started, so `git_on_path` also
+asks `trusted_git_bin` (Git for Windows' fixed install folders) and puts a hit at
+the front of the process `PATH`, which is what lets that Retry, and the git spawns
+after it, find it. That `PATH` change is deliberate and process-wide: every child
+the gateway spawns afterwards inherits it. A git outside those folders (a per-user
+install, or one on another drive) is found only once the gateway restarts with
+the new `PATH`. Pin-follow is deferred to the first release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`
@@ -10802,9 +10955,9 @@ installed under that name is its own app and takes the ordinary path.
 
 | Former app | Switch | Where it is turned on and off |
 |---|---|---|
-| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > Display > View ([command-bar](command-bar.md)) |
-| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > View; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
-| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > View, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
+| `command-bar` (Command Bar) | `dashboard.command_bar_enabled` | Settings > General > Controls ([command-bar](command-bar.md)) |
+| `projects` (Task Runner) | `taskrunner.enabled` | Settings > Display > Sidebar; every start reads it through `taskrunner_switch.task_runner_off`, which also keeps the `apps` governance allowlist deciding it under the old name |
+| `channels` (Channels) | `dashboard.channels_enabled`, default off | `kirocrew app enable channels` or `kirocrew config set`, then Settings > Display > Sidebar, whose row is drawn and offered by a settings search only while it is on, as the hidden app was listed in Library only while enabled ([persistent-agent-channels](persistent-agent-channels.md)). It decides only the sidebar row and Search Everywhere result: the page and `/api/channels` were served whatever the app's state, so there is no start gate to carry and no `apps` allowlist read |
 
 On the dashboard the page becomes an ordinary surface (`surfaces/surfaceData.ts`)
 and keeps what its app row had: the nav id (the app's bare name, so the rail's saved
@@ -11974,6 +12127,7 @@ that wants one helper does not pay for the security stack.
 | Files (level 22) | `mkdirs_owner_only(path)`, `owner_only_opener_for(path)`, `prepare_owner_only_sqlite(db_path)`, `read_json_or(path, default, *, logger, what)` | the `owner_only_files` names of the same spelling; `atomic_write.read_json_or` |
 | Files (level 27) | `atomic_write(..., parent_dir_fd)`, `pinned_parent_replace_supported()` | `atomic_write.atomic_write`'s `parent_dir_fd`, forwarded as given; `atomic_write.pinned_parent_replace_supported` |
 | Files (level 46) | `read_prefix_nofollow(path, n, *, within_root, within_root_is_canonical)` | `hooks.safe_read_file_bytes_nolink` with `max_bytes=n` and `allow_truncate=True`, after a type check of `n` |
+| Files (level 62) | `copy_file_nofollow(path, dest_dir)` | `hooks.safe_copy_file_nolink`, its answer kept only when it is a `str` |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
@@ -12312,6 +12466,15 @@ answer is `None`, never `"aws"`, so the app reports "not installed" instead of h
 bare name to `execvp`. Neither name adds reach: one reads the caller's `PATH` and a fixed
 set of directories, the other answers about a path the caller holds. Pinned by
 `test/test_app_backend_sdk_write_gate_and_aws.py`.
+`copy_file_nofollow(path, dest_dir)` (level 62, ungated) is the gateway's copy of a file a
+person named into a new owner-only file the caller's tools then read by name, for media
+too large to hold in memory. It refuses what `read_bytes_nofollow` refuses, with the
+sensitive-path check made on the OPENED descriptor's real path, so a folder swapped for a
+link after the check cannot carry the copy to a sensitive file, and it runs on Windows, where the
+documented `pin_parent` plus `copy_file_pinned` recipe cannot. It adds no reach: the
+caller could already read the same bytes through `read_bytes_nofollow`, and the copy lands
+in a directory the caller names and owns. Pinned by
+`test/test_app_backend_sdk_copy_nofollow.py`.
 `stricter_sandbox_mode(mode, floor)` (level 48, ungated: it only answers) is the clamp itself,
 `_clamp_sandbox_mode_to_floor`, with a floor the caller names instead of the governed one, so
 an app runs a child of its own at least as strictly as the agent
@@ -12879,7 +13042,8 @@ raises (`_CONTEXT_SEAMS`, §57). Level 52 adds `provider_executable_candidates` 
 plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `locked_console_scripts`, `installed_package_origin`,
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
-`ArtifactNotFoundError` and `ArtifactValidationError`. A host from level 7
+`ArtifactNotFoundError` and `ArtifactValidationError`. Level 62 adds `copy_file_nofollow`.
+A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -13127,6 +13291,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
+`test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
@@ -13499,7 +13664,10 @@ history. A key with no live slot answers `crew_log_unavailable` unless its saved
 conversation records another owner, which is refused. *action* is a plain name of at most
 `ACTION_MAX_CHARS` (64), and *data* a JSON object that round-trips (no non-finite
 number), copied by that round trip so a container changed after the call cannot change
-what lands. It is bounded as the ledger writers are and more: one line
+what lands, then passed through the emitter's own redaction (`emit._safe_work_value`, every
+string key and value, as the work ledger's entries), so a credential an app puts in
+*data* never rests in the log; a mapping that walk refuses (too deep, or keys that collide
+once redacted) is a `ValueError`. It is bounded as the ledger writers are and more: one line
 (`emit.app_entry_fits`, the store's serializer with the type, `src` and the `ignorable`
 marker the line will carry; refused whole as `entry_too_large`), one append at a time per
 app (a thread lock held on the worker thread until it returns, so a caller that stops
@@ -14698,7 +14866,10 @@ appends `--profile` from *profile* (none for `""`, the CLI's default chain) and 
 from *region* (none for `""`, the profile's own), wraps the argv in the standard sandbox
 under the cgroup ceiling and closes stdin. A paid call runs in its ticket's region: a
 *region* that differs is `region_mismatch`, and so is a `create-bucket` whose
-`LocationConstraint` names another one. It is blocking, as the chokepoint is; an app calls
+`LocationConstraint` names another one. An operation whose table entry admits
+`--expected-bucket-owner` (and `--expected-source-bucket-owner`, on `copy-object`) must
+pass it as the ticket's account, or the call is `bucket_owner_required`, so a bucket name
+another account now holds fails at S3 rather than receiving or serving the owner's data. It is blocking, as the chokepoint is; an app calls
 it through `asyncio.to_thread`. `checked(...)` is the same call, raising the engine's own
 `AWSError` through `engine.checked_output`. The CLI's stdout and stderr go through the
 gateway's credential redactor (`security.redact`, the tool-output redactor) on every call
@@ -14811,8 +14982,8 @@ the install summary list is what the owner approves. The pin tool counts
 **Every decision is recorded.** Every refusal raises `AwsCliRefused` (its `reason` the
 code; `authorize` answers `None`) having run nothing, and writes one Security Event Log
 denial row; every admitted call (a CLI run, a staging directory, a ticket, an identity
-probe) writes one allowed row naming only the operation and the profile, never the
-arguments. The rows' caller is `app:<name>` and their source
+probe) writes one allowed row naming only the operation, the profile and, for a run, a
+well-formed `--bucket` (`bucket=<name>`), never the other arguments. The rows' caller is `app:<name>` and their source
 `app_context`; the operations are `aws_cli_run`, `aws_cli_staging`, `aws_cli_authorize`,
 `aws_cli_probe` and `aws_cli_harden_bucket` (one row per hardening step, or one denial),
 and the two async ones (`authorize`, `probe_identity`) write every row,
@@ -15269,8 +15440,8 @@ private V2 memory store and a workspace of its own (`provision_member_memory`,
 allocation retired on any failure (`write_failed`). So the Bot runs the conductor and its
 worker as every Bot does, and the startup crewmate move (decision 2026-10-28) finds nothing
 to move for it, as for any Bot already on its own file. The create reads no template, as the
-dashboard's reads none beyond the built-in one (`start_template_refusal`): the app's role
-prompt travels in each turn's text. A Windows device name is allowed as on every door: the
+dashboard's reads none beyond the built-in one (`start_template_refusal`): without `agent`
+the app's role prompt travels in each turn's text. A Windows device name is allowed as on every door: the
 Bot's own file takes the escaped name (`mate_config_path`, #45390) and the member id the
 allocation derives keeps off the device names. A name another Bot has or shows is
 `name_taken` and that Bot is untouched. A key that names an agent is `name_is_an_agent`,
@@ -15278,6 +15449,66 @@ with the create route's own test (`kiro_agent == name or user_agent_named(name)`
 template being the built-in one) and the conductor's and worker's own names. A member id a
 call takes is held to the member id rule (`members.validate_slug`, `invalid_member`). The
 session defaults are rebuilt afterwards, as after the route.
+
+**A Bot on one of the app's own agents (level 63).** Part 1 of #45557.
+`create(name, *, description="", agent="")` with an `agent` gives the new Bot that agent's
+prompt, servers and limits the one way a person gives a Bot another agent's: the Bot
+editor's Add abilities (`mate_worker_kit.preview` and `apply_reporting`, the owner the
+`/api/agents/{name}/worker-kit` route runs), run by `apps/app_members_agent.py` after the
+create above has published the Bot on its own file. So the Bot is never bound to the
+agent: the startup crewmate move (decisions 2026-10-27 and 2026-10-28) has nothing to move,
+and the agent's `hooks`, `permissions` and `toolsSettings` reach the Bot's worker only, by
+the rules of decision 2026-11-02 and its amendments, never the Bot's chat. The agent's
+servers, skills and resources join the Bot's file, its prompt fills the file's directions
+slot (which the worker appends after its own prompt, so a `run` turn carries it), and its
+`excludedTools` and switched-off servers join the file's switch-offs. The agent's `tools`
+list is read only for the `@server` selectors it names (`mate_worker_kit._kit_tools`), as
+the editor's add reads it: the Bot's worker keeps its own built-in tools, so an agent that
+lists fewer built-ins does not narrow the Bot. The harness half is
+the add's own (`_carry_policy`, `mate_spec_policy.backend_refusal`): a Bot whose worker
+harness applies none of those fields is refused when the agent declares any, a positive
+check, so no harness is named by its absence; and `run` still holds the Bot's worker to
+`ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS` (Turns below). Narrower than the editor's add:
+
+- *Only the app's own agent.* `agent` is the `name` the agent's spec declares, and it must
+  resolve to the file the app bridge wrote for this app (`<app>--<name>.json` directly in
+  the user agents folder, `agent_turn_sdk._is_own_agent`, the rule a `ctx.turns` turn is
+  held to). A person's agent, another app's, Kiro Crew's own, a padded name and a name no
+  file declares are `not_own_agent`, asked before anything is made, so no Bot is made for
+  it. Ownership is asked again in the thread that reads the agent for the add.
+- *No grant.* A person sees the preview's approvals and `runs_unasked` and decides; nobody
+  sees an app's add, so an add that would grant anything is refused (`runs_unasked`, the
+  grants named in the denial row): an approval the Bot's file did not hold (`allowedTools`,
+  a server's `autoApprove`, an `mcp` or built-in `permissions` allow), including one on a
+  tool the worker already selects, an allow of a shape no approval names, a newly selected
+  tool an approval reaches, and a tool setting that only grants
+  (`mate_restriction_carry._GRANT_ONLY_SETTINGS`) set to grant more than the file held
+  (`_setting_grants`: a list item the file did not list, or any other value that is set and
+  differs, so a `false` or an empty list grants nothing); and so is every choice the editor
+  leaves to the owner (`without_write_fallback` is never sent, decision 2026-11-25).
+- *Only the Bot this create made.* Under the config lock the add holds, the roster row
+  must still carry the id the create made and the app as its source (`member_changed`,
+  reported as `write_failed`), so a Bot deleted and made again under the same name in
+  between is never written to.
+- *All or nothing.* The add is planned once (`mate_worker_kit._plan`), judged on that plan,
+  and applied bound to that plan's revision (`stale_revision` otherwise), so nothing the
+  judgment did not see is applied. The make, the add or its undo and the audit row are one
+  step a cancellation waits for (`run_to_completion`), so a create cut off leaves a whole
+  Bot on its agent or none.
+  The add runs under the overlay refresh and the config lock, as the route's does
+  (`agent_capabilities.save_and_refresh_overlays`), and its Security Event Log row
+  (`member_worker_kit.add`) names `app:<name>` and `app_context` rather than the owner. An
+  add the worker kit refuses is `agent_uncarried` (the kit's own code and the field in the
+  denial row's `resources`); an add that raised is `write_failed`; and in both the Bot
+  just made is deleted again through the delete a retire runs
+  (`_undo_create`, armed with its id, source and store, the grant not asked again, the
+  session defaults rebuilt), so no Bot stays without the agent it was made for. A delete
+  that cannot finish is logged and leaves a Bot the app can still retire.
+
+The worker the Bot's turns run on is then the agent's abilities on the worker base, under
+every switch-off a `run` session layers on (`mate_worker_app_turns`), judged under the
+Bot's name and the agent the session runs, the stricter verdict holding. Pinned by
+`test/test_app_members_agent.py`.
 
 **Retire.** `retire(member_id)` deletes the app's own Bot through the dashboard delete's own
 steps (`crew_removal._delete_crew_member`, which `DELETE /api/agents/{name}` runs too): the
@@ -15365,6 +15596,11 @@ turns failed review:
 The text is the whole prompt, as for `ctx.turns.run`; the Bot's rules and memory are not
 assembled into it, and the turn writes no row to the Bot's thread transcript.
 
+**What the app reads.** Each `AppMember` that `list()` and `create()` answer carries the
+Bot's `display_name` and `description` through `_roster_mask`, the mask the roster and
+`GET /v1/crew/bots` (`handlers/members_app.py`) apply, so a credential-shaped value an edit
+outside the create rule left in `config.json` reaches the app as the mask, never verbatim.
+
 **Every call is recorded.** One Security Event Log row per call, caller `app:<name>`, source
 `app_context`, operation `app_member_list`, `app_member_create`, `app_member_turn` or
 `app_member_retire`:
@@ -15382,7 +15618,9 @@ counts `permissions.members` and `ctx.members` at level 36 (`_seam_level_uses`,
 `_CONTEXT_SEAMS`), so a host below it keeps the wheel copy. KiroCrewCaptain/kirocrew-app-auto-improvement#38
 declares `permissions.members: true`, the shape this level reads.
 
-Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`),
+Writers: `apps/app_members_sdk.py`, `apps/app_members_agent.py` (level 63),
+`mate_worker_kit.py` (`apply_reporting`'s `caller` and `source`),
+`apps/agent_turn_sdk.py` (`run_member_turn`),
 `mate_worker.py` and `mate_worker_app_turns.py` (the turn's worker spec),
 `members_parts/member_sessions.py` (the turn key), `acp/kas_engine_subagents.py`,
 `llm_helpers_parts/tool_approval.py` and `turn_stream.py` (`also_agent`),
@@ -15394,7 +15632,8 @@ Writers: `apps/app_members_sdk.py`, `apps/agent_turn_sdk.py` (`run_member_turn`)
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx` and
 `appDetailPageStagedGrants.ts` (the held-back grant and its approval). Tests:
-`test/test_app_members_sdk.py`, `website/src/test/TrustAppModalMembers.test.tsx`. App authors:
+`test/test_app_members_sdk.py`, `test/test_app_members_agent.py`,
+`website/src/test/TrustAppModalMembers.test.tsx`. App authors:
 `docs/app-kit/api-reference.md` § Bots of your own, `docs/app-kit/manifest-reference.md`
 (`permissions.members`).
 

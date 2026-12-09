@@ -71,6 +71,8 @@ the main window (`runtime/gateway/user-restart.js`). It does not use the
 gateway's own `POST /api/restart`, whose in-place `os.execv` the supervisor
 cannot follow: liveness reads a slow rebind as a wedge and kills it, and on
 Windows the exec starts a new pid the app no longer tracks or stops on quit.
+The page asks first with `GET /api/restart`, which restarts nothing, so running
+work gets the same "Work is still running" dialog as every other restart.
 The row appears only in the main window, connected to a gateway this app spawned.
 Undo it with the failure dialog's Start Local Gateway or Settings → Developer.
 
@@ -99,7 +101,7 @@ Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
   (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`) require directly. Their export names, factory options,
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `found-notice.js`) require directly. Their export names, factory options,
   returned object shapes and module-scope constants are the contract. Many tests
   also read source text, so a pinned construct moves only together with its pin,
   and the pin reads the file that defines it: the facade for most, a runtime
@@ -218,7 +220,7 @@ Notes:
   upstream copy path so files inherit the Program Files ACL. Cross-volume or
   occupied destinations also retain the upstream copy-and-retry fallback. The
   Windows backend ships hash-based (unchecked)
-  bytecode for the measured gateway import closure, so first launch consumes
+  bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.
   Unchecked rather than checked so the loader does not also re-read and re-hash
   every `.py` it imports, which cost a median 12.5 s per cold boot; macOS's
@@ -443,7 +445,7 @@ left as the user set it.
   system dropped comes back on the next launch (`close-hide-notice.js`). Right-click the tray icon and choose
   **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs
   a gateway it started), or press Cmd+Q / Ctrl+Q, to quit. To make the close button quit instead,
-  turn off **Keep running in the background after closing the window** in Settings → Display → View →
+  turn off **Keep running in the background after closing the window** in Settings → General →
   Desktop app. The row appears in the main window only, local or remote
   gateway alike, because it controls that window's close button (connection
   windows always just close).

@@ -51,6 +51,7 @@ from kiro_crew.acp._dispatch import (
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
+from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_startable import PrunedServer
@@ -82,6 +83,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
     ACP_BACKENDS_APPROVE_FOR_ME,
+    ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
     METHOD_SESSION_NEW,
@@ -869,6 +871,7 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
+            withheld=getattr(kas_extras, "withheld_servers", ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -946,6 +949,7 @@ async def create_session(
             mcp_json=mcp_json,
             pruned=pruned,
             spec_dropped=spec_dropped,
+            withheld=getattr(kas_extras, "withheld_servers", ()),
             active_agent=active_agent,
             session_work_dir=session_work_dir,
             projected_sources=projected_sources,
@@ -960,6 +964,21 @@ async def create_session(
             prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
             on_mode_set=on_mode_set,
             phases=phases,
+            # Only a host that re-injects compares it; every other host computes none.
+            mcp_fingerprint=(
+                projection_fingerprint(
+                    params,
+                    stub_token,
+                    projection=kas_agents,
+                    spec=ref_spec,
+                    prereg_clients=getattr(kas_extras, "mcp_prereg_clients", None),
+                    vault_identity=request_identity,
+                    member_mounted=member_mounted,
+                    helper_parent=getattr(kas_extras, "shipped_helper_parent", ""),
+                )
+                if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT
+                else ""
+            ),
         )
         if harness_state is not None:
             # What the host's own setup decided that the handle enforces.
@@ -1024,6 +1043,7 @@ def _collect_late_start(
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
+    withheld: tuple[tuple[str, str], ...] = (),
     active_agent: str,
     session_work_dir: str | Path,
     projected_sources: dict[str, str],
@@ -1126,6 +1146,7 @@ def _collect_late_start(
                 mcp_json=mcp_json,
                 pruned=pruned,
                 spec_dropped=spec_dropped,
+                withheld=withheld,
                 active_agent=active_agent,
                 session_work_dir=session_work_dir,
                 projected_sources=projected_sources,
@@ -1200,6 +1221,7 @@ async def _finish_create_session(
     mcp_json: tuple[str, ...] = (),
     pruned: PruneResult | None = None,
     spec_dropped: tuple[PrunedServer, ...] = (),
+    withheld: tuple[tuple[str, str], ...] = (),
     active_agent: str,
     session_work_dir: str | Path,
     projected_sources: dict[str, str],
@@ -1216,6 +1238,7 @@ async def _finish_create_session(
     prereg_clients: Mapping[str, Any] | None = None,
     on_mode_set: Callable[[AcpSessionHandle], None] | None = None,
     phases: dict[str, float] | None = None,
+    mcp_fingerprint: str = "",
 ) -> AcpSessionHandle:
     """Everything after a successful ``session/new``: queue, handle, mode, drain.
 
@@ -1238,6 +1261,8 @@ async def _finish_create_session(
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
     )
+    # What the projection decided not to hand this session, with why.
+    report.record_withheld(withheld)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (
@@ -1274,6 +1299,8 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
+    # The set the request carried, for a live MCP re-inject; "" on an adoption.
+    handle.mcp_projection_fingerprint = mcp_fingerprint
     # A later load of this session then replaces its loopback record, not adds one.
     kas_registry_loopback.name_session(stub_token, session_id)
     handle.member_dispatch_mounted = member_dispatch_mounted

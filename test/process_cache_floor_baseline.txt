@@ -135,7 +135,6 @@ artifacts.py::_root_locks
 atomic_write.py::_READ_DEGRADE_SEEN
 atomic_write.py::_default_mode
 auth/refresh.py::_identity_locks
-auth/store.py::_REFUSED_IN_PROCESS
 autonudge_judge.py::_PR_BODIES
 autonudge_judge.py::_PR_BODIES_DROPPED
 aws_consent.py::_probe_cache
@@ -803,7 +802,6 @@ slack/outbound.py::_SEVERAL_PENDING
 slack/shared_access.py::_client
 slack/shared_access.py::_verdicts
 slack/team_ids.py::_store
-slack/thread_replies.py::_last_turn
 steering_off.py::_LAST_GOOD
 stt/decoder.py::_migration_task
 stt/decoder.py::_store

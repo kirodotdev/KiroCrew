@@ -60,6 +60,19 @@ def reset_route_call(
     _ROUTE_CALL.reset(token)
 
 
+#: The request key a dispatched ``cron_remove``/``cron_remove_all`` records the ids
+#: it removed under. The tool removes through its own ``CronService``, which holds
+#: none of the gateway's runs, so the route ends those jobs' runs itself.
+REMOVED_JOB_IDS = "kirocrew_cron_tools_removed_job_ids"
+
+
+def note_removed_jobs(job_ids: list[str]) -> None:
+    """Tell the tools route which jobs this call removed; a no-op off the route."""
+    route = _ROUTE_CALL.get()
+    if route is not None:
+        route[0][REMOVED_JOB_IDS] = list(job_ids)
+
+
 def _on_route_loop(loop: asyncio.AbstractEventLoop, coro: Coroutine[Any, Any, _T]) -> _T:
     """Run *coro* on the route's loop and wait for it from this worker thread."""
     try:

@@ -438,7 +438,8 @@ describe('CommandBarOverlay rows', () => {
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'zzzznomatch' } })
     const hint = await screen.findByText(/Open Settings to make the shortcut search them/)
     pressMouse(hint.closest('[role="option"]') as HTMLElement)
-    expect(navigate).toHaveBeenCalledWith('/settings/display/view?highlight=display.use-command-bar')
+    // The switch lives in Settings > General > Controls.
+    expect(navigate).toHaveBeenCalledWith('/settings/general?highlight=general.use-command-bar')
     expect(onClose).toHaveBeenCalled()
   })
 

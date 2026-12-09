@@ -133,6 +133,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
 _CALLS_PER_SITE: dict[tuple[str, str], int] = {
     ("apps/chat_slot_sdk.py", "open"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
+    ("dashboard/crew_api_responses.py", "_run"): 2,
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): 2,
     ("dashboard/openai_compat.py", "api_completions"): 2,
 }

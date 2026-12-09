@@ -327,6 +327,14 @@ def _register_config_watch(
         if change.touched("auto_update"):
             state.push_refresh("config")
 
+    def _push_update_reminders(change: ConfigChange) -> None:
+        # The update popup, the top-bar pill and Settings -> About's switch read the
+        # saved value off the shared config query, so a switch set from the CLI,
+        # $EDITOR, a change card or another dashboard reaches every open one only
+        # through a refresh frame.
+        if change.touched("dashboard.update_reminders"):
+            state.push_refresh("config")
+
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
     sidebar_view_keys = (
@@ -552,6 +560,11 @@ def _register_config_watch(
             "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"
         ),
         live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            "dashboard.update_reminders",
+            callback=_push_update_reminders,
+            name="dashboard.update_reminders",
+        ),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
         ),

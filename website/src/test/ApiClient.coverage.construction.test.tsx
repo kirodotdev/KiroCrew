@@ -434,6 +434,20 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call().body).toEqual({ agent: 'a', agent_kind: 'member', memory_mode: 'persistent' })
   })
 
+  it('createChatSlot sends the Sessions New row only when one is named', async () => {
+    const row = { app: 'ws', id: 'new-workspace' }
+    await api.createChatSlot(
+      undefined, undefined, undefined, '', 'persistent', undefined, undefined, undefined,
+      undefined, true, undefined, false, undefined, false, '/mnt/ws', undefined, row,
+    )
+    expect(call().body).toEqual({
+      memory_mode: 'persistent', no_session_folder: true, project: '/mnt/ws',
+      session_create_item: row,
+    })
+    await api.createChatSlot(undefined, undefined, undefined, '', 'persistent')
+    expect(call(1).body).toEqual({ memory_mode: 'persistent' })
+  })
+
   it('sessionStorageRestore adds the uid list only for a partial restore', async () => {
     await api.sessionStorageRestore('b1')
     expect(call().body).toEqual({ batch_id: 'b1' })

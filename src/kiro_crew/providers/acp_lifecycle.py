@@ -186,6 +186,11 @@ async def shutdown(self: AcpProvider) -> None:
                         await self._reclaim_work_dir()
         raised = False
     finally:
+        # A required run's mark ends with this provider, the holder ``get_or_create``
+        # marked its start with (``required_harness.session_start_mark``).
+        from kiro_crew import required_harness
+
+        required_harness.release_picks_held_by(self)
         try:
             _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
         except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome

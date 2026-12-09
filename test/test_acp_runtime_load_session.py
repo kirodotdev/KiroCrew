@@ -523,6 +523,8 @@ class TestAcpRuntimeLoadSession:
         )
         assert isinstance(outcome, AcpSessionHandle)
         assert outcome.session_id == "sid-r"
+        # It restored a conversation: its engine record is never deleted as unused.
+        assert outcome.holds_engine_state is True
         assert "sid-r" in rt._session_queues
         evict.assert_not_awaited()
         terminate.assert_not_awaited()
@@ -603,6 +605,8 @@ class TestAcpRuntimeLoadSession:
             monkeypatch, [], require_replay=False
         )
         assert isinstance(outcome, AcpSessionHandle)
+        # Nothing replayed: the handle holds only what it sends from here.
+        assert outcome.holds_engine_state is False
         evict.assert_not_awaited()
         terminate.assert_not_awaited()
         assert rt._load_replay_frames == {}

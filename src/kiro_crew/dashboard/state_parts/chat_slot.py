@@ -71,6 +71,7 @@ class _ChatSlot:
         "trigger_skills",
         "context_withheld",
         "app_agent_owner",
+        "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
         "served_model",
@@ -143,6 +144,7 @@ class _ChatSlot:
         "_fork_title_spent",
         "_summary_in_flight",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
         "_last_stop_reason",
         "_created_by",
@@ -175,6 +177,7 @@ class _ChatSlot:
         "_telemetry_notice_shown",
         "_project_hook_files_notice_shown",
         "_session_notice_marks",
+        "_project_hooks_last_shown",
         "_on_message",
         "_on_row",
         "_on_card_event",
@@ -266,6 +269,7 @@ class _ChatSlot:
         "_refusal_client_pick_epoch",
         "replays",
         "_model_access_fallback_used",
+        "_model_access_swap_unserved",
         "_posttoken_retry_used",
         "_last_turn_structural_terminal",
         "_last_turn_structural_terminal_loop_id",
@@ -466,6 +470,7 @@ class _ChatSlot:
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
     app_agent_owner: str
+    session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
     _model_withheld: bool
@@ -498,6 +503,7 @@ class _ChatSlot:
     _summary_in_flight: bool
     _detail_render_lock: asyncio.Lock
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
@@ -530,6 +536,9 @@ class _ChatSlot:
     # Marks of the session-start spec notices this chat showed, oldest first
     # (``dashboard.session_notice_marks``); saved on the metadata line.
     _session_notice_marks: list[str]
+    # Per folder, the project-hooks state this chat last showed, or a click in its
+    # own card (``turn_spec_hooks._surface_kas_project_hooks``); memory only.
+    _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
     _pending_reset_clears_cwd: bool
     _pending_discard_conversation_key: str | None
@@ -738,6 +747,7 @@ class _ChatSlot:
     _refusal_client_pick_epoch: int
     replays: RecoveryReplays
     _model_access_fallback_used: bool
+    _model_access_swap_unserved: bool
     _posttoken_retry_used: bool
     _last_turn_structural_terminal: bool
     _last_turn_structural_terminal_loop_id: str
@@ -1377,7 +1387,8 @@ class _ChatSlot:
         a re-pin would be a display that names the wrong model, and there are
         too many writers to keep an explicit reset at each one.
 
-        DISPLAY only. This is never a write source: the pin is deliberately
+        Read for display and for the model a turn's usage row names
+        (``turn_stats``). This is never a write source: the pin is deliberately
         KEPT when withheld (it is inert and self-heals on re-upgrade), and the
         pin-to-agent row writes ``slot.model`` itself.
         """

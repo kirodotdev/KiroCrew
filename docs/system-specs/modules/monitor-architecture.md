@@ -140,7 +140,8 @@ A conductor does not have to remember that arm. When `work_ledger_record`
 `conductor_patrol.ensure_patrol` arms a default patrol on it: `watch:
 "work-ledger"`, gated, every 300 seconds (`PATROL_INTERVAL_SECS`), with no cycle cap and the
 `monitoring.max_runtime_secs` ceiling (7 days as shipped) as its runtime: the one
-runaway backstop (`rfc-permanent-patrol.md`). It goes through the
+runaway backstop, measured from the ledger's last activity while items are open
+(`rfc-permanent-patrol.md`). It goes through the
 same chokepoint as an agent's own `monitor_start`
 (`autonudge_authz.authorize_and_add_nudge`), create-only, as an OUTSIDE arm with
 no `initiator_slot_key`: the bind route knows the calling session but not the
@@ -182,7 +183,8 @@ renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
 the same `ensure_patrol` on its caller, with the same fields on its reply. A
 caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
-would read nothing and fire on its timer, so the reply says what fits instead. A
+would read nothing and fire on its timer, so the reply says what fits instead;
+over a loop a person stopped it answers `user-stopped` with the kept-stop note. A
 crew caller is still refused: neither route can tell the session's own turn
 from a cron, app or sub-agent turn on the same session key, and the only path
 that can (`session_directive_apply`, through `DIRECTIVE_TOOLS` and
@@ -227,7 +229,13 @@ errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). A mergeability GitHub is still
+`REVIEW_REQUIRED`, or an empty review decision with merge state `BLOCKED`, which
+is what a branch rule requiring no approving review count reports while the merge
+waits on a maintainer (`gate._pr_waits_only_on_review`). That reading cannot tell a
+reviewer wait from a `BLOCKED` the owner could clear, and the longer floor is
+accepted for both. A board read whole whose passed list is longer than the
+reading keeps (only the `checks:incomplete` marker in `unknown`) still counts as
+every check finished. A mergeability GitHub is still
 computing (`UNKNOWN`) reads as its last settled value there, as in the reading
 digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
@@ -525,9 +533,14 @@ keeps the watch. A next round dispatched later is re-armed by its bind
 `monitor_update` and the default patrol set that watch (`POST /api/autonudge`
 takes no `watch`), so a loop a person armed and no agent re-aimed at the
 ledger is never ended this way. The runaway backstop is the same
-`monitoring.max_runtime_secs` ceiling, measured as the loop's age from
-`created_ts`: past it nothing is extended, the bound stops the loop as before,
-and the refusal is logged at WARNING. The age is read from `created_ts` once per
+`monitoring.max_runtime_secs` ceiling, measured as the ledger's quiet time: the
+age of its newest item event (`probes/work_ledger.py` `last_activity_ts`), never
+more than the loop's age from `created_ts`, and the loop's age when no event
+stamp reads. Past it nothing is extended, the bound stops the loop as before,
+and the refusal is logged at WARNING. A runtime budget already at the ceiling
+cannot be raised, so `_reanchor_budget` moves `created_ts` forward to the last
+activity, stored like the person-wait release; the budget then runs out one
+ceiling after the ledger last moved. The age is read from `created_ts` once per
 process (on the first read after a load) and advances on the monotonic clock
 from there, so a wall-clock step while the gateway runs neither spends a loop's
 runtime budget nor gives it back. A writer of `created_ts` in the running
@@ -549,8 +562,12 @@ came before a restart counts in full.
 pins both readings.
 
 A work-ledger watch also HOLDS while every open item waits on a person: each is
-`blocked` or `question` with the worker's `reason` `approval` or `needs_human`,
-no item's worker session is gone, each carries the conductor's current `ask`
+`blocked` or `question` with the worker's `reason` `approval` or `needs_human`
+(and no such item's worker session is gone), or is a `human_approval` bar with no
+worker step left -- its worker reported `done`, or no worker was bound or reported,
+and no `pass` or `fail` verdict is recorded
+(`probes.work_ledger._awaits_approval_answer`; the person answers it, so its
+worker's session does not matter) -- each carries the conductor's current `ask`
 record (`probes.work_ledger.person_wait_asked`: no report after its newest `ask`
 event, read only once the fingerprint matches, so a question the conductor has
 not relayed keeps the patrol running and a `decide` or `close`, which clear the
@@ -1244,6 +1261,9 @@ otherwise readable subject goes through the same kind gate in
 `_supplemental_provider_error_decision`: only `TRANSIENT` and `RATE_LIMITED` are
 retried, under the same `max_provider_errors` budget, and every other kind stops
 the watch at once rather than spending the budget on a failure that cannot heal.
+Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), the
+code a failed primary read of that kind is filed as, not under the subject's own
+classification such as `checks_incomplete`.
 
 **A skip is a third outcome, and it reaches three places.** A shared `github:api`
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a

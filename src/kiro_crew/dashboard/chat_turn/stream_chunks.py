@@ -52,8 +52,7 @@ async def _on_text_chunk(
     if in_tool_group:
         _open_construct = open_construct_at_end(turn.assistant_text)
         if turn.assistant_text and _open_construct:
-            _deferred_cut_text = turn.assistant_text
-            turn._deferred_cut_text = _deferred_cut_text
+            turn._deferred_cut_text = turn.assistant_text
             logger.debug(
                 "segment cut deferred on %s — %s still open",
                 slot.key,
@@ -148,12 +147,19 @@ async def _on_text_chunk(
         _echo_held.clear()
         _echo_end = echo_prefix_len(_echo_text)
         if _echo_end:
-            # The placeholder, then the model's own words in the same segment.
+            # The placeholder, then the rest of the segment. The rest can open with
+            # the placeholder too (a filler held for a person's steer, then the reply
+            # to that steer): every whole one goes, and what is left goes through
+            # this hold again, as it can still open like one.
             await _drop_echo(turn)
             _echo_rest = _echo_text[_echo_end:].lstrip()
-            _echo_replay = (
-                [(_event_with_text(event, text=_echo_rest), released)] if _echo_rest else []
-            )
+            while _echo_end := echo_prefix_len(_echo_rest):
+                _echo_rest = _echo_rest[_echo_end:].lstrip()
+            if _echo_rest:
+                await _on_text_chunk(
+                    turn, _event_with_text(event, text=_echo_rest), released=released
+                )
+            return None
         for _echo_ev, _echo_rel in _echo_replay:
             await _on_text_chunk(turn, _echo_ev, released=_echo_rel, echo_checked=True)
         return None

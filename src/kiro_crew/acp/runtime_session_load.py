@@ -29,7 +29,7 @@ import asyncio
 import logging
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
 from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
@@ -44,6 +44,7 @@ from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
+from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
 from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
 from kiro_crew.acp.mcp_reattempt import SandboxRuleRefusal, retried_over_loopback
 from kiro_crew.acp.mcp_session_report import (
@@ -55,10 +56,12 @@ from kiro_crew.acp.mcp_start_wait import (
     APP_SERVER_WAIT_SECS,
     first_prompt_brief_wait,
     left_to_first_turn,
-    own_app_servers,
     owning_app_for_start,
     person_waits,
     policy_hidden_servers,
+    sent_server_names,
+    sent_server_prefixes,
+    servers_of,
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
@@ -93,6 +96,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_ADVERTISED_MODEL_SELECTION,
     ACP_BACKENDS_APPROVE_FOR_ME,
     ACP_BACKENDS_LOAD_WITHOUT_MODES,
+    ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
     ACP_BACKENDS_RESUME_WITHOUT_LOAD,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
@@ -142,6 +146,7 @@ async def load_session(
     harness_state: Any = None,
     crew_web_port: int = 0,
     phases: dict[str, float] | None = None,
+    before_send: Callable[[str], Awaitable[bool]] | None = None,
 ) -> AcpSessionHandle:
     """Resume a prior session via session/load — mirrors AcpClient.
 
@@ -196,6 +201,14 @@ async def load_session(
     ``phases`` takes this load's steps as ``create_session`` takes its own, inside
     the provider's ``session_load``: ``session_load.compose``, ``.rpc``, ``.mode`` and
     ``.mcp_ready``. A load has no start gate, and the park above is in none of them.
+
+    ``before_send`` is the live MCP re-inject's hook
+    (:mod:`~kiro_crew.acp.session_provider_mcp_reinject`): awaited once the request
+    is composed and before anything is sent, with the request's
+    :func:`~kiro_crew.acp.mcp_projection_fingerprint.projection_fingerprint`. True
+    sends the load; False stops it with
+    :class:`~kiro_crew.acp.mcp_projection_fingerprint.McpProjectionUnchanged`,
+    because the resident session already runs that set.
     """
     if self._harness.per_session_state and harness_state is None:
         # A host whose sessions each carry their own setup; see create_session.
@@ -215,6 +228,7 @@ async def load_session(
             harness_options=harness_options,
             crew_web_port=crew_web_port,
             phases=phases,
+            before_send=before_send,
         )
     if self.acp_backend == ACP_BACKEND_KAS and resume_sid not in getattr(
         self, "_record_keeping_sessions", ()
@@ -246,6 +260,7 @@ async def load_session(
                 harness_state=harness_state,
                 crew_web_port=crew_web_port,
                 phases=phases,
+                before_send=before_send,
             )
     if not self._initialized:
         raise AcpRuntimeError("Runtime not initialized — call spawn() first")
@@ -498,6 +513,8 @@ async def load_session(
     payload_snapshot = None
     request_identity = ""
     withheld_notice = ""
+    # The servers the projection withholds (``SessionExtras.withheld_servers``); empty off KAS.
+    withheld: tuple[tuple[str, str], ...] = ()
     # Confidential MCP clients' secrets for ``setClientSecret``; empty off KAS.
     prereg_clients: Any = None
     # The load that parks the session in the host's start agent first, when a
@@ -525,6 +542,7 @@ async def load_session(
         # file, withheld server settings) belongs to the resumed session too.
         withheld_notice = kas_extras.withheld_credentials_notice
         prereg_clients = getattr(kas_extras, "mcp_prereg_clients", None)
+        withheld = getattr(kas_extras, "withheld_servers", ())
         # Same carriage as create_session: a resumed session re-initializes
         # its servers, and the managed ones must win the same-name contest
         # on load exactly as they did on new. User-declared servers go where they
@@ -635,6 +653,23 @@ async def load_session(
         from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
 
         load_params = await hold_session_params(self.acp_backend, active_agent, load_params)
+    # What this load applies, taken before the park and the web entries below, on a
+    # host that re-injects: the re-inject compares it with what the resident session
+    # was sent. Every other host computes nothing.
+    mcp_fingerprint = ""
+    if self.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT:
+        mcp_fingerprint = projection_fingerprint(
+            load_params,
+            stub_token,
+            projection=kas_agents,
+            spec=ref_spec,
+            prereg_clients=prereg_clients,
+            vault_identity=request_identity,
+            member_mounted=member_mounted,
+            helper_parent=helper_parent,
+        )
+        if before_send is not None and not await before_send(mcp_fingerprint):
+            raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)
     if parking is not None:
@@ -759,6 +794,8 @@ async def load_session(
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
     )
+    # Mirrors create_session: what the projection decided not to hand this session.
+    report.record_withheld(withheld)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (
@@ -803,7 +840,10 @@ async def load_session(
     )
     # Mirrors create_session: the resumed session's own stub token.
     handle.stub_session_token = stub_token
+    handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
+    # A load that replayed turns restored a conversation the engine holds.
+    handle.holds_engine_state = bool(replayed_turn_frames)
     # The restored history predates this handle's batch guard.
     batch_guard.mark_resumed(handle._batch_window)
     handle.member_dispatch_mounted = member_mounted
@@ -1237,10 +1277,18 @@ async def _wait_managed_mcp(
                 no_report_ceiling=None if expects_report else 0.0,
             )
         # An app agent's own app servers first, whoever is waiting: its prompt is
-        # written around their tools. Bounded, never required (``own_app_servers``).
+        # written around their tools. Bounded, never required (``servers_of``).
         # The agent's own id, not its wire alias: the lookup knows the declared name.
-        owner_app = await asyncio.to_thread(owning_app_for_start, agent)
-        app_own = own_app_servers(params, wire_agent, owner_app)
+        # Only an owner named before a separator in a sent server name can be waited
+        # for, so the lookup's walk ends at the last entry so named; a start whose
+        # names have no such part skips it. The sent names are read once, so the
+        # walk's end and the wait come from the same list.
+        sent = sent_server_names(params, wire_agent)
+        stop_after = sent_server_prefixes(sent)
+        owner_app = (
+            await asyncio.to_thread(owning_app_for_start, agent, stop_after) if stop_after else ""
+        )
+        app_own = servers_of(sent, owner_app)
         if app_own:
             await wait_own_app_servers(handle, app_own, APP_SERVER_WAIT_SECS)
         # Best effort, never required: a slow or dead one must not block the start.

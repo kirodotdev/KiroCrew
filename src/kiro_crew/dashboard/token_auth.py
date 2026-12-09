@@ -1821,6 +1821,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.internal_caller_pool import (  # noqa: F401
         MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
+        peer_identity_executor,
     )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,

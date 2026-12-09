@@ -658,7 +658,9 @@ class TelegramDispatcher:
         # governance gate refused never happened as far as the operator's own
         # traffic figures go, but everything past this point did.
         Stats().inc_message_received()
-        _activation = self._activation_outcome(msg)
+        # Asked on arrival only. The drain replays text this gate served on arrival,
+        # in an envelope with no reply target or entity list to address the bot with.
+        _activation = self._activation_outcome(msg) if interpret_commands or origin_tag else None
         if _activation is not None:
             sel().log_api_access(
                 caller=str(msg.user_id) or "unknown",
@@ -1001,6 +1003,8 @@ class TelegramDispatcher:
             # The token ``/stop`` and the queue name this sender by.
             owner=_entry_owner(_inbound_origin(msg)),
         )
+        if resumed_key is None:
+            self._conv.record_turn_end(route, time.time())
         # The drain runs after this turn's admission settled, so the next queued
         # message faces admission itself instead of waiting behind this one.
         if drain and reached_drain is True:

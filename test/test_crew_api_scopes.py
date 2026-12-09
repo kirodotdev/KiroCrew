@@ -204,10 +204,23 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     """The whole list, so a route joins it only by a change to this test."""
     assert crew_api_auth.APP_SERVED_ROUTES == {
         MODELS,
+        ("POST", "/v1/responses"),
+        ("GET", "/v1/responses/{response_id}"),
+        ("GET", "/v1/responses/{response_id}/input_items"),
+        ("POST", "/v1/responses/{response_id}/cancel"),
+        ("POST", "/v1/conversations"),
+        ("GET", "/v1/conversations"),
+        ("GET", "/v1/conversations/{conversation_id}"),
+        ("POST", "/v1/conversations/{conversation_id}"),
+        ("DELETE", "/v1/conversations/{conversation_id}"),
+        ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("GET", "/v1/crew/approvals"),
+        ("GET", "/v1/crew/approvals/{approval_id}"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("GET", "/v1/crew/chats"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
         ("GET", "/v1/crew/artifacts"),
@@ -221,18 +234,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
-    assert crew_api_auth.app_owner_only_routes() == {
-        "/v1/responses",
-        "/v1/responses/{response_id}",
-        "/v1/responses/{response_id}/input_items",
-        "/v1/responses/{response_id}/cancel",
-        "/v1/conversations",
-        "/v1/conversations/{conversation_id}",
-        "/v1/conversations/{conversation_id}/items",
-        "/v1/crew/events",
-        "/v1/crew/approvals",
-        "/v1/crew/approvals/{approval_id}",
-    }
+    assert crew_api_auth.app_owner_only_routes() == {"/v1/crew/events"}
 
 
 @pytest.mark.asyncio
@@ -304,9 +306,9 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         # A route that serves the owner alone today is refused by tier, whatever
         # the row would admit.
         (
-            "POST",
-            "/v1/conversations",
-            "responses:write",
+            "GET",
+            "/v1/crew/events",
+            "conversations:read",
             "owner_only",
             "owner_only",
             crew_api_auth.APP_CREDENTIAL_REFUSED,

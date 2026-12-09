@@ -157,6 +157,37 @@ def _resolved_kiro_mcp_registry_targets() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+def _resolved_kiro_internal_settings_targets() -> list[str]:
+    """kiro-cli's internal-sandbox switch (``settings/amazon-internal.json``), sealed read-only.
+
+    Its ``sandbox`` key decides whether a macOS kiro-cli spawn leaves Crew's Seatbelt
+    profile for kiro-cli's own sandbox (``sandbox_delegation``), so on macOS it is sealed
+    read-only with its parents guarded against rename. Only the ``$HOME`` copy, the one
+    kiro-cli's launcher reads whatever ``KIRO_HOME`` says; a ``KIRO_HOME`` copy decides
+    nothing and is not sealed. ``sandbox_delegation`` reads the switch through
+    ``hooks.safe_read_file``, which follows a symlink, so the resolved spelling is sealed
+    too: the file a link at the name reaches, and the canonical name under a symlinked
+    ``~/.kiro`` or ``~/.kiro/settings``, which is the spelling Seatbelt matches. It is
+    sealed when it is absent or a regular file, never when it is a directory or another
+    kind: the switch is a file, and sealing a tree a link reaches would let whoever made
+    the link pick what turns read-only. Never created when absent: kiro-cli reads this
+    file, and a file Crew planted would change what it reads; Seatbelt denies creating it
+    at either spelling.
+    The live plan asks for these targets on macOS only (``sandbox_argv``): nothing on
+    Linux reads the switch. Never raises.
+    """
+    spellings: list[str] = []
+    try:
+        literal = os.path.normpath(str(Path.home() / ".kiro" / "settings" / "amazon-internal.json"))
+        spellings.append(literal)
+        resolved = os.path.realpath(literal)
+        if resolved != literal and (not os.path.lexists(resolved) or os.path.isfile(resolved)):
+            spellings.append(resolved)
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        pass
+    return spellings
+
+
 def _default_kiro_hooks_dirs() -> list[str]:
     """The user's default hooks directories: Crew's (``~/.kiro/hooks``) and kiro-cli's,
     beside its agents tree (the same path unless ``KIRO_HOME`` is set). Never raises."""

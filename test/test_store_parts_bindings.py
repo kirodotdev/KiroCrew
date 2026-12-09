@@ -574,14 +574,26 @@ def _test_tree_files() -> list[Path]:
 
 def _facade_spellings(src: Path) -> dict[str, str]:
     """The facade's own name, and every src module's module-level binding of it
-    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade."""
+    (``kiro_crew.cli.knowledge_store``): a patch through either reaches the facade. A
+    module-level ``if TYPE_CHECKING:`` import counts too, since a mirrored facade serves
+    the names it declares there at run time through a lazy owner."""
     spellings = {_FACADE: _FACADE}
     for path in sorted(src.rglob("*.py")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "knowledge" not in text or "store" not in text:
             continue
         module = ".".join(path.relative_to(src).with_suffix("").parts)
-        for node in ast.parse(text).body:
+        nodes: list[ast.stmt] = []
+        for top in ast.parse(text).body:
+            if (
+                isinstance(top, ast.If)
+                and isinstance(top.test, ast.Name)
+                and top.test.id == "TYPE_CHECKING"
+            ):
+                nodes.extend(top.body)
+            else:
+                nodes.append(top)
+        for node in nodes:
             if isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 for alias in node.names:
                     if f"{node.module}.{alias.name}" == _FACADE and module != _FACADE:
@@ -626,6 +638,25 @@ def _owner_reads() -> dict[str, set[str]]:
 
 def _reach_gaps(patched: set[str], reads: dict[str, set[str]]) -> list[str]:
     return sorted(f"{owner}.{name}" for owner, names in reads.items() for name in patched & names)
+
+
+def test_the_spelling_scan_reads_a_type_checking_block(tmp_path: Path) -> None:
+    pkg = tmp_path / "kiro_crew"
+    pkg.mkdir()
+    (pkg / "lazy.py").write_text(
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from kiro_crew.knowledge import store as knowledge_store\n",
+        encoding="utf-8",
+    )
+    (pkg / "other.py").write_text(
+        "def f():\n    from kiro_crew.knowledge import store as knowledge_store\n",
+        encoding="utf-8",
+    )
+    assert _facade_spellings(tmp_path) == {
+        _FACADE: _FACADE,
+        "kiro_crew.lazy.knowledge_store": _FACADE,
+    }
 
 
 def test_the_spellings_include_each_src_binding_of_the_facade() -> None:

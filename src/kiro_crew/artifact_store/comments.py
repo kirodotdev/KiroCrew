@@ -16,6 +16,11 @@ from typing import List as _List
 from kiro_crew.artifact_store.model import ArtifactComment
 
 
+def thread_root(comment: ArtifactComment, by_id: dict[str, ArtifactComment]) -> ArtifactComment:
+    """The comment *comment*'s ``thread_id`` names in *by_id*, else *comment* itself."""
+    return by_id.get(comment.thread_id or comment.id, comment)
+
+
 def filter_comments_for_forward(
     comments: _List[ArtifactComment],
 ) -> _List[ArtifactComment]:

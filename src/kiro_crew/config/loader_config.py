@@ -12,6 +12,7 @@ import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import kiro_crew.config.resolution as _resolution
 from kiro_crew import model_registry, model_scope, platform_compat
@@ -134,6 +135,9 @@ from kiro_crew.config.sections import (
     normalize_agent_model,
 )
 from kiro_crew.effort import is_valid_effort, model_supports_effort
+
+if TYPE_CHECKING:
+    from kiro_crew.required_harness import StartableRequiredPick
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -651,6 +655,11 @@ class KiroCrewConfig:
         if channel_id.startswith("D"):
             return ChannelConfig(activation=self.slack_dm_activation)
         return ChannelConfig(activation=ACTIVATION_MENTION)
+
+    def slack_show_thinking(self, channel_id: str) -> bool:
+        """``slack.channels.<id>.show_thinking`` when set, else ``slack.show_thinking``."""
+        override = self.channel_config(channel_id).show_thinking
+        return self.slack.show_thinking if override is None else override
 
     @property
     def slack_enterprise_ids(self) -> set[str]:
@@ -1560,6 +1569,10 @@ class KiroCrewConfig:
             # the same reason: swallowed, the start would read back the level the
             # slot's earlier pick left in the workspace cli.json.
             clear_effort_overlay: bool = False,
+            # A required run's harness, confirmed by the pre-gate check
+            # (``required_harness.required_backend_pick``). NAMED for the same reason:
+            # swallowed, the run would start where ``backend_override`` degrades to.
+            required_pick: StartableRequiredPick | None = None,
             **_kwargs: object,
         ):  # return type inferred from build_acp_provider (SDK boundary: config may not name AcpProvider)
             wdir = Path(cwd) if cwd else _session_work_dir(session_key)
@@ -1618,6 +1631,7 @@ class KiroCrewConfig:
                 crew_backend=(
                     crewmate_backend_pin(self, session_key) if backend_override is None else None
                 ),
+                required_pick=required_pick,
             )
             # LTS (RFC D6): a session on KAS is refused here, before any process
             # exists, when boot proved KAS cannot start on this host. KAS sessions only:

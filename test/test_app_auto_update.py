@@ -954,6 +954,7 @@ class TestUpdateNotifyHandOff:
         return {
             "name": name,
             "installed": True,
+            "enabled": True,
             "updateAvailable": True,
             "lifecycle": "gateway",
             "version": "1.1.0",

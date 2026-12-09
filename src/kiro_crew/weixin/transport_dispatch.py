@@ -51,6 +51,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -472,6 +473,7 @@ class WeixinDispatcher:
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
         )
+        self._conv.record_turn_end(user_id, time.time())
 
     async def _uploads_restricted(self, session_key: str) -> bool:
         """True when this session must not ship local file bytes to Weixin.
@@ -733,7 +735,7 @@ class WeixinDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(user_id)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -776,7 +778,7 @@ class WeixinDispatcher:
                 logger.debug("weixin: manual /compact declined — %s compacts itself", unsupported)
                 await self._say(user_id, compact_unsupported_reply_zh(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

@@ -80,7 +80,6 @@ from kiro_crew.messaging.link import (
     rebind_conversation_location,
     release_conversation_location,
     seed_generation,
-    should_rotate_generation,
 )
 from kiro_crew.messaging.queue_drain import (
     drain_until_quiet,
@@ -708,6 +707,8 @@ class TeamsDispatcher:
                     # governance ceiling and the deny-list all run ahead of this
                     # rung in TurnDriver, so a hard DENY still wins.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound),
                     persist=(
                         None
                         if session_restricted
@@ -727,6 +728,8 @@ class TeamsDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            if resumed_key is None:
+                self._conv.record_turn_end(email, time.time())
             self._turn_conversations.release(session_key, _answering)
             # An approval window the driver never awaited -- the card went out and
             # the turn then ended before the decider -- has no wait of its own to
@@ -884,7 +887,13 @@ class TeamsDispatcher:
         # is told their message was folded in. Queue it instead -- the drained turn
         # ingests the descriptors and the picture actually arrives. Same
         # classification as the command gate: the body echo is not a file.
-        if mode != "queue" and not file_attachments(inbound.attachments):
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if (
+            mode != "queue"
+            and not file_attachments(inbound.attachments)
+            and self._is_owner(inbound)
+        ):
             provider = self.sessions.get_provider(session_key)
             steer = getattr(provider, "steer", None)
             # Only steer a GENUINELY live turn. ``is_busy`` stays true through
@@ -904,6 +913,8 @@ class TeamsDispatcher:
             if steered:
                 # Teams has no reaction API for a bot, so unlike Telegram/Discord
                 # the acknowledgement has to be a message.
+                if (running := self._active_renderers.get(session_key)) is not None:
+                    running.note_message_below()  # the follow-up sits below its bubble
                 await self._reply(inbound, f"{STEER_ACK_EMOJI} Folded into the reply in progress.")
                 return
         # queue mode, a /queue override, or steer unavailable.
@@ -1053,8 +1064,8 @@ class TeamsDispatcher:
             )
             return
         messaging = self._live_cfg().messaging
-        if session_key == self._session_key(identity) and should_rotate_generation(
-            self._conv.last_active(identity),
+        if session_key == self._session_key(identity) and self._conv.would_rotate(
+            identity,
             time.time(),
             idle_minutes=messaging.idle_reset_minutes,
             daily_reset_hour=messaging.daily_reset_hour,

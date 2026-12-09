@@ -228,6 +228,10 @@ def test_a_bucket_nothing_created_is_refused(granted, calls, consent, rows) -> N
     assert calls == [] and calls.probes == 0
     _refused(rows, cli.NOT_JUST_CREATED)
     assert rows[-1]["resources"] == f"bucket={BUCKET}"
+    # A value that is not a bucket name adds no token of its own to the row.
+    with pytest.raises(cli.AwsCliRefused):
+        cli.AwsCliSDK(APP).harden_bucket("x profile=other")
+    assert rows[-1]["resources"] == ""
 
 
 def test_a_name_other_than_the_one_created_is_refused(granted, calls, consent, rows) -> None:
@@ -331,7 +335,8 @@ def test_a_bucket_that_existed_before_its_create_is_refused(
 def test_only_a_create_asks_whether_its_bucket_is_new(granted, calls, consent) -> None:
     sdk, ticket = _created()
     assert calls.heads == [["s3api", "head-bucket", "--bucket", BUCKET, "--region", REGION]]
-    sdk.run(["s3api", "list-objects-v2", "--bucket", BUCKET], PROFILE, consent=ticket)
+    owned = ["--expected-bucket-owner", ACCOUNT]
+    sdk.run(["s3api", "list-objects-v2", "--bucket", BUCKET, *owned], PROFILE, consent=ticket)
     assert len(calls.heads) == 1
 
 

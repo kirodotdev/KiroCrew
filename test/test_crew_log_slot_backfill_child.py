@@ -425,15 +425,42 @@ def _child_mode_restored(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "raw", [b"not json", b"[1, 2]", b'{"home": "h", "slot": "s"}'], ids=["text", "list", "short"]
+    "raw",
+    [
+        b"not json",
+        b"[1, 2]",
+        b'{"home": "h", "slot": "s"}',
+        b'{"home": "h", "slot": "s", "folds": []}',
+        b'{"home": "h", "slot": "s", "folds": "work"}',
+        b'{"home": "h", "slot": "s", "folds": ["work", 3]}',
+    ],
+    ids=["text", "list", "short", "no-folds", "folds-not-a-list", "fold-not-a-string"],
 )
 def test_a_bad_request_is_refused(raw):
     assert child._parse_request(raw) is None
 
 
 def test_a_good_request_is_read():
-    raw = json.dumps({"home": "h", "slot": "s", "fold": "work"}).encode()
-    assert child._parse_request(raw) == ("h", "s", "work")
+    raw = json.dumps({"home": "h", "slot": "s", "folds": ["work", "agentic"]}).encode()
+    assert child._parse_request(raw) == ("h", "s", ("work", "agentic"))
+
+
+def test_one_child_is_asked_for_every_fold_of_a_group(monkeypatch):
+    """A page's cold folds go to ONE child request naming all of them. The child is a
+    recorded stand-in: the real one is started by the end-to-end tests above."""
+    _slot()
+    child.enable()
+    asked: list[Any] = []
+
+    def ran(argv, **kwargs):
+        asked.append(json.loads(kwargs["input"]))
+        return child.subprocess.CompletedProcess(argv, 0, b'{"ok": true, "staged": true}\n', b"")
+
+    monkeypatch.setattr(child.subprocess, "run", ran)
+
+    assert child.backfill_group(SLOT, (FOLD, "workstreams", FOLD)) is True
+
+    assert [request["folds"] for request in asked] == [[FOLD, "workstreams"]]
 
 
 @pytest.mark.parametrize("args, raw", [(["extra"], b"{}"), ([], b"not json")])
@@ -446,15 +473,24 @@ def test_main_answers_usage_for_a_bad_call(monkeypatch, args, raw):
 
 def test_stage_in_this_process_stages_the_savepoint(_child_mode_restored):
     _slot()
-    assert child._stage(os.environ["KIROCREW_HOME"], SLOT, FOLD) is True
+    assert child._stage(os.environ["KIROCREW_HOME"], SLOT, (FOLD,)) is True
     assert os.path.isfile(_staged())
+
+
+def test_stage_in_this_process_stages_every_fold_it_is_asked_for(_child_mode_restored):
+    """The child's body folds a group together and stages a savepoint for each fold."""
+    _slot()
+    folds = (FOLD, "workstreams")
+    assert child._stage(os.environ["KIROCREW_HOME"], SLOT, folds) is True
+    for name in folds:
+        assert os.path.isfile(child.staged_path(UNITS[-1], name)), name
 
 
 def test_stage_in_this_process_reports_nothing_for_a_slot_that_earns_no_savepoint(
     _child_mode_restored,
 ):
     _slot(entries=10)
-    assert child._stage(os.environ["KIROCREW_HOME"], SLOT, FOLD) is False
+    assert child._stage(os.environ["KIROCREW_HOME"], SLOT, (FOLD,)) is False
     assert not os.path.exists(_staged())
 
 

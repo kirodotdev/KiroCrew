@@ -434,34 +434,60 @@ describe('ComputerUsePanel', () => {
 
   describe('permissionPollInterval', () => {
     const t0 = 1_000_000
+    const perms = (accessibility: string, screen_recording: string) => ({ accessibility, screen_recording, responsible_hint: '' })
+    const payload = (platform: string, accessibility: string, screen_recording: string, supported = true) => ({
+      platform,
+      supported,
+      permissions: perms(accessibility, screen_recording),
+    })
+    const mac = (accessibility: string, screen_recording: string) => payload('macos', accessibility, screen_recording)
 
-    it('stops for every state the backend documents as terminal', () => {
-      // The panel must stop polling on the shapes the backend itself returns as
-      // normal: `unknown` (the probe could not run) and `unsupported` (no TCC on
-      // this platform). Re-polling while accessibility !== 'granted' never
-      // terminates on those. Each tick spawns a permission-probe child process.
-      expect(permissionPollInterval('granted', t0, t0)).toBe(false)
-      expect(permissionPollInterval('unknown', t0, t0)).toBe(false)
-      expect(permissionPollInterval('unsupported', t0, t0)).toBe(false)
+    it('stops once each grant is granted or unsupported', () => {
+      // Each tick spawns a permission-probe child process, so the poll ends as
+      // soon as a re-probe cannot change either row.
+      expect(permissionPollInterval(mac('granted', 'granted'), t0, t0)).toBe(false)
+      expect(permissionPollInterval(mac('granted', 'unsupported'), t0, t0)).toBe(false)
+      expect(permissionPollInterval(mac('unsupported', 'unsupported'), t0, t0)).toBe(false)
       // No data yet: the initial fetch is in flight, nothing to schedule against.
       expect(permissionPollInterval(undefined, t0, t0)).toBe(false)
     })
 
-    it('polls while a grant is genuinely outstanding', () => {
-      // Granting in System Settings flips the row without a reload.
-      expect(permissionPollInterval('missing', t0, t0)).toBe(5000)
-      expect(permissionPollInterval('missing', t0, t0 + 60_000)).toBe(5000)
+    it('polls while either grant is missing', () => {
+      // Granting either one in System Settings flips its row without a reload.
+      expect(permissionPollInterval(mac('missing', 'granted'), t0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('granted', 'missing'), t0, t0 + 60_000)).toBe(5000)
+    })
+
+    it('retries unknown inside the bound', () => {
+      // A probe that timed out reads unknown on a host that may hold both grants.
+      expect(permissionPollInterval(mac('unknown', 'granted'), t0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('granted', 'unknown'), t0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('unknown', 'unknown'), t0, t0 + 180_000)).toBe(false)
+    })
+
+    it('never polls off macOS, whatever the probe answered', () => {
+      for (const platform of ['windows', 'linux']) {
+        expect(permissionPollInterval(payload(platform, 'unknown', 'unknown'), t0, t0)).toBe(false)
+        expect(permissionPollInterval(payload(platform, 'missing', 'missing'), t0, t0)).toBe(false)
+      }
+    })
+
+    it('never polls a Mac whose driver is unsupported', () => {
+      // That view shows no grant row, and a Mac whose frameworks did not load reads
+      // unknown on every probe.
+      expect(permissionPollInterval(payload('macos', 'unknown', 'unknown', false), t0, t0)).toBe(false)
+      expect(permissionPollInterval(payload('macos', 'missing', 'missing', false), t0, t0)).toBe(false)
     })
 
     it('stops once the bound elapses, even while still missing', () => {
-      expect(permissionPollInterval('missing', t0, t0 + 180_000)).toBe(false)
-      expect(permissionPollInterval('missing', t0, t0 + 600_000)).toBe(false)
+      expect(permissionPollInterval(mac('missing', 'missing'), t0, t0 + 180_000)).toBe(false)
+      expect(permissionPollInterval(mac('missing', 'missing'), t0, t0 + 600_000)).toBe(false)
     })
 
     it('treats a zero start time as "no deadline yet" rather than expired', () => {
       // `now - 0` is an enormous elapsed time, so without the guard an unset start
       // would read as already past the bound and kill the poll the row needs.
-      expect(permissionPollInterval('missing', 0, t0)).toBe(5000)
+      expect(permissionPollInterval(mac('missing', 'granted'), 0, t0)).toBe(5000)
     })
   })
 

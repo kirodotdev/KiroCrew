@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from kiro_crew.sandbox_launcher_program import (
         _ELOOP,
         _MNT_DETACH,
+        _MS_BIND,
         _MS_NODEV,
         _MS_NOEXEC,
         _MS_NOSUID,
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
         _S_IFLNK,
         _S_IFMT,
         _S_IFREG,
+        _mount_id_of,
+        _stand_in_mkdtemp,
     )
 
 
@@ -120,8 +123,8 @@ def _mount_or_warn(launch, source, target, flags, what):
     return True
 
 
-def _retire_stage_or_die(launch, stage, what):
-    """Take a private window's staging mount out of the namespace, or refuse to exec.
+def _retire_stage_or_die(launch, stage, what, stage_id):
+    """Put a private window's staging mount out of the payload's reach, or refuse to exec.
 
     The stage exists for one reason: to hold the window's real inode while the bind
     that hides its parent tree lands, so the window can be bound back at its own path.
@@ -137,22 +140,83 @@ def _retire_stage_or_die(launch, stage, what):
     best-effort -- it is an empty dir on a tmpfs, and a failure to remove it exposes
     nothing.
 
-    Refuses on failure for the reason ``_mount_or_die`` does: a surviving stage is
-    precisely the exposure the mask is here to prevent, nothing downstream looks for it,
-    and the payload would run believing the leaf is hidden.
+    A container policy can let ``mount`` through and refuse ``umount2``. The stage is
+    then covered instead (:func:`_cover_stage`), through a descriptor opened on its name
+    and held to *stage_id*, the identity the staging bind presents, which is the
+    window's. The spawn refuses when neither the detach nor the cover holds, for the
+    reason ``_mount_or_die`` does: a reachable stage is precisely the exposure the mask
+    is here to prevent, nothing downstream looks for it, and the payload would run
+    believing the leaf is hidden.
     """
     if launch.libc.umount2(_path_bytes(stage), _MNT_DETACH) != 0:
         _err = ctypes.get_errno()
-        sys.exit(
-            "sandbox: BLOCKED -- could not retire the staging mount for %s: errno %d "
-            "(%s). It is a second path to that tree, so the agent would run with a "
-            "masked path reachable. Lower agent.sandbox to run without this control "
-            "deliberately." % (what, _err, os.strerror(_err))
+        try:
+            _sfd = os.open(stage, _O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+        except OSError as exc:
+            _not_covered = str(exc)
+        else:
+            try:
+                _st = os.fstat(_sfd)
+                if (_st.st_dev, _st.st_ino) != tuple(stage_id):
+                    _not_covered = "its name does not reach the staging mount"
+                else:
+                    _not_covered = _cover_stage(
+                        launch,
+                        _sfd,
+                        stage,
+                        "the staging mount for %s (umount2 errno %d)" % (what, _err),
+                    )
+            finally:
+                os.close(_sfd)
+        if _not_covered is not None:
+            sys.exit(
+                "sandbox: BLOCKED -- could not retire the staging mount for %s: errno %d "
+                "(%s), and could not cover it: %s. It is a second path to that tree, so "
+                "the agent would run with a masked path reachable. Lower agent.sandbox "
+                "to run without this control deliberately."
+                % (what, _err, os.strerror(_err), _not_covered)
+            )
+        sys.stderr.write(
+            "sandbox: WARNING -- could not detach the staging mount for %s (errno %d); "
+            "covered it instead\n" % (what, _err)
         )
+        return
     try:
         os.rmdir(stage)
     except OSError:
         pass
+
+
+def _cover_stage(launch, stage_fd, stage, what):
+    """Bind a fresh empty stand-in over the stage mount *stage_fd* holds; ``None``, or why not.
+
+    For a stage ``umount2`` would not detach. Once covered, the stage's name reaches an
+    empty directory, and the payload cannot lift the cover: its seccomp filter denies
+    ``mount`` and ``umount2``. *stage_fd* must hold the ROOT of the stage mount, a
+    directory whose ``..`` sits on another mount. An entry that only carries the same
+    identity -- the window's own, renamed onto the stage's name by a same-uid process
+    when the stage sits on a host-shared root -- is refused, because a cover there
+    leaves the stage itself reachable under the name it was moved to. The cover's bind
+    goes through :func:`_mount_or_die`, naming *what*, and the name is read back
+    afterwards (:func:`_verify_masked_name`); each refuses on its own.
+    """
+    try:
+        _up = os.open("..", _O_PATH | os.O_DIRECTORY, dir_fd=stage_fd)
+    except OSError as exc:
+        return str(exc)
+    try:
+        _here, _above = _mount_id_of(stage_fd), _mount_id_of(_up)
+    finally:
+        os.close(_up)
+    if _here is None or _above is None or _here == _above:
+        return "its name does not reach the staging mount"
+    _cover = _path_bytes(_stand_in_mkdtemp(launch))
+    _cover_id = _stand_in_identity(_cover)
+    _register_stand_in(launch, _cover_id, stage_fd)
+    _target = ("/proc/self/fd/%d" % stage_fd).encode()
+    _mount_or_die(launch, _cover, _target, _MS_BIND, "covering %s" % what)
+    _verify_masked_name(launch, _path_bytes(stage), _cover_id, stage)
+    return None
 
 
 def _register_stand_in(launch, stand_in_id, masked_fd):

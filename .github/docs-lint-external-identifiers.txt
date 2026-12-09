@@ -39,6 +39,9 @@ sessionPath
 sessionSubscribers
 sessionTtl
 
+# KAS engine sub-agent option the host can declare (mcp-apps.md)
+subagentSessions
+
 # kiro-cli and the Kiro agent protocol
 acp_client_name
 afterFileEdit
@@ -186,6 +189,7 @@ read_file_content
 read_slide_page
 read_slide_page_thumbnail
 redirect_uri_mismatch
+create_label
 search_events
 suggest_time
 toolUser
@@ -296,7 +300,6 @@ ActionBar
 collectFiles
 
 # Kiro CLI (Node) model methods (agent-host-contract.md)
-listModels
 restartModel
 
 # mimocode ACP `_meta` field, seen only in captured frames under
@@ -323,3 +326,9 @@ automaticTurnProfiling
 
 # The external Crew Tunnel app's package name (dashboard-token-auth.md)
 PdebieKiroCrewTunnelDist
+
+# A2UI web renderer, @a2ui/web_core (guides/a2ui-sample-mcp-server.md)
+MessageProcessor
+
+# Rust toolchain crate (build/desktop-app.md)
+compiler_builtins

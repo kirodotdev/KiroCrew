@@ -472,9 +472,12 @@ def learn_list(name: str, args: dict[str, Any]) -> str:
             if le.get("withheld_reason") == "volatile_session_fact"
             else ""
         )
+        key = le.get("key")
         lines.append(
             f"[{le.get('category', '?')}] {le['rule']}{withheld}"
             f"{_applies_suffix(le)}{_scope_suffix(le)}{_source_suffix(le)}"
+            # The id a memory.send card names this lesson by.
+            + (f" (id {key})" if isinstance(key, str) and key else "")
         )
     text = "\n".join(lines) + swept
     if len(text) > _LIST_RENDER_BUDGET:

@@ -117,6 +117,7 @@ def _dedicated_start_is_kas(cfg: Any, key: str) -> bool:
         cfg.agent.member_acp_backend,
         cfg.agent.acp_backend,
         crew_backend=crewmate_backend_pin(cfg, key),
+        required_pick=None,
     )
     return backend == ACP_BACKEND_KAS
 

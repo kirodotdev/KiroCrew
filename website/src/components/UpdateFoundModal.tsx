@@ -24,10 +24,12 @@ import { foldStableStamp } from '../utils/displayVersion'
 import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { useUpdateReminders } from '../hooks/useUpdateReminders'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
 import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
+import { saveFailureText } from '../api/apiError'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -292,11 +294,19 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // update only when a policy provider governs the install; an attached
   // gateway it does not bundle (adopted or remote) keeps the popup.
   // Mandatory updates still enforce their non-dismissible prompt.
+  // "Remind me about updates" turned off (Settings > About) keeps a voluntary
+  // popup shut. It waits for that read like it waits for the record, so it
+  // never opens on the default for a person who turned reminders off; a read
+  // that fails leaves reminders on. Read only once a candidate exists, like
+  // the record, so the browser-idle path still costs nothing.
+  const reminders = useUpdateReminders({ enabled: !!candidate })
   const onAboutPage = useLocation().pathname.replace(/\/+$/, '') === '/settings/about'
   const aboutShowsCandidate = candidate?.source === 'desktop' || !getUpdateApi() || gwPolicyManaged
   const open = !!candidate && !held && (required || !onAboutPage || !aboutShowsCandidate)
     && (required || (
       !handedOff
+      && reminders.settled
+      && reminders.on
       && recordLoaded
       && !sessionDismissed
       && shouldNudge(candidate.version, record, Date.now() / 1000)
@@ -476,7 +486,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
     persistInFlight.current = true
     persist.mutate(rec, {
       onSuccess: () => setDismissedVersion(rec.version),
-      onError: () => setPersistError(i18nT('components.updateFoundModal.could_not_save_choice')),
+      onError: (err: unknown) => setPersistError(saveFailureText(err, i18nT('components.updateFoundModal.could_not_save_choice'))),
       onSettled: () => { persistInFlight.current = false },
     })
   }

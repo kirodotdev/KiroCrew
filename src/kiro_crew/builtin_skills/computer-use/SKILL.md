@@ -32,6 +32,9 @@ Two things to internalise before your first call:
   the user's pointer. On the open-source driver that is the only delivery: when the
   desktop cannot do it, the refusal says so and names `element_index` for a
   coordinate click; a drag, key press or scroll has no other route, so report it.
+- **Relay what a result says about the user's pointer and focus.** On every driver,
+  when an action moved the user's real pointer or took their keyboard focus, the
+  result says so, a refusal included. Nothing moves either back, so tell the user.
 
 ### Which driver runs
 
@@ -43,8 +46,7 @@ The tools, element indexes and refusals are the same with either. What
 differs:
 
 - **Windows, own driver**: no per-process input, so a keystroke takes the user's
-  keyboard focus and a coordinate click moves their real cursor — the result says
-  so; relay it.
+  keyboard focus and a coordinate click moves their real cursor; relay it.
 - **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
   and `app_post` do not exist here; coordinate clicks and drags run in the
   background, and `global` is refused for both, because it would send the input to
@@ -385,8 +387,9 @@ this is what stops you clicking the same wrong index four times:
   blank `textfield` where you expected "Search" — the tree cannot disambiguate them.
   Use position, or use the containing element.
 - **A near-empty tree from an app that clearly has content.** Electron apps (Slack,
-  VS Code, Obsidian, Freeform) need an accessibility opt-in that takes ~2s; the first
-  snapshot can be a 3-node stub. Snapshot once more before concluding anything.
+  VS Code, Obsidian, Freeform) need an accessibility opt-in that takes ~2s, so the
+  first `computer_get_state` is slow (wait; do not fire a second call) and can
+  return a 3-node stub. Snapshot once more before concluding anything.
 - **The tree disagrees with the screenshot.** Trust the screenshot about what EXISTS
   and the tree about what is ADDRESSABLE. If a control is visible in the image but
   absent from the outline, it is a coordinate target, not a missing feature.
@@ -396,10 +399,6 @@ this is what stops you clicking the same wrong index four times:
 
 ## Things that will bite you if you do not know them
 
-- **Electron apps are slow on the first snapshot.** Slack, VS Code and Obsidian
-  need an accessibility opt-in that takes ~2 seconds to take effect. The first
-  `computer_get_state` on one of them looks like a hang and is not. Wait for it;
-  do not fire a second call.
 - **A password field can look ordinary.** It renders as `<secure>` and its value
   is never shown to you. A window containing one gets **no screenshot at all** —
   that is deliberate, not a bug.

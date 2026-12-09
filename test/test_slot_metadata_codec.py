@@ -67,6 +67,7 @@ _POPULATED: dict = {
     "context_withheld": frozenset({"lessons", "memory"}),
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
+    "session_title_notice": {"app": "ws-app", "item_id": "new-workspace", "project_dir": "/srv/p"},
     "project": "/srv/p",
     "_project_picked": True,
     "executor": "remote",
@@ -332,6 +333,9 @@ def test_every_field_a_purpose_reads_round_trips_and_every_other_is_left_alone(
     state = _state(tmp_path, monkeypatch)
     source = _populated(state)
     meta = json.loads(json.dumps(codec.encode(source, merge=merge, folds=_slot_folds(source))))
+    # Read back as the conversation's only tab: with the source still live on it, the
+    # read-back slot would be a second tab, which never takes the title notice record.
+    state._slots.pop(source.key)
     # A recent restore shows the session list's title, which is the line's. Read
     # under the linked thread's own transcript, the file a linked slot saves to.
     own = transcript_stem(_POPULATED["linked_session_key"])

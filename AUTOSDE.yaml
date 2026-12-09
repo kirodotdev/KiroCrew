@@ -684,6 +684,24 @@ custom-rules:
       change was open and main went red (fixed in cf5a3845d5, #47944).
       Say nothing for other Python changes.
 
+  - id: a-shell-byte-filter-runs-in-the-c-locale
+    blocking: false
+    file-patterns:
+      - "**/*.sh"
+      - ".github/workflows/*.yml"
+      - ".github/actions/**"
+    rule: |
+      When an added or changed shell line pipes raw bytes (a `git cat-file`
+      blob, a `head -c` slice, a binary file) into `tr`, `sed`, `grep`, `awk`,
+      `cut` or `wc -m` without `LC_ALL=C` on that tool, leave ONE non-blocking
+      note: put `LC_ALL=C` in front of it. GNU tools read bytes in any locale,
+      but the macOS tools read the locale's charset, and in `en_US.UTF-8` they
+      stop with `Illegal byte sequence` at the first invalid byte. With
+      `|| true` or an unchecked pipe the result is silently empty (#48253:
+      every binary read as text on macOS, fixed in #48597). Say nothing when
+      the input is text the script itself wrote, or when the tool already runs
+      under `LC_ALL=C` (testing-conventions § Host tool dialects).
+
   - id: top-level-imports
     blocking: false
     file-patterns:
@@ -1815,6 +1833,14 @@ custom-rules:
       A cap on how many items are stored bounds memory only when every STORED
       FIELD of an item is bounded too. 4096 rows of an unbounded title is
       unbounded, and the cap's own comment will say the growth is refused.
+
+      Beyond the bounds required below, this rule asks for no cap. FLAG a missing
+      bound only when the finding names what runs out without it (memory, disk, a
+      hang, a leak, another program's crash).
+
+      At its limit, a bound keeps the rest working: page, split, or refuse only the
+      part that is over and say so. FLAG a bound that drops or denies everything
+      because one part was over, or that the person cannot see.
 
       Found in review here: the native-child roster capped its ROW COUNT at 4096
       and type-checked the id, while each row also retained a backend-authored

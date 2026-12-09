@@ -1341,11 +1341,14 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
 def _load_config() -> object | None:
     """The ``KiroCrewConfig`` every threshold reader here resolves against.
 
-    Fingerprint-cached by the loader, so calling it per probe is cheap. Returns
+    Every turn probes, so the object comes from ``config.load_memo`` while the
+    config files are unchanged; it is shared across calls and only read. Returns
     ``None`` on any failure so the caller falls back to the shipped defaults.
     """
     try:
-        return KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        return load_memo.memoized("resource_status.config", KiroCrewConfig.load, lambda c: c)
     except Exception:  # pragma: no cover - defensive
         return None
 

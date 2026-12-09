@@ -96,6 +96,7 @@ from kiro_crew.work_vocab import (
     WORK_ASK_WHAT_CHARS,
     WORK_ASK_WHY_CHARS,
     WORK_REASON_STATUSES,
+    verdict_after_report,
     worker_statuses,
 )
 
@@ -115,7 +116,7 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
         return None
     conductor = _as_str(raw.get("conductor_slot_key"))
     item_id = _as_str(raw.get("item_id"))
-    if not conductor or not _ITEM_ID_RE.match(item_id):
+    if not conductor or not _ITEM_ID_RE.fullmatch(item_id):
         return None
     return conductor, item_id
 
@@ -707,6 +708,9 @@ def _write_item_action(
                 _write_binding(checked_worker, slot_key, checked_id)
                 try:
                     item.worker_session_key = checked_worker
+                    # The new worker has not reported; a wake_at here was left by a
+                    # released worker (apply_local_release keeps it).
+                    item.wake_at = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)
@@ -820,7 +824,8 @@ def apply_worker_report(
 
     ``reason`` rides only on ``blocked`` / ``question``, and ``wake_at`` (when the
     worker will resume) only on ``progress``. Every report replaces those two and
-    ``discussion``, so a later report without one clears it.
+    ``discussion``, so a later report without one clears it. A ``done`` also clears a
+    ``fail`` verdict (:func:`~kiro_crew.work_vocab.verdict_after_report`).
 
     No ``verdict``, ``state``, ``acceptance``, ``decision`` or ``round`` parameter,
     so a worker cannot accept itself or widen its bar; ``status: done`` only
@@ -865,6 +870,7 @@ def apply_worker_report(
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
         item.status = checked_status
         item.reason = checked_reason
+        item.verdict = verdict_after_report(checked_status, item.verdict)
         item.wake_at = checked_wake_at
         item.discussion = checked_discussion
         item.summary = checked_summary
