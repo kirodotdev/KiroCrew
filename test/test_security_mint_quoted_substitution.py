@@ -226,6 +226,10 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     # raised by CI's security scope candidates on a later head
+    f'OUT="$({_N} status 2>&1 | grep -v "isn{_Q}t")"\necho "$OUT"\ngrep -n {_V} ~/.{_N}/logs/gateway.log',
+    # raised by the GPT lane on a later head
+    f'git grep -n -e "kiro{_Q}crew" -- {_V}',
+    # raised by CI's security scope candidates on a later head
     f'NOTE=$(printf "Don{_Q}t rotate the {_V} yet: {_N} %s\\n" "$({_N} --version)"); echo "$NOTE" >> ops.md',
     f'TITLE="fix({_N}): {_V} refresh $(date +%F)"; gh pr create --repo kirodotdev/KiroCrew --title "$TITLE" --body-file pr.md',
     # raised by the GPT lane on a later head
