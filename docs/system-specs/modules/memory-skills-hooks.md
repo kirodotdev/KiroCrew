@@ -11670,7 +11670,9 @@ A resume whose transcript was compacted since its last re-injection
 agent prompt, memory navigation, skills index and reply preferences included. The
 mark that says so survives a restart (`session_compaction_mark.py` owns its
 copy): `mark_needs_reinjection` copies it to the
-session map (`session_map.COMPACTED_FLAG`), `consume_needs_reinjection` reads it
+session map (`session_map.COMPACTED_FLAG`), and so do the arms that keep a session
+whose `/compact` may still finish (a dispatched Claude compact that timed out, an
+in-place compact with no status), `consume_needs_reinjection` reads it
 once per session record, a landed turn (`note_turn_landed`) clears it, and a fresh
 claim (`note_session_head`) drops it.
 The `[SESSION RESUMED` marker does not say where the session start sits: an
