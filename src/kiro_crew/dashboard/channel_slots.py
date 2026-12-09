@@ -639,17 +639,17 @@ def surface_channel_session(
     # Persisted tags are applied on EVERY surface, not just first filing: the
     # filing write stores the inherited tags atomically with the filing marker
     # (see reconcile), so a restore after a crash — where the marker exists but
-    # the slot never saved — recovers them from here. Validation is the shared
-    # authority-aware helper, matching the three sibling restore paths: it
-    # fails OPEN when the vocabulary is unreadable (_tags_authoritative=False),
-    # because pruning against an unknown vocabulary would drop every id, the
-    # next save would persist the loss, and the sticky filing marker blocks
-    # re-inheritance forever. Imported locally to avoid the module cycle
-    # through chat_persistence (chat_tags → chat_persistence → this module).
-    from kiro_crew.dashboard.chat_tags import validate_folder_tag_ids
+    # the slot never saved — recovers them from here. The line is a persisted
+    # value, read like a dashboard chat's (`metadata_codec._read_tags`): an id
+    # the vocabulary does not list (a stale or restored tags.json) is hidden,
+    # not dropped, and the next save writes it back; an unreadable vocabulary
+    # hides nothing. Dropping it would make the loss permanent, since the
+    # sticky filing marker blocks re-inheritance.
+    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, split_tag_ids
 
+    shown_tags, slot._hidden_tag_ids = split_tag_ids(meta.get("tags"), known_tag_ids(state))
     tags_changed = False
-    for tid in validate_folder_tag_ids(meta.get("tags"), state):
+    for tid in shown_tags:
         if tid not in slot.tags:
             slot.tags.append(tid)
             tags_changed = True

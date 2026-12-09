@@ -96,6 +96,17 @@ class ChannelTurn:
 
     ``None`` keeps the previous behavior exactly, so channels that do not set it
     are unaffected."""
+    honor_auto_approve: bool = True
+    """Whether the operator's auto-approve grants apply to this turn's sender.
+
+    ``False`` for a sender the channel admits but does not treat as its owner. The
+    process-wide YOLO grant, a trusted session and the ``spawn_run`` hook all
+    approve ahead of the approval ladder, so leaving them in place would hand the
+    owner's grant to every allow-listed peer. With it off, ``auto_approve_session``
+    and the hook predicate are not passed to ``TurnDriver`` and the ladder alone
+    decides: no decider means the tool is denied. ``tool_gate`` is unaffected.
+    Defaults True, so every existing adopter is byte-identical."""
+
     minimal_context: bool = False
     """Assemble the prompt WITHOUT the operator's private context.
 

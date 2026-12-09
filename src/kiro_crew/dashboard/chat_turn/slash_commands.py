@@ -831,6 +831,17 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     f"Warning: Prompt `{name}` exceeds size limit ({MAX_PROMPT_BYTES // 1000}KB).",
                 )
                 state.push_slots_update()
+            elif status == "wrong_encoding":
+                # Its refusal, naming the file's encoding, came back as the chip.
+                sel().log_tool_invocation(
+                    session_key="",
+                    agent=slot.agent or "kirocrew",
+                    source="dashboard",
+                    tool_name="prompt_expansion",
+                    tool_kind="prompt",
+                    outcome="wrong_encoding",
+                    metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
+                )
             else:
                 sel().log_tool_invocation(
                     session_key="",
