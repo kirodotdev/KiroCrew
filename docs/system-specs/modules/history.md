@@ -2875,6 +2875,15 @@ no longer destroy older turns.
   remains as a defense-in-depth fallback for legacy callers that pass no
   generation. Reconsolidating a few already-processed messages is harmless and
   idempotent; dropping unprocessed ones is a persisted data-integrity failure.
+  The generation guards only a consolidation in flight. A dashboard rewrite save
+  that lands after one finished compares, under the transcript lock, the message
+  rows below `last_consolidated` in the payload it writes with the rows on disk
+  (`metadata_line.consolidated_rows_kept`) and lowers the marker to the first row
+  that differs or is gone, so a rewind, regenerate or edit that keeps the chat as
+  long or longer has the replaced rows read again. A rewrite that leaves every
+  row below the marker in place keeps it, and an append save compares nothing.
+  Each rewrite save decides against the file it replaces, so a rewrite retried
+  after a failed write decides again.
 - **Client-supplied row `meta` survives the whole path (the client-meta
   survival contract).** The `meta` a dashboard send carries (`POST /api/chat`
   body) rides onto the user row it becomes and reaches every
