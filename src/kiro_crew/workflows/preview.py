@@ -19,7 +19,9 @@ exactly one ``unknown`` node naming the construct, and every node found inside i
 marked ``certain: False``:
 
 * ``if`` / ``for`` / ``while`` / ``async for`` / ``try`` (``except*`` too) /
-  ``match``, a conditional expression, and a comprehension — may not run, or may run a number of times only
+  ``match``, a conditional expression, the part of an ``and`` / ``or`` or a chained
+  comparison the run may skip, an ``assert`` message (each fenced only when it draws
+  something), and a comprehension — may not run, or may run a number of times only
   the run knows.
 * ``ctx.parallel(<not a literal list or tuple>)`` — fan-out width is a runtime value.
 * ``ctx.pipeline(...)`` — width times stage count, both runtime.
@@ -338,6 +340,8 @@ class _Planner:
         self._current: Optional[dict[str, Any]] = None
         self._nodes = 0
         self.truncated = False
+        # Set by ``_visit_maybe`` while the part it walks has drawn nothing yet.
+        self._fence_owed = False
 
     # --- accumulation -------------------------------------------------------
 
@@ -369,6 +373,10 @@ class _Planner:
 
     def _add(self, kind: str, label: str, *, certain: bool, phase: Optional[str] = None) -> None:
         """Append one node, to *phase* when named explicitly, else to the current one."""
+        if self._fence_owed:
+            # The first node a part the run may skip draws: its fence goes in front.
+            self._fence_owed = False
+            self._add("unknown", "if", certain=False)
         if self._nodes >= MAX_PLAN_NODES:
             self.truncated = True
             return
@@ -426,6 +434,9 @@ class _Planner:
                 for inner in _branch_bodies(stmt):
                     self.visit_body(inner, certain=False)
                 return
+        if isinstance(stmt, ast.Assert):
+            self._visit_maybe([stmt.test], [stmt.msg] if stmt.msg else [], certain=certain)
+            return
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             self._visit_with(stmt, certain=certain)
             return
@@ -478,6 +489,24 @@ class _Planner:
                 body_certain = False
         self.visit_body(stmt.body, certain=body_certain)
 
+    def _visit_maybe(self, always: list[ast.expr], maybe: list[ast.expr], *, certain: bool) -> None:
+        """Walk *always*, then *maybe*, which the run may skip, behind one owed fence.
+
+        ``a or b`` / ``a and b`` (``b`` runs only when ``a`` left the answer open),
+        ``x < y < z`` (``z`` only when ``x < y``) and ``assert t, m`` (``m`` only when ``t``
+        fails) are conditional expressions spelled another way, so *maybe* is fenced and
+        uncertain the same way. The fence is owed, not drawn: ``_add`` draws it in front of
+        the first node *maybe* draws, so ``args.get("x") or "default"`` gets none.
+        """
+        for node in always:
+            self._visit_expr(node, certain=certain)
+        owed = self._fence_owed
+        self._fence_owed = True
+        for node in maybe:
+            self._visit_expr(node, certain=False)
+        # Still owed only when an enclosing part owed it and *maybe* drew nothing.
+        self._fence_owed = owed and self._fence_owed
+
     # --- expressions --------------------------------------------------------
 
     def _visit_expr(self, node: ast.AST, *, certain: bool) -> None:
@@ -495,6 +524,14 @@ class _Planner:
             # itself; anywhere else, the call that invokes it is the node.
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(node, ast.BoolOp):
+            self._visit_maybe(node.values[:1], node.values[1:], certain=certain)
+            return
+        if isinstance(node, ast.Compare):
+            self._visit_maybe(
+                [node.left, node.comparators[0]], node.comparators[1:], certain=certain
+            )
             return
         for node_type, word in _BRANCHING_EXPRS:
             if isinstance(node, node_type):
