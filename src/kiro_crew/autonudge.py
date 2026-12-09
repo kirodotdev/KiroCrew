@@ -526,9 +526,11 @@ class AutoNudgeService:
         #: Loop ids whose ARMED tick a person's Fire now press armed; the memory hold
         #: lets that tick run. Dropped by any other arm and by the tick itself.
         self._manual_ticks: set[str] = set()
-        #: Work-ledger loops whose boot replay has not run yet. Any re-arm before that
-        #: tick (a turn's end, a settings update) replays at delay zero instead of at
-        #: the deadline (``_arm_from_deadline``); the tick drops it.
+        #: Work-ledger loops owed a tick at delay zero: a boot replay that has not run
+        #: yet, or a worker's push whose timer a cancel retired (``_cancel_timer``). Any
+        #: re-arm before that tick (a turn's end, a settings update) replays at delay
+        #: zero instead of at the deadline (``_arm_from_deadline``); the tick drops it,
+        #: and so do a pause (``update``), ``remove_sync`` and ``stop``.
         self._boot_replays: set[str] = set()
         #: Loop ids whose RUNNING tick was armed by a worker's push. Such a tick goes
         #: through the probe gate rather than spending the post-wake follow-up (the
@@ -1033,6 +1035,8 @@ class AutoNudgeService:
                 continue
             self._cancel_timer(loop_id)
         self._timers.clear()
+        # Nothing stopped owes a replay; ``start()`` marks each active loop again.
+        self._boot_replays.clear()
         if preserve_admitted:
             return
         self._reconcile_candidates.clear()

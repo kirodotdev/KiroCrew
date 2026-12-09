@@ -1373,7 +1373,12 @@ that moved AND whose status is in `work_vocab.wake_statuses` (`done`, `blocked`,
 would answer quiet. The first waking report arms the tick one batch window ahead
 (`conductor_wake.DEFAULT_WAKE_BATCH_SECS`) so reports that land together share one
 turn; a report from the only open item bound to a worker arms it at once, since no
-second report can join it. Which items those are is read off the same rendered board
+second report can join it. A conductor turn that ends inside the window keeps that tick,
+and one that a person's message or a settings update retired before it delivered
+(`_cancel_timer(owe_push=...)`, on an active loop only) is owed as a boot replay is
+(`_boot_replays`) and runs at the next arm, so the report never waits for the patrol's
+deadline; a replacing arm owes nothing. A pause, a removal or the service stopping drops
+the owed tick, so a revive starts a fresh countdown. Which items those are is read off the same rendered board
 (`state`, `worker_session_key`), so the subscriber still reads no store. It is the only wake: a worker's slot closing and a worker's turn
 ending reach none, and a crashed worker is surfaced by the item's `stale` / `orphaned`
 flags on the loop's scheduled tick.
