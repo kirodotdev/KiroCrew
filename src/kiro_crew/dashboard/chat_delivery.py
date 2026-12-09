@@ -29,7 +29,7 @@ from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
 )
-from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY, paste_meta
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
     STEER_POSSIBLY_DELIVERED_META,
@@ -587,6 +587,9 @@ async def steer_into_running_turn(
     send_id = normalize_send_id(send_id)
     quote = quote_meta(attachments)
     knowledge = knowledge_meta(attachments)
+    # The composer's collapsed paste blocks, kept on the row, its frame and the
+    # requeue entry, as a queued send keeps them (``queue_for_next_turn``).
+    pastes = paste_meta(attachments, message)
     attachments = attachment_meta(attachments)
     # Display attribution for an app-authored steer, kept separate from the
     # attachment-list reduction above (which allowlists only the file/paste
@@ -792,6 +795,7 @@ async def steer_into_running_turn(
         attachments
         or quote
         or knowledge
+        or pastes
         or app_label
         or app_actor
         or banner
@@ -817,6 +821,7 @@ async def steer_into_running_turn(
             **attachments,
             **quote,
             **knowledge,
+            **({PASTES_META_KEY: pastes} if pastes else {}),
             **({"relay": dict(relay_meta)} if relay_meta else {}),
             # The server-named Shared Crew author, so a requeued steer's drained row
             # names its person as the delivered row below does.
@@ -1215,6 +1220,10 @@ async def steer_into_running_turn(
         meta.update(attachments)
     if quote:
         meta.update(quote)
+    if knowledge:
+        meta.update(knowledge)
+    if pastes:
+        meta[PASTES_META_KEY] = pastes
     if banner and nudge_meta is None:
         # Already bounded and redacted by the caller (``normalize_banner``).
         meta[CHAT_BANNER_META_KEY] = banner
@@ -1303,6 +1312,10 @@ async def steer_into_running_turn(
         # Another open tab draws the steer row from this frame: without the
         # quote it would render the blockquote as text until a reload.
         push_payload.setdefault("meta", {}).update(quote)
+    if knowledge:
+        push_payload.setdefault("meta", {}).update(knowledge)
+    if pastes:
+        push_payload.setdefault("meta", {})[PASTES_META_KEY] = pastes
     if banner:
         push_payload.setdefault("meta", {})[CHAT_BANNER_META_KEY] = banner
     if relay_meta:
