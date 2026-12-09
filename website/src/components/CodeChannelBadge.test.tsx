@@ -154,11 +154,15 @@ describe('CodeChannelBadge header: the full link', () => {
     expect(a).toHaveAccessibleName(`${k('label')} #fix-login ${k('opens_in_slack')}`)
   })
 
-  it('a long channel name truncates, with the whole name in the tooltip', () => {
+  it('a long channel name shows whole from a wider row, never truncated, and is in the tooltip', () => {
     const long = 'a'.repeat(80)
     render(<CodeChannelBadge info={info({ channel_name: long })} variant="header" />)
-    expect(screen.getByTestId('code-channel-name')).toHaveClass('truncate', 'min-w-0')
+    expect(screen.getByTestId('code-channel-name').className).not.toContain('truncate')
+    expect(screen.getByTestId('code-channel-badge-header-words')).toHaveClass('hidden', '@[64rem]/chathead:inline-flex')
+    expect(screen.getByTestId('code-channel-link-glyph').getAttribute('class')?.split(/\s+/)).toEqual(
+      expect.arrayContaining(['hidden', '@[64rem]/chathead:inline']))
     expect(screen.getByRole('link').getAttribute('title')).toContain(`#${long}`)
+    expect(screen.getByRole('link')).toHaveAccessibleName(`${k('label')} #${long} ${k('opens_in_slack')}`)
   })
 
   it.each([
@@ -167,6 +171,20 @@ describe('CodeChannelBadge header: the full link', () => {
   ] as const)('a %s channel says so in words', (status, key) => {
     render(<CodeChannelBadge info={info({ status })} variant="header" />)
     expect(screen.getByTestId('code-channel-status').textContent).toBe(k(key))
+  })
+
+  it('a narrow header row narrows the chip to its Slack mark, its name kept for a screen reader', () => {
+    render(<CodeChannelBadge info={info({ status: 'archived' })} variant="header" />)
+    const a = screen.getByRole('link')
+    const words = screen.getByTestId('code-channel-badge-header-words')
+    expect(words).toHaveClass('hidden', '@[40rem]/chathead:inline-flex')
+    expect(words).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.getByTestId('code-channel-link-glyph').getAttribute('class')?.split(/\s+/)).toEqual(
+      expect.arrayContaining(['hidden', '@[40rem]/chathead:inline']))
+    // The chip never shrinks: the title truncates instead.
+    expect(a).toHaveClass('shrink-0', 'justify-center', 'border-dashed')
+    expect(a.className).not.toContain('chathead:shrink')
+    expect(a).toHaveAccessibleName(`${k('label')} #fix-login ${k('archived')} ${k('opens_in_slack')}`)
   })
 
   it('an unnamed channel shows the generic label', () => {
@@ -210,9 +228,22 @@ describe('SlackThreadLink: the header link to a mirrored Slack thread', () => {
     rerender(<SlackThreadLink slot={{ ...THREAD, links: [{ ...link, paused: true }] }} />)
     expect(screen.getByTestId('slack-thread-paused').textContent).toBe(k('thread_paused'))
     expect(screen.getByRole('link').getAttribute('title')?.split('\n')).toEqual([k('thread_open'), k('thread_paused_hint')])
+    expect(screen.getByRole('link')).toHaveAccessibleName(`${k('thread_label')} ${k('thread_paused')} ${k('opens_in_slack')}`)
     // A paused ORIGIN row is not the mirror this chip names.
     rerender(<SlackThreadLink slot={{ ...THREAD, links: [{ ...link, direction: 'origin', paused: true }] }} />)
     expect(screen.queryByTestId('slack-thread-paused')).toBeNull()
+  })
+
+  it('shows its words whole or drops to its Slack mark, never a fragment', () => {
+    render(<SlackThreadLink slot={THREAD} />)
+    const a = screen.getByRole('link')
+    // Fixed words: the chip never shrinks, so they never truncate.
+    expect(a).toHaveClass('shrink-0', 'justify-center')
+    expect(a).not.toHaveClass('shrink')
+    expect(screen.getByTestId('slack-thread-link-header-words')).toHaveClass('hidden', '@[40rem]/chathead:inline-flex')
+    expect(screen.getByTestId('code-channel-link-glyph').getAttribute('class')?.split(/\s+/)).toEqual(
+      expect.arrayContaining(['hidden', '@[40rem]/chathead:inline']))
+    expect(a).toHaveAccessibleName(`${k('thread_label')} ${k('opens_in_slack')}`)
   })
 
   it.each([
