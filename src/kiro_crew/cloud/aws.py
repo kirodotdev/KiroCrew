@@ -223,6 +223,11 @@ def assert_chokepoint_allowed(args: list[str]) -> None:
         )
 
 
+AWS_CLI_INSTALL_URL = (
+    "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+)
+
+
 class AWSError(Exception):
     """An ``aws`` CLI call failed.
 
@@ -387,7 +392,7 @@ def run_aws(
             # `cloud launch` on a bare install gets an actionable message.
             missing = (
                 "aws CLI not found — install it first "
-                "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) "
+                f"({AWS_CLI_INSTALL_URL}) "
                 "or run cloud-install.sh / install.ps1, then retry"
             )
             if not IS_POSIX:

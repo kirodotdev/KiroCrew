@@ -37,6 +37,7 @@ _OWNERS = tuple(
         "telegram",
         "stt",
         "browser",
+        "computer_use",
         "decisions",
         "telemetry",
     )

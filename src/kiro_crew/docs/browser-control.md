@@ -307,10 +307,12 @@ the page and stays on unless set with `kirocrew config set`.
 
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
-under **Local addresses the Preview tab can open** (Settings → Browser → More), and the agent does not drive it; an outside URL
+under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
 there answers "Open this in your Chrome, or ask Kiro". That list is also the only
 way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. Once the chat has browsed,
+the tab is open to the agent's browser too. A dev name you list there, such as
+`myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
+`127.0.0.1` and `[::1]` entries. Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
@@ -321,7 +323,7 @@ chat.
 |---|---|
 | Status card | which browser is connected and its state, Test, Disconnect |
 | Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
-| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses the Preview tab can open**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
+| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
 | Footer | nothing is uploaded; usage data and the cloud browser are off (not configurable) |
 
 The first visit walks through three steps (install the engine, connect your

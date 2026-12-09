@@ -62,6 +62,7 @@ from kiro_crew.messaging.dispatch import (
     store_predecessor,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.renderer import SilentRenderer
@@ -707,6 +708,15 @@ async def _run_turn(
             # already-named conversation.
             and not auto_title.is_titled(session_key)
         )
+        # The driver followed the partial text (or nothing) with the time-limit
+        # sentence as the turn's last text but leaves it out of what it returns.
+        # The record keeps the text the turn posted; voice, auto-title and
+        # the turn bookkeeping keep reading the returned text.
+        # A whitespace-only partial counts as no text, as the driver reads it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             # Circular import: the dashboard package imports the channel
             # transports on its boot path, so this edge only exists at call
@@ -747,7 +757,7 @@ async def _run_turn(
                 safe_text, safe_reply = await asyncio.to_thread(
                     lambda: (
                         _redact_at_write_boundary("user", row_text),
-                        _redact_at_write_boundary("assistant", accumulated),
+                        _redact_at_write_boundary("assistant", recorded_reply),
                     )
                 )
                 mirror_mids = project_channel_turn_live(

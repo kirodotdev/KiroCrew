@@ -73,6 +73,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers._shared_member_scope import (  # noqa: F401
         _MEMBER_SCOPE_KEY,
         MemberScope,
+        _audit_member_scope_decision,
         _audit_private_memory_denial,
         _cron_execution_from_registry,
         internal_memory_scope,

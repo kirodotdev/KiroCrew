@@ -691,6 +691,9 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({DASHBOARD_REFUSED_ENTRY_TYPE}),
         copy_state=_mistakes_copy,
         count_rows=_mistakes_rows,
+        # One past the base: a correction lands only on groups for its exact field, so
+        # an older savepoint can hold one on a longer name that ends with it; it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
     ),
     # The project report's fold, EAGER like every slot-keyed sibling. It is the widest
     # ``affects`` of the slot folds -- a work record, the unit opener and the three

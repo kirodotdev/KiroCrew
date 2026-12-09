@@ -119,7 +119,9 @@ OPEN_MAX = 8
 #: query is folded the same way, so rows written under 2 are rebuilt.
 #: 4: a user hit's stored sender stamps are redacted (``static_hit``), so hits
 #: stored under 3 with raw stamps are rebuilt.
-FORMAT_VERSION = 4
+#: 5: a link in a stored snippet and a hit's link count end at a fullwidth mark
+#: (``url_runs``), so hits stored under 4 with the longer link are rebuilt.
+FORMAT_VERSION = 5
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.

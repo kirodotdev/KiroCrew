@@ -85,7 +85,9 @@ class WeComConfig:
             "Let every member of the WeCom organization DM the bot, bypassing "
             "the allow-list. Safe-ish because a WeCom AI bot is reachable only "
             "inside your own org tenant (unlike globally addressable bots), "
-            "but it grants agent access to the whole company. Default off.",
+            "but it grants agent access to the whole company. Users not on the "
+            "allow-list can chat but get no tools; the owner and allowed_users "
+            "keep tools. Default off.",
             tags=["wecom"],
         ),
     )
@@ -406,7 +408,9 @@ class WeixinConfig:
             "DM Policy",
             "Who may DM the bot: 'allowlist' (only allowed_user_ids, the default), "
             "'open' (any sender), or 'disabled'. Defaults to allowlist with an empty "
-            "list, so a freshly connected bot authorizes NOBODY until you add an id.",
+            "list, so a freshly connected bot authorizes NOBODY until you add an id. "
+            "Under 'open', senders not on allowed_user_ids can chat but get no tools; "
+            "add your own id to keep tools.",
             tags=["weixin"],
         ),
     )

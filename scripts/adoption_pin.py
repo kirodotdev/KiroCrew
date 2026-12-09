@@ -92,8 +92,8 @@ from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54, §55). An
-#: app reads them as ``ctx.<seam>`` or feature-detects them with
+#: (app-kit-platform.md §30, §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54,
+#: §55). An app reads them as ``ctx.<seam>`` or feature-detects them with
 #: ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -127,6 +127,7 @@ _CONTEXT_SEAMS = {
     "slack": 50,
     "sealed_record": 54,
     "checkout_start_reservation": 57,
+    "seams": 66,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an

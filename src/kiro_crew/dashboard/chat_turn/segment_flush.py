@@ -312,6 +312,19 @@ def _cleared_segment_text(slot: _ChatSlot) -> str:
     return ""
 
 
+def _reset_segment_text(turn: _ChatTurn) -> None:
+    """Empty the turn's streamed text mid-segment and end its deferred cut.
+
+    ``turn._deferred_cut_text`` records the segment a tool call or approval
+    prompt deferred its cut over, and a compaction terminal keeps the pending
+    text only when it starts with that record. The record describes the text
+    this empties, so it ends with it: a record that outlived its text would
+    make the next terminal drop the answer streamed after it.
+    """
+    turn.assistant_text = _cleared_segment_text(turn.slot)
+    turn._deferred_cut_text = ""
+
+
 def _hold_segment_tail(slot: _ChatSlot, text: str, tail: str) -> str | None:
     """Leave *tail* off the slot's raw segment copy and return *text* without it.
 

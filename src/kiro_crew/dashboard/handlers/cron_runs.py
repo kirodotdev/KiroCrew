@@ -54,7 +54,77 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import _mark_source_li
 from kiro_crew.dashboard.state import DashboardState, SlotOrigin, note_crew_log_class
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
-from ._shared import guard_owner_surface_routes, owner_surface_guard, read_bounded_json
+from ._shared import (
+    RouteGuard,
+    _audit_member_scope_decision,
+    dashboard_owner_surface_guard,
+    guard_owner_surface_routes,
+    internal_memory_scope,
+    member_request_scope,
+    member_scope_denied_refusal,
+    owner_surface_guard,
+    read_bounded_json,
+)
+
+
+def _member_own_job_guard(operation: str, fallback: RouteGuard) -> RouteGuard:
+    """Admit a member session to its OWN job's run or history; else ``fallback``.
+
+    The cron MCP server names the calling session on ``cron_trigger`` and the
+    ``cron_list`` history read, so a member bound to a private store reaches
+    these routes as that member. The owner-surface check refuses every member
+    caller, which would refuse it its own job. A job whose ``session_key`` is
+    the verified calling session is that member's own; any other job id,
+    including a missing one, gets the owner-surface refusal unchanged. The read
+    is strict: a store that cannot confirm the owner answers 409, never admits.
+    A caller with no member store goes to ``fallback`` as before.
+
+    Every member decision here writes one SEL row through the member-scope writer
+    (``_audit_member_scope_decision``), off the event loop as every member denial
+    is, with ``session=<key> job_id=<id>`` in its resources: allowed, denied, or
+    error for a store that could not confirm the owner. The other returns write
+    their own row: ``internal_memory_scope`` for an unverified identity, and for a
+    caller that is not a member, ``fallback`` and the route behind it (the app gate's
+    ``_audit_app_cron`` rows; the owner check's refusal row; the owner's own call is
+    not a member decision).
+    """
+
+    async def guard(request: web.Request) -> web.Response | None:
+        store, refusal = await internal_memory_scope(request, operation)
+        if refusal is not None:
+            return refusal
+        if store is None:
+            return await fallback(request)
+        session = (await member_request_scope(request)).session or ""
+        job_id = request.match_info.get("job_id", "")
+        valid_id = _invalid_path_id_response(job_id, "job_id") is None
+        # A path id that fails the shape check is left out of the row.
+        named = f"session={session} job_id={job_id if valid_id else ''}"
+        if session and valid_id:
+            state: DashboardState = request.app["state"]
+            try:
+                job = await state.crons.get_job_async(job_id, strict=True)
+            except CronStoreBusy:
+                await _audit_member_scope_decision(operation, "error", "cron store busy", named)
+                return web.json_response(
+                    {
+                        "error": _CRON_BUSY_BODY["error"],
+                        "retryable": True,
+                        "code": "cron_store_busy",
+                    },
+                    status=409,
+                )
+            except CronStoreUnreadable as exc:
+                await _audit_member_scope_decision(
+                    operation, "error", "cron store unreadable", named
+                )
+                return _cron_unreadable_response(exc)
+            if job is not None and getattr(job, "session_key", None) == session:
+                await _audit_member_scope_decision(operation, "allowed", "", named)
+                return None
+        return await member_scope_denied_refusal(operation, named)
+
+    return guard
 
 
 async def _run_target_missing(state: DashboardState, job_id: str) -> web.Response:
@@ -495,8 +565,12 @@ guard_owner_surface_routes(
     globals(),
     member_scoped=frozenset(),
     resource_scoped={
-        name: owner_surface_guard(name)
-        for name in ("api_cron_run", "api_cron_ack", "api_cron_cancel")
+        **{name: owner_surface_guard(name) for name in ("api_cron_ack", "api_cron_cancel")},
+        # A member session may run and read the history of its own job only.
+        "api_cron_run": _member_own_job_guard("api_cron_run", owner_surface_guard("api_cron_run")),
+        "api_cron_history": _member_own_job_guard(
+            "api_cron_history", dashboard_owner_surface_guard("api_cron_history")
+        ),
     },
     dashboard_owner_only=True,
 )

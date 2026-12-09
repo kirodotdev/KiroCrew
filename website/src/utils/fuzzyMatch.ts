@@ -259,6 +259,17 @@ export function makeScoreThenNameComparator<T>(
 }
 
 /**
+ * Whether *text* holds *query* as a substring once both are folded the way
+ * {@link fuzzyMatch} folds them (spelling forms, accents, case). For the plain
+ * "contains" filters, so a box finds what the palette and the highlight find.
+ * A query that folds to nothing holds nothing.
+ */
+export function includesFolded(text: string, query: string): boolean {
+  const needle = fold(query).text
+  return needle.trim() !== '' && fold(text).text.includes(needle)
+}
+
+/**
  * Contiguous indices of the (case-insensitive) *query* within *text*, for
  * highlighting an exact matched term (e.g. inside a content-search snippet).
  * Empty when the query is blank or absent from the text. Complements
@@ -273,4 +284,31 @@ export function substringIndices(query: string, text: string): number[] {
   const i = needle ? hay.text.indexOf(needle) : -1
   if (i < 0) return []
   return originalIndices(hay, i, i + needle.length - 1)
+}
+
+/** *marks* as ranges of a *length*-character text: pairs of whole numbers in order, each inside the text.
+ *  A pair the page cannot slice (a gateway that sent something else) is left out, not guessed at. */
+export function usableMarks(marks: ReadonlyArray<unknown>, length: number): Array<[number, number]> {
+  const out: Array<[number, number]> = []
+  let pos = 0
+  for (const pair of marks) {
+    if (!Array.isArray(pair)) continue
+    const [start, end] = pair
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < pos || end <= start || end > length) continue
+    out.push([start, end])
+    pos = end
+  }
+  return out
+}
+
+/**
+ * Indices of a search snippet to highlight. *marks* are the gateway's own `[start, end]`
+ * spans of *text* (it read the query with the search's fold and operators, which a page
+ * cannot redo: `--force` is literal text, `strasse` matches `Straße`, two words match
+ * apart); a span the page cannot slice is skipped. Without marks (an older gateway, a
+ * peer's row) it is the literal {@link substringIndices} of the whole query.
+ */
+export function snippetIndices(query: string, text: string, marks?: ReadonlyArray<readonly [number, number]>): number[] {
+  if (!marks) return substringIndices(query, text)
+  return usableMarks(marks, text.length).flatMap(([start, end]) => Array.from({ length: end - start }, (_, k) => start + k))
 }

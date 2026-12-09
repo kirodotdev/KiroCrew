@@ -292,6 +292,7 @@ def spec_keys_without_carrier(
     discards_mcp_oauth: bool = False,
     withholds_oauth_secret: bool = False,
     sends_oauth_secret: bool = False,
+    oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
 ) -> list[str]:
@@ -318,6 +319,9 @@ def spec_keys_without_carrier(
     block is then named the same way, whatever the engine keeps. With
     *sends_oauth_secret* (an engine that takes a secret through ``setClientSecret``),
     a confidential block that keeps a ``clientId`` is sent and so not named.
+    *oauth_features* are the engine's ``oauth`` wire features
+    (``kas_engine_features.version_features``): a block that keeps only a ``mode``
+    the engine takes is sent, and so not named.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
     lost.extend(projected_resources(spec.get("resources"))[1])
@@ -329,6 +333,7 @@ def spec_keys_without_carrier(
             _registry_governed,
             withheld_only=not discards_mcp_oauth,
             sends_secret=sends_oauth_secret,
+            features=oauth_features,
         )
         lost.extend(oauth_lost_keys(servers))
     raw = spec.get("toolsSettings")

@@ -208,6 +208,22 @@ def pinned_builtin_command_ids() -> set[str]:
         return set()
 
 
+def unloadable_profile_pin_ids() -> set[str]:
+    """Every pin-only row id while a governance profile could not be loaded.
+
+    Such a profile may pin those rows, and a lost bind leaves no surface to
+    enforce them, so they are refused everywhere until it loads. Empty otherwise;
+    an error fails closed.
+    """
+    try:
+        from kiro_crew.platform.governance_profiles import profile_load_failed
+
+        failed = profile_load_failed()
+    except Exception:
+        failed = True
+    return {rule.id for rule in PIN_ONLY_DENIED_RULES} if failed else set()
+
+
 def pinned_builtin_command_ids_for_snapshot() -> set[str]:
     """Built-in rule ids pinned by the ceiling OR by ANY loaded profile.
 
@@ -239,7 +255,7 @@ def pinned_builtin_command_ids_for_snapshot() -> set[str]:
         ids |= _resolved_pin_ids(all_profile_pinned_commands(), "profile-pin")
     except Exception:
         pass
-    return ids
+    return ids | unloadable_profile_pin_ids()
 
 
 class EffectiveDenied(list[str]):
@@ -299,14 +315,18 @@ def default_effective_denied() -> list[str]:
     """The set for a caller with none: default-on rows plus rows the ceiling pins.
 
     A pin-only row is enforced only when pinned, so this default must add the
-    active ceiling's pins (an in-memory read). If they cannot be resolved, the
+    active ceiling's pins (an in-memory read), and every pin-only row while a
+    profile could not be loaded (``unloadable_profile_pin_ids``, which re-stats the
+    profiles dir only off the event loop). If the ceiling's pins cannot be resolved, the
     default-on set is kept: a pin failure never drops a default rule.
     """
     try:
         pins = pinned_builtin_command_ids()
     except Exception:
         pins = set()
-    return compute_effective_denied(BUILTIN_DENIED_RULES, (), False, (), pins)
+    return compute_effective_denied(
+        BUILTIN_DENIED_RULES, (), False, (), pins | unloadable_profile_pin_ids()
+    )
 
 
 def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | None":

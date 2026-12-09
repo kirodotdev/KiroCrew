@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         carry_provenance,
         durable_row_count,
         effective_session_key,
+        first_row_time,
         logger,
         redact_display_content,
         remember_unknown_row_fields,
@@ -185,6 +186,7 @@ def _apply_restored_open_slot(
     member_identity: tuple[str, str] | None = _IDENTITY_UNRESOLVED,
     agent: str | None = None,
     effort_marker: bool = False,
+    first_row_at: str | None = None,
     conv_log: ConversationLog | None = None,
     started: float | None = None,
     preserve_remote_only: bool = False,
@@ -298,6 +300,7 @@ def _apply_restored_open_slot(
         _prefetched_member_identity=member_identity,
         _prefetched_agent=agent,
         _prefetched_effort_marker=effort_marker,
+        _prefetched_first_row_at=first_row_at,
         _lazy_tail=tail if messages is None else None,
         pending_backfills=pending_backfills,
     )
@@ -477,6 +480,7 @@ def _rehydrate_slot_from_history(
     _prefetched_member_identity: tuple[str, str] | None = _IDENTITY_UNRESOLVED,
     _prefetched_agent: str | None = None,
     _prefetched_effort_marker: bool = False,
+    _prefetched_first_row_at: str | None = None,
     _lazy_tail: list[dict] | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
 ) -> _ChatSlot | None:
@@ -578,6 +582,7 @@ def _rehydrate_slot_from_history(
         cfg=_restore_cfg,
         model_map=kiro_model_map,
         effort_marker=_prefetched_effort_marker,
+        first_row_at=_prefetched_first_row_at,
     )
     try:
         slot = state.get_or_create_slot(slot_name, **_metadata_codec.slot_args(meta, purpose))
@@ -854,6 +859,11 @@ async def _rehydrate_slot_from_history_noted(
     if messages is None:
         return None
     meta = _meta
+    first_row_at = (
+        await asyncio.to_thread(first_row_time, conv_log, history_key, meta)
+        if not meta.get("created_at")
+        else ""
+    )
     # Read the spool HERE, before the build: an await after it would let a
     # deletion land while the published slot is held. Filesystem work stays in
     # the prefetch phase, the apply stays synchronous.
@@ -908,6 +918,7 @@ async def _rehydrate_slot_from_history_noted(
         _prefetched_member_identity=_member_id,
         _prefetched_agent=agent,
         _prefetched_effort_marker=effort_marker,
+        _prefetched_first_row_at=first_row_at,
         pending_backfills=pending_backfills,
     )
     if _restored is not None:
@@ -1071,6 +1082,7 @@ def _apply_recent_session(
     member_identity: tuple[str, str] | None = _IDENTITY_UNRESOLVED,
     agent: str | None = None,
     effort_marker: bool = False,
+    first_row_at: str | None = None,
     pending_backfills: list[tuple[str, dict]] | None = None,
     lazy_tail: list[dict] | None = None,
 ) -> None:
@@ -1121,6 +1133,7 @@ def _apply_recent_session(
         cfg=_restore_cfg,
         model_map=kiro_model_map,
         effort_marker=effort_marker,
+        first_row_at=first_row_at,
         listing=session,
         history_key=key,
     )
