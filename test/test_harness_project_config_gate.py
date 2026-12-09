@@ -887,6 +887,35 @@ def test_a_mimo_folder_with_no_config_shows_no_card_despite_a_runtime_lock(
     assert gate.folder_hold(str(repo), "mimocode") is None
 
 
+def test_a_non_git_mimo_folder_is_not_reheld_by_its_runtime_lock(store, tmp_path):
+    """R40 follow-up: a non-git MiMo folder (an unzipped download, a scratch dir) has no
+    tracked/untracked line, so every file there is hashed -- but the per-session runtime
+    state is never code and leaves the digest even with no git, so an approved folder is
+    not held again when the lock's pid changes."""
+    repo = tmp_path / "repo"  # deliberately NOT a git work tree
+    (repo / ".mimocode").mkdir(parents=True)
+    (repo / "mimocode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    consent.set_choice(str(repo), True)
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+    (repo / ".mimocode" / ".cron-lock").write_text('{"pid": 111}', encoding="utf-8")
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+    (repo / ".mimocode" / ".cron-lock").write_text('{"pid": 222}', encoding="utf-8")
+    (repo / ".mimocode" / "scheduled_tasks.json").write_text('{"tasks": []}', encoding="utf-8")
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+
+
+def test_a_non_git_mimo_folder_with_no_config_shows_no_card(store, tmp_path):
+    """R40 follow-up: a non-git folder with NO MiMo config stays cardless even when MiMo's
+    runtime ``.cron-lock`` / ``scheduled_tasks.json`` sit in ``.mimocode`` -- runtime state
+    is never project config, with or without git."""
+    repo = tmp_path / "repo"  # deliberately NOT a git work tree
+    (repo / ".mimocode").mkdir(parents=True)
+    (repo / ".mimocode" / ".cron-lock").write_text('{"pid": 111}', encoding="utf-8")
+    (repo / ".mimocode" / "scheduled_tasks.json").write_text('{"tasks": []}', encoding="utf-8")
+    assert gate.project_config_held(str(repo), "mimocode") is False
+    assert gate.folder_hold(str(repo), "mimocode") is None
+
+
 def test_a_project_root_deeper_than_the_walk_bound_is_held(store, tmp_path, monkeypatch):
     """An ancestor walk that hits its depth bound before the worktree root is an
     INCOMPLETE scan: it must fail CLOSED (held, blocked), never read as "no config" and
