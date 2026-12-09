@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import kiro_crew.dashboard.chat_folders as cf
 import kiro_crew.dashboard.chat_folders_paths as cfp
 from kiro_crew.dashboard.chat_folders_paths import (
     _validate_project_dir,
@@ -41,7 +42,7 @@ def _record_filesystem(monkeypatch) -> dict[str, MagicMock]:
 
 @pytest.mark.parametrize("unc", _UNC_SPELLINGS)
 def test_project_dir_refuses_a_unc_path_before_resolving_it(monkeypatch, unc):
-    monkeypatch.setattr(cfp, "unc_probe_allowed", lambda raw: False)
+    monkeypatch.setattr(cf, "unc_probe_allowed", lambda raw: False)
     calls = _record_filesystem(monkeypatch)
 
     resolved, err = _validate_project_dir(unc)
@@ -54,7 +55,7 @@ def test_project_dir_refuses_a_unc_path_before_resolving_it(monkeypatch, unc):
 
 @pytest.mark.parametrize("unc", _UNC_SPELLINGS)
 def test_steering_dirs_keep_their_unc_refusal(monkeypatch, unc):
-    monkeypatch.setattr(cfp, "unc_probe_allowed", lambda raw: False)
+    monkeypatch.setattr(cf, "unc_probe_allowed", lambda raw: False)
 
     resolved, err = _validate_steering_dirs([unc])
 
@@ -68,7 +69,7 @@ def test_project_dir_refuses_a_local_spelling_that_resolves_to_a_share(monkeypat
     Otherwise the stored resolved value fails the raw gate on every later read,
     and the folder saves but can never start a chat.
     """
-    monkeypatch.setattr(cfp, "unc_probe_allowed", lambda raw: False)
+    monkeypatch.setattr(cf, "unc_probe_allowed", lambda raw: False)
     calls = _record_filesystem(monkeypatch)
     calls["realpath"].side_effect = lambda p: "//host.invalid/share/proj"
 
@@ -82,7 +83,7 @@ def test_project_dir_refuses_a_local_spelling_that_resolves_to_a_share(monkeypat
 
 def test_project_dir_lets_an_allowed_share_reach_resolution(monkeypatch):
     """A share ``unc_probe_allowed`` admits is resolved as before, like the sibling."""
-    monkeypatch.setattr(cfp, "unc_probe_allowed", lambda raw: True)
+    monkeypatch.setattr(cf, "unc_probe_allowed", lambda raw: True)
     calls = _record_filesystem(monkeypatch)
 
     resolved, err = _validate_project_dir("//host.invalid/share/proj")
