@@ -147,7 +147,7 @@ import { ActivityRunner } from '../pages/overview/memoryGraph/graphActivityRunne
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
-import { KIND_SIZE } from '../pages/overview/memoryGraph/graphColors'
+import { KIND_SIZE, topicColors } from '../pages/overview/memoryGraph/graphColors'
 import { SELECT_GIVE_UP_MS } from '../pages/overview/memoryGraph/graphTabConfig'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
@@ -1411,10 +1411,15 @@ describe('the memory graph over every memory', () => {
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: CROWD, cursor: null } as never)
     renderTab()
     await drawn(CROWD.length)
-    // The topic is named over its memories, in its colour, by name alone, on
-    // lines of whole words, never cut.
+    // The topic is named over its memories by name alone, on lines of whole
+    // words, never cut: in its topic's own shade (topicColors), never the
+    // theme's text colour, inside its glow, with nothing drawn behind it.
     const name = (await screen.findByText('topic')).parentElement!
-    expect(name.style.color).not.toBe('')
+    const o = overview(250000)
+    const shades = [true, false].map(dark => topicColors(o.clusters, o.bounds as [number, number, number, number], dark))
+    expect(shades.map(s => s.text.get(o.clusters[0].id))).toContain(name.style.color)
+    expect(name.style.textShadow).not.toBe('')
+    expect(name.className).not.toMatch(/(^|\s)bg-/)
     expect(name.className).not.toContain('truncate')
     expect(name.className).toContain('font-semibold')
   })
