@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 
 import pytest
 from aiohttp import WSMsgType, web
+from local_asyncio_helpers import asyncio_with_sleep
 
+from kiro_crew.discord import client as discord_client
 from kiro_crew.discord import client_gateway
 from kiro_crew.discord.client import DiscordClient
 from kiro_crew.testing.wait import default_timeout
@@ -152,3 +155,71 @@ async def test_a_deliberate_reconnect_still_ends_the_session(monkeypatch) -> Non
 
     # The first close is the old connection's; the fresh one closes at teardown.
     assert gateway.close_codes[:1] == [1000]
+
+
+#: A long outage: past the 1,025th consecutive failure, where an uncapped
+#: ``2 ** (attempt - 1)`` is too large for a float.
+_OUTAGE_FAILURES = 1_100
+assert _OUTAGE_FAILURES > sys.float_info.max_exp + 1
+
+
+@pytest.mark.asyncio
+async def test_a_missed_ack_late_in_a_long_outage_resumes_at_the_ceiling(monkeypatch) -> None:
+    """Both reconnect fixes on one path.
+
+    The connect step fails ``_OUTAGE_FAILURES`` times, then the real connection runs
+    against a Gateway that never ACKs. Its close must carry the resume code, and the
+    reconnect after it (failure 1,101 on the back-off curve) must wait at the 60 s
+    ceiling instead of ending the loop. Only the gateway loop's own back-off sleeps are
+    recorded and skipped; the heartbeat keeps its real 1 s interval.
+    """
+    gateway = _FakeGateway("no_ack")
+    runner = await _serve(monkeypatch, gateway)
+    # Count the real connection as short-lived whatever the host's speed (it cannot
+    # outlive this test's bounded steps), so the reconnect after its close always
+    # takes the back-off curve.
+    monkeypatch.setattr(client_gateway, "_MIN_HEALTHY_CONN_SECS", default_timeout())
+    client = DiscordClient(token="t", proxy="")
+    real_connection = client._run_connection
+    calls = 0
+
+    async def _connect() -> None:
+        nonlocal calls
+        calls += 1
+        if calls <= _OUTAGE_FAILURES:
+            raise OSError("network is unreachable")
+        if calls == _OUTAGE_FAILURES + 1:
+            await real_connection()
+            return
+        client._closed = True
+
+    monkeypatch.setattr(client, "_run_connection", _connect)
+    delays: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def _sleep(delay: float, *a, **k) -> None:
+        if asyncio.current_task() is client._task:
+            delays.append(delay)
+            await real_sleep(0)
+            return
+        await real_sleep(delay, *a, **k)
+
+    # Through the facade: every Discord owner shares ``asyncio``, and its undo restores them all.
+    monkeypatch.setattr(discord_client, "asyncio", asyncio_with_sleep(_sleep))
+    deadline = _deadline()
+    await client.start()
+    try:
+        done, _ = await asyncio.wait(
+            {client._task}, timeout=deadline - asyncio.get_running_loop().time()
+        )
+        assert done, "the gateway loop neither finished nor failed"
+        error = client._task.exception()
+    finally:
+        await _teardown(client, runner)
+
+    assert error is None, f"the gateway loop ended with {error!r} after {calls} connects"
+    assert calls == _OUTAGE_FAILURES + 2
+    assert gateway.client_ops[:2] == [2, 1]  # identified, then heartbeated
+    assert gateway.close_codes == [4000]
+    assert len(delays) == _OUTAGE_FAILURES + 1
+    assert all(60.0 <= d <= 61.0 for d in delays[-10:]), delays[-10:]
