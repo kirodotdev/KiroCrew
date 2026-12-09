@@ -291,7 +291,7 @@ Filtered by the caller's permissions; a delegated credential sees only the agent
 
 ## ChatList
 
-The whole filtered list, newest first by default. Paging is not supported in this version; has_more is always false. first_id and last_id name the first and last returned chats, or null for an empty list.
+The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

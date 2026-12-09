@@ -314,7 +314,7 @@ export type ChatInstance = {
 };
 
 /**
- * The whole filtered list, newest first by default. Paging is not supported in this version; has_more is always false. first_id and last_id name the first and last returned chats, or null for an empty list.
+ * The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
  */
 export type ChatList = {
     data: Array<ChatSummary>;
@@ -2764,18 +2764,18 @@ export type ListChatsData = {
          */
         'X-Request-Id'?: string;
         /**
-         * The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+         * The ETag of an earlier answer. It covers the whole list the caller may see, whatever page is asked; while that list is unchanged the answer is 304 with no body, so the copy of the page the client holds is current. Send it only with a page you hold.
          */
         'If-None-Match'?: string;
     };
     path?: never;
     query?: {
         /**
-         * Not supported in this version. Supplying after returns 400 invalid_request.
+         * A chat id from an earlier page. The page starts past the place where this gateway last served that chat, so a chat that closed since does not end the read, else past its place in the list. Any other id, such as one no longer listed after a gateway restart, is 400 invalid_request.
          */
         after?: string;
         /**
-         * Not supported in this version. The whole list is returned; supplying limit returns 400 invalid_request.
+         * 1 to 100, with no default. Without limit the page runs to the end of the list, so a request with neither after nor limit gets the whole list.
          */
         limit?: number;
         /**

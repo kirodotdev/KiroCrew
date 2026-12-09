@@ -2200,16 +2200,20 @@ paths:
       - name: after
         in: query
         required: false
-        description: Not supported in this version. Supplying after returns 400 invalid_request.
+        description: A chat id from an earlier page. The page starts past the place where this gateway last served
+          that chat, so a chat that closed since does not end the read, else past its place in the list. Any other
+          id, such as one no longer listed after a gateway restart, is 400 invalid_request.
         schema:
           type: string
       - name: limit
         in: query
         required: false
-        description: Not supported in this version. The whole list is returned; supplying limit returns 400
-          invalid_request.
+        description: 1 to 100, with no default. Without limit the page runs to the end of the list, so a request
+          with neither after nor limit gets the whole list.
         schema:
           type: integer
+          minimum: 1
+          maximum: 100
       - name: order
         in: query
         required: false
@@ -2233,7 +2237,9 @@ paths:
       - name: If-None-Match
         in: header
         required: false
-        description: The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+        description: The ETag of an earlier answer. It covers the whole list the caller may see, whatever page is
+          asked; while that list is unchanged the answer is 304 with no body, so the copy of the page the client
+          holds is current. Send it only with a page you hold.
         schema:
           type: string
       responses:
@@ -2257,7 +2263,8 @@ paths:
               schema:
                 $ref: ./components.yaml#/components/schemas/ChatList
         '304':
-          description: Not modified. The If-None-Match header names this answer's ETag; no body.
+          description: Not modified. The If-None-Match header names the ETag of the whole list, which has not
+            changed; no body.
           headers:
             ETag:
               description: The same validator.
@@ -2372,14 +2379,21 @@ paths:
         chat''s transcript are never listed. On a Kiro Crew where Shared Crew runs, only
         the chats whose recorded creator is the person who approved the grant. (3) A chat''s title is written from
         its first messages and can repeat a path, a name or an identifier from them: rows carry titles only while
-        the grant''s chat_titles is on, which it is unless the owner turned it off when approving. (4) The whole
-        list is returned, newest first by default, by created_at, then id; has_more is always false. Paging is not
-        supported in this version: after and limit return 400 invalid_request. (5) One weak ETag covers the whole
+        the grant''s chat_titles is on, which it is unless the owner turned it off when approving. (4) Newest
+        first by default, by created_at, then id. (5) One weak ETag covers the whole
         list the caller may see, after every filter; If-None-Match with it is 304. (6) A chat id is the same for every caller and grant.
         (7) This gateway lists its own chats alone: instances holds this Kiro Crew, whose id is the one GET
         /v1/crew/info answers, and instance takes only that id. (8) A grant approved before the scope''s terms
         were kept lists no chat. The machine owner lists the same rows, with titles. A paused grant is 403
-        grant_paused and a revoked one 401 token_revoked, as on every route that serves an app.'
+        grant_paused and a revoked one 401 token_revoked, as on every route that serves an app. Amendment,
+        2026-12-08, proposed: (9) The list is paged with after, a chat id, and limit, 1 to 100 with no default;
+        without limit a page runs to the end of the list, so a request with neither gets the whole list. A page
+        starts past the place where this gateway last served the after chat, else past its place in the list, so a
+        chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
+        gateway restart the read starts again. The one ETag covers every page. A chat whose transcript has no
+        stored creation time and has not been saved since takes a new time when its tab reopens or the gateway
+        restarts; a read during which that happens can miss that chat or list it twice, and a read that pages past
+        it across a restart or alongside another read can skip or repeat rows, or end early.'
       x-crew-stability: preview
   /v1/crew/artifacts:
     get:
