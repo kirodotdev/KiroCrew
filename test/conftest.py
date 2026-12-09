@@ -389,6 +389,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_abandoned_load_barriers_of_closed_loops,
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
     _isolate_advertised_models_listener,
@@ -402,6 +403,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_live_requested_auto_clients,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+    _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
