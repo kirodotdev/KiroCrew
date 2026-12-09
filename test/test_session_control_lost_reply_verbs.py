@@ -11,6 +11,8 @@ when the caller retries. Pinned here, for each of those tools:
 * except a broadcast, which posts once and reports a lost reply without a resend;
 
 and, for each of their routes, that a resend of the same id does the work once.
+A close is not replayed, but its lost reply is still reported as a close that may
+still finish, never as a refusal, because its repeat is refused once the first lands.
 A last test lists every session-control route and fails when a new one is neither
 replayed nor named with the reason it cannot do its work twice.
 """
@@ -236,6 +238,59 @@ def test_a_lost_broadcast_reply_is_reported_inside_the_mcp_call_without_a_resend
     assert out.startswith("Error: no reply from the gateway to this broadcast after 1 try")
     assert "Do NOT broadcast it again" in out
     assert "broadcast again with targets" not in out and "safe" not in out
+
+
+# ── A close is not replayed, and a lost reply still says it may land ─────────
+
+_CLOSE = "POST /api/session-control/close"
+#: args, what a repeat answers once the close has landed, and where to look first.
+_CLOSES = [
+    pytest.param(
+        {"target": "chat-2"}, "no open session matches", "session_history_list", id="local"
+    ),
+    pytest.param(
+        {"crew": "lab", "target": "chat-77"},
+        "crew_target_not_dispatched or crew_slot_not_found",
+        "session_read_message and crew",
+        id="crew",
+    ),
+]
+
+
+@pytest.mark.parametrize(("args", "landed", "check"), _CLOSES)
+def test_a_close_whose_reply_was_lost_says_it_may_still_land(args, landed, check) -> None:
+    """The gateway's teardown outlasted the client's wait: the session may still close.
+
+    Its repeat is refused once the first close lands, so a plain "could not close"
+    sends the caller into a retry that fails for a close that worked.
+    """
+    out, sent = _call("session_close", args, {_CLOSE: _LOST})
+    assert len(sent) == 1 and "request_id" not in sent[0].body
+    assert out.startswith("Error: no reply from the gateway to this close after 1 try (timed out)")
+    assert landed in out and "Do NOT close it again" in out
+    assert check in out
+
+
+@pytest.mark.parametrize("code", ["crew_peer_interrupted", "proxy_peer_unreachable"])
+def test_a_crew_close_the_crew_never_answered_says_not_to_repeat_it(code) -> None:
+    cut = {"error": "that crew stopped answering partway through", "code": code}
+    out, sent = _call("session_close", {"crew": "lab", "target": "chat-77"}, {_CLOSE: cut})
+    assert len(sent) == 1
+    assert out.startswith("Error: the crew did not answer this close")
+    assert "Do NOT close it again" in out
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        pytest.param({"target": "chat-2"}, "target_not_found", id="local"),
+        pytest.param({"crew": "lab", "target": "chat-77"}, "crew_slot_not_found", id="crew"),
+    ],
+)
+def test_a_close_refusal_stays_a_refusal(args, code) -> None:
+    gone = {"error": "that session is not open", "code": code}
+    out, _ = _call("session_close", args, {_CLOSE: gone})
+    assert out.startswith("Error: could not close that") and "Do NOT" not in out
 
 
 # ── The routes ───────────────────────────────────────────────────────────────

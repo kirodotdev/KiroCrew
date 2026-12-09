@@ -32,7 +32,12 @@ from kiro_crew.mcp_dashboard_references import (
     _resolve_chat_folder_id,
     _resolve_chat_folder_ref,
 )
-from kiro_crew.mcp_session_once import _post_once, lost_reply_error, possible_double
+from kiro_crew.mcp_session_once import (
+    CLOSE_MAY_STILL_LAND,
+    _post_once,
+    lost_reply_error,
+    possible_double,
+)
 from kiro_crew.mcp_session_read_fit import fit_read_reply
 from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError
 from kiro_crew.mcp_tools.table import ToolContext
@@ -869,6 +874,16 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            # The teardown can outlast the client's wait and still finish, and a
+            # repeat then finds no open session, so this is no refusal.
+            return lost_reply_error(
+                "close",
+                CLOSE_MAY_STILL_LAND,
+                "look for the target in session_status or session_history_list",
+                refused,
+                tries=1,
+            )
         return f"Error: could not close that session: {refused.error}"
     target = resp.get("target", args["target"])
     return (
