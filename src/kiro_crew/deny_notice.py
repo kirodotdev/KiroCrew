@@ -258,6 +258,16 @@ HOOK_BLOCK_CLAUSE = (
 )
 
 
+#: What the notice says of the tool result when the rejection carried Crew's own
+#: reason (KAS): the engine still puts its fixed "The user rejected this tool
+#: call:" first, and the reason after it is the true one.
+RESULT_CARRIES_REASON_NOTE = (
+    "The tool result you were handed for it opens with the engine's fixed "
+    '"The user rejected this tool call:", and the Kiro Crew reason after those '
+    "words names the real cause."
+)
+
+
 def build_refusal_steer_notice(
     title: str,
     reason: str,
@@ -265,6 +275,7 @@ def build_refusal_steer_notice(
     cause: str = DENY_CAUSE_POLICY,
     credential_tool_hint: str = "",
     hook_name: str = "",
+    reason_sent: bool = False,
 ) -> str:
     """Body of the in-band deny notice steered into the RUNNING turn.
 
@@ -300,6 +311,11 @@ def build_refusal_steer_notice(
     remediation or credential hint is derived, because the reason is the hook
     author's own words and the class guessed from them does not fit the call.
 
+    *reason_sent* says the rejection goes out with Crew's own reason
+    (:func:`host_reject_kwargs` returned one, KAS only): that tool result is not
+    generic, so the notice says it already names the cause instead of calling it
+    wrong. Pass ``bool(host_reject_kwargs(...))`` for the reject the caller sends.
+
     Returns "" when there is nothing to say, so a caller can treat the empty
     string as "no notice was sent" and fall back to the recovery continuation.
     """
@@ -333,12 +349,16 @@ def build_refusal_steer_notice(
     # cause, and only one of them IS a policy. Naming the ACTOR is also what the
     # notice exists to do — the model has just been told the user denied this, and
     # every sentence after this one is spent correcting that.
+    result_note = (
+        RESULT_CARRIES_REASON_NOTE
+        if reason_sent
+        else "The tool result you were handed for it is generic and wrong about who "
+        'denied it — on kiro-cli it reads "User denied tool execution".'
+    )
     return (
         f"[Kiro Crew host notice] The tool call you just made {clause}. "
         "This was NOT a user action — the user did not "
-        "cancel, reject, or interrupt anything. The tool result you were handed for "
-        "it is generic and wrong about who denied it — on kiro-cli it reads "
-        '"User denied tool execution".\n\n'
+        f"cancel, reject, or interrupt anything. {result_note}\n\n"
         f"Blocked: {what}\n\n"
         "Do not apologise for a cancellation and do not ask the user whether to "
         f"retry. Decide and continue in this same turn: {guidance}{tail}"
@@ -413,6 +433,7 @@ async def steer_refusal_notice(
     *,
     cause: str,
     bound_secs: float = STEER_NOTICE_BOUND_SECS,
+    reason_sent: bool = False,
 ) -> str:
     """Steer a deny notice into the RUNNING turn, best-effort and bounded.
 
@@ -428,6 +449,7 @@ async def steer_refusal_notice(
     (``provider.supports_refusal_steer``), never by harness identity; ``getattr`` because
     the reject paths also run against minimal test doubles. *title* is redacted
     here (it is provider-authored text); *reason* is the caller's own wording.
+    *reason_sent* is :func:`build_refusal_steer_notice`'s.
 
     Returns the notice that was written, or ``""`` when nothing was sent: no
     capability, nothing to say, a steer failure, or the bound expiring. Every
@@ -440,7 +462,9 @@ async def steer_refusal_notice(
     try:
         title_safe, _ = redact_exfiltration_urls(title or "")
         title_safe, _ = redact_credentials(title_safe)
-        notice = build_refusal_steer_notice(title_safe, reason, cause=cause)
+        notice = build_refusal_steer_notice(
+            title_safe, reason, cause=cause, reason_sent=reason_sent
+        )
     except Exception:
         logger.debug("deny-cause steer notice failed; the reject still runs", exc_info=True)
         return ""
