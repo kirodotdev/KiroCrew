@@ -1041,10 +1041,9 @@ async def test_the_module_entry_point_publishes_its_owner_and_honours_an_orphan_
             assert pid_exists(info.pid)
 
         refused = await _control(sock, {"type": "stand-down", "orphaned": True})
-        assert refused == {
-            "type": "stand-down-rejected",
-            "reason": "missing or invalid 'need' stem list",
-        }
+        # Refused on the sender: this process is not the owner, which lives.
+        assert refused["type"] == "stand-down-rejected"
+        assert f"neither owner pid {owner.pid}" in refused["reason"]
 
         _kill_tree(owner)
         await asyncio.wait_for(owner.wait(), timeout=30)
