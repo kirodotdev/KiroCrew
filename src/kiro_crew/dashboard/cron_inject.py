@@ -1206,17 +1206,21 @@ def _copy_hidden_rows_to_history(
         _bind_fork_execution(source, copy_key, execution)
         # A result's picture sits in the job transcript's folder, which deleting the
         # job's chat purges; the copy outlives that, as a fork outlives its source.
+        # A row's variants (the replies Regenerate kept) show pictures there too.
+        # Shallow copies, so writing the owned texts back leaves the source rows as they are.
+        copied = [dict(row) for row in copied]
+        entries: list[dict[str, Any]] = list(copied)
+        for row in copied:
+            if isinstance(row.get("variants"), list):
+                row["variants"] = [dict(v) if isinstance(v, dict) else v for v in row["variants"]]
+                entries += [v for v in row["variants"] if isinstance(v, dict)]
         pictured = [
-            i
-            for i, row in enumerate(copied)
-            if isinstance(row.get("content"), str) and "![" in row["content"]
+            e for e in entries if isinstance(e.get("content"), str) and "![" in e["content"]
         ]
         if pictured:
-            owned = _own_stored_pictures(
-                log, copy_key, key, [copied[i]["content"] for i in pictured]
-            )
-            for i, content in zip(pictured, owned):
-                copied[i] = {**copied[i], "content": content}
+            owned = _own_stored_pictures(log, copy_key, key, [e["content"] for e in pictured])
+            for entry, content in zip(pictured, owned):
+                entry["content"] = content
         log.rewrite_session(copy_key, copied)
     except BaseException:
         _drop_history_copy(log, copy_key)
