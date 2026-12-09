@@ -386,7 +386,11 @@ class TestNativeTurnHonorsChannelCrew:
     async def test_crew_bound_channel_gates_on_the_spec_of_the_agent_the_record_runs(
         self, crew_cfg, monkeypatch
     ):
-        """A record's name has no agent spec: the permission step reads its template's."""
+        """A record's name has no agent spec: the turn reads its template's.
+
+        Once when the turn starts, for the spec's agentSpawn and userPromptSubmit
+        hooks, and once in the permission step, for its PreToolUse gate.
+        """
         from kiro_crew.agent_sdk.spec_hooks import TurnSpecHooks
         from kiro_crew.slack import handler
 
@@ -398,7 +402,7 @@ class TestNativeTurnHonorsChannelCrew:
 
         monkeypatch.setattr(handler, "spec_turn", spec_turn)
         await self._run("web-frontend", stream=_one_permission_request, backend=ACP_BACKEND_KAS)
-        assert asked == ["kirocrew"]
+        assert asked == ["kirocrew", "kirocrew"]
 
     @pytest.mark.asyncio
     async def test_dashboard_linked_session_gives_the_builder_the_template(self, crew_cfg):
