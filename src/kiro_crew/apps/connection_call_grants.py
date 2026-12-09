@@ -29,8 +29,8 @@ from typing import Any
 
 from kiro_crew.apps.owner_approved_grants import (
     app_enabled,
+    approved_and_staged,
     declared_entries,
-    grant_row,
     live_approved,
 )
 
@@ -177,7 +177,10 @@ def app_connection_calls(app: str) -> frozenset[str]:
 
 def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     """The ``connectionCallsGrant`` key of an app row, absent when nothing is declared."""
-    return grant_row("connectionCallsGrant", name, GRANT_FAMILY, manifest, _declared)
+    pair = approved_and_staged(name, GRANT_FAMILY, manifest, _declared)
+    if pair is None:
+        return {}
+    return {"connectionCallsGrant": pair}
 
 
 __all__ = [

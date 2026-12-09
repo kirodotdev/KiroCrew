@@ -12,7 +12,7 @@ everything else is the same and lives here:
 * :func:`live_approved`: what the app may use right now: declared by the live
   manifest, held by the owner's approved set, while the app is enabled and
   ``execution.third_party_ceiling_closed`` admits it;
-* :func:`grant_row`: the ``approved`` / ``staged`` pair an app row carries.
+* :func:`approved_and_staged`: the ``approved`` / ``staged`` pair an app row carries.
 
 Every reader fails closed: an unreadable record, manifest or grant set grants
 nothing. Nothing here names an app or a family.
@@ -104,28 +104,28 @@ def live_approved(app: str, family: str, declared_of: DeclaredOf) -> frozenset[s
         return frozenset()
 
 
-def grant_row(
-    key: str, app: str, family: str, manifest: Any, declared_of: DeclaredOf
-) -> dict[str, Any]:
-    """``{key: {"approved": [...], "staged": [...]}}``, or ``{}`` when nothing is declared.
+def approved_and_staged(
+    app: str, family: str, manifest: Any, declared_of: DeclaredOf
+) -> dict[str, list[str]] | None:
+    """``{"approved": [...], "staged": [...]}`` for an app row, or ``None`` when nothing is declared.
 
     ``approved`` lists the declared entries the owner's approved set holds; ``staged``
-    the declared ones it does not, which the detail page offers for approval.
+    the declared ones it does not, which the detail page offers for approval. Each
+    family's own row builder wraps it under its one ``...Grant`` key.
     """
     declared = declared_of(manifest_permissions(manifest))
     if not declared:
-        return {}
+        return None
     approved = approved_of(app, family, declared)
-    staged = [e for e in declared if e not in approved]
-    return {key: {"approved": approved, "staged": staged}}
+    return {"approved": approved, "staged": [e for e in declared if e not in approved]}
 
 
 __all__ = [
     "DeclaredOf",
     "app_enabled",
+    "approved_and_staged",
     "approved_of",
     "declared_entries",
-    "grant_row",
     "live_approved",
     "manifest_permissions",
 ]

@@ -24,8 +24,8 @@ from typing import Any
 
 from kiro_crew.apps.owner_approved_grants import (
     app_enabled,
+    approved_and_staged,
     declared_entries,
-    grant_row,
     live_approved,
 )
 
@@ -119,7 +119,10 @@ def kiro_operations_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     ``approved`` lists the declared names the owner's approved set holds; ``staged``
     the declared ones it does not, which the detail page offers for approval.
     """
-    return grant_row("kiroOperationsGrant", name, GRANT_FAMILY, manifest, _declared)
+    pair = approved_and_staged(name, GRANT_FAMILY, manifest, _declared)
+    if pair is None:
+        return {}
+    return {"kiroOperationsGrant": pair}
 
 
 __all__ = [
