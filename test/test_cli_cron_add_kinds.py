@@ -35,8 +35,18 @@ def test_at_schedule_uses_configured_timezone_when_job_timezone_is_unset(monkeyp
         lambda: ("Asia/Tokyo", ZoneInfo("Asia/Tokyo")),
     )
 
-    assert _format_schedule(schedule) == "at 2026-01-01 09:00 JST"
-    assert _format_schedule(schedule, tz_name="America/New_York") == "at 2025-12-31 19:00 EST"
+    assert _format_schedule(schedule) == "at 2026-01-01 09:00 Asia/Tokyo"
+    assert (
+        _format_schedule(schedule, tz_name="America/New_York")
+        == "at 2025-12-31 19:00 America/New_York"
+    )
+
+
+def test_cron_schedule_names_the_zone_as_the_schedule_page_does():
+    # The Schedule page captions a job with its IANA zone; `cron list` names the same one.
+    schedule = CronSchedule(kind="cron", cron_expr="0 9 * * *")
+
+    assert _format_schedule(schedule, tz_name="Asia/Seoul") == "At 9:00 AM Asia/Seoul"
 
 
 def _ns(**overrides) -> argparse.Namespace:
