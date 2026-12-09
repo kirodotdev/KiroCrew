@@ -1723,6 +1723,7 @@ rules so they cannot be opted out of at all.
 | `~/.kiro/crew/hooks.json` | Script hooks |
 | `~/.kiro/crew/lessons.jsonl` | Learned corrections |
 | `~/.kiro/crew/notifications.jsonl` | Notification history |
+| `~/.kiro/crew/notification_dnd.json` | Do not disturb for the whole install (Settings → Notifications): when a timed one ends, or that it stays on until turned off |
 | `~/.kiro/crew/models/` | Embedding model, downloaded in the background at startup |
 | `~/.kiro/crew/history/` | Chat history (JSONL) |
 | `~/.kiro/crew/workspace/memory/` | Memory files (default store) |
