@@ -539,6 +539,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "fenced_home_dirs",
     "floor_enforced_builtin_command_ids",
     "fnmatch",
+    "gate_expands_spelling",
     "get_credential_patterns",
     "ipaddress",
     "is_denied",
