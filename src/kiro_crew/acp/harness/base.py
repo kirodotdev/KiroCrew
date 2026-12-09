@@ -893,9 +893,7 @@ class HarnessAdapter(LaunchAdapter):
         (:class:`~kiro_crew.acp.harness.kas.KasHarness`) also names the mode a
         ``session/new`` starts in, its injected agent or the start agent it adds
         beside one that declares MCP servers, and still activates the
-        caller's agent. A host that places the session where Kiro Crew's agent does
-        not exist (:class:`~kiro_crew.acp.harness.kas_cloud.KasCloudSandboxHarness`)
-        reshapes the request and activates nothing. Raising ``AcpRuntimeError`` here
+        caller's agent. Raising ``AcpRuntimeError`` here
         refuses the start before anything is sent.
         """
         return params, agent

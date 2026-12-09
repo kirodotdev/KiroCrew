@@ -432,19 +432,14 @@ def build_refusal_recovery_prompt(
     # A PreToolUse hook's block: a verdict like a policy's, but the hook is named
     # as the cause, and no remediation is guessed from its author's words.
     hooks = [refusal for refusal in refusals if causes.get(refusal) == DENY_CAUSE_HOOK_BLOCK]
-    blocked = (
-        "blocked by a Kiro Crew safety policy or a PreToolUse hook set up for this chat"
-        if policy and hooks
-        else (
-            "blocked by a Kiro Crew safety policy"
-            if policy
-            else (
-                "blocked by a PreToolUse hook set up for this chat"
-                if hooks
-                else "refused by the Kiro Crew gateway, not judged by a safety policy"
-            )
-        )
-    )
+    if policy and hooks:
+        blocked = "blocked by a Kiro Crew safety policy or a PreToolUse hook set up for this chat"
+    elif policy:
+        blocked = "blocked by a Kiro Crew safety policy"
+    elif hooks:
+        blocked = "blocked by a PreToolUse hook set up for this chat"
+    else:
+        blocked = "refused by the Kiro Crew gateway, not judged by a safety policy"
     lines = [
         (
             f"One or more tool calls in your previous turn were {blocked}. This was "

@@ -33,7 +33,6 @@ from kiro_crew.acp import runtime_wire as _rt_wire
 from kiro_crew.acp.client import CLIENT_NAME
 from kiro_crew.acp.frame_payload_sharing import RepeatedPayloads
 from kiro_crew.acp.harness import HarnessAdapter, harness_for
-from kiro_crew.acp.harness.kas_cloud import KasCloudSandboxHarness
 from kiro_crew.acp.kas_mcp_lazy_sign_in import LazySignInFlows
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
@@ -296,8 +295,6 @@ class AcpRuntime:
     _write_remote_token = _rt_remote._write_remote_token
     _remote_session_servers = _rt_remote._remote_session_servers
     _remote_workspace_agents = _rt_remote._remote_workspace_agents
-    set_cloud_sandbox = _rt_remote.set_cloud_sandbox
-    hold_cloud_resume = _rt_remote.hold_cloud_resume
 
     #: See ``__init__``. Set on the class too, so a runtime built without
     #: ``__init__`` (a test double, a restored instance) reads as having none.
@@ -974,10 +971,6 @@ class AcpRuntime:
     @property
     def pid(self) -> int | None:
         return self._pid
-
-    @property
-    def is_cloud_sandbox(self) -> bool:
-        return isinstance(self._harness_resolved, KasCloudSandboxHarness)
 
     @property
     def _unclaimed_new_sessions(self) -> set[str]:
