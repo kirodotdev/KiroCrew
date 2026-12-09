@@ -79,6 +79,7 @@ const RECOVERY_ROWS: ChatMessage[] = [
   row("error", "⟳ The backend retained an image it can no longer process — restarting the model session without binary image history and continuing…", {"notice": "image_history_restarting", "kind": "transient_retry"}),
   row("error", "⟳ The backend keeps rejecting this conversation — restarting the model session and retrying (this chat's messages are kept; the model rebuilds its working context from them)…", {"notice": "conversation_rejected_restarting", "kind": "transient_retry"}),
   row("error", "⟳ Compaction failed — retrying…", {"notice": "compaction_retrying", "kind": "transient_retry"}),
+  row("error", "Compaction failed, so this turn was ended. Send a message to continue.", {"notice": "compaction_failed_turn_ended"}),
   row("error", "⟳ Session reset — processing next message with conversation history", {"notice": "session_reset_continuing"}),
   row("notice", "ℹ️ Auto-continue cancelled — your message takes over.", {"notice": "auto_continue_cancelled_superseded"}),
   row("notice", "ℹ️ Auto-continue cancelled — this chat moved to another session, nothing was run.", {"notice": "auto_continue_cancelled_rebound"}),
