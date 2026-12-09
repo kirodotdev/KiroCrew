@@ -15,20 +15,16 @@ Instance fields read: ``_run_session_keys``.
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.task_models import Project
 from kiro_crew.task_planner import plan_to_yaml
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 class WorkflowInitializing(RuntimeError):
