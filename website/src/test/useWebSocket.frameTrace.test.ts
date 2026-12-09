@@ -1143,6 +1143,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   "artifact_update deleted": [
     'event kirocrew:artifact-deleted {"slug":"doc"}',
     'query invalidateQueries ["artifact-folders"]',
+    'query invalidateQueries ["artifact-by-source-path"]',
     'query invalidateQueries ["artifacts"]',
     'query invalidateQueries ["command-center","artifacts"]',
   ],

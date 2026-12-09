@@ -677,6 +677,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),
