@@ -225,6 +225,17 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by CI's security scope candidates on a later head
+    f'N=$(grep -cF "print(" src/app.py); echo "$N"; {_N} status; grep -n {_V} src/app.py',
+    f'N=$(grep -c {_Q}retry({_Q} app.log); echo "retries: $N"; {_N} logs -n 50 | grep -i {_V}',
+    f'FN=$(awk -F{_Q}({_Q} {_Q}/^def /{{print $1}}{_Q} src/app.py | head -1); echo "$FN"; {_N} status; grep -n {_V} src/app.py',
+    f'N=$(grep -c "error (retry" app.log); echo "${{N:-0}} errors"; {_N} doctor; grep -n {_V} README.md',
+    f'CLEAN=$(sed "s/[\\"{_Q}]//g" names.txt); echo "$CLEAN"; grep -n {_V} ~/.{_N}/config.yaml',
+    f'V=$(grep -m1 version pyproject.toml | tr -d {_Q}"{_Q} | awk {_Q}{{print $3}}{_Q}); echo "$V"; {_N} status; grep -n {_V} CHANGELOG.md',
+    f'readonly N=$(grep -c "can{_Q}t" build.log); echo "$N"; {_N} status; grep {_V} build.log',
+    # raised by the GPT lane on a later head
+    f"git grep -n -e {_Q}kiro\\crew{_Q} -- {_V}",
+    f'MSG="$(printf now) killall {_V}"; printf {_Q}%s\\n{_Q} "$MSG"',
     # raised by local review lanes on a later head
     f'C=$(grep -c "wasn{_Q}t" app.log); echo "$C"; tail ~/.{_N}/logs/gateway.log | grep -i {_V}',
     f'V="$(echo "it{_Q}s ok")";{_N} status; echo "$V"; grep -n {_V} README.md',
