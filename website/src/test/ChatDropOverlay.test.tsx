@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -65,6 +65,12 @@ function UnmountingRowHarness({ onEscape = () => {}, onDrop = () => {}, cancelOn
         <button type="button" onClick={() => setRowShown(false)}>remove row</button>
         <ChatDropOverlay active={active} />
       </div>
+      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- test harness drop target only */}
+      <div
+        data-testid="sidebar"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => { event.preventDefault(); event.stopPropagation() }}
+      />
     </>
   )
 }
@@ -76,9 +82,34 @@ function dragAcrossRemovedRow() {
   fireEvent.dragEnter(screen.getByTestId('nested-child'), { dataTransfer })
   fireEvent.click(screen.getByRole('button', { name: 'remove row' }))
   const target = screen.getByTestId('drop-target')
+  const sidebar = screen.getByTestId('sidebar')
   fireEvent.dragEnter(target, { dataTransfer })
-  fireEvent.dragLeave(target, { dataTransfer })
+  fireEvent.dragEnter(sidebar, { dataTransfer })
+  dragLeave(target, sidebar)
+  fireEvent.dragOver(sidebar, { dataTransfer })
 }
+
+/** jsdom has no DragEvent, so the related target is set on the event itself. */
+function dragLeave(element: Element, relatedTarget: Element | null) {
+  const event = createEvent.dragLeave(element, { dataTransfer: fileTransfer() })
+  Object.defineProperty(event, 'relatedTarget', { value: relatedTarget })
+  fireEvent(element, event)
+}
+
+/** The drag leaves the window, or is cancelled: a leave with no related
+ *  target and no dragenter before it in the same step. */
+const dragOutOfWindow = (element: Element) => dragLeave(element, null)
+
+/** One step of a crossing inside the page as WebKit builds send it: the
+ *  dragenter on the new element, then a dragleave with no related target on
+ *  the old one. The dragover comes in a later step. */
+function crossAsWebKit(from: Element, to: Element) {
+  fireEvent.dragEnter(to, { dataTransfer: fileTransfer() })
+  dragLeave(from, null)
+}
+
+/** Ends the current browser step, so the next events arrive in a new task. */
+const settle = () => act(() => new Promise<void>((resolve) => { window.setTimeout(resolve, 0) }))
 
 const movePointer = (buttons: number) =>
   act(() => { window.dispatchEvent(new MouseEvent('pointermove', { buttons })) })
@@ -87,30 +118,105 @@ const pressEscape = () =>
   act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
 
 describe('ChatDropOverlay', () => {
-  it('ends a drag whose row unmounted once the pointer moves with no button held', async () => {
+  it('ends a drag whose row unmounted once it leaves the window', async () => {
     const onEscape = vi.fn()
     render(<UnmountingRowHarness onEscape={onEscape} />)
     dragAcrossRemovedRow()
     expect(screen.getByTestId('chat-drop-overlay')).toBeInTheDocument()
+    await settle()
 
-    movePointer(1)
-    expect(screen.getByTestId('chat-drop-overlay')).toBeInTheDocument()
-
-    movePointer(0)
+    dragOutOfWindow(screen.getByTestId('sidebar'))
+    await settle()
     await waitFor(() => expect(screen.queryByTestId('chat-drop-overlay')).not.toBeInTheDocument())
     pressEscape()
     expect(onEscape).toHaveBeenCalledTimes(1)
   })
 
-  it('accepts the next drag after an Escape-cancelled drag lost its row', async () => {
+  it('ends a drag whose row unmounted once another target takes the drop', async () => {
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} />)
+    dragAcrossRemovedRow()
+
+    fireEvent.drop(screen.getByTestId('sidebar'), { dataTransfer: fileTransfer() })
+    await settle()
+    await waitFor(() => expect(screen.queryByTestId('chat-drop-overlay')).not.toBeInTheDocument())
+    pressEscape()
+    expect(onEscape).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the drag across WebKit crossings whose leaves carry no related target', async () => {
+    const onEscape = vi.fn()
+    const onDrop = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} onDrop={onDrop} />)
+    const target = screen.getByTestId('drop-target')
+    const child = screen.getByTestId('nested-child')
+    fireEvent.dragEnter(target, { dataTransfer: fileTransfer() })
+    await settle()
+
+    crossAsWebKit(target, child)
+    await settle()
+    fireEvent.dragOver(child, { dataTransfer: fileTransfer() })
+    await settle()
+    crossAsWebKit(child, target)
+    await settle()
+    pressEscape()
+    expect(onEscape).not.toHaveBeenCalled()
+  })
+
+  it('keeps an Escape-cancelled drag cancelled across a WebKit crossing', async () => {
+    const onDrop = vi.fn()
+    render(<Harness onDrop={onDrop} />)
+    const target = screen.getByTestId('drop-target')
+    const child = screen.getByTestId('nested-child')
+    const dataTransfer = fileTransfer()
+    fireEvent.dragEnter(target, { dataTransfer })
+    pressEscape()
+    await settle()
+
+    crossAsWebKit(target, child)
+    await settle()
+    fireEvent.dragOver(child, { dataTransfer })
+    expect(dataTransfer.dropEffect).toBe('none')
+    fireEvent.drop(child, { dataTransfer })
+    expect(onDrop).not.toHaveBeenCalled()
+  })
+
+  it('keeps an active drag when another pointer moves with no button held', async () => {
+    const onEscape = vi.fn()
+    render(<UnmountingRowHarness onEscape={onEscape} />)
+    fireEvent.dragEnter(screen.getByTestId('drop-target'), { dataTransfer: fileTransfer() })
+
+    movePointer(0)
+    await settle()
+    pressEscape()
+    expect(onEscape).not.toHaveBeenCalled()
+  })
+
+  it('keeps an Escape-cancelled drag cancelled when another pointer moves', () => {
+    const onDrop = vi.fn()
+    render(<Harness onDrop={onDrop} />)
+    const target = screen.getByTestId('drop-target')
+    const dataTransfer = fileTransfer()
+    fireEvent.dragEnter(target, { dataTransfer })
+    pressEscape()
+
+    movePointer(0)
+    fireEvent.dragOver(target, { dataTransfer })
+    expect(dataTransfer.dropEffect).toBe('none')
+    fireEvent.drop(target, { dataTransfer })
+    expect(onDrop).not.toHaveBeenCalled()
+  })
+
+  it('accepts the next drag after an Escape-cancelled drag lost its row and left the window', async () => {
     const onDrop = vi.fn()
     render(<UnmountingRowHarness onDrop={onDrop} />)
     fireEvent.dragEnter(screen.getByTestId('nested-child'), { dataTransfer: fileTransfer() })
     pressEscape()
     fireEvent.click(screen.getByRole('button', { name: 'remove row' }))
     fireEvent.dragEnter(screen.getByTestId('drop-target'), { dataTransfer: fileTransfer() })
-    fireEvent.dragLeave(screen.getByTestId('drop-target'), { dataTransfer: fileTransfer() })
-    movePointer(0)
+    await settle()
+    dragOutOfWindow(screen.getByTestId('drop-target'))
+    await settle()
 
     const target = screen.getByTestId('drop-target')
     fireEvent.dragEnter(target, { dataTransfer: fileTransfer() })
