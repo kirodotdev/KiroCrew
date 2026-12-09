@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
-import os
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -49,8 +48,6 @@ from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_OPENCODE,
-    ACP_BACKENDS_CWD_BOUND_SESSIONS,
-    ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
@@ -59,7 +56,6 @@ from kiro_crew.aws_project_profiles import (
     bound_profile_env,
     configured_project_profiles,
 )
-from kiro_crew.config.loader import template_model_pin
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.metrics.sessions import (
@@ -76,9 +72,11 @@ from kiro_crew.runtime_ownership import (
 )
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
 from kiro_crew.session_allocation_parts.cold_start_reads import (
+    _bot_chat_mount_key,
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
+    _resume_would_move_the_session,
     _session_masks_need_cold_start,
     _worker_tool_limited_servers,
 )
@@ -89,7 +87,12 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
-from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
+from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
+from kiro_crew.session_allocation_parts.pool_claim import (
+    _model_is_a_launch_argument,
+    _pool_template_pick,
+    _revalidated_pin,
+)
 from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
     HIDDEN_SCRATCH_CWD_NOTICE,
     _note_skipped_hidden_cwd,
@@ -152,68 +155,6 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
             inner = getattr(provider, "_client", None)
             owner = getattr(inner, "_runtime", None) or inner
             note_unobserved_kill(bot_key, f"refused-start:{id(provider)}", owner=owner)
-
-
-def _start_is_ending(entry: SpeculativeStart) -> bool:
-    """Whether the eager start *entry* announces has been cancelled or has finished.
-
-    Read off the task that runs it. A newer slot signal cancels the start it
-    replaces, which then spends its unwind killing what it spawned, so a claim
-    waiting on it would wait out that unwind and then find no session.
-    """
-    task = entry[4]
-    return task is not None and (task.done() or task.cancelling() > 0)
-
-
-def _bot_chat_mount_key(provider: Any) -> str | None:
-    """The session key of *provider* when it is a Bot chat with app servers recorded."""
-    key = getattr(getattr(provider, "_client", None), "_session_key", None)
-    if not isinstance(key, str) or not key:
-        key = getattr(provider, "_session_key", None)
-    if not isinstance(key, str) or not key:
-        return None
-    from kiro_crew.bot_chat_app_tools import session_has_app_mount
-
-    return key if session_has_app_mount(key) else None
-
-
-def _pool_template_pick(cfg: Any, pool_agent: str, provider: Any, deps: Any) -> str:
-    """The pool template's ``templates.<name>.model`` scoped to *provider*'s harness.
-
-    ``""`` when the pool runs the built-in template, when no pick is set, and when
-    the harness cannot claim the pick: the factory's fallback then launched the
-    warm process on the spec pin.
-    """
-    if not pool_agent or pool_agent == "kirocrew":
-        return ""
-    pick = template_model_pin(cfg, pool_agent)
-    if not pick:
-        return ""
-    namespace = deps.provider_model_namespace(provider)
-    return model_scope.scoped_pin(pick, namespace, source=f"templates.{pool_agent}.model")
-
-
-def _model_is_a_launch_argument(provider: Any) -> bool:
-    """Whether *provider*'s harness reads its model at launch, so a switch relaunches it."""
-    backend = getattr(getattr(provider, "client", None), "backend", None)
-    return isinstance(backend, str) and backend in ACP_BACKENDS_MODEL_AT_LAUNCH
-
-
-def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
-    """Whether loading *provider*'s saved session would restore it outside its own folder.
-
-    Only for a harness in ``ACP_BACKENDS_CWD_BOUND_SESSIONS``, which serves a session
-    only in the directory it was created in. A saved session with no recorded folder
-    (its project was cleared) counts as moved: a fresh session with the conversation
-    replayed is always correct there, and a load in the wrong folder is not.
-    """
-    backend = getattr(getattr(provider, "client", None), "backend", None)
-    if not (isinstance(backend, str) and backend in ACP_BACKENDS_CWD_BOUND_SESSIONS):
-        return False
-    cwd = getattr(provider, "cwd", "")
-    if not stored_cwd or not isinstance(cwd, str) or not cwd:
-        return True
-    return os.path.normpath(stored_cwd) != os.path.normpath(cwd)
 
 
 async def _session_runs_remotely(session_key: str) -> bool:

@@ -182,6 +182,12 @@
       "subagents_still_running_or_queued": "아직 실행 중이거나 대기 중: {{list}}.",
       "subagents_could_not_be_checked": "일부 하위 에이전트를 확인할 수 없습니다.",
       "file_pending_review": "이 설정 파일이 {{productName}} 밖에서 변경되어 저장하지 않았습니다. 먼저 설정 → 보안에서 변경 사항을 확인한 뒤(적용 또는 버리기) 다시 시도하세요.",
+      "config_unreadable": "config.json을 읽을 수 없어 아무것도 저장하지 않았습니다.",
+      "config_unreadable_answers": "config.json을 읽을 수 없어 답변을 저장하지 않았습니다. 다시 시도하려면 ‘계속’을, 저장하지 않고 계속하려면 ‘모두 건너뛰기’를 누르세요.",
+      "config_unreadable_setup": "config.json을 읽을 수 없어 설정을 완료로 표시하지 못했습니다.",
+      "config_unreadable_outside_app": "config.json을 읽을 수 없어 아무것도 저장하지 않았습니다. 파일을 고친 다음 다시 시도하세요.",
+      "file_pending_review_outside_app": "이 설정 파일이 {{productName}} 밖에서 변경되어 아무것도 저장하지 않았습니다.",
+      "file_pending_review_outside_app_exit": "이 설정 파일이 {{productName}} 밖에서 변경되어 아무것도 저장하지 않았습니다. ‘{{control}}’을 누르고 설정 → 보안에서 변경 사항을 확인한 다음 다시 시도하세요.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "터미널에서 kirocrew token 을 실행한 다음 아래에 로그인 URL을 붙여넣고 Enter를 누르세요.",
       "session_expired": "세션이 만료되었습니다.",
@@ -2222,7 +2228,6 @@
       "choose_sources": "소스 선택",
       "continue": "계속",
       "could_not_save_onboarding_state": "온보딩 상태를 저장할 수 없습니다.",
-      "config_unreadable_onboarding_state": "{{productName}}에서 config.json(기본 위치: ~/.kiro/crew)을 읽을 수 없어 설정을 완료로 표시할 수 없습니다. 가져온 항목은 영향을 받지 않았습니다. 지금은 설정을 닫고 에이전트에게 파일 복구를 요청하세요.",
       "close_setup_for_now": "지금은 설정 닫기",
       "close_setup_for_now_hint": "가져온 항목은 그대로 유지됩니다. 다음에 설정이 다시 열립니다.",
       "credentials_remain_with_their_source_rules_hooks": "자격 증명은 원래 소스에 남습니다. 대화 기록·훅·에이전트 정의·소스의 페르소나 신원은 가져오지 않습니다. 작성한 규칙과 지침은 우선순위가 높은 메모리로 가져옵니다.",
@@ -3073,6 +3078,8 @@
       "harness_mark": "{{harness}}에서 실행",
       "model_switch_applies_next_turn": "다음 메시지는 선택한 모델로 실행됩니다. 이 답변은 시작할 때의 모델로 마무리됩니다.",
       "terminal_attachments": "터미널 명령을 실행하기 전에 첨부 파일을 제거하세요.",
+      "paste_files_refused_on_crew": "이 창에서는 파일을 첨부할 수 없습니다. 파일을 공유하려면 크루의 자체 대시보드에 붙여넣으세요.",
+      "paste_files_refused": "이 채팅에서는 파일을 첨부할 수 없어 붙여넣은 파일이 추가되지 않았습니다.",
       "terminal_folder_attachments": "실행하기 전에 첨부된 폴더를 제거하세요. 폴더를 제거하면 명령에서도 해당 {{folderRef}} 참조가 제거됩니다.",
       "terminal_default_directory": "터미널 시작 디렉터리",
       "terminal_empty": "! 뒤에 명령을 입력하세요. 실행하기 전에 검토할 수 있습니다.",
@@ -3458,7 +3465,8 @@
     },
     "errorNotice": {
       "dismiss": "닫기",
-      "review_pending_change": "변경 사항 확인"
+      "review_pending_change": "변경 사항 확인",
+      "open_config_note": "알림에서 안내 열기"
     },
     "excalidrawBlock": {
       "render_failed": "다이어그램을 렌더링할 수 없습니다 — 소스를 표시합니다"
@@ -4893,7 +4901,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "모드, 색상 테마, 반투명 패널을 선택하세요 — 언제든지 바꿀 수 있습니다.",
       "color_theme": "색상 테마",
       "continue": "계속",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "답변을 저장하지 못했습니다 — 다시 시도하려면 ‘다음’을, 저장하지 않고 계속하려면\n ‘건너뛰기’를 다시 누르세요.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "답변을 저장하지 못했습니다 — 다시 시도하려면 ‘계속’을, 저장하지 않고 계속하려면 ‘모두 건너뛰기’를 누르세요.",
       "customize_kirocrew": "{{productName}} 맞춤 설정",
       "customize_step": "맞춤 설정 · {{total}}단계 중 {{n}}",
       "describe_your_role": "역할을 설명하세요",
@@ -8055,10 +8063,20 @@
       "border_none": "없음",
       "border_solid": "실선",
       "colour": "색상",
+      "conflict_copied": "복사됨",
+      "conflict_copy_failed": "복사하지 못했습니다. 다시 시도하세요",
+      "conflict_copy_mine": "편집한 노트 복사",
       "conflict_keep_mine": "내 버전 유지",
+      "conflict_masked_message": "최근 변경 내용이 저장되지 않았습니다. 이 캔버스는 다른 기기나 탭에서 변경되었고 숨겨진 자격 증명이 있어 여기서는 내 버전을 유지할 수 없습니다. 먼저 편집한 노트를 복사한 다음 캔버스를 다시 불러오세요.",
       "conflict_message": "최근 변경 사항이 저장되지 않았습니다. 다시 불러와 다른 버전을 확인하거나, 내 버전을 유지하고 다른 버전 위에 저장하세요.",
       "conflict_reload": "캔버스 다시 불러오기",
       "conflict_title": "이 캔버스가 다른 곳에서 변경되었습니다",
+      "masked_copied_message": "방금 한 변경은 숨겨진 자격 증명을 다른 노트로 복사하거나 이동하므로 저장되지 않았습니다. 실행 취소(Ctrl+Z 또는 ⌘Z)하고 계속 편집하거나 캔버스를 다시 불러오세요.",
+      "masked_restored_message": "방금 한 변경은 숨겨진 자격 증명이 이미 삭제된 노트를 되살리므로 저장되지 않았습니다. 삭제를 다시 실행(Ctrl+Shift+Z 또는 ⇧⌘Z)하고 계속 편집하거나 캔버스를 다시 불러오세요.",
+      "masked_edited_message": "숨겨진 자격 증명이 여러 개인 노트는 첫 번째 앞이나 마지막 뒤만 편집할 수 있어 방금 한 변경은 저장되지 않았습니다. 실행 취소(Ctrl+Z 또는 ⌘Z)하고 계속 편집하거나 캔버스를 다시 불러오세요.",
+      "masked_refused_message": "방금 한 변경은 숨겨진 자격 증명을 저장할 수 없는 방식으로 바꾸므로 저장되지 않았습니다. 실행 취소(Ctrl+Z 또는 ⌘Z)하고 계속 편집하거나 캔버스를 다시 불러오세요.",
+      "masked_saved_note": "[REDACTED: credential]는 저장된 키를 나타냅니다. 주변 단어를 편집해도 키는 유지됩니다. 이것을 삭제하면 키도 삭제됩니다.",
+      "masked_stale_message": "다른 기기나 탭에서 이 캔버스를 변경했고 숨겨진 자격 증명이 있어 내 버전으로 덮어써 저장할 수 없습니다. 먼저 편집한 노트를 복사한 다음 캔버스를 다시 불러와 계속하세요.",
       "custom_colour": "사용자 지정 색상",
       "default_colour": "기본 색상",
       "delete": "삭제",
@@ -8107,7 +8125,6 @@
       "past_version": "이전 버전: 읽기 전용",
       "linked_file": "연결된 파일: 읽기 전용",
       "load_failed": "캔버스를 불러오지 못했습니다",
-      "hidden_text": "숨겨진 텍스트: 읽기 전용",
       "zoom_menu": "확대/축소 옵션",
       "reset_zoom": "확대/축소를 100%로 재설정",
       "saturation_brightness": "채도 및 밝기",
@@ -9452,6 +9469,7 @@
         "err_full": "Crew가 저장할 수 있는 폴더 선택 수가 한도에 도달해 이번 선택은 저장되지 않았습니다. project_hooks_consent.json에서 오래된 항목을 지운 뒤 다시 시도하세요.",
         "err_write": "Crew가 이 폴더에 대한 선택을 저장하지 못했습니다. 게이트웨이 로그를 확인한 뒤 다시 시도하세요.",
         "err_folder": "Crew가 이 폴더를 찾지 못해 선택이 저장되지 않았습니다. 페이지를 새로 고친 뒤 다시 시도하세요.",
+        "err_changed": "이 목록이 표시된 뒤 이 폴더의 훅이 바뀌어 켜지 않았습니다. 새 목록을 보려면 메시지를 보내세요.",
         "err_other": "Crew가 선택을 저장하지 않았습니다. 페이지를 새로 고친 뒤 다시 시도하세요.",
         "read_failed": "Crew가 프로젝트 훅이 켜져 있는지 확인하지 못했습니다. 현재 상태를 보려면 페이지를 새로 고치세요.",
         "details": "자세히",
@@ -13900,6 +13918,7 @@
       "cron": "Cron",
       "heartbeat": "하트비트",
       "hooks": "훅",
+      "note_key_missing": "그 알림은 지금 알림 목록에 없습니다.",
       "notifications": "알림",
       "select_a_notification": "알림 선택",
       "total": "전체",
@@ -14252,19 +14271,22 @@
       "memoryGraphTab": {
         "updated_ago": "{{ago}} 업데이트됨",
         "loading_graph_data": "그래프 데이터를 불러오는 중…",
+        "counting_selection": "선택 항목을 세는 중…",
         "memory_graph": "메모리 그래프",
         "no_memory_data_to_visualize_add_preferences_proj": "시각화할 메모리 데이터가 없습니다. 먼저 환경설정, 프로젝트 또는 학습 내용을 추가하세요.",
         "refresh": "새로 고침",
         "search_memory_nodes": "메모리 노드 검색",
         "search_nodes": "노드 검색…",
         "load_failed": "메모리 그래프를 불러올 수 없습니다",
-        "load_failed_unknown": "이유 없이 읽기에 실패했습니다.",
         "retry": "다시 시도",
         "canvas_unavailable": "이 브라우저에서는 그래프를 그릴 수 없습니다. 검색과 기억 탭은 계속 사용할 수 있습니다.",
         "fit_view": "전체 보기",
+        "select_area": "영역 선택",
         "keyboard_hint": "화살표 키로 메모리 사이를 이동하고 Enter 키로 엽니다.",
         "hold_space_to_pan": "Space 키를 누른 채 이동",
         "build_title_other": "메모리 {{formatted}}개 배치 중",
+        "catch_up_placing_other": "새 메모리 {{formatted}}개 배치 중",
+        "catch_up_placing_unknown": "새 메모리 배치 중",
         "build_phase_load": "기밀 보호 규칙 불러오기",
         "build_phase_read": "메모리 읽기",
         "build_phase_group": "주제별로 묶기",
@@ -15757,9 +15779,9 @@
         "a_newer_version_is_available": "새 버전을 사용할 수 있습니다.",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "이 설치 형태는 업데이트를 직접 적용할 수 없어 알림만 제공합니다.",
-        "auto_update_notify_manual_apply": "여기서는 업데이트가 자동으로 설치되지 않습니다. 업데이트가 있으면 업데이트로 설치하세요.",
+        "auto_update_notify_manual_apply": "여기서는 자동으로 설치되지 않습니다. 업데이트가 있으면 업데이트를 사용하세요.",
         "install_app_updates_automatically": "앱 업데이트 자동 설치",
-        "install_app_updates_automatically_hint": "새 버전을 백그라운드에서 다운로드하고 다음에 앱을 종료할 때 설치합니다.",
+        "install_app_updates_automatically_hint": "백그라운드에서 다운로드하고 앱을 종료할 때 설치합니다.",
         "remind_me_about_updates": "업데이트 알림 받기",
         "remind_me_about_updates_hint": "업데이트 팝업, 시스템 알림, 상단 바의 업데이트 버튼을 표시합니다. 끄면 표시되지 않으며 업데이트는 설정 → 정보에서 확인할 수 있습니다. 필수 업데이트는 항상 표시됩니다.",
         "update_reminders_setting_unavailable": "업데이트 알림 설정을 불러올 수 없습니다. 불러올 때까지 스위치는 기본값인 켜짐으로 표시됩니다.",
@@ -15767,7 +15789,7 @@
         "automatic_updates": "게이트웨이 자동 업데이트",
         "gateway_auto_update_unknown_hint": "이 스위치가 여기에 적용되는지는 시작 직후 첫 업데이트 확인 후에 알 수 있습니다.",
         "gateway_auto_update_mandatory_note": "정책에서 이보다 새 버전을 요구합니다. 사용 가능한 버전이 있으면 이 스위치 설정과 관계없이 준비되며, 다음에 게이트웨이를 재시작할 때 시작됩니다.",
-        "gateway_auto_update_description": "업데이트는 자동으로 다운로드되며 다음에 {{productName}}을(를) 다시 시작할 때 적용됩니다. 저절로 다시 시작되는 것은 없습니다. 꺼져 있으면 현재 버전을 유지합니다.",
+        "gateway_auto_update_description": "업데이트를 자동으로 다운로드합니다. {{productName}}을(를) 다시 시작하면 적용됩니다.",
         "gateway_updates_heading": "게이트웨이 업데이트",
         "gateway_auto_update_desktop_context": "에이전트와 채팅은 게이트웨이라는 백그라운드 프로그램에서 실행됩니다. 게이트웨이는 {{productName}}(이)과 별도로 설치되어 있으므로 이 스위치는 앱이 아닌 게이트웨이를 최신 상태로 유지합니다. 게이트웨이는 스스로 재시작하지 않습니다.",
         "automatic_updates_are_unavailable_in_this_build": "이 빌드에서는 자동 업데이트를 사용할 수 없습니다",
@@ -15791,8 +15813,8 @@
         "channel_help_show_all": "▸ Stable, Insider, Nightly의 차이는?",
         "channel_switch_failed": "채널을 바꿀 수 없어요",
         "check_for_updates": "업데이트 확인",
+        "last_checked_ago": "마지막 확인 {{ago}}",
         "checking_for_updates": "업데이트 확인 중…",
-        "checks_for_updates_automatically_you_can_also_ch": "자동으로 업데이트를 확인합니다. 지금 확인할 수도 있습니다.",
         "close": "닫기",
         "copied": "복사됨",
         "copy_command": "명령 복사",
@@ -15818,8 +15840,9 @@
         "restart_confirm": "한 번 더 클릭해 다시 시작",
         "restart_failed": "다시 시작 실패",
         "restart_gateway": "게이트웨이 다시 시작",
-        "restart_row_note": "업데이트 없이 게이트웨이를 다시 시작합니다. macOS와 Linux에서는 같은 프로세스에서 새로 시작하므로 프로세스 ID는 그대로입니다. 활성 세션은 잠시 연결이 끊깁니다.",
-        "desktop_restart_row_note": "업데이트 없이 이 앱이 이 컴퓨터에서 실행하는 게이트웨이를 다시 시작합니다. 진행 중인 응답은 중단되며, 게이트웨이가 돌아오면 앱이 다시 연결됩니다.",
+        "restart_row_note": "업데이트 없이 다시 시작합니다. 세션이 잠시 끊깁니다. macOS와 Linux에서는 프로세스 ID가 그대로입니다.",
+        "restart_row_consequence": "업데이트 없이 다시 시작합니다. 세션이 잠시 끊깁니다.",
+        "desktop_restart_row_note": "이 앱의 게이트웨이를 업데이트 없이 다시 시작합니다. 진행 중인 답변은 멈춥니다.",
         "desktop_restart_unavailable": "지금은 앱이 게이트웨이를 다시 시작할 수 없습니다. 연결이 끝날 때까지 기다린 후 다시 시도하세요.",
         "upcoming_update_title": "예정된 업데이트",
         "upcoming_update_announced": "예고됨",
@@ -15867,8 +15890,6 @@
         "what_s_new": "새로운 기능",
         "you_are_on_the_latest_version": "최신 버전을 사용하고 있습니다.",
         "you_re_on_the_latest_version": "최신 버전을 사용하고 있습니다.",
-        "checks_for_updates_with_timing": "{{name}}은(는) 자동으로 업데이트를 확인합니다. {{timing}} 지금 바로 확인할 수도 있습니다.",
-        "last_checked_ago_next_check_in": "마지막 확인 {{ago}}, 다음 자동 확인 {{next}}.",
         "arm_no_longer_offered": "이 업데이트는 더 이상 제공되지 않습니다. 이미 최신 버전을 사용하고 있습니다.",
         "arm_offer_withdrawn": "이 업데이트는 더 이상 제공되지 않습니다. 이제 채널에서 다른 버전을 제공하며, 곧 여기에 표시됩니다.",
         "arm_check_failed": "최신 버전을 확인할 수 없어 업데이트를 준비하지 못했습니다. 다시 시도하려면 ‘{{label}}’을(를) 누르세요.",
@@ -15891,7 +15912,7 @@
         "auto_download_refresh_failed": "자동 다운로드 설정을 새로 고칠 수 없어 마지막으로 읽은 값을 표시합니다.",
         "auto_download_unreadable": "앱 업데이트가 자동으로 다운로드되는지 읽을 수 없습니다.",
         "auto_update_save_failed": "자동 업데이트 설정을 저장할 수 없습니다.",
-        "auto_update_pinned_user": "config.local.json에서 auto_update를 설정하고 있어 이 스위치보다 우선합니다. 여기에서 변경하려면 그 항목을 삭제하고, 설정 → 보안에서 요청하면 변경 사항을 적용하세요.",
+        "auto_update_pinned_user": "config.local.json의 auto_update로 설정되어 있습니다. 바꾸려면 그 항목을 제거한 뒤, 요청이 나오면 설정 → 보안에서 편집을 적용하세요.",
         "auto_update_pinned_policy": "이 설치에서는 {{label}}이(가) 이 설정을 정하므로 여기에서 변경할 수 없습니다. {{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "복사에 실패했습니다. 명령을 선택하여 직접 복사하세요.",
         "update_info_unavailable": "앱에서 이 빌드의 버전과 업데이트 채널을 읽을 수 없습니다.",
@@ -17335,7 +17356,6 @@
       },
       "releases": {
         "badge_unreleased": "미출시",
-        "detail_no_date": "날짜 알 수 없음",
         "detail_on_prerelease": "프리릴리스 {{version}}을(를) 사용 중입니다",
         "empty_in_progress": "이 버전의 릴리스 노트는 아직 작성되지 않았습니다.",
         "empty_released": "이 버전은 릴리스 노트 없이 출시되었습니다.",
@@ -17359,7 +17379,7 @@
         "lts_note": "이 설치는 LTS 라인입니다. LTS는 자체 버전 번호를 쓰며 LTS 채널에서만 업데이트되므로, 번호가 더 높은 오픈 소스 릴리스는 별도의 라인이며 이 설치의 업데이트가 아닙니다. 이 빌드에는 LTS 버전의 릴리스 노트가 들어 있지 않습니다."
       },
       "reportProblemCard": {
-        "blurb": "문제가 있나요? 진단 보고서를 보내 주세요 — 로그에서 비밀 정보를 먼저 제거합니다.",
+        "blurb": "진단 보고서를 보냅니다. 로그의 비밀 정보는 먼저 제거됩니다.",
         "report_a_problem": "문제 신고",
         "support": "지원"
       },
@@ -19058,7 +19078,7 @@
       "appUpdates": {
         "title": "설치된 앱 업데이트",
         "mode_label": "앱 자동 업데이트",
-        "mode_hint": "6시간마다 확인하고 앱이 유휴 상태일 때 새 버전을 설치합니다. 새 권한을 요청하는 업데이트는 사용자의 확인을 기다립니다.",
+        "mode_hint": "6시간마다 확인하고 유휴 앱을 업데이트합니다. 새 권한이 필요한 업데이트는 확인을 기다립니다.",
         "save_failed": "앱 업데이트 설정을 저장하지 못했습니다.",
         "load_failed": "앱 업데이트 설정을 불러오지 못했습니다."
       }
@@ -20185,7 +20205,6 @@
     "notSendingUnreadableHome": "하트비트가 전송되지 않습니다: 데이터 디렉터리를 읽을 수 없습니다.",
     "overlayOverrideNote": "config.local.json의 telemetry.beacon_enabled 항목이 이 설정을 재정의합니다. 여기서 텔레메트리를 관리하려면 그 항목을 삭제하세요.",
     "payloadFields": "무작위 설치 ID · 앱 버전 · Python 마이너 버전 · 설치 채널 · 첫 실행 플래그",
-    "settingsDescription": "텔레메트리, 로컬 데이터, 개인정보 제어",
     "settingsLabel": "개인정보",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -20273,83 +20292,64 @@
         "label": "정보"
       },
       "agent": {
-        "description": "새 세션이 시작하는 에이전트",
         "label": "에이전트 하네스"
       },
       "browser": {
-        "description": "Kiro가 사용하는 브라우저, 연결 방법, 채팅의 라이브 보기",
         "label": "브라우저"
       },
       "channels": {
-        "description": "에이전트가 송수신할 수 있는 채팅 플랫폼",
         "label": "채팅 플랫폼"
       },
       "chat": {
-        "description": "메시지 동작, 기록, 타임스탬프, 컨텍스트",
         "label": "채팅"
       },
       "computerUse": {
-        "description": "에이전트가 접근성을 통해 데스크톱 앱 창을 읽고 조작하도록 허용",
         "label": "컴퓨터 사용"
       },
       "developer": {
-        "description": "기능 미리 보기, 로그, 시스템 메트릭, 진단",
         "label": "개발자"
       },
       "display": {
-        "description": "확대/축소, 글꼴, 색상 테마 환경 설정",
         "label": "표시"
       },
       "general": {
-        "description": "언어, 단축키, 가져오기 및 내보내기",
         "label": "일반"
       },
       "instances": {
-        "description": "SSH 또는 AWS Session Manager로 원격 크루 관리, 상단 헤더에서 전환",
         "label": "원격 크루"
       },
       "memory": {
-        "description": "전역 메모리와 각 Bot의 메모리: 사실, 학습 내용, 경험",
         "label": "메모리"
       },
       "notifications": {
-        "description": "효과음 및 소스별 알림 환경 설정",
         "label": "알림"
       },
       "security": {
-        "description": "보안 태세, 방어 계층, 인증",
         "label": "보안"
       },
       "shortcuts": {
-        "description": "키보드 단축키 참조 및 환경 설정",
         "label": "단축키"
       },
       "skills": {
-        "description": "세션 기반 자동 스킬 생성 및 승인 게이트",
         "label": "스킬"
       },
       "usage": {
-        "description": "세션, 메시지 및 코딩 시간",
         "label": "사용량"
       },
       "voice": {
-        "description": "음성 합성 및 음성 인식(받아쓰기) 설정",
         "label": "음성"
       },
       "webhooks": {
-        "label": "Webhooks",
-        "description": "외부 시스템이 에이전트 턴을 한 번 시작할 수 있습니다"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
         "description": "API 키와 자격 증명을 안전하게 저장"
       },
       "connections": {
-        "label": "연결",
-        "description": "공식 서비스를 연결하고 OAuth 앱을 설정합니다"
+        "label": "연결"
       },
       "kiroAccount": {
-        "description": "Kiro에 로그인하거나 계정을 전환하거나 로그아웃하세요",
         "go_to": "Kiro 계정으로 이동",
         "label": "Kiro 계정"
       }
@@ -21019,7 +21019,6 @@
     "coderSetup2": "Kiro 런타임과 개발 도구가 포함된 Linux 템플릿을 준비하세요. Crew 외부에서 워크스페이스 생성과 CLI 접근을 확인하세요.",
     "coderSetup3": "아래에 배포 URL, 템플릿, 작업 폴더를 저장하세요. 자격 증명은 입력하지 마세요. 파일 지속성은 템플릿에 따라 달라집니다.",
     "managementHint": "채팅을 보관하면 워크스페이스가 중지되고 7일 후 삭제됩니다.",
-    "settingsDescription": "원격 Coder 워크스페이스에서 채팅 실행",
     "globalDefaults": "전역 기본값",
     "defaultEnabled": "새 채팅을 프로필에서 시작",
     "defaultEnabledHint": "켜짐: 대시보드의 새 채팅은 아래에서 선택한 프로필로 시작됩니다. 꺼짐: 이 머신에서 실행됩니다.",
@@ -21504,7 +21503,6 @@
     "setup_status_not_in_build": "이 빌드에서는 사용할 수 없음",
     "queued_crew": "Crew 한도 대기 중",
     "queued_crew_counts": "Crew 한도: {{limit}}개 중 {{n}}개 실행 중",
-    "settings_tab_description": "이 Crew를 사용하는 사람",
     "send_race_dismiss": "닫기",
     "setup_status_not_set_up": "설정 안 됨",
     "refused_crew_active": "Crew가 한도에 도달했습니다. 초안은 유지됩니다. 잠시 후 다시 시도하세요.",

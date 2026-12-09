@@ -112,7 +112,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/memory/graph/overview"): RouteAccess("memory.graph.overview.refresh", UNSTABLE),
     ("GET", "/api/memory/graph/nodes"): RouteAccess("memory.graph.nodes.refresh", UNSTABLE),
     ("GET", "/api/memory/graph/search"): RouteAccess("memory.graph.search.refresh", UNSTABLE),
-    ("GET", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
+    ("POST", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
+    # Owner-only (require_owner_dashboard_request in handlers/memory_edit.py): the
+    # record list of GET /api/memory/records, its parameters in a JSON body, for a
+    # graph box select whose disc boxes outgrow a URL. Reads, writes nothing.
+    ("POST", "/api/memory/records"): RouteAccess("memory.records.list", UNSTABLE),
     # Owner dashboard only (handlers/memory_copy_jobs.py): a bot memory's copy jobs and
     # the copies one memory sent, read; start one, and undo its unchanged copies.
     # The gateway's scheduler copies and undoes to the end; no route does.
@@ -176,6 +180,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/api/chat/slots/{slot}/history/counts"): RouteAccess(
         "chat.history_counts.read", UNSTABLE
+    ),
+    ("GET", "/api/chat/slots/{slot}/history/prompts"): RouteAccess(
+        "chat.history_prompts.read", UNSTABLE
     ),
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.

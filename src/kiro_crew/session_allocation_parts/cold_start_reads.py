@@ -8,6 +8,7 @@ event loop at their call sites.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 
@@ -69,3 +70,34 @@ def _is_crewmate_worker_key(key: str) -> bool:
     from kiro_crew.members import is_crewmate_worker_session
 
     return is_crewmate_worker_session(key)
+
+
+def _bot_chat_mount_key(provider: Any) -> str | None:
+    """The session key of *provider* when it is a Bot chat with app servers recorded."""
+    key = getattr(getattr(provider, "_client", None), "_session_key", None)
+    if not isinstance(key, str) or not key:
+        key = getattr(provider, "_session_key", None)
+    if not isinstance(key, str) or not key:
+        return None
+    from kiro_crew.bot_chat_app_tools import session_has_app_mount
+
+    return key if session_has_app_mount(key) else None
+
+
+def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
+    """Whether loading *provider*'s saved session would restore it outside its own folder.
+
+    Only for a harness in ``ACP_BACKENDS_CWD_BOUND_SESSIONS``, which serves a session
+    only in the directory it was created in. A saved session with no recorded folder
+    (its project was cleared) counts as moved: a fresh session with the conversation
+    replayed is always correct there, and a load in the wrong folder is not.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CWD_BOUND_SESSIONS
+
+    backend = getattr(getattr(provider, "client", None), "backend", None)
+    if not (isinstance(backend, str) and backend in ACP_BACKENDS_CWD_BOUND_SESSIONS):
+        return False
+    cwd = getattr(provider, "cwd", "")
+    if not stored_cwd or not isinstance(cwd, str) or not cwd:
+        return True
+    return os.path.normpath(stored_cwd) != os.path.normpath(cwd)

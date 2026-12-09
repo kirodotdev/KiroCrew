@@ -202,6 +202,12 @@
       "subagents_still_running_or_queued": "Ainda em execução ou na fila: {{list}}.",
       "subagents_could_not_be_checked": "Não foi possível verificar alguns subagentes.",
       "file_pending_review": "Este arquivo de configurações foi alterado fora do {{productName}}, então não foi salvo. Revise primeiro a alteração em Configurações → Segurança (Aplicar ou Descartar) e tente de novo.",
+      "config_unreadable": "Não é possível ler o config.json, então nada foi salvo.",
+      "config_unreadable_answers": "Não é possível ler o config.json, então suas respostas não foram salvas. Pressione Continuar para tentar novamente ou Ignorar tudo para continuar sem salvar.",
+      "config_unreadable_setup": "Não é possível ler o config.json, então a configuração não pôde ser marcada como concluída.",
+      "config_unreadable_outside_app": "Não é possível ler o config.json, então nada foi salvo. Corrija o arquivo e tente novamente.",
+      "file_pending_review_outside_app": "Este arquivo de configurações foi alterado fora do {{productName}}, então nada foi salvo.",
+      "file_pending_review_outside_app_exit": "Este arquivo de configurações foi alterado fora do {{productName}}, então nada foi salvo. Pressione {{control}}, revise a alteração em Configurações → Segurança e tente novamente.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Execute kirocrew token num terminal, cole abaixo a URL de início de sessão e pressione Enter.",
       "session_expired": "Sessão expirada.",
@@ -2358,7 +2364,6 @@
       "choose_sources": "Escolher fontes",
       "continue": "Continuar",
       "could_not_save_onboarding_state": "Não foi possível salvar o estado da introdução.",
-      "config_unreadable_onboarding_state": "O {{productName}} não consegue ler o config.json (em ~/.kiro/crew por padrão), então não dá para marcar a configuração como concluída. Seus itens importados não foram afetados. Feche a configuração por enquanto e peça ao agente para corrigir o arquivo.",
       "close_setup_for_now": "Fechar a configuração por enquanto",
       "close_setup_for_now_hint": "Seus itens importados são mantidos. A configuração abre de novo na próxima vez.",
       "credentials_remain_with_their_source_rules_hooks": "As credenciais permanecem na origem. Histórico de conversas, hooks, definições de agentes e a identidade de persona de uma origem não são importados. As suas regras e instruções escritas são importadas como memória de alta prioridade.",
@@ -3197,6 +3202,8 @@
       "harness_mark": "Executa no {{harness}}",
       "model_switch_applies_next_turn": "Sua próxima mensagem usará o modelo que você escolher. Esta resposta termina com o modelo com que começou.",
       "terminal_attachments": "Remova os anexos antes de executar um comando de terminal.",
+      "paste_files_refused_on_crew": "Não é possível anexar arquivos nesta janela. Para compartilhar o arquivo, cole-o no painel da própria equipe.",
+      "paste_files_refused": "Não é possível anexar arquivos neste chat, então o arquivo colado não foi adicionado.",
       "terminal_folder_attachments": "Remova as pastas anexadas antes de executar o comando. Ao remover uma pasta, a referência {{folderRef}} dela também é removida do comando.",
       "terminal_default_directory": "Diretório inicial do terminal",
       "terminal_empty": "Digite um comando após !. Você vai revisá-lo antes de ele ser executado.",
@@ -3600,7 +3607,8 @@
     },
     "errorNotice": {
       "dismiss": "Dispensar",
-      "review_pending_change": "Revisar a alteração"
+      "review_pending_change": "Revisar a alteração",
+      "open_config_note": "Abrir a nota em Notificações"
     },
     "excalidrawBlock": {
       "render_failed": "Não foi possível renderizar o diagrama — exibindo a origem"
@@ -5071,7 +5079,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Escolha um modo, um tema de cores e painéis translúcidos — você pode mudar a qualquer momento.",
       "color_theme": "Tema de cores",
       "continue": "Continuar",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Não foi possível salvar suas respostas — pressione Avançar para tentar novamente ou Ignorar novamente para\n            continuar sem salvar.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Não foi possível salvar suas respostas — pressione Continuar para tentar novamente ou Ignorar tudo para continuar sem salvar.",
       "customize_kirocrew": "Personalizar o {{productName}}",
       "customize_step": "Personalizar · {{n}} de {{total}}",
       "describe_your_role": "Descreva sua função",
@@ -8377,10 +8385,20 @@
       "border_none": "Nenhuma",
       "border_solid": "Sólida",
       "colour": "Cor",
+      "conflict_copied": "Copiado",
+      "conflict_copy_failed": "Não foi possível copiar. Tente de novo",
+      "conflict_copy_mine": "Copiar minhas notas editadas",
       "conflict_keep_mine": "Manter minha versão",
+      "conflict_masked_message": "Suas últimas alterações não foram salvas. Esta tela mudou em outro dispositivo ou aba e contém uma credencial oculta, então não é possível manter sua versão aqui. Copie primeiro as suas notas editadas e depois recarregue a tela.",
       "conflict_message": "Suas alterações mais recentes não foram salvas. Recarregue para ver a outra versão ou mantenha a sua e salve-a por cima da outra.",
       "conflict_reload": "Recarregar a tela",
       "conflict_title": "Esta tela foi alterada em outro lugar",
+      "masked_copied_message": "Sua última alteração copia ou move uma credencial oculta para outra nota, e isso não é salvo. Desfaça-a (Ctrl+Z ou ⌘Z) para continuar editando ou recarregue a tela.",
+      "masked_restored_message": "Sua última alteração traz de volta uma nota cuja credencial oculta já havia sido apagada, por isso não foi salva. Refaça a exclusão (Ctrl+Shift+Z ou ⇧⌘Z) para continuar editando ou recarregue a tela.",
+      "masked_edited_message": "Uma nota com várias credenciais ocultas só pode ser editada antes da primeira ou depois da última, por isso sua última alteração não foi salva. Desfaça-a (Ctrl+Z ou ⌘Z) para continuar editando ou recarregue a tela.",
+      "masked_refused_message": "Sua última alteração mexe em uma credencial oculta de um jeito que não pode ser salvo, por isso não foi salva. Desfaça-a (Ctrl+Z ou ⌘Z) para continuar editando ou recarregue a tela.",
+      "masked_saved_note": "[REDACTED: credential] representa uma chave salva. Edite as palavras ao redor e a chave continua lá. Se apagar isso, a chave é apagada.",
+      "masked_stale_message": "Outro dispositivo ou aba alterou esta tela, e ela contém uma credencial oculta, por isso sua versão não pode ser salva por cima. Copie primeiro as suas notas editadas e depois recarregue a tela para continuar.",
       "custom_colour": "Cor personalizada",
       "default_colour": "Cor padrão",
       "delete": "Excluir",
@@ -8429,7 +8447,6 @@
       "past_version": "Versão anterior: somente leitura",
       "linked_file": "Arquivo vinculado: somente leitura",
       "load_failed": "Não foi possível carregar a tela",
-      "hidden_text": "Texto oculto: somente leitura",
       "zoom_menu": "Opções de zoom",
       "reset_zoom": "Redefinir zoom para 100%",
       "saturation_brightness": "Saturação e brilho",
@@ -9834,6 +9851,7 @@
         "err_full": "O Crew já salvou o máximo de escolhas de pasta, então esta não foi salva. Remova entradas antigas de project_hooks_consent.json e tente de novo.",
         "err_write": "O Crew não conseguiu salvar sua escolha para esta pasta. Verifique o log do gateway e tente de novo.",
         "err_folder": "O Crew não encontrou esta pasta, então sua escolha não foi salva. Recarregue a página e tente de novo.",
+        "err_changed": "Os hooks desta pasta mudaram depois que esta lista foi mostrada, então eles não foram ativados. Envie uma mensagem para ver a nova lista.",
         "err_other": "O Crew não salvou sua escolha. Recarregue a página e tente de novo.",
         "read_failed": "O Crew não conseguiu verificar se os hooks do projeto estão ativados. Recarregue a página para ver o estado atual.",
         "details": "Detalhes",
@@ -14636,6 +14654,7 @@
       "cron": "Cron",
       "heartbeat": "Heartbeat",
       "hooks": "Hooks",
+      "note_key_missing": "Essa nota não está em Notificações agora.",
       "notifications": "Notificações",
       "select_a_notification": "Selecione uma notificação",
       "total": "Total",
@@ -14998,21 +15017,26 @@
       "memoryGraphTab": {
         "updated_ago": "Atualizado {{ago}}",
         "loading_graph_data": "Carregando dados do grafo…",
+        "counting_selection": "Contando a seleção…",
         "memory_graph": "Grafo de memória",
         "no_memory_data_to_visualize_add_preferences_proj": "Nenhum dado de memória para visualizar. Adicione preferências, projetos ou lições primeiro.",
         "refresh": "Atualizar",
         "search_memory_nodes": "Buscar nós de memória",
         "search_nodes": "Buscar nós…",
         "load_failed": "Não foi possível carregar o grafo de memória",
-        "load_failed_unknown": "A leitura falhou sem informar o motivo.",
         "retry": "Tentar novamente",
         "canvas_unavailable": "Este navegador não consegue desenhar o grafo. A busca e a aba Lembranças continuam funcionando.",
         "fit_view": "Ajustar à tela",
+        "select_area": "Selecionar uma área",
         "keyboard_hint": "As setas te movem entre memórias; Enter abre uma.",
         "hold_space_to_pan": "Segure Espaço para mover",
         "build_title_one": "Organizando {{formatted}} memória",
         "build_title_many": "Organizando {{formatted}} memórias",
         "build_title_other": "Organizando {{formatted}} memórias",
+        "catch_up_placing_one": "Posicionando {{formatted}} memória nova",
+        "catch_up_placing_many": "Posicionando {{formatted}} memórias novas",
+        "catch_up_placing_other": "Posicionando {{formatted}} memórias novas",
+        "catch_up_placing_unknown": "Posicionando memórias novas",
         "build_phase_load": "Carregar as regras de segredos",
         "build_phase_read": "Ler as memórias",
         "build_phase_group": "Agrupar em temas",
@@ -16621,9 +16645,9 @@
         "a_newer_version_is_available": "Uma versão mais recente está disponível.",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "Esta instalação não pode aplicar atualizações sozinha, apenas avisa.",
-        "auto_update_notify_manual_apply": "Aqui as atualizações não são instaladas automaticamente. Quando houver uma disponível, use Atualizar para instalá-la.",
+        "auto_update_notify_manual_apply": "Aqui nada é instalado sozinho. Use Atualizar quando houver uma.",
         "install_app_updates_automatically": "Instalar atualizações do aplicativo automaticamente",
-        "install_app_updates_automatically_hint": "Baixa novas versões em segundo plano e as instala na próxima vez que você sair do aplicativo.",
+        "install_app_updates_automatically_hint": "Baixa em segundo plano e instala quando você sair do app.",
         "remind_me_about_updates": "Lembrar-me das atualizações",
         "remind_me_about_updates_hint": "Mostra o aviso de atualização, a notificação do sistema e o botão de atualização na barra superior. Quando desativado, eles ficam ocultos e as atualizações aguardam em Configurações → Sobre. Uma atualização obrigatória é sempre mostrada.",
         "update_reminders_setting_unavailable": "Não foi possível carregar a configuração de lembretes de atualização. Até que ela carregue, o interruptor mostra o padrão: ativado.",
@@ -16631,7 +16655,7 @@
         "automatic_updates": "Atualizar o gateway automaticamente",
         "gateway_auto_update_unknown_hint": "Dá para saber se este botão vale aqui após a primeira verificação de atualizações, logo após a inicialização.",
         "gateway_auto_update_mandatory_note": "Uma política exige uma versão mais recente que esta; quando houver uma disponível, ela é preparada independentemente desta opção e passa a valer na próxima vez que você reiniciar o gateway.",
-        "gateway_auto_update_description": "As atualizações são baixadas automaticamente e passam a valer na próxima vez que você reiniciar o {{productName}}. Nada reinicia sozinho. Quando desativado, permanece na versão atual.",
+        "gateway_auto_update_description": "Baixa as atualizações. Elas valem quando você reiniciar o {{productName}}.",
         "gateway_updates_heading": "Atualizações do gateway",
         "gateway_auto_update_desktop_context": "Seus agentes e chats rodam em um programa em segundo plano chamado gateway, instalado separadamente do {{productName}}. Este interruptor mantém o gateway atualizado, não este app. O gateway nunca reinicia sozinho.",
         "automatic_updates_are_unavailable_in_this_build": "As atualizações automáticas não estão disponíveis nesta compilação",
@@ -16655,8 +16679,8 @@
         "channel_help_show_all": "▸ Qual a diferença entre Stable, Insider e Nightly?",
         "channel_switch_failed": "Não foi possível trocar de canal",
         "check_for_updates": "Verificar atualizações",
+        "last_checked_ago": "Última verificação {{ago}}",
         "checking_for_updates": "Verificando atualizações...",
-        "checks_for_updates_automatically_you_can_also_ch": "verifica atualizações automaticamente. Você também pode verificar agora.",
         "close": "Fechar",
         "copied": "Copiado",
         "copy_command": "Copiar comando",
@@ -16682,8 +16706,9 @@
         "restart_confirm": "Clique novamente para reiniciar",
         "restart_failed": "Falha ao reiniciar",
         "restart_gateway": "Reiniciar o gateway",
-        "restart_row_note": "Reinicia o gateway sem atualizar. No macOS e no Linux, ele recomeça do zero no mesmo processo, por isso o ID do processo continua o mesmo. As sessões ativas desconectam brevemente.",
-        "desktop_restart_row_note": "Reinicia o gateway que este app executa neste computador, sem atualizar. As respostas em andamento param, e o app se reconecta quando o gateway voltar.",
+        "restart_row_note": "Reinicia sem atualizar. As sessões caem por um instante. No macOS e no Linux o ID do processo continua o mesmo.",
+        "restart_row_consequence": "Reinicia sem atualizar. As sessões caem por um instante.",
+        "desktop_restart_row_note": "Reinicia o gateway deste app sem atualizar. Respostas em andamento param.",
         "desktop_restart_unavailable": "O app não pode reiniciar o gateway agora. Espere a conexão terminar e tente de novo.",
         "upcoming_update_title": "Próxima atualização",
         "upcoming_update_announced": "Anunciada",
@@ -16731,8 +16756,6 @@
         "what_s_new": "Novidades",
         "you_are_on_the_latest_version": "Você está na versão mais recente.",
         "you_re_on_the_latest_version": "Você está na versão mais recente.",
-        "checks_for_updates_with_timing": "{{name}} verifica atualizações automaticamente. {{timing}} Você também pode verificar agora.",
-        "last_checked_ago_next_check_in": "Última verificação {{ago}}, próxima verificação automática {{next}}.",
         "arm_no_longer_offered": "Esta atualização não é mais oferecida — você já está na versão mais recente.",
         "arm_offer_withdrawn": "Esta atualização não é mais oferecida — seu canal agora oferece outra versão, que aparecerá aqui em instantes.",
         "arm_check_failed": "Não foi possível verificar a versão mais recente, então a atualização não foi preparada. Pressione “{{label}}” para tentar novamente.",
@@ -16755,7 +16778,7 @@
         "auto_download_refresh_failed": "Não foi possível atualizar a configuração de download automático, então isto mostra o último valor lido.",
         "auto_download_unreadable": "Não foi possível ler se as atualizações do aplicativo são baixadas automaticamente.",
         "auto_update_save_failed": "Não foi possível salvar a configuração de atualizações automáticas.",
-        "auto_update_pinned_user": "config.local.json define auto_update, que prevalece sobre este interruptor. Para alterá-lo aqui, remova essa entrada e depois aplique a alteração em Configurações → Segurança se for pedido.",
+        "auto_update_pinned_user": "Definido por auto_update em config.local.json. Para mudar isso, remova essa entrada e depois aplique a edição em Configurações → Segurança se ele pedir.",
         "auto_update_pinned_policy": "{{label}} define esta configuração nesta instalação, então ela não pode ser alterada aqui. {{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "Falha ao copiar. Selecione o comando e copie-o manualmente.",
         "update_info_unavailable": "Não foi possível ler a versão e o canal de atualização desta build a partir do app.",
@@ -18247,7 +18270,6 @@
       },
       "releases": {
         "badge_unreleased": "Não lançada",
-        "detail_no_date": "Data desconhecida",
         "detail_on_prerelease": "Você está na versão antecipada {{version}}",
         "empty_in_progress": "As notas desta versão ainda não foram escritas.",
         "empty_released": "Esta versão foi lançada sem notas de versão.",
@@ -18275,7 +18297,7 @@
         "lts_note": "Esta instalação está na linha LTS. O LTS tem números de versão próprios e só é atualizado pelo canal LTS, então versões de código aberto com números maiores são outra linha, não atualizações para ela. Este build não inclui notas de versão do LTS."
       },
       "reportProblemCard": {
-        "blurb": "Algo não está funcionando? Envie um relatório de diagnóstico — os segredos são removidos dos logs primeiro.",
+        "blurb": "Envia um relatório de diagnóstico. Os segredos são removidos dos logs antes.",
         "report_a_problem": "Relatar um problema",
         "support": "Suporte"
       },
@@ -19990,7 +20012,7 @@
       "appUpdates": {
         "title": "Atualizações de apps instalados",
         "mode_label": "Atualizar apps automaticamente",
-        "mode_hint": "Verifica a cada 6 horas e instala as versões novas quando o app está ocioso. Atualizações que pedem novas permissões esperam por você.",
+        "mode_hint": "Verifica a cada 6 horas e atualiza apps ociosos. Atualizações que pedem novas permissões esperam por você.",
         "save_failed": "Não foi possível salvar a configuração de atualização de apps.",
         "load_failed": "Não foi possível carregar as configurações de atualização de apps."
       }
@@ -21187,7 +21209,6 @@
     "notSendingUnreadableHome": "Nenhum sinal é enviado: não foi possível ler o diretório de dados.",
     "overlayOverrideNote": "Uma entrada telemetry.beacon_enabled em config.local.json substitui esta configuração. Remova-a desse arquivo para gerenciar a telemetria aqui.",
     "payloadFields": "ID de instalação aleatório · versão do app · versão menor do Python · canal de instalação · indicador de primeira execução",
-    "settingsDescription": "Telemetria, dados locais e controles de privacidade",
     "settingsLabel": "Privacidade",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -21275,83 +21296,64 @@
         "label": "Sobre"
       },
       "agent": {
-        "description": "Qual agente as novas sessões iniciam",
         "label": "Harness do agente"
       },
       "browser": {
-        "description": "Qual navegador o Kiro usa, como ele se conecta e a visualização ao vivo no chat",
         "label": "Navegador"
       },
       "channels": {
-        "description": "Plataformas de chat em que o agente pode enviar e receber mensagens",
         "label": "Plataformas de chat"
       },
       "chat": {
-        "description": "Comportamento das mensagens, histórico, marcações de hora e contexto",
         "label": "Chat"
       },
       "computerUse": {
-        "description": "Permita que o agente leia e controle janelas de apps de desktop pela acessibilidade",
         "label": "Uso do computador"
       },
       "developer": {
-        "description": "Prévias de recursos, logs, métricas do sistema e diagnósticos",
         "label": "Desenvolvedor"
       },
       "display": {
-        "description": "Preferências de zoom, fonte e tema de cores",
         "label": "Exibição"
       },
       "general": {
-        "description": "Idioma, atalhos, importar e exportar",
         "label": "Geral"
       },
       "instances": {
-        "description": "Gerencie crews remotas por SSH ou AWS Session Manager; alterne entre elas no cabeçalho superior",
         "label": "Crew remota"
       },
       "memory": {
-        "description": "Memória global e a memória de cada Bot: fatos, lições e experiências",
         "label": "Memória"
       },
       "notifications": {
-        "description": "Efeitos sonoros e preferências de alerta por origem",
         "label": "Notificações"
       },
       "security": {
-        "description": "Postura de segurança, camadas de defesa e certificações",
         "label": "Segurança"
       },
       "shortcuts": {
-        "description": "Referência e preferências de atalhos de teclado",
         "label": "Atalhos"
       },
       "skills": {
-        "description": "Geração automática de skills a partir das sessões e o controle de aprovação",
         "label": "Skills"
       },
       "usage": {
-        "description": "Sessões, mensagens e tempo de programação",
         "label": "Uso"
       },
       "voice": {
-        "description": "Configurações de texto para fala e fala para texto (ditado)",
         "label": "Voz"
       },
       "webhooks": {
-        "label": "Webhooks",
-        "description": "Permite que um sistema externo inicie um turno do agente"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
         "description": "Armazene chaves de API e credenciais com segurança"
       },
       "connections": {
-        "label": "Conexões",
-        "description": "Conecte serviços oficiais e configure seus apps OAuth"
+        "label": "Conexões"
       },
       "kiroAccount": {
-        "description": "Entre no Kiro, troque de conta ou saia",
         "go_to": "Ir para Conta Kiro",
         "label": "Conta Kiro"
       }
@@ -22033,7 +22035,6 @@
     "coderSetup2": "Prepare um modelo Linux com o runtime do Kiro e ferramentas de desenvolvimento. Verifique a criação de espaços de trabalho e o acesso pela CLI fora do Crew.",
     "coderSetup3": "Salve abaixo a URL da implantação, o modelo e o pasta de trabalho. Não insira credenciais. A persistência dos arquivos depende do modelo.",
     "managementHint": "Arquivar um chat para o workspace dele e o exclui 7 dias depois.",
-    "settingsDescription": "Rode chats em workspaces remotos do Coder",
     "globalDefaults": "Padrões globais",
     "defaultEnabled": "Iniciar novos chats em um perfil",
     "defaultEnabledHint": "Ativado: novos chats do painel começam com o perfil escolhido abaixo. Desativado: eles rodam nesta máquina.",
@@ -22522,7 +22523,6 @@
     "setup_status_not_in_build": "Indisponível nesta versão",
     "queued_crew": "Aguardando o limite do Crew",
     "queued_crew_counts": "Limite do Crew: {{n}} de {{limit}} em execução",
-    "settings_tab_description": "Quem usa este Crew",
     "send_race_dismiss": "Dispensar",
     "setup_status_not_set_up": "Não configurado",
     "refused_crew_active": "O Crew atingiu o limite. Seu rascunho foi mantido. Tente de novo em breve.",

@@ -1001,6 +1001,8 @@ class TelegramDispatcher:
             # The token ``/stop`` and the queue name this sender by.
             owner=_entry_owner(_inbound_origin(msg)),
         )
+        if resumed_key is None:
+            self._conv.record_turn_end(route, time.time())
         # The drain runs after this turn's admission settled, so the next queued
         # message faces admission itself instead of waiting behind this one.
         if drain and reached_drain is True:

@@ -2344,7 +2344,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Choose a mode, a color theme and translucent panels — you can change it anytime.",
       "color_theme": "Color theme",
       "continue": "Continue",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Couldn't save your answers — press Next to retry, or Skip again to\n            continue without saving.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Couldn't save your answers — press Continue to retry, or Skip all to continue without saving.",
       "customize_kirocrew": "Customize {{productName}}",
       "describe_your_role": "Describe your role",
       "e_g_solutions_architect_sre_founder": "e.g. solutions architect, SRE, founder",
@@ -3647,10 +3647,20 @@
       "border_none": "None",
       "border_solid": "Solid",
       "colour": "Colour",
+      "conflict_copied": "Copied",
+      "conflict_copy_failed": "Couldn't copy. Try again",
+      "conflict_copy_mine": "Copy my edited notes",
       "conflict_keep_mine": "Keep my version",
+      "conflict_masked_message": "Your latest changes are not saved. This canvas changed on another device or tab and holds a hidden credential, so keeping your version isn't possible here. Copy your edited notes first, then reload the canvas.",
       "conflict_message": "Your latest changes are not saved. Reload to see the other version, or keep yours and save it over the other one.",
       "conflict_reload": "Reload the canvas",
       "conflict_title": "This canvas changed somewhere else",
+      "masked_copied_message": "Your last change copies or moves a hidden credential to another note, which isn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_restored_message": "Your last change brings back a note whose hidden credential was already deleted, so it wasn't saved. Redo the deletion (Ctrl+Shift+Z or ⇧⌘Z) to keep editing, or reload the canvas.",
+      "masked_edited_message": "A note with several hidden credentials can only be edited before the first one or after the last one, so your last change wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_refused_message": "Your last change touches a hidden credential in a way that can't be saved, so it wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_saved_note": "[REDACTED: credential] stands for a saved key. Edit the words around it and the key stays. Delete it to delete the key.",
+      "masked_stale_message": "Another device or tab changed this canvas, and it holds a hidden credential, so your version can't be saved over it. Copy your edited notes first, then reload the canvas to keep working.",
       "custom_colour": "Custom colour",
       "default_colour": "Default colour",
       "delete": "Delete",
@@ -3716,7 +3726,6 @@
       "past_version": "Past version: read only",
       "linked_file": "Linked file: read only",
       "load_failed": "The canvas couldn't load",
-      "hidden_text": "Hidden text: read only",
       "zoom_menu": "Zoom options",
       "reset_zoom": "Reset zoom to 100%",
       "saturation_brightness": "Saturation and brightness",
@@ -7053,13 +7062,13 @@
       },
       "memoryGraphTab": {
         "loading_graph_data": "Loading graph data…",
+        "counting_selection": "Counting selection…",
         "memory_graph": "Memory Graph",
         "no_memory_data_to_visualize_add_preferences_proj": "No memory data to visualize. Add preferences, projects, or lessons first.",
         "refresh": "Refresh",
         "search_memory_nodes": "Search memory nodes",
         "search_nodes": "Search nodes…",
         "load_failed": "Could not load the memory graph",
-        "load_failed_unknown": "The read failed without a reason.",
         "retry": "Retry"
       },
       "memoryTab": {
@@ -7918,10 +7927,8 @@
         "autonomous_agent_management_runs_locally_open_so": "Autonomous agent management · runs locally · open source",
         "browse_this_branch_on_github": "Browse this branch on GitHub",
         "check_for_updates": "Check for updates",
+        "last_checked_ago": "Last checked {{ago}}",
         "checking_for_updates": "Checking for updates...",
-        "checks_for_updates_automatically_you_can_also_ch": "checks for updates automatically. You can also check now.",
-        "checks_for_updates_with_timing": "{{name}} checks for updates automatically. {{timing}} You can also check now.",
-        "last_checked_ago_next_check_in": "Last checked {{ago}}, next automatic check {{next}}.",
         "close": "Close",
         "couldn_t_check_for_updates_reason": "Couldn't check for updates: {{reason}}",
         "couldn_t_check_for_updates_2": "Couldn't check for updates.",
@@ -8601,7 +8608,6 @@
       },
       "releases": {
         "badge_unreleased": "Unreleased",
-        "detail_no_date": "Date unknown",
         "detail_on_prerelease": "You are on the prerelease {{version}}",
         "empty_in_progress": "Release notes for this version have not been written yet.",
         "empty_released": "This version shipped without release notes.",
@@ -9732,8 +9738,7 @@
   "settings": {
     "tabs": {
       "webhooks": {
-        "label": "Webhooks",
-        "description": "Let an outside system start one agent turn"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
@@ -9870,7 +9875,6 @@
     "send_race_send_now": "Send after {{name}}'s message",
     "sent_by_an_app": "Sent by an app",
     "session_state_failed": "Could not load this session's sharing details.",
-    "settings_tab_description": "Who uses this Crew",
     "settings_tab_label": "People",
     "setup_guide_link": "Read the {{name}} guide",
     "setup_kiro_login": "Kiro Login",

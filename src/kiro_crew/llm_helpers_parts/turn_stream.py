@@ -388,6 +388,10 @@ async def stream_and_collect(
         nonlocal result_text, echo_held
         held, echo_held = echo_held, ""
         if held and not is_echo(held):
+            # A placeholder and the start of another that never ended: the start
+            # is the text.
+            cut = echo_prefix_len(held)
+            held = held[cut:].lstrip() if cut else held
             result_text += held
             if on_chunk:
                 on_chunk(held)
@@ -463,13 +467,23 @@ async def stream_and_collect(
                     text = event.text
                     if not result_text:
                         held = echo_held + text
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         text = held[cut:].lstrip() if cut else held
+                        if cut and text and could_be_echo(text):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     result_text += text
                     if on_chunk:
                         on_chunk(text)

@@ -126,6 +126,8 @@ components:
       - resync_required
       - payload_too_large
       - capability_unavailable
+      - entitlement_not_requested
+      - entitlement_not_held
       - idempotency_key_reused
       - idempotency_key_in_use
       - idempotency_result_gone

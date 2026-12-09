@@ -6,7 +6,7 @@
       "label": "Install app updates automatically",
       "tab": "about",
       "route": "/settings/about?highlight=about.install-app-updates-automatically",
-      "description": "Downloads new versions in the background and installs them the next time you quit the app.",
+      "description": "Downloads in the background and installs when you quit the app.",
       "guidable": true
     },
     {
@@ -30,7 +30,7 @@
       "label": "Update apps automatically",
       "tab": "about",
       "route": "/settings/about?highlight=key%3Aapp_updates.mode",
-      "description": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
+      "hint": "Checks every 6 hours and updates idle apps. Updates that need new permissions wait for you.",
       "configKey": "app_updates.mode",
       "guidable": true
     },
@@ -46,7 +46,7 @@
       "label": "Update the gateway automatically",
       "tab": "about",
       "route": "/settings/about?highlight=key%3Aauto_update",
-      "hint": "Updates are downloaded automatically and take effect the next time you restart Kiro Crew. Nothing restarts by itself. When off, it stays on its current version.",
+      "hint": "Downloads updates. They take effect when you restart Kiro Crew.",
       "configKey": "auto_update",
       "guidable": true
     },

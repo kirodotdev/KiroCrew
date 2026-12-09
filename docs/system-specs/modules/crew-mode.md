@@ -4328,9 +4328,11 @@ there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
 the chat, a steer, but not a steer the person took back,
-`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
+`history_schema.is_retracted_steer_row`), with a note a follow-up note chip wrote
+(`meta.optionAction: "note"`, which also tells the feed to read the list again, since
+it writes no crew-log entry), or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
-either ends the walk, so every question asked before it clears. It reads the
+any of these ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
 (`slot.sidebar_messages`, the bounded tail a restored thread holds before its
 window loads) and the change-card store, so a gateway wake, which writes no row
@@ -6010,8 +6012,14 @@ off the loop before the wake; one it declares without selecting its tools is one
 it lacks), one line names each with how: sign-in missing or expired (a failed
 server whose reason reads as a missing or rejected credential,
 `agent_sdk.drivers.acp.is_recoverable_auth_failure`), failed to start, waiting
-for authorization, started with no tools (`mate_capability_catalog.unusable_line`,
-`dispatch.worker_unusable`; names
+for authorization, started with no tools, or the reason a server Kiro Crew
+withheld from the session was recorded with (the report's `withheld` key,
+`McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
+in an MCP config, its url is not https, removed by the worker's latest
+settings, its feature is off), and the host's own registry drop and a
+switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
+`unusable_line`, `dispatch.worker_unusable`; a server with no record is never
+named; names
 only, never the failure text, which is the server's own output), and says a gap
 on one of them is not a missing capability, so the conductor tells the user what
 to fix instead of asking to add a server the worker has. A mounted server named
@@ -6725,9 +6733,14 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the target worker slot's MCP report says its session cannot use is left off
-the worker's list and named in a sentence of its own instead
-(`dispatch.worker_unusable`). Every other caller and
+that the worker spec withholds from every KAS session on it, decided from the
+spec before any session starts (`mate_capability_catalog.spec_unusable`, the
+start's own rule `kas_spec_projection.spec_withheld`), or that the target
+worker slot's MCP report says its session cannot use, is left off the worker's
+list and named in a sentence of its own instead (`dispatch.worker_unusable`).
+The spec answers on `session_create`, on a send that starts a new session and
+after the worker closed; the report adds what only a start learns (failed to
+start, waiting for authorization). Every other caller and
 target gets nothing, and nothing is added to the conductor's per-turn context
 (`test/test_crewmate_dispatch_capabilities.py`). Before telling the user a
 source is missing, the conductor checks what the worker and the gateway can
@@ -6834,7 +6847,18 @@ registry's install plan (`mcp_discover.official_install_plan`, the spec
 it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
-`not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
+`not_loaded` (the worker has it, but its spec withholds it from every worker
+session, filed under `worker kit` (`mate_capability_catalog.spec_unusable`), or a
+live worker session of this Bot cannot use it, read through `session_unusable` from
+reports of the session each worker's next turn runs in: not an ended session, a
+reload owed or an MCP re-inject pending or still loading (the slot keeps the
+old session's report, under the id the reload keeps, until the reloaded one is
+handed over; `AcpProvider.mcp_reinject_pending`);
+the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
+link where the person fixes it, when there is one: the governance guide for a
+registry, the dashboard's MCP Servers page for a switch or a url,
+`mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
+row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
 registry (an edition provider installs into the user's config, not the
 Bot's): an id only the edition package registry holds is refused

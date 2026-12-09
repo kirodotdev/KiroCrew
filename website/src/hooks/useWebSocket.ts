@@ -18,6 +18,7 @@ import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sid
 import { mergeIntoDraft } from '../utils/chatDrafts'
 import { applyGuideUpdate } from '../api/guide'
 import { patchPromptAbove } from '../api/promptAbove'
+import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import type { Notification, TodoList, McpSessionReport } from '../types'
@@ -604,6 +605,13 @@ export function useWebSocket() {
             // next frame and resurrect discarded text into the just-cleared
             // pane. Keyed delete — other slots' in-flight buffers are theirs.
             buffers.dropSlotChunks(clearSlot)
+            // ↑ offers none of the cleared conversation's prompts. Emptied, not
+            // invalidated: the transcript on disk still holds them. A read in
+            // flight would land them back, so it is cancelled first; the
+            // cancel reverts the query synchronously, before the empty write.
+            const promptsKey = promptHistoryQueryKey(clearSlot)
+            void queryClient.cancelQueries({ queryKey: promptsKey, exact: true })
+            queryClient.setQueryData(promptsKey, { prompts: [] })
             if (clearSlot === store.getState().chat.activeSlot) {
               // An older page still loading would land the cleared rows back.
               abortActiveOlderFetch()

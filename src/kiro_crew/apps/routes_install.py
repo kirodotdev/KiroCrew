@@ -195,7 +195,16 @@ async def apply_app_update(
     change in place that reach resets every open chat, which an update nobody
     pressed must not do.
     """
-    info = await asyncio.to_thread(get_app, name)
+    # Local: it would otherwise become a name the routes facade serves.
+    from kiro_crew.apps.manager import InstalledRecordShapeError
+
+    try:
+        info = await asyncio.to_thread(get_app, name)
+    except InstalledRecordShapeError as exc:
+        return 409, {
+            "error": f"app {name!r} has a damaged installed.json: {exc}",
+            "code": "app_record_damaged",
+        }
     if not info:
         return 404, {"error": f"app {name!r} not installed", "code": "app_not_installed"}
 

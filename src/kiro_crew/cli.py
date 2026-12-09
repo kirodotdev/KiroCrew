@@ -940,6 +940,9 @@ def main() -> None:
         try:
             if reopen:
                 cli_chat_runs.pick_resume(run, args.resume)
+            # The runner keeps its own name at its call: the source scans that list
+            # every turn start find this one by that name.
+            _run_chat = _lazy_command("_run_chat")
             _run_chat(message, args.model, agent=args.agent, run=run)
         except cli_chat_runs.CannotContinue as exc:
             print(f"\nError: {exc}", file=sys.stderr)
@@ -1051,7 +1054,7 @@ def main() -> None:
         finally:
             _gw_lock.release()
     elif args.command == "setup":
-        _setup(
+        _lazy_command("_setup")(
             agent_only=getattr(args, "agent_only", False),
             electron_only=getattr(args, "electron_only", False),
             clean=getattr(args, "clean", False),
@@ -1065,7 +1068,7 @@ def main() -> None:
         # row; written line by line, a record can fall only between rows.
         platform_compat.ensure_line_buffered_stdout()
         try:
-            _doctor(
+            _lazy_command("_doctor")(
                 platform_boot_error=_platform_boot_error,
                 bundle=getattr(args, "bundle", False),
                 reconcile_memory=getattr(args, "reconcile_memory", False),
@@ -1085,7 +1088,7 @@ def main() -> None:
             args.paths, dry_run=args.dry_run
         )
     elif args.command == "manifest":
-        _manifest(
+        _lazy_command("_manifest")(
             alias=getattr(args, "alias", None),
             output=getattr(args, "output", None),
             url=getattr(args, "url", False),
@@ -1437,13 +1440,11 @@ def main() -> None:
 # this: a new module-scope import that reaches them fails the suite.
 from kiro_crew import cli_parser_admin, cli_parser_agent, cli_parser_gateway  # noqa: E402
 from kiro_crew.cli_bench import bench_cmd, register_bench_parser  # noqa: E402
-from kiro_crew.cli_chat import _run_chat  # noqa: E402
 from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_chat_message  # noqa: E402
 from kiro_crew.cli_cloud import add_size_choices as _cloud_size_choices  # noqa: E402, F401
 from kiro_crew.cli_cloud import handle_cloud  # noqa: E402
 from kiro_crew.cli_config import _config_cmd  # noqa: E402
 from kiro_crew.cli_desktop import desktop_cmd, register_desktop_parser  # noqa: E402
-from kiro_crew.cli_doctor import _doctor  # noqa: E402
 from kiro_crew.cli_gateway_boot import (  # noqa: E402
     _diagnostic_bind_address,
     _diagnostic_port,
@@ -1460,11 +1461,6 @@ from kiro_crew.cli_logging import (  # noqa: E402
     print_doctor_held_back_line,
 )
 from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
-from kiro_crew.cli_setup import (  # noqa: E402, F401
-    _fix_shell_profiles,
-    _manifest,
-    _setup,
-)
 
 # ── The split-out owners ──
 # This module is the ``kirocrew`` entry point and the facade of the code split out of it:
@@ -1499,6 +1495,44 @@ for _owner in _OWNERS:
         importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+#: Command function -> the module that defines it. This module runs those modules only
+#: for ``chat``, ``setup``, ``doctor`` and ``manifest``, so each one loads on the first
+#: read of one of its names (``__getattr__`` below) instead of on every start, and
+#: ``main()`` reads each function through this module, so a patch set on it is what runs.
+_LAZY_COMMANDS = {
+    "_run_chat": "kiro_crew.cli_chat",
+    "_doctor": "kiro_crew.cli_doctor",
+    "_setup": "kiro_crew.cli_setup",
+    "_manifest": "kiro_crew.cli_setup",
+    "_fix_shell_profiles": "kiro_crew.cli_setup",
+}
+
+
+def __getattr__(name: str) -> object:
+    """Load a function of :data:`_LAZY_COMMANDS` from its module on its first read.
+
+    The function is then bound here, as an import at module scope binds it, so a later
+    write (a patch) stays on this module. Every other name is declined, and the mirror
+    answers the ones it holds; the install below refuses a resolver that answers one.
+    """
+    module = _LAZY_COMMANDS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """This module's names, the functions of :data:`_LAZY_COMMANDS` not read yet included."""
+    return sorted(set(globals()) | set(_LAZY_COMMANDS))
+
+
+def _lazy_command(name: str) -> Callable[..., object]:
+    """Command function *name*, read through this module: a patch set on it wins."""
+    return getattr(sys.modules[__name__], name)
+
+
 _EXPORTS.update(
     _facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=(), lazy=_LAZY_OWNERS).served
 )

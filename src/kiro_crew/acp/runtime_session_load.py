@@ -513,6 +513,8 @@ async def load_session(
     payload_snapshot = None
     request_identity = ""
     withheld_notice = ""
+    # The servers the projection withholds (``SessionExtras.withheld_servers``); empty off KAS.
+    withheld: tuple[tuple[str, str], ...] = ()
     # Confidential MCP clients' secrets for ``setClientSecret``; empty off KAS.
     prereg_clients: Any = None
     # The load that parks the session in the host's start agent first, when a
@@ -540,6 +542,7 @@ async def load_session(
         # file, withheld server settings) belongs to the resumed session too.
         withheld_notice = kas_extras.withheld_credentials_notice
         prereg_clients = getattr(kas_extras, "mcp_prereg_clients", None)
+        withheld = getattr(kas_extras, "withheld_servers", ())
         # Same carriage as create_session: a resumed session re-initializes
         # its servers, and the managed ones must win the same-name contest
         # on load exactly as they did on new. User-declared servers go where they
@@ -791,6 +794,8 @@ async def load_session(
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
     )
+    # Mirrors create_session: what the projection decided not to hand this session.
+    report.record_withheld(withheld)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (

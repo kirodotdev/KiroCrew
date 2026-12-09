@@ -683,6 +683,11 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/members/{slug}/dashboard/template"),
         ("POST", "/api/mcp/discover/install"),
         ("POST", "/api/mcp/custom"),
+        ("PUT", "/api/mcp/custom/{name}"),
+        ("POST", "/api/mcp-gateway/enable"),
+        ("GET", "/api/mcp-gateway/servers/launch"),
+        ("POST", "/api/mcp-gateway/servers/stub"),
+        ("POST", "/api/sessions/restart"),
         ("POST", "/api/mcp/project-file"),
         ("POST", "/api/mcp/remove"),
         ("POST", "/api/mcp/apply"),
@@ -726,6 +731,13 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
     ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
     ("POST", "/api/mcp/project-servers/approve"),
+    # Hooked only so an ``mcp.server`` card records these steps; they write no
+    # memory line, so a save from the MCP page behaves as before.
+    ("PUT", "/api/mcp/custom/{name}"),
+    ("POST", "/api/mcp-gateway/enable"),
+    ("GET", "/api/mcp-gateway/servers/launch"),
+    ("POST", "/api/mcp-gateway/servers/stub"),
+    ("POST", "/api/sessions/restart"),
     ("POST", "/api/agents/{name}/capabilities/preview"),
     # The hook reads a base64url twin as its path-form route
     # (``change_cards.route_key``), so only the path form is looked up here.

@@ -445,9 +445,8 @@ paths:
         as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02:
         (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation''s
         latest turn ended, and reads 404 not_found once the conversation''s retention is over; its input items follow
-        the same rule. Amendment, 2026-12-08, proposed: (7) Until an app can read conversations, an app credential
-        reads only the responses its own grant created, with either scope; any other response, the owner''s
-        included, reads 404 not_found.'
+        the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own
+        grant created, with either scope; any other response, the owner''s included, reads 404 not_found.'
   /v1/responses/{response_id}/cancel:
     post:
       operationId: post_v1_responses_response_id_cancel
@@ -603,9 +602,8 @@ paths:
       description: 'Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) `instructions` is not
         an input item and is not listed. (2) An input item keeps the role it was sent with, `developer` and `system`
         included. (3) A query value the parameters do not allow, or an `after` that names no item of this response,
-        is 400 invalid_request. Amendment, 2026-12-08, proposed: (4) Until an app can read conversations, an app
-        credential reads the input items of only the responses its own grant created; any other response, the
-        owner''s included, reads 404 not_found.'
+        is 400 invalid_request. Amendment, 2026-12-08, proposed: (4) An app credential reads the input items of
+        only the responses its own grant created; any other response, the owner''s included, reads 404 not_found.'
   /v1/files:
     post:
       operationId: post_v1_files
@@ -741,7 +739,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -817,7 +817,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -888,7 +890,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -963,7 +967,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1041,7 +1047,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1115,7 +1123,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -4035,7 +4045,8 @@ paths:
         The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation
         GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused,
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
-        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
+        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
+        decision and has not taken back (proposed amendment, 2026-12-07).
 components:
   securitySchemes:
     delegatedCredential:
@@ -4046,7 +4057,9 @@ components:
         authorization, where a client on the same machine runs authorization code + PKCE against this gateway on
         a loopback redirect and the gateway signs the token with a local key. The token carries the claims scope
         (what the user consented to) and ent (the app''s entitlements, an array of strings, see x-crew-entitlements;
-        a grant from local authorization starts with only the scopes that need no entitlement). The gateway checks
+        a grant from local authorization holds an entitlement only when the app asked for it in the entitlements
+        parameter of GET /oauth/authorize and the owner gave it, and the gateway keeps only those the grant still
+        holds on each request: proposed amendment, 2026-12-07). The gateway checks
         ent before scope: a missing entitlement is 403 entitlement_required, an entitlement without the scope is
         403 insufficient_scope. How credentials are issued, refreshed and revoked is out of scope for this API.'
     firstPartySession:

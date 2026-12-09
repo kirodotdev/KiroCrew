@@ -499,21 +499,25 @@ def _names(paths: list[str]) -> list[str]:
     return [_label(_basename(p)) for p in paths[:MAX_NAMES]]
 
 
-def hit_snippet(shown: str, query: Any) -> str:
-    """The excerpt of a hit whose redacted excerpt source is *shown*."""
+def with_snippet(hit: dict[str, Any], shown: str, query: Any) -> dict[str, Any]:
+    """*hit* with the excerpt of its redacted excerpt source *shown*, and the ``marks``
+    (spans of the excerpt the query matched, as the message search names them) when it has any."""
     if query is not None:
         found, _count = message_hits(
             [{"role": "user", "content": shown}], query, _ROLES, max_hits=1
         )
         if found:
-            return found[0]["snippet"]
-    return _plain_snippet(shown)
+            hit["snippet"] = found[0]["snippet"]
+            if "marks" in found[0]:
+                hit["marks"] = found[0]["marks"]
+            return hit
+    hit["snippet"] = _plain_snippet(shown)
+    return hit
 
 
 def _hit_of(msg: dict, index: int, row: _Row, query: Any) -> dict:
     """The hit *row* makes at *index*: the excerpt, counts and preview names."""
-    hit = static_hit(msg, index, row)
-    hit["snippet"] = hit_snippet(row.shown, query)
+    hit = with_snippet(static_hit(msg, index, row), row.shown, query)
     return with_html_labels(hit, len(row.html), row.html_labels)
 
 
@@ -952,7 +956,7 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
       - ``before``: resume below this row index (a previous reply's ``next_before``)
       - ``limit``: hits per reply (default ``DEFAULT_HITS``, at most ``MAX_HITS``)
 
-    Returns ``{hits: [{index, role, ts?, mid?, snippet, file_count?, link_count?,
+    Returns ``{hits: [{index, role, ts?, mid?, snippet, marks?, file_count?, link_count?,
     image_count?, images?, video_count?, video_names?, pdf_count?, pdf_names?,
     html_count?, html_names?, widget_count?, widget_titles?}], next_before, total,
     counts, row_layout}``; ``row_layout`` (:func:`row_layout`) names the rows the

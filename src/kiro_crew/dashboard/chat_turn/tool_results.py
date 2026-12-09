@@ -64,7 +64,6 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     _compact_after_turn_noticed = turn._compact_after_turn_noticed
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
-    _deferred_cut_text = turn._deferred_cut_text
     _dir_consumed_out = turn._dir_consumed_out
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
@@ -1011,7 +1010,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         and not _compact_after_turn_noticed
         and not is_slash
         and not turn.assistant_text
-        and not _deferred_cut_text
+        and not turn._deferred_cut_text
     ):
         # The context crossed the threshold while this turn is still
         # working. Compaction waits for the turn to end, so say so to

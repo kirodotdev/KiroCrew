@@ -2336,7 +2336,9 @@ The sidebar's interrupted-session count is unchanged.
 | a takeover fails (preview only) | inline `ErrorNotice` with the agent hand-off under the banner; still locked | kept, read-only |
 
 A memory change in a shared Crew shows in its session as one info notice row
-("Bob changed a Crew preference: Always reply in English"). The frame is kept in
+("Bob changed a Crew preference: Always reply in English"). The row lands
+mid-turn and stays in view after the turn ends: a collapsed turn never folds it
+with the steps (`TurnBlock`'s `isAlwaysVisible`). The frame is kept in
 the client cache, newest first, at most 20 (`sharedCrewKeys.memoryChanges`).
 
 People names everyone by the identity their source verified, each row with that
@@ -2369,7 +2371,9 @@ window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
 shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The relay rows leave out the personal Crew this gateway
+same two type strings; it lists every entry but `PERSONAL` ones, which are rows of
+the page's "My Crews" section, or, where the page has none, of a "My Crews" section
+`SharedCrewsCards` draws above it, only when there is one. The relay rows leave out the personal Crew this gateway
 itself hosts: `GET /api/relay-viewer/crews` drops the `PERSONAL` entry whose
 endpoint ID is the one this Crew's lease named
 (`RelayTunnelProvider.own_endpoint_id`, kept while the host connection is down,

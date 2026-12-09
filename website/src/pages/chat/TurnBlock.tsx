@@ -119,6 +119,9 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * button exist to make a mid-turn dispatch visible — folding it into the steps
  * pane on the default collapseAll path would hide the one row it adds. The
  * Pause all notice (crew_paused_notice) stays visible for the same reason.
+ * memory_change: the Shared Crew notice naming who replaced a Crew preference
+ * or lesson lands mid-turn, beside the "Lesson saved" card; folded, the chat
+ * keeps the card and loses the only line that says who changed the rule.
  * agent_welcome: the agent's greeting (`welcomeMessage`) lands in the turn that
  * activated the agent, after the prompt, and is written for the user to read,
  * so it never folds with the steps.
@@ -135,6 +138,7 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
 const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
+  it.msg.meta?.kind === 'memory_change' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   isProjectHooksNotice(it.msg) ||

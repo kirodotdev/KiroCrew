@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         os,
         process_handle_of,
         process_survived_async,
+        read_worktree_note,
         refresh_live_process_tree,
         sel,
         spawn_in_flight,
@@ -455,6 +456,9 @@ class TerminalCoordinator(ManagerComponent):
         ``bind_component_globals``' rebind set, like every other coordinator
         body that touches ``subagent`` module globals.)
         """
+        # A report a Stop or a reap publishes does not wait for the run's own
+        # ``finally``, where an isolated run's worktree line is read.
+        await read_worktree_note(info)
         await self._manager._fire_event(
             "subagent_done",
             info,

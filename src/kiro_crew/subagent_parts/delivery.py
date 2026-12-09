@@ -107,6 +107,37 @@ def completion_notes(info: "SubagentInfo", *, completed: bool) -> str:
     return "\n".join(lines)
 
 
+async def read_worktree_note(info: "SubagentInfo") -> None:
+    """Read an isolated run's worktree line onto its record, if it has none yet.
+
+    The run's own ``finally`` reads it before it spawns its report, but a Stop, a
+    parent end or a reap publishes the report from ``_force_reap``, which does not
+    wait for that ``finally``, so the report reads it too. Off the loop and
+    bounded; a read that fails or is cancelled leaves the path-only line, and a
+    cancellation is raised again.
+    """
+    import asyncio
+    import logging
+
+    worktree = info.worktree
+    if worktree is None or info.worktree_note or info._recovering:
+        return
+    from kiro_crew.subagent_worktree import completion_note
+
+    try:
+        info.worktree_note = await asyncio.wait_for(
+            asyncio.to_thread(completion_note, info.id, worktree), 30
+        )
+    except (asyncio.CancelledError, Exception) as exc:
+        logging.getLogger(__name__).debug("worktree note for %s not read", info.id, exc_info=True)
+        info.worktree_note = (
+            info.worktree_note
+            or f"Note: Agent `{info.id}` worked in its own git worktree {worktree.path}."
+        )
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+
+
 # Event callback: (event_type, info, extra_data) -> None
 SubagentEventCallback = Callable[[str, "SubagentInfo", dict], Awaitable[None]]
 

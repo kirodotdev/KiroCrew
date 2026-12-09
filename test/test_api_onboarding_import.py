@@ -745,6 +745,15 @@ async def test_state_names_an_unreadable_config(monkeypatch, tmp_path) -> None:
     config.write_bytes(original)
     monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: config)
     monkeypatch.setattr(module, "_sel", lambda: audit)
+    from kiro_crew.dashboard.handlers.agents import _get_config_lock
+
+    rung: list[bool] = []
+
+    async def _ring(_state: object) -> bool:
+        rung.append(_get_config_lock().locked())
+        return True
+
+    monkeypatch.setattr("kiro_crew.notifications.config_syntax_note.ring_for_refused_save", _ring)
 
     async with TestClient(TestServer(_make_app(module))) as client:
         response = await client.put(
@@ -756,6 +765,8 @@ async def test_state_names_an_unreadable_config(monkeypatch, tmp_path) -> None:
 
     assert response.status == 500
     assert response_body == {"error": "request failed", "code": "config_unreadable"}
+    # The page links the config.json note: rung once, after the lock is released.
+    assert rung == [False]
     assert audit.events[-1]["error"] == "config_unreadable"
     # Fail closed: the unreadable file is left exactly as it was.
     assert config.read_bytes() == original

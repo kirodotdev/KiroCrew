@@ -623,7 +623,7 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The pattern is in `OWNER_ONLY_PUBLIC_ROUTES` and no key of `APP_SERVED_ROUTES` names it (`app_owner_only_routes()`): read before the table, whatever the row says | `403 owner_only` | `owner_only` |
      | No row: a path with no route, or a route the spec does not have | `403 owner_only` | `owner_only:no-row` |
      | The row's tier is Owner | `403 owner_only` | `owner_only` |
-     | The row names an entitlement (no app credential carries one yet) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists | `entitlement_required` |
+     | The row names an entitlement the credential lacks (`LocalCredential.entitlements`: those both the token's `ent` and the grant's record hold) | `403 entitlement_required`; the body's `entitlement` is the first one the spec lists that the credential lacks | `entitlement_required` |
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
@@ -672,7 +672,12 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      terms, and `GET /v1/responses/{response_id}` and its `/input_items`
      (`crew_api_response_reads`), which read back a turn its own grant started
      for a credential that holds `conversations:read` or `responses:write`
-     (the items: `conversations:read`), any other turn being `404 not_found`. This is the one
+     (the items: `conversations:read`), any other turn being `404 not_found`, and
+     the six conversation routes (`crew_api_conversations`,
+     `crew_api_conversation_lists`), which create, update and delete a
+     conversation of its own grant for a credential that holds `responses:write`
+     and list and read one for a credential that holds `conversations:read`, any
+     other conversation being `404 not_found`. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins
@@ -768,8 +773,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    The turn's conversation and its kept record belong to the grant
    (`crew_api_conversations.Caller`, `created_by_grant`): the owner and every other
    grant read them as absent, and a running turn is named by `previous_response_id`
-   only by the caller that started it. No route reads a turn or a conversation back
-   to an app yet. A grant's request too large to be kept is `413 payload_too_large`,
+   only by the caller that started it. The response reads and the conversation
+   routes serve an app only what its own grant made. A grant's request too large to be kept is `413 payload_too_large`,
    because a turn that is not kept is not among the running turns a revocation
    stops. The turn's `crew_api.responses.create` audit row names the grant and the
    Bot's member id and never the request's text. A tool approval the turn raises is

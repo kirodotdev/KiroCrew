@@ -106,8 +106,7 @@ createRoot(document.getElementById('root')!).render(
       <MemoryRouter>
         <div data-capture-root className="bg-bg text-text min-h-screen px-4 py-5 sm:p-8">
           <div className="max-w-[720px]">
-            <h2 className="text-xl font-semibold text-text-strong m-0">{i18nT('settings.tabs.browser.label')}</h2>
-            <p className="text-[13px] text-muted mt-1 mb-4">{i18nT('settings.tabs.browser.description')}</p>
+            <h2 className="text-xl font-semibold text-text-strong m-0 mb-4">{i18nT('settings.tabs.browser.label')}</h2>
             <BrowserPanel />
           </div>
         </div>
