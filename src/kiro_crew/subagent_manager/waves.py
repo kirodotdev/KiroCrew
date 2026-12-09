@@ -615,6 +615,9 @@ class WaveDigestCoordinator(ManagerComponent):
         mark, so the next start replays it. Either way it has no run folder, so it is left out of
         the tombstones; the rest are returned for them.
         """
+        # A held stopped or failed member rides only for the give-up notice and
+        # keeps its own tombstone.
+        deliveries = [delivery for delivery in deliveries if not delivery.notice_only]
         owed = [delivery.agent_id for delivery in deliveries if delivery.report_owed]
         if not owed:
             return deliveries
@@ -712,7 +715,10 @@ class WaveDigestCoordinator(ManagerComponent):
         # are cleared only on the carrier's positive acknowledgement
         # (``_report_delivered``) and otherwise stay owed for the replay.
         deliveries = self._settle_owed_reports(deliveries, delivered=info._report_delivered)
-        if not deliveries:
+        if not deliveries or info._report_undelivered:
+            # A give-up reached the parent at most as the failure notice, which
+            # names these members; its drain settles them, and until then their
+            # folders stay visible to restart reconciliation.
             return
         try:
             # Off the loop: the write reads the existing file to keep a recorded
