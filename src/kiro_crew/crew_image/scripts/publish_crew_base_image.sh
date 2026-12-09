@@ -32,7 +32,7 @@
 # quietly publish to the wrong one. Absent is refused, not guessed.
 #
 # Usage:
-#   src/kiro_crew/apps/builtins/aws_control/crew/scripts/publish_crew_base_image.sh --repository REPO [--dry-run]
+#   src/kiro_crew/crew_image/scripts/publish_crew_base_image.sh --repository REPO [--dry-run]
 #
 #   --repository  registry repository to publish to, with no tag and no digest,
 #                 for example public.ecr.aws/<namespace>/kirocrew-crew-base

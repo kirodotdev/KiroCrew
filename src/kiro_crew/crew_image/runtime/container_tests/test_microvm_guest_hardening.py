@@ -47,7 +47,7 @@ _DOCKERFILE = _RUNTIME / "Dockerfile.microvm"
 #: The lane's base stack, which carries the two guest roles. Reached from the
 #: runtime directory because this package ships inside an image and the template
 #: does not: a tree without it skips those tests rather than failing them.
-_TEMPLATE = _RUNTIME.parents[4] / "cloud" / "templates" / "kirocrew-microvm-base.yaml"
+_TEMPLATE = _RUNTIME.parents[1] / "cloud" / "templates" / "kirocrew-microvm-base.yaml"
 
 #: Every directory the guest looks in for the published credential, derived from
 #: the guest's own list so a candidate added there has to be gated too.

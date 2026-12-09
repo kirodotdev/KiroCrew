@@ -49,7 +49,7 @@ _KIRO_SCHEMA = f"CREATE TABLE {AUTH_TABLE} (key TEXT PRIMARY KEY, value TEXT)"
 #: ``data.sqlite3`` filename are in the string table of the binary the crew image pins
 #: (``runtime/Dockerfile``, whose tarball sha256 is recorded there).
 #:
-#: Inline rather than a data file because a non-.py member under ``crew/runtime/`` owes
+#: Inline rather than a data file because a non-.py member under ``crew_image/runtime/`` owes
 #: the image payload a packaging rule (``test_crew_runtime_payload``), and a test
 #: fixture is not image payload.
 _REAL_ROW: dict[str, object] = {

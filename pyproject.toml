@@ -98,7 +98,7 @@ dev = [
     # second AWS-call style.
     #
     # The version matters rather than merely being bounded: the crew image's own
-    # apps/builtins/aws_control/crew/runtime/container/requirements.txt pins
+    # crew_image/runtime/container/requirements.txt pins
     # boto3==1.35.99, which predates the lambda-microvms service model entirely.
     # A venv carrying both resolutions lands on the older one and the contract
     # test has no model to read. CI keeps them apart -- only the

@@ -7,7 +7,7 @@ that name is part of the image's contract rather than an artifact of where the
 source sits in the image. Rewriting the imports to this repository's package
 path would break the image at runtime.
 
-``crew/runtime/`` therefore has no ``__init__.py``: it is a docker build
+``crew_image/runtime/`` therefore has no ``__init__.py``: it is a docker build
 context, not a python package, and
 ``test_spawn_audit.py::test_container_image_assets_are_not_imported`` pins that
 so the gateway can never import this tree by package path. Putting the build
@@ -142,7 +142,7 @@ _MIN_COLLECTED = 852
 # Crew app itself" -- the app's backend hooks are imported into every owner's
 # gateway process, and a web framework there buys nothing. So the application's own
 # CI environment installs ``-e .[voice,desktop] --group dev`` and does NOT carry
-# these, yet ``testpaths`` in ``setup.cfg`` walks ``src/kiro_crew/apps/builtins``
+# these, yet ``testpaths`` in ``setup.cfg`` walks ``src/kiro_crew/crew_image``
 # and reaches this tree: four modules ``import httpx`` (the front's backend client)
 # at module top level, which is a collection-time ``ModuleNotFoundError`` that
 # cascades every backend shard. The image build context and any developer machine
@@ -451,7 +451,7 @@ def pytest_collection_modifyitems(
 # APPEND, never insert(0), and note the directory beside this one is named
 # ``container_tests`` rather than ``tests``. Both facts exist for the same reason.
 #
-# ``crew/runtime/`` deliberately has no ``__init__.py`` (see above), so pytest's
+# ``crew_image/runtime/`` deliberately has no ``__init__.py`` (see above), so pytest's
 # prepend mode inserts THIS directory at sys.path[0] and names the suite by its own
 # folder. Called ``tests``, that made it the TOP-LEVEL package ``tests`` for the
 # whole process, and several builtin apps import their own fixtures under exactly

@@ -1,6 +1,6 @@
 """Forwarding a turn to the Kiro Crew backend on loopback.
 
-Everything here follows the backend facts pinned in ``docs/system-specs/modules/aws-control.md``
+Everything here follows the backend facts pinned in ``docs/system-specs/modules/cloud.md``
 ("The loopback hop"):
 
 * Turn endpoint is ``POST /v1/chat/completions`` with ``{model, messages, id,

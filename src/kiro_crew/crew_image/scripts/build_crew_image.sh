@@ -12,7 +12,7 @@
 # reports green.
 #
 # Usage:
-#   src/kiro_crew/apps/builtins/aws_control/crew/scripts/build_crew_image.sh --base REPO@sha256:... --bundle DIR [--tag TAG]
+#   src/kiro_crew/crew_image/scripts/build_crew_image.sh --base REPO@sha256:... --bundle DIR [--tag TAG]
 #
 #   --base    the base image, PINNED BY DIGEST. A tag is refused: see below.
 #   --bundle  the bundle directory produced by the crew packaging build. It is

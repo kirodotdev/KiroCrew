@@ -3669,7 +3669,7 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
             setup.cfg
-            src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/requirements.txt
+            src/kiro_crew/crew_image/runtime/container/requirements.txt
 
       # Two installs, deliberately not merged into one resolution.
       #
@@ -3701,7 +3701,7 @@ jobs:
         run: |
           uv pip install --system -e "." --group dev
           uv pip install --system -r \
-            src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/requirements.txt
+            src/kiro_crew/crew_image/runtime/container/requirements.txt
 
       # CREW_CONTAINER_TESTS_REQUIRED is the point of this job, not a detail of it.
       # The suite's conftest answers a missing image dependency with
@@ -3728,7 +3728,7 @@ jobs:
           # pytest failure.
           echo "::remove-matcher owner=python::"
           pytest -q -n0 --timeout=180 --no-cov \
-            src/kiro_crew/apps/builtins/aws_control/crew/runtime/container_tests/
+            src/kiro_crew/crew_image/runtime/container_tests/
 
   # ── Real-adapter contract lane (the measurements no other runner makes) ──
   # The codex and opencode projections rest on facts about the ADAPTER, not about

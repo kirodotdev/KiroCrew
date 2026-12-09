@@ -1,7 +1,7 @@
 """Launching the Kiro Crew backend headless, and knowing when it is ready.
 
 The deployed unit is Kiro Crew's own backend, run in *dashboard mode*, on
-loopback, with no interface served (`docs/system-specs/modules/aws-control.md`,
+loopback, with no interface served (`docs/system-specs/modules/cloud.md`,
 "Four processes, one task"). Dashboard mode is
 required and `--no-dashboard` is wrong: the smaller ``_init_api_server`` it
 starts has neither the chat endpoints nor the slot registry this design calls,

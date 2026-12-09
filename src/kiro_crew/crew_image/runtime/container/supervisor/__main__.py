@@ -4,7 +4,7 @@ Run as ``python -m container.supervisor``. This is the task's init process. It
 does not serve anything itself; it enforces the startup order the contract makes
 a correctness requirement and then supervises the children.
 
-The order (``docs/system-specs/modules/aws-control.md``, "Four processes, one task"):
+The order (``docs/system-specs/modules/cloud.md``, "Four processes, one task"):
 
 1. Gate the environment (layout, model credential, sandbox) and install the crew
    bundle. Nothing has started.
@@ -310,7 +310,7 @@ def _our_live_children(exclude: set[int]) -> list[int]:
     backend dies, the worker becomes our child.
 
     Read from ``/proc`` rather than tracked, because the supervisor never learns the pid: the
-    backend spawns its workers and tells nobody. Linux-only, which ``crew/runtime/**`` already
+    backend spawns its workers and tells nobody. Linux-only, which ``crew_image/runtime/**`` already
     is; a missing ``/proc`` yields an empty list rather than an error, so a host without it
     degrades to the previous behaviour instead of failing the shutdown.
 

@@ -914,7 +914,7 @@ def test_the_printed_paths_match_the_containers_own_constants():
 
     source = (
         Path(__file__).resolve().parents[1]
-        / "src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/front/app.py"
+        / "src/kiro_crew/crew_image/runtime/container/front/app.py"
     )
     tree = ast.parse(source.read_text(encoding="utf-8"))
     found = {

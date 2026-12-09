@@ -46,7 +46,7 @@ thread is always ``dashboard``. Verified in the Kiro Crew wheel this image ships
 * ``control/observe.py resolve_open_slots`` documents the same mapping from the
   other side, plus the verbatim form (``weixin_...``) that belongs to a
   channel-born conversation. No channel credentials are supplied to this
-  container (``docs/system-specs/modules/aws-control.md``), so every conversation here is a
+  container (``docs/system-specs/modules/cloud.md``), so every conversation here is a
   dashboard slot and the thread is not ambiguous.
 
 ``_normalize_slot_key`` is mirrored rather than imported: the wheel is a vendored
