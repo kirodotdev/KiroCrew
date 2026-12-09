@@ -735,6 +735,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _workstreams_event,
         _workstreams_hour,
         _workstreams_item_state,
+        _workstreams_let_go_task,
         _workstreams_merge,
         _workstreams_new_board,
         _workstreams_new_item,
