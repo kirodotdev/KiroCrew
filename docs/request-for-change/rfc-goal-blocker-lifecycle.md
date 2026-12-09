@@ -633,20 +633,21 @@ Without that, a person's Slack, Discord or Webex watch request would be
 refused on an empty slot.
 
 **App runtimes honor an ending.** Two app watchdogs arm or revive loops from
-the row alone. `watchdog_cycle` in
-`src/kiro_crew/apps/builtins/issue_radar/backend/crew_runtime.py` re-activates
-every inactive loop of a live crew and calls `launch_crew` when a live crew's
-slot holds no loop, and `_watchdog_loop` in
-`src/kiro_crew/apps/builtins/auto_research/campaign/watchdog.py` re-activates
-every inactive loop of a RUNNING campaign. An owner's `DELETE` on a crew loop
-is therefore re-armed on the next pass. Phase 2 has both read the sealed
+the row alone. Both apps ship from their own repositories, not from core.
+`watchdog_cycle` in `backend/crew_runtime_supervision.py` of
+[Issue Radar](https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar)
+re-activates every inactive loop of a live crew and calls `launch_crew`
+(`backend/crew_runtime_session.py`) when a live crew's slot holds no loop, and
+`_watchdog_loop` in `backend/campaign/watchdog.py` of
+[Research Lab](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research)
+re-activates every inactive loop of a RUNNING campaign. An owner's `DELETE` on
+a crew loop is therefore re-armed on the next pass. Phase 2 has both read the sealed
 record first: a watchdog revives a row only while its slot's commitment is
 open (a manual pause, an app-disable suspension), and arms nothing on a slot
 whose commitment is ended. The app's own resume act reopens an ended slot with
-a fresh commitment: `_handle_crew_pause` in
-`src/kiro_crew/apps/builtins/issue_radar/backend/crew_routes.py` on `paused`
-false, and the `resume` action of `_handle_action` in
-`src/kiro_crew/apps/builtins/auto_research/handlers.py`, which commits before
+a fresh commitment: `_handle_crew_pause` in Issue Radar's
+`backend/crew_routes.py` on `paused` false, and the `resume` action of
+`_handle_action` in Research Lab's `backend/handlers.py`, which commits before
 the campaign is published RUNNING so a refused commitment leaves the campaign
 in the status it held.
 
@@ -664,10 +665,10 @@ commits on a fresh slot is the pair §2 reads.
 | `POST /api/autonudge` (`api_autonudge_start`) | omitted `max_cycles` stored `0`; a negative is coerced with `int()` and forwarded | omitted stays `0`; explicit value up to the ceiling | Phase 1: omitted `max_cycles` commits 50; explicit `0` stays unlimited; a negative in either field is refused |
 | `monitor_start` (`src/kiro_crew/mcp_tools/control_parts/monitor.py`) | none on a gated loop; `_MONITOR_DEFAULT_MAX_CYCLES` = 24 on a `gate=false` one (rfc-permanent-patrol); an explicit value 1–1,000 | the operator ceiling (`runtime_ceiling_secs`), seven days as shipped | unchanged |
 | Dispatch patrol (`ensure_patrol` in `src/kiro_crew/conductor_patrol.py`, after a work-ledger `bind` or a `session_create` commits) | `PATROL_MAX_CYCLES` = 0, no cap (rfc-permanent-patrol); an EXTERNAL arm (no `initiator_slot_key`) that replaces a system-stopped loop, a fired STOP sentinel included | `patrol_max_runtime_secs`, the operator ceiling | fresh slot unchanged; Phase 1 inherits at a committed slot, a retained sentinel stop included, and refuses an exhausted remainder (§2) |
-| Spec Builder handoff (`orchestration/execution.py` under `src/kiro_crew/apps/builtins/spec_builder/backend/`) | `_EXEC_MAX_CYCLES` = 60 (`orchestration/execution_state.py`) | none | unchanged |
-| auto-research (`src/kiro_crew/apps/builtins/auto_research/`) | campaign row default 30; `validate_campaign` checks only `MAX_CYCLES_HARD_CAP` and runs for the validate and create routes; the `fork` action builds its config with `body.get("max_cycles", 30)` and calls `create_campaign` directly | none | Phase 1: a negative cap is refused at `create_campaign`, the insert both routes reach, and reported by `validate_campaign` |
+| Spec Builder handoff (`backend/orchestration/execution.py` in the [Spec Builder](https://github.com/KiroCrewCaptain/kirocrew-app-spec-builder) app's repository) | `_EXEC_MAX_CYCLES` = 60 (`backend/orchestration/execution_state.py`) | none | unchanged |
+| auto-research (`backend/` in the [Research Lab](https://github.com/KiroCrewCaptain/kirocrew-app-auto-research) app's repository) | campaign row default 30; `validate_campaign` checks only `MAX_CYCLES_HARD_CAP` and runs for the validate and create routes; the `fork` action builds its config with `body.get("max_cycles", 30)` and calls `create_campaign` directly | none | Phase 1: a negative cap is refused at `create_campaign`, the insert both routes reach, and reported by `validate_campaign` |
 | `ctx.nudge` (`src/kiro_crew/workflows/runner.py`) | `0` (signature default) | no parameter | default excluded; Phase 1 refuses a negative at the service; Phase 2 inherits at a committed slot and refuses a stale generation (§2, §4) |
-| Issue Radar crew runtime (`launch_crew` in `src/kiro_crew/apps/builtins/issue_radar/backend/crew_runtime.py`) | `0` by design | none | default excluded; Phase 2 watchdog rule (§4) |
+| Issue Radar crew runtime (`launch_crew` in `backend/crew_runtime_session.py` of the [Issue Radar](https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar) app's repository) | `0` by design | none | default excluded; Phase 2 watchdog rule (§4) |
 | Perpetual mode switch ([rfc-perpetual-agent.md](rfc-perpetual-agent.md)) | both caps `0`, owner-set | `0` | when implemented, an owner recommit of both caps to `0` through the commitment gate |
 
 **The popover's field rewrites itself.** `startNow()` sends `max_cycles` on
