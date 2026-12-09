@@ -121,9 +121,13 @@ _TAIL_CLS_BOUND = 1024
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
 #: through ``nothing_to_do`` reads as interrupted until the window loads, and a
 #: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
-#: row an earlier release wrote with no ``kind``. Each is kept only as a short
-#: scalar; every other key (tool payloads, variants, records) is left out of the
-#: tail.
+#: row an earlier release wrote with no ``kind``, and a note chip's
+#: ``optionAction`` (``is_option_note_row``), without which the ask the chip
+#: answered reads as waiting on the person. Each is kept only as a short scalar;
+#: a posted note's ``noteSession`` stamp (``is_posted_note_row``) is kept as
+#: ``True``, since the summary reads it as a flag and a session key can run past
+#: the bound. Every other key (tool payloads, variants, records) is left out of
+#: the tail.
 _TAIL_META_KEYS = (
     "kind",
     "injectKind",
@@ -132,6 +136,7 @@ _TAIL_META_KEYS = (
     "mcp_server",
     "ends_turn",
     "approval_mode",
+    "optionAction",
 )
 _TAIL_SCALAR_BOUND = 128
 
@@ -183,6 +188,8 @@ def _display_tail(rows: list[dict]) -> list[dict]:
                 for key in _TAIL_META_KEYS
                 if (value := _short_scalar(meta.get(key))) is not None
             }
+            if meta.get("noteSession"):
+                kept["noteSession"] = True
             if kept:
                 row["meta"] = kept
         shown.append(row)
