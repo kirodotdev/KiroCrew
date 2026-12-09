@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -684,6 +685,134 @@ class TestSessionManagerPluginProbe:
         assert refusal is not None
         assert refusal.reason == "executable is world-writable"
         assert refusal.code == "world_writable"
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_the_message_names_every_file_and_folder_the_check_refuses(self, monkeypatch, tmp_path):
+        """The check stops at the first refused component. The message names the
+        others too, the bin folder holding the link included, so clearing the first
+        does not lead to the next one on the next try."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # Every file and folder this test made belongs to "another user" now.
+        uid = binary.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        owned = f"is owned by another user (uid {uid})"
+        assert (
+            f"but was refused: executable {owned}. The ownership check refuses each of these: "
+            in message
+        )
+        assert f"{os.path.realpath(binary)}: executable {owned}" in message
+        for folder in (link_dir, prefix, prefix / "bin"):
+            assert f"{os.path.realpath(folder)}: executable parent {owned}" in message
+        # What main already said is kept as it was.
+        assert f"and rerun: sudo chown -R root:wheel {prefix}" in message
+        # Only a lone refused file shown at its own path is left out: shown as the
+        # link, the message names neither the file nor its path.
+        refusal = ssm.session_manager_plugin_refusal()
+        lone = ((os.path.realpath(binary), refusal.reason),)
+        as_link = dataclasses.replace(
+            refusal, path=str(link_dir / "session-manager-plugin"), refused_components=lone
+        )
+        assert ssm.refused_components_to_name(as_link) == lone
+        assert ssm.refused_components_to_name(dataclasses.replace(as_link, path=lone[0][0])) == ()
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_a_refused_folder_is_named_with_its_path(self, monkeypatch, tmp_path):
+        """A folder's reason carries no path, so the folder is named beside it,
+        here with the file itself accepted."""
+        import shutil
+
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        # Looked up before the layout below empties PATH.
+        target = os.path.realpath(shutil.which("true") or "/bin/true")
+        if os.stat(target).st_uid != 0:
+            pytest.skip("needs a root-owned `true` on this host")
+        self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(target)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The folders this test made belong to "another user" now; the file is root's.
+        uid = link_dir.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        owned = f"executable parent is owned by another user (uid {uid})"
+        assert f"but was refused: {owned}. The ownership check refuses each of these: " in message
+        assert f"{os.path.realpath(link_dir)}: {owned}" in message
+        assert f"{target}:" not in message
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_a_refused_folder_name_is_printed_on_one_line(self, monkeypatch, tmp_path):
+        """A folder the link passes through is named with its newline shown as an
+        escape and its terminal codes left out."""
+        import shutil
+
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        # Looked up before the layout below empties PATH.
+        target = os.path.realpath(shutil.which("true") or "/bin/true")
+        if os.stat(target).st_uid != 0:
+            pytest.skip("needs a root-owned `true` on this host")
+        self._aws_package_install(monkeypatch, tmp_path)
+        # Off the bin dir, so only the walk reads this folder's name.
+        odd = tmp_path / "odd\nRefused: x\x1b[31m"
+        odd.mkdir()
+        (odd / "session-manager-plugin").symlink_to(target)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(odd / "session-manager-plugin")
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The folders this test made belong to "another user" now; the file is root's.
+        uid = link_dir.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        owned = f"executable parent is owned by another user (uid {uid})"
+        shown = os.path.join(os.path.realpath(tmp_path), "odd\\x0aRefused: x")
+        assert f"{shown}: {owned}" in message
+        assert "\x1b" not in message
+        assert "\n" not in message
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
+    def test_a_world_writable_refusal_keeps_the_one_reason_message(self, monkeypatch, tmp_path):
+        """Only an ownership refusal lists the others; a world-writable one says what it did."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        _prefix, binary = self._aws_package_install(monkeypatch, tmp_path)
+        link_dir = tmp_path / "usr-local-bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        link_dir.chmod(0o777)
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+
+        message = ssm.session_manager_plugin_unavailable_message()
+
+        assert "but was refused: executable parent is world-writable." in message
+        assert "refuses each of these" not in message
 
     @pytest.mark.parametrize(
         ("reason", "expected"),

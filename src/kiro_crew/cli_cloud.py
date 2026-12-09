@@ -717,6 +717,8 @@ def _cloud_doctor(args: argparse.Namespace) -> int:
     elif (refusal := ssm.session_manager_plugin_refusal()) is not None:
         failed = True
         ui.fail(f"session-manager-plugin found at {refusal.path} but refused: {refusal.reason}")
+        for path, reason in ssm.refused_components_to_name(refusal):
+            ui.detail(f"Refused: {path}: {reason}")
         if refusal.remedy_command:
             # Making the tree root-owned turns whatever binary is in it into an
             # accepted credential receiver, so the user confirms it is AWS's first.

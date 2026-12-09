@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
+import sys
 
 import pytest
 
@@ -814,6 +816,46 @@ class TestDoctor:
         assert "reinstall it from AWS first" in out
         assert out.index("reinstall it from AWS first") < out.index("sudo chown -R root:wheel")
         assert "session-manager-plugin not found" not in out
+
+    @pytest.mark.skipif(not platform_compat.IS_POSIX, reason="POSIX ownership semantics")
+    def test_doctor_names_every_file_and_folder_the_check_refuses(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """One line per refused folder after the reason, so the row does not hide them."""
+        from kiro_crew import github_runner
+        from kiro_crew.deploy import engine
+
+        binary = tmp_path / "pkg" / "session-manager-plugin"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        link_dir = tmp_path / "bin"
+        link_dir.mkdir()
+        (link_dir / "session-manager-plugin").symlink_to(binary)
+        empty_bin = tmp_path / "emptybin"
+        empty_bin.mkdir()
+        monkeypatch.setenv("PATH", str(empty_bin))
+        monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
+        monkeypatch.setattr(engine, "_REFUSED_AWS_BIN_DIRS", set())
+        monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
+        monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # Every file and folder this test made belongs to "another user" now.
+        uid = binary.stat().st_uid
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+        monkeypatch.setattr(cli_cloud, "resolve_aws_bin", lambda: sys.executable)
+        monkeypatch.setattr(cli_cloud, "_resolve", lambda _args: ("dev", "us-west-2"))
+        monkeypatch.setattr(
+            cli_cloud.iam,
+            "reachability_check",
+            lambda profile, region: {"reachable": False, "note": ""},
+        )
+
+        assert cli_cloud.handle_cloud(_args(cloud_action="doctor")) == 1
+        out = capsys.readouterr().out
+        assert f"but refused: executable is owned by another user (uid {uid})" in out
+        for folder in (link_dir, binary.parent):
+            owned = f"executable parent is owned by another user (uid {uid})"
+            assert f"Refused: {os.path.realpath(folder)}: {owned}" in out
 
     @pytest.mark.parametrize(
         ("code", "next_step"),

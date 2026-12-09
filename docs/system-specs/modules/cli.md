@@ -1246,6 +1246,10 @@ answers "not reachable" stays a warning (⚠) and leaves the exit code at 0,
 because launch still tries it. A missing plugin's line shows the install
 command for this machine, the same one the dashboard's plugin row shows
 (`ssm.session_manager_plugin_install_command()`), and says to rerun `doctor`.
+A refused plugin's line names the reason the check gives, then, for an
+ownership refusal, one line per file and folder the check refuses on the way to
+it (`ssm.refused_components_to_name`), so the row names them all at once. Each
+path is terminal-escaped, because a link target's folder names are any bytes.
 When AWS is reachable and it checks the default Region `us-east-1` with no
 `--region` passed and no crew on record (`LaunchState.last_tag` empty), it reads
 the profile's own Region (`aws.configured_region`, `aws configure get region`);

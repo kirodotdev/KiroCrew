@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
 from kiro_crew.deploy.engine import (
     aws_spawn_env,
@@ -288,6 +288,11 @@ class PluginRefusal:
     (see :data:`_REFUSAL_CODES`), "" for a reason no code covers. For an
     ``other_owner`` refusal, ``owner_uid`` is the owning account's uid and
     ``owner`` its login name on this host, "" when it has none.
+
+    ``refused_components`` lists every file and folder the check refuses on the
+    way to the candidate as ``(path, reason)``, in the order the check reads them,
+    so the first is the one ``reason`` names. Empty unless ``reason`` is a
+    third-account ownership refusal from that walk (see :func:`_refused_components`).
     """
 
     path: str
@@ -296,6 +301,7 @@ class PluginRefusal:
     code: str = ""
     owner: str = ""
     owner_uid: Optional[int] = None
+    refused_components: tuple[tuple[str, str], ...] = ()
 
 
 def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
@@ -310,7 +316,7 @@ def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
     Reads the same walk :func:`session_manager_plugin_installed` performs and
     changes nothing about what is accepted.
     """
-    return _tool_refusal(_SESSION_MANAGER_PLUGIN, _plugin_ownership_remedy)
+    return _tool_refusal(_SESSION_MANAGER_PLUGIN, _plugin_ownership_remedy, list_components=True)
 
 
 def aws_cli_refusal() -> Optional[PluginRefusal]:
@@ -324,9 +330,12 @@ def aws_cli_refusal() -> Optional[PluginRefusal]:
     return _tool_refusal("aws", lambda _candidate, _reason: "")
 
 
-def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[PluginRefusal]:
+def _tool_refusal(
+    name: str, remedy_for: Callable[[str, str], str], *, list_components: bool = False
+) -> Optional[PluginRefusal]:
     """The candidate for *name* to report, or None (accepted or absent): the first
-    refused one *remedy_for* has a fix for, else the first refused one."""
+    refused one *remedy_for* has a fix for, else the first refused one. With
+    *list_components*, it carries every component the check refuses on its way."""
     resolved, refusals = resolve_aws_tool_bin_with_refusals(name)
     if os.path.isabs(resolved) or not refusals:
         return None
@@ -345,7 +354,67 @@ def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[
         code=code,
         owner=_account_name(owner_uid) if owner_uid is not None else "",
         owner_uid=owner_uid,
+        # Walked from the resolver's own candidate, so the bin folder holding the
+        # link is read too, not only the folders of the file it points at.
+        refused_components=(
+            _refused_components(first.path, first.reason) if list_components else ()
+        ),
     )
+
+
+def _refused_components(candidate: str, reason: str) -> tuple[tuple[str, str], ...]:
+    """Every file and folder on the way to *candidate* the provenance check refuses.
+
+    The check stops at the first component it refuses, so a user who clears that
+    one meets the next on the next try. This asks the check's own per-component
+    rule (:func:`github_runner.check_provider_path_component`, relaxed policy) about
+    every component the check's walk reads, in the check's order: the file, then
+    its folders from the root. It changes nothing about what is accepted.
+
+    Only when *reason* is that rule's third-account ownership refusal (code
+    ``other_owner``). Every other refusal lists nothing, as when the walk cannot
+    be read: the root-gateway, Windows and strict-policy refusals come before
+    that walk or from another one, and a world-writable component stays on the
+    one-reason message.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None or _classify_refusal(reason)[0] != "other_owner":
+        return ()
+    walk = platform_compat.traversed_components_and_links(candidate)
+    if walk is None:
+        return ()
+    components = walk[0]
+    labelled = [(components[-1], "executable")]
+    labelled += [(parent, "executable parent") for parent in components[:-1]]
+    refused: list[tuple[str, str]] = []
+    for component, label in labelled:
+        try:
+            github_runner.check_provider_path_component(
+                component, label=label, uid=geteuid(), strict=False
+            )
+        except ValueError as exc:
+            # A link target's folder names are printed: one line, no live controls.
+            refused.append((terminal_safe.safe_terminal_line(str(component)), str(exc)))
+    return tuple(refused)
+
+
+def refused_components_to_name(refusal: PluginRefusal) -> tuple[tuple[str, str], ...]:
+    """``refusal.refused_components``, or () when the only one is the path the
+    refusal already shows with that reason. A folder's reason has no path, and a
+    link shown in place of the file it points at names neither, so those are named."""
+    components = refusal.refused_components
+    if components == ((refusal.path, refusal.reason),):
+        return ()
+    return components
+
+
+def _refused_list(refusal: PluginRefusal) -> str:
+    """One sentence naming every refused component with its path, or ""."""
+    components = refused_components_to_name(refusal)
+    if not components:
+        return ""
+    named = "; ".join(f"{path}: {reason}" for path, reason in components)
+    return f" The ownership check refuses each of these: {named}."
 
 
 #: The provenance check's POSIX refusals, each matched against its whole wording
@@ -489,16 +558,17 @@ def session_manager_plugin_unavailable_message(retry: str = _CLI_CONNECT_RETRY) 
 
     A plugin that is installed but refused by the provenance check is not "not
     installed", and the install hint would hide the reason. The message then
-    names the file, the check's reason and, when one is known, the command that
-    clears it. Changes nothing about what is accepted. *retry* goes to the
-    install hint.
+    names the file, the check's reason, for an ownership refusal every file and
+    folder the check refuses on the way and, when one is known, the command that
+    clears it.
+    Changes nothing about what is accepted. *retry* goes to the install hint.
     """
     refusal = session_manager_plugin_refusal()
     if refusal is None:
         return session_manager_plugin_install_hint(retry)
     message = (
         f"session-manager-plugin is installed at {refusal.path} but was refused: "
-        f"{refusal.reason}."
+        f"{refusal.reason}.{_refused_list(refusal)}"
     )
     if refusal.remedy_command:
         # Making the tree root-owned turns whatever binary is in it into an

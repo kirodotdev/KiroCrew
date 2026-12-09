@@ -1743,8 +1743,13 @@ plugin's "not installed" wording, a POSIX shell's "not found", or Windows
 OpenSSH's `posix_spawnp: No such file or directory` (it starts a `ProxyCommand`
 without a shell). Its `CreateProcessW failed error:2` line is not used, because
 `error:2` also begins unrelated codes such as `error:225`. When that program is a refused
-`session-manager-plugin`, they name its file, the refusal and the fix instead
-(`cloud.ssm.session_manager_plugin_unavailable_message`). For any other
+`session-manager-plugin`, they name its file, the refusal, for an ownership
+refusal every file and folder the provenance check refuses on the way to it
+(each path terminal-escaped), and
+the fix instead (`cloud.ssm.session_manager_plugin_unavailable_message`), and the
+proxy's own output is logged at warning level, not shown: it is the plugin's "not installed, run setup"
+line, and that setup reinstalls the refused file (`token_mint.with_proxy_output`).
+For any other
 missing program, a refused plugin or `aws` is named when it is what hid that
 program: the program sits in the refused tool's dir (such as
 `/opt/homebrew/bin`) and that dir is not on the child's `PATH`. The diagnosis
