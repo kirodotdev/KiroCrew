@@ -381,15 +381,19 @@ def run_aws(
             # `aws` (or the sandbox wrapper) is not installed — return the
             # conventional 127 instead of a raw traceback so the first
             # `cloud launch` on a bare install gets an actionable message.
-            return (
-                127,
-                "",
-                (
-                    "aws CLI not found — install it first "
-                    "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) "
-                    "or run cloud-install.sh / install.ps1, then retry"
-                ),
+            missing = (
+                "aws CLI not found — install it first "
+                "(https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) "
+                "or run cloud-install.sh / install.ps1, then retry"
             )
+            if not IS_POSIX:
+                # Only the default install folder is searched beyond the PATH this
+                # process started with.
+                missing += (
+                    " (if you installed it to a folder other than the default, "
+                    "restart Kiro Crew first)"
+                )
+            return 127, "", missing
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
