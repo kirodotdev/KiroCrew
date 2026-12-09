@@ -1747,13 +1747,21 @@ in light and dark and preserve the intended design. A decorative surface can
 remain when it carries no text. A defined custom property is not an error.
 The host stylesheet retains its scheme-aware fallbacks. The colour checks read
 at most `MAX_THEME_RULES` (400) CSS rules and 16 selectors per rule, and a page
-past that bound is told the check stopped (`THEME_CUT_SHORT`).
+past that bound is told the check stopped (`THEME_CUT_SHORT`). Every check reads
+`theme.css` and each `<style>` element with its `/* ... */` comments replaced by
+white space, as a browser does: a `/*` inside a quoted string or an unquoted
+`url()` is text, and an unclosed comment ends with its own sheet.
 A type check (`font_warnings`, carried in `theme_warnings`) adds a soft line,
 worded as a pairing rule, when the page sets more than two distinct font
 families (a role variable and its generic families count as one: sans, serif
 or mono) or names a typeface instead of a role variable or a generic family;
 an `@font-face` that loads an inline `data:` font counts as the family it
-names. The frame's base styles carry three type role variables built only from
+names. A theme token counts as a family only when its name holds `font` and no
+other font property as a word of the name (size, weight, style, spacing and the
+like); a value that opens as a number or a numeric function, or carries a size,
+is read as the `font` shorthand, whose families follow the size (a length or a
+numeric function), so a `--font-size-lg: 1.25rem` type scale is not read as a
+typeface. The frame's base styles carry three type role variables built only from
 CSS generic families, never a named typeface: `--font-sans: system-ui,
 sans-serif` (the body default), `--font-serif: ui-serif, serif` and
 `--font-mono: ui-monospace, monospace`.
