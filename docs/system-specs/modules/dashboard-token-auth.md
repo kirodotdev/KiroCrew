@@ -672,7 +672,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      terms, and `GET /v1/responses/{response_id}` and its `/input_items`
      (`crew_api_response_reads`), which read back a turn its own grant started
      for a credential that holds `conversations:read` or `responses:write`
-     (the items: `conversations:read`), any other turn being `404 not_found`, and
+     (the items: `conversations:read`), any other turn being `404 not_found`,
+     `POST /v1/responses/{response_id}/cancel` (`crew_api_response_cancel`), which
+     stops a turn its own grant started for a credential that holds
+     `responses:write`, any other turn being `404 not_found` and left running, and
      the six conversation routes (`crew_api_conversations`,
      `crew_api_conversation_lists`), which create, update and delete a
      conversation of its own grant for a credential that holds `responses:write`
@@ -773,8 +776,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    The turn's conversation and its kept record belong to the grant
    (`crew_api_conversations.Caller`, `created_by_grant`): the owner and every other
    grant read them as absent, and a running turn is named by `previous_response_id`
-   only by the caller that started it. The response reads and the conversation
-   routes serve an app only what its own grant made. A grant's request too large to be kept is `413 payload_too_large`,
+   only by the caller that started it. The response reads, the cancel and the
+   conversation routes serve an app only what its own grant made. A grant's request too large to be kept is `413 payload_too_large`,
    because a turn that is not kept is not among the running turns a revocation
    stops. The turn's `crew_api.responses.create` audit row names the grant and the
    Bot's member id and never the request's text. A tool approval the turn raises is

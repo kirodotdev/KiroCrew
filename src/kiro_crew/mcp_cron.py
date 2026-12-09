@@ -846,6 +846,14 @@ def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
 def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     """Execute a cron tool (post-validation)."""
     svc = _on_first_use("CronService")(base_dir=config_dir())
+    # A corrupt store loads as an EMPTY list, which the tools below would answer
+    # as "No cron jobs." or "job not found". cron_add refuses it itself, after its
+    # channel-agent containment and capability gate, so it keeps that order.
+    if name != "cron_add":
+        try:
+            svc.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return f"Error: {exc}"
 
     if name == "cron_list":
         verbose = bool(args.get("verbose", False))

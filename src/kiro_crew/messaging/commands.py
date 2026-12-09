@@ -1093,6 +1093,13 @@ def _relative(delta: float) -> str:
 
 def _cron_list(cron_service: "CronService | Any", running: dict[str, float]) -> str:
     jobs = cron_service.list_jobs(include_disabled=True)
+    # A corrupt store lists as empty: name it, as cron_remove_all_reply does.
+    probe = getattr(cron_service, "raise_if_store_unreadable", None)
+    if callable(probe):
+        try:
+            probe()
+        except CronStoreUnreadable as exc:
+            return _cron_unreadable(exc)
     if not jobs:
         return "No cron jobs scheduled."
     now = time.time()

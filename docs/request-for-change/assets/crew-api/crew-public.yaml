@@ -501,7 +501,9 @@ paths:
       x-crew-scope: responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         request-headers:
         - Idempotency-Key

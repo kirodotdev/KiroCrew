@@ -22,6 +22,7 @@ import { PushSection } from './NotificationsPushSection'
 import { AppSessionMuteSection } from './AppSessionMuteSection'
 import { DeliverToControl, type BridgePatch } from './NotificationsBridgeRoute'
 import { saveChatCompleteMinSeconds, saveChatCompleteNotify, useChatCompleteMinSeconds, useChatCompleteNotify } from '../../hooks/chatCompleteNotify'
+import { saveQuietWorkerChats, useQuietWorkerChats } from '../../hooks/quietWorkerChats'
 import { loadBannerEnabled, saveBannerEnabled } from '../../hooks/notificationBanner'
 import { loadUnreadOnAttention, saveUnreadOnAttention } from '../../hooks/unreadOnAttention'
 import { useNotificationPermission } from '../../hooks/useNotificationPermission'
@@ -521,6 +522,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
   const [settings, setSettings] = useState(() => loadSoundSettings())
   const notifyChatComplete = useChatCompleteNotify()
   const minTurnSeconds = useChatCompleteMinSeconds()
+  const quietWorkerChats = useQuietWorkerChats()
   const minTurnChoices = [...new Set<number>([...MIN_TURN_CHOICES, minTurnSeconds])].sort((a, b) => a - b)
   const [bannerEnabled, setBannerEnabled] = useState(() => loadBannerEnabled())
   const [unreadOnAttention, setUnreadOnAttention] = useState(() => loadUnreadOnAttention())
@@ -954,6 +956,13 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
             optionLabels={minTurnChoices.map(minTurnLabel)}
             onChange={v => saveChatCompleteMinSeconds(Number(v))}
             disabled={!notifyChatComplete}
+          />
+          <SettingsToggle
+            /* no-config-key: browser-local preference */
+            label={i18nT('pages.settings.notificationsPanel.quiet_worker_chats')}
+            description={i18nT('pages.settings.notificationsPanel.quiet_worker_chats_description')}
+            checked={quietWorkerChats}
+            onChange={saveQuietWorkerChats}
           />
           <SettingsToggle
             label={i18nT('pages.settings.notificationsPanel.unread_only_when_done_or_waiting')}
