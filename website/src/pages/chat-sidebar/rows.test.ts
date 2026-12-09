@@ -344,6 +344,24 @@ describe('every filter dimension answers the three consumers together', () => {
     expect(keys(buildSidebarRows(inputs([titled, linked], { filters: { search: { text: '#70' } } })).filteredSlots)).toEqual(['l'])
   })
 
+  it('finds a title written in another form of the same characters', () => {
+    const decomposed = local('d', { title: 'Cafe\u0301 notes' })
+    const other = local('o', { title: 'lunch' })
+    const found = buildSidebarRows(inputs([decomposed, other], { filters: { search: { text: 'caf\u00e9' } } }))
+    expect(keys(found.filteredSlots)).toEqual(['d'])
+    const ranked = buildSidebarRows(inputs([decomposed, other], {
+      local: { searchRanks: new Map() }, filters: { search: { text: 'caf\u00e9' } },
+    }))
+    expect(keys(ranked.filteredSlots)).toEqual(['d'])
+  })
+
+  it('treats a search box holding only spaces as not searching', () => {
+    const rows = [local('a', { title: 'deploy plan' }), local('b', { title: 'lunch' })]
+    const built = buildSidebarRows(inputs(rows, { filters: { search: { text: '  ' } } }))
+    expect(keys(built.filteredSlots).sort()).toEqual(['a', 'b'])
+    expect(built.filtersNarrowing).toBe(false)
+  })
+
   it('says whether a filter other than the search box narrows the list', () => {
     const rows = [local('a', { tags: ['t1'] }), local('b')]
     expect(buildSidebarRows(inputs(rows, { filters: { search: { text: 'Title' } } })).filtersNarrowing).toBe(false)
