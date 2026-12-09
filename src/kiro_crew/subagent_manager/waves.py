@@ -665,9 +665,14 @@ class WaveDigestCoordinator(ManagerComponent):
                     await asyncio.to_thread(write_tombstone, agent_id, **delivery.tombstone)
                 else:
                     # Through the batch settle, so a leaked completed run's
-                    # tombstone keeps ``leaked_process`` the way a digest's does.
-                    await asyncio.to_thread(
-                        settle_delivered_batch, (delivery,), writer=mark_delivered
+                    # tombstone keeps ``leaked_process`` the way a digest's does,
+                    # and behind the run's own record write when it is still live.
+                    run = self._manager._agents.get(agent_id)
+                    await self._manager._write_record_in_order(
+                        () if run is None else (run,),
+                        settle_delivered_batch,
+                        (delivery,),
+                        writer=mark_delivered,
                     )
             except Exception:
                 logger.debug(
@@ -715,8 +720,14 @@ class WaveDigestCoordinator(ManagerComponent):
             # above detached them irrevocably, and a CancelledError (not an
             # ``Exception``) between per-delivery awaits would drop the rest,
             # each replaying on restart as a duplicate completion.
-            await asyncio.to_thread(
-                settle_delivered_batch, tuple(deliveries), writer=mark_delivered
+            # Behind the record write of each member that is still live, so a
+            # member's ending tombstone cannot land over its delivered one.
+            agents = self._manager._agents
+            await self._manager._write_record_in_order(
+                [agents[d.agent_id] for d in deliveries if d.agent_id in agents],
+                settle_delivered_batch,
+                tuple(deliveries),
+                writer=mark_delivered,
             )
         except Exception:
             logger.debug("Failed to settle held subagents %s", deliveries, exc_info=True)

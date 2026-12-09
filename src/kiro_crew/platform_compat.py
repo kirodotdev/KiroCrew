@@ -480,6 +480,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WIN_AC_OFFLINE,
         _WIN_AC_ONLINE,
         ENGINE_MALLOC_ARENA_MAX,
+        ENGINE_MALLOC_MMAP_THRESHOLD,
         GATEWAY_MALLOC_ARENA_MAX,
         HEAP_TRIM_IDLE_CPU_CORES,
         HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES,

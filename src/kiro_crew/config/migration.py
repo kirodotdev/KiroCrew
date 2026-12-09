@@ -474,6 +474,10 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
     setattr(target, field, live_default)
 
 
+#: LogRecord attribute that keeps a record off a short-lived command's terminal
+#: (``cli_logging._not_a_terminal_notice``); the gateway's own log still carries it.
+GATEWAY_LOG_ONLY = "kirocrew_gateway_log_only"
+
 # Keys already warned about in this process. The gateway loads config repeatedly
 # and a superseded default is per-install information, not per-load, so it is
 # said once; ``doctor`` is the surface that renders it again on demand.
@@ -494,10 +498,11 @@ def _report_superseded_defaults(base_data: dict, *, skip: set[str] | None = None
     the other. Telling the operator is the part that can be done without guessing.
 
     ONE line naming every drifted key, not one line per key. The registry is
-    append-only, so a per-key line means the terminal noise on a long-lived install
-    grows with every default the project ever changes -- and it lands on every
-    short-lived ``kirocrew`` invocation, where the once-per-process guard below
-    buys nothing because there the process IS the invocation. The per-key detail
+    append-only, so a per-key line means the log noise on a long-lived install
+    grows with every default the project ever changes. The line is marked
+    ``GATEWAY_LOG_ONLY``: on a short-lived ``kirocrew`` command the once-per-process
+    guard below buys nothing, because there the process IS the invocation, so the
+    terminal would print it on every command. The per-key detail
     belongs on the surface the operator asked for: ``kirocrew config defaults``,
     and ``doctor``. It is also emitted at debug here, so a gateway run with
     ``-vv`` still carries the full text in its own log. The one exception is the
@@ -537,4 +542,5 @@ def _report_superseded_defaults(base_data: dict, *, skip: set[str] | None = None
         len(drifted),
         ", ".join(e.dotted_key for e in drifted),
         notes,
+        extra={GATEWAY_LOG_ONLY: True},
     )

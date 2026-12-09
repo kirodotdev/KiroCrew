@@ -588,6 +588,14 @@ async def probe_server(
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
         # resulting failure to the dashboard reader.
         env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # A server whose list its gateway relayed answers ``ping`` itself and loads its
+        # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
+        # so that server's answer to the ping ``_handlers_answer`` sends would not show
+        # they load. With no session token a server never relays, and builds its own
+        # list as it boots.
+        from kiro_crew.mcp_listing_relay import SESSION_TOKEN_ENV
+
+        env.pop(SESSION_TOKEN_ENV, None)
 
         # Resolve command to absolute path using the merged env PATH
         effective_path = env.get("PATH") or ""

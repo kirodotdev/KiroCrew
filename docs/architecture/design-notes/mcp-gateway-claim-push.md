@@ -63,6 +63,9 @@ Push (new): gateway rekey() ─────────────────�
    The token read, and an agent binding's token and confinement-tier reads, run
    off the loop on their own pool (`claim_pool.claim_executor`, `mc-claim`), not
    the teardown pool, so wedged teardown work cannot spend a claim's budget.
+   The first claim or binding builds that pool on a worker thread
+   (`claim_pool.warm_claim_pool`), so the build's thread starts never run on
+   the loop.
    Fire-and-forget (`schedule_claim`), bounded at 5 s, no-ops cleanly when
    preconditions are missing. The ack is one of three: `claimed` (connections
    retargeted) returns `True` and logs at INFO; `claim-noop` (accepted,

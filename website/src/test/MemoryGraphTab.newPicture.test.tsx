@@ -138,6 +138,8 @@ beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Par
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { i18nT } from '../i18n/t'
+/** A mouse draws a box only with the select switch on: press it unless it is on already. */
+const armBox = () => { const b = screen.getByRole('button', { name: 'Select an area' }); if (b.getAttribute('aria-pressed') !== 'true') fireEvent.click(b) }
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -196,7 +198,7 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
   }
   const dragBox = () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
   }

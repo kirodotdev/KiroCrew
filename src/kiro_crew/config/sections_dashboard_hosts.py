@@ -31,28 +31,42 @@ _BROWSER_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
 #: body that writes it.
 BROWSER_LOCAL_ORIGINS_MAX = 32
 
+#: A host name an entry may name besides the loopback spellings: dot-separated
+#: lowercase labels whose last one starts with a letter, so no IPv4 in any spelling
+#: (``127.0.0.2``, ``0x7f000001``, ``2130706433``) and no ``*.localhost`` name.
+_BROWSER_LOCAL_NAME = (
+    r"(?!(?:[a-z0-9-]+\.)*localhost:)"
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
+)
+
 #: The shape of one entry, as the Settings editor and ``PATCH /api/config/kirocrew``
-#: refuse it: a loopback host spelling and a port in 1-65535 (no leading zero),
-#: nothing else. The loader's :func:`coerce_browser_local_origins` applies the same
-#: rule to a hand-edited file, so a PATCH never reports "saved" for an entry the
-#: loader would then drop (``localhost:0``, ``localhost:70000``).
+#: refuse it: a loopback host spelling or a host name the owner typed
+#: (``myapp.test``, ``kubernetes.docker.internal``), and a port in 1-65535 (no
+#: leading zero), nothing else. The loader's :func:`coerce_browser_local_origins`
+#: applies the same rule to a hand-edited file, so a PATCH never reports "saved" for
+#: an entry the loader would then drop (``localhost:0``, ``localhost:70000``).
 BROWSER_LOCAL_ORIGIN_PATTERN = (
-    r"^(localhost|127\.0\.0\.1|\[::1\]):"
+    r"^(localhost|127\.0\.0\.1|\[::1\]|" + _BROWSER_LOCAL_NAME + r"):"
     r"([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
 )
+_BROWSER_LOCAL_NAME_RE = _re.compile(_BROWSER_LOCAL_NAME + ":")
+#: Longest entry, ``host:port``: the PATCH route's ``max_item_len`` and the Settings
+#: editor use the same bound, so the loader never keeps an entry the editor refuses.
+BROWSER_LOCAL_ORIGIN_MAX_LEN = 64
 
 
 def coerce_browser_local_origins(raw: object) -> list[str]:
     """Coerce ``dashboard.browser_local_origins`` to canonical ``host:port`` entries.
 
     Fails closed: a non-list yields ``[]`` and an entry is dropped unless it is
-    exactly one of the three loopback host spellings in
-    :data:`_BROWSER_LOCAL_HOSTS` followed by a plain ASCII port in 1-65535. A
-    scheme, path, userinfo, wildcard, a private/LAN address or a missing port is
-    rejected rather than sanitized: a bare host would open every port on the
-    machine (the gateway included), and widening past loopback is not what the
-    setting is for. The port is rebuilt canonically (``08080`` -> ``8080``) so
-    it compares equal to what ``urlsplit`` reports for the navigated URL.
+    one of the three loopback host spellings in :data:`_BROWSER_LOCAL_HOSTS`, or a
+    host name (:data:`_BROWSER_LOCAL_NAME`, for a dev name such as ``myapp.test``
+    that answers loopback), followed by a plain ASCII port in 1-65535. A scheme,
+    path, userinfo, wildcard, an IP address other than the loopback spellings or a
+    missing port is rejected rather than sanitized: a bare host would open every
+    port on the machine (the gateway included). The port is rebuilt canonically
+    (``08080`` -> ``8080``) so it compares equal to what ``urlsplit`` reports for
+    the navigated URL.
     """
     if not isinstance(raw, list):
         return []
@@ -62,7 +76,13 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
             continue
         text = entry.strip().lower()
         host, sep, port_text = text.rpartition(":")
-        if not sep or host not in _BROWSER_LOCAL_HOSTS:
+        if not sep or not (
+            host in _BROWSER_LOCAL_HOSTS
+            or (
+                len(text) <= BROWSER_LOCAL_ORIGIN_MAX_LEN
+                and _BROWSER_LOCAL_NAME_RE.fullmatch(f"{host}:")
+            )
+        ):
             continue
         # The length cap runs before int(): a port of thousands of digits would
         # otherwise raise past Python's int-string limit and abort config load.

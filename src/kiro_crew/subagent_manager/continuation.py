@@ -168,11 +168,18 @@ class ContinuationCoordinator(ManagerComponent):
         out of ``_agents`` and an eviction must not release the hold; each
         worker's own done-callback removes that worker, and the id goes with the
         run's LAST live worker, so the hold lasts exactly as long as the danger.
+
+        A FINISHED run whose teardown could not confirm its process stopped
+        (``SubagentInfo.process_stop_unconfirmed``) holds its conversation too: a
+        continuation would start a second process on it. shortcut: the hold ends
+        when the run is evicted from ``_agents``; record it on the manager like
+        ``_abandoned_state_writers`` if evictions are seen releasing a live process.
         """
         for a in self._manager._agents.values():
-            if (a.conversation_key or f"subagent:{a.id}") == conv_key and (
-                not a.done or self._shared_close_pending(a)
-            ):
+            if (
+                (a.conversation_key or f"subagent:{a.id}") == conv_key
+                or (a.done and f"subagent:{a.id}" == conv_key)
+            ) and (not a.done or self._shared_close_pending(a) or a.process_stop_unconfirmed):
                 return a
         for p in self._manager._queue:
             # UNSTARTED entries only, the class every other ``_queue`` scan
@@ -250,6 +257,32 @@ class ContinuationCoordinator(ManagerComponent):
         sid = getattr(getattr(run._shared_provider, "_handle", None), "session_id", None)
         return bool(sid) and sid in getattr(runtime, "_unconfirmed_teardowns", ())
 
+    async def _await_late_kill(self, conv_key: str) -> None:
+        """Wait, up to the teardown's kill bound, for a finished run's kill that runs on.
+
+        The bound let the run's report go while its kill kept signalling. A parent
+        continuing right after that completion waits for the kill here rather than
+        meeting ``conversation_busy`` for a process the kill is about to end. Not an
+        ``_impl``, so it keeps this module's globals: imported here.
+        """
+        import asyncio
+
+        from ..subagent import _TEARDOWN_KILL_TIMEOUT
+
+        pending = [
+            a._late_kill
+            for a in self._manager._agents.values()
+            if a.done
+            and (
+                (a.conversation_key or f"subagent:{a.id}") == conv_key
+                or f"subagent:{a.id}" == conv_key
+            )
+            and a._late_kill is not None
+            and not a._late_kill.done()
+        ]
+        if pending:
+            await asyncio.wait(pending, timeout=_TEARDOWN_KILL_TIMEOUT)
+
     async def _await_shared_close(self, conv_key: str) -> SubagentInfo | None:
         """Wait, bounded, for a finished run's shared session to leave its parent's process.
 
@@ -276,7 +309,10 @@ class ContinuationCoordinator(ManagerComponent):
                     a
                     for a in self._manager._agents.values()
                     if a.done
-                    and (a.conversation_key or f"subagent:{a.id}") == conv_key
+                    and (
+                        (a.conversation_key or f"subagent:{a.id}") == conv_key
+                        or f"subagent:{a.id}" == conv_key
+                    )
                     and (self._shared_close_pending(a) or self._shared_close_unconfirmed(a))
                 ),
                 None,
@@ -616,6 +652,7 @@ class ContinuationCoordinator(ManagerComponent):
         conv_key = f"subagent:{conv_id}"
         busy_key = self._busy_key_for_requested_run(conv_id)
         unconfirmed = await self._await_shared_close(busy_key)
+        await self._await_late_kill(busy_key)
         if self._manager._conversation_busy(busy_key) is not None:
             busy_result = self._manager._continue_prelude(
                 conv_id,
@@ -784,6 +821,11 @@ class ContinuationCoordinator(ManagerComponent):
                 busy_error = (
                     f"conversation_busy: run {busy.id} is still settling a state "
                     "write on this conversation — retry shortly"
+                )
+            elif busy.done and busy.process_stop_unconfirmed:
+                busy_error = (
+                    f"conversation_busy: run {busy.id}'s process was not confirmed "
+                    "stopped and may still hold this conversation — retry shortly"
                 )
             elif busy.done:
                 busy_error = (
@@ -1528,6 +1570,11 @@ class ContinuationCoordinator(ManagerComponent):
                 return (
                     False,
                     f"conversation_busy: run {busy.id} is still settling a state write",
+                )
+            if busy.done and busy.process_stop_unconfirmed:
+                return (
+                    False,
+                    f"conversation_busy: run {busy.id}'s process was not confirmed stopped",
                 )
             if busy.done:
                 return False, f"conversation_busy: run {busy.id} is still closing its session"

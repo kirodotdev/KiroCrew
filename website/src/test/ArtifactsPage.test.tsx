@@ -99,6 +99,19 @@ describe('ArtifactsPage', () => {
     await waitFor(() => expect(screen.getByText(/No artifacts yet/i)).toBeInTheDocument())
   })
 
+  it('renders when storage access throws (an opaque-origin relayed pane)', async () => {
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
+    const denied = () => { throw new DOMException('denied', 'SecurityError') }
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied)
+    try {
+      renderWithProviders(<ArtifactsPage />)
+      // The page's list query settles first; an explicit budget, not the default 1 s.
+      await waitFor(() => expect(screen.getByText(/No artifacts yet/i)).toBeInTheDocument(), { timeout: 5000 })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('renders the library with artifacts', async () => {
     vi.mocked(api).artifacts = vi.fn().mockResolvedValue({
       artifacts: [

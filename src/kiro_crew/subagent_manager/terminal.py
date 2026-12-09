@@ -513,6 +513,13 @@ class TerminalCoordinator(ManagerComponent):
                 self._manager._emit_queue_depth(info.parent_session_key, info.batch_id)
             except Exception:
                 logger.debug("queue-depth re-emit failed after terminal", exc_info=True)
+        # The ending's tombstone is written on a worker thread, and a reap queues
+        # it without waiting so its slot release and row settle stay in one loop
+        # step. The wait is here, past the frames above: the record is on disk
+        # before delivery is tried and before the reap that awaits this returns.
+        # A cancel is re-raised, so a report the shutdown cancels here ends
+        # cancelled and ``cancel_all`` re-admits the run to orphan recovery.
+        await self._manager._await_record_writer(info)
         if not self._manager._on_done:
             # No parent consumer is wired: nothing will ever deliver it here.
             info._report_delivered = True
@@ -570,14 +577,16 @@ class TerminalCoordinator(ManagerComponent):
                 # "delivered" tombstone excludes it from orphan reconciliation;
                 # the reaper prunes it after agent.subagent_result_ttl_secs.
                 try:
-                    # Off the loop: this writes a file and now also reads the
+                    # Off the loop: this writes a file and also reads the
                     # existing tombstone, so that the terminal outcome an earlier
                     # write recorded is not erased by this one. The drained path
                     # offloads the same call for the same reason. The terminal
                     # usage still travels with it -- offloading must not cost the
-                    # tombstone its elapsed and credits.
-                    await asyncio.to_thread(
-                        mark_delivered, info.id, elapsed=info.elapsed, credits=info.credits
+                    # tombstone its elapsed and credits. Through the run's writer
+                    # queue, so it lands after an ending's tombstone that is
+                    # still on its worker thread.
+                    await self._manager._write_record_in_order(
+                        (info,), mark_delivered, info.id, elapsed=info.elapsed, credits=info.credits
                     )
                 except Exception:
                     logger.debug("Failed to mark subagent %s delivered", info.id, exc_info=True)
@@ -598,7 +607,8 @@ class TerminalCoordinator(ManagerComponent):
                 # and re-delivers the completion; so does an injection the
                 # gateway gave up on, which returns normally from ``_on_done``.
                 try:
-                    await asyncio.to_thread(
+                    await self._manager._write_record_in_order(
+                        (info,),
                         mark_delivered,
                         info.id,
                         elapsed=info.elapsed,
@@ -1129,6 +1139,12 @@ class TerminalCoordinator(ManagerComponent):
                     "recording and reporting it before the cancellation goes through",
                     agent_id,
                 )
+            if kill_failed is not None:
+                # Marked whichever record branch below runs, the delivered one
+                # included: a continuation reads it (``process_stop_unconfirmed``)
+                # and must not start the conversation beside a process this kill
+                # may have left running.
+                info._kill_unconfirmed = True
 
             task = self._manager._tasks.pop(agent_id, None)
             if task and not task.done():
@@ -1231,8 +1247,10 @@ class TerminalCoordinator(ManagerComponent):
                 # this teardown), ahead of the kill's decision, and LEFT THE
                 # REPORT TO THIS REAP (see ``_run``), so the tombstone it wrote
                 # does not know the failure. Append it and re-write the
-                # tombstone under the same cause, so the record on disk carries
-                # the failure BEFORE the report is released below.
+                # tombstone under the same cause. The write is queued behind the
+                # run's own, and the report released below waits for it
+                # (``_await_record_writer``), so the record on disk carries the
+                # failure BEFORE delivery is tried.
                 info.error = with_kill_failure(info.error, kill_failed)
                 self._manager._write_tombstone(
                     info, info._reap_reason or "reaped", leaked_process=True
@@ -1643,7 +1661,25 @@ class TerminalCoordinator(ManagerComponent):
             # Build failure message the LLM will see on next turn
             task_preview = clip_preview(_redact(info.task or ""), 100)
             result_hint = ""
-            if info.result_path:
+            if info.memory_mode != "persistent":
+                # An incognito or temporary run writes no result.txt, so a path
+                # would lead nowhere: a finished answer travels in the notice,
+                # bounded by the completion keep it was already cut to. Finished
+                # means what ``_compose_subagent_completion`` reads as finished,
+                # including a whole answer a stop got to first (``_answer_finished``).
+                if (
+                    info.result
+                    and not info.partial
+                    and (
+                        info.outcome == "completed" or info._answer_finished or info._ending_claimed
+                    )
+                ):
+                    from kiro_crew.context_management import kept_answer
+
+                    result_hint = "\nThis run keeps no result file; its answer:\n" + kept_answer(
+                        _redact(info.result), truncated=info.result_truncated
+                    )
+            elif info.result_path:
                 try:
                     size = os.path.getsize(info.result_path)
                     size_str = f"{size:,} bytes"

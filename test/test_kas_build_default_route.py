@@ -101,6 +101,29 @@ class TestTheRule:
         kas_build_default.remember_engine_ran()
         assert not kas_route.relay_runs_on_kiro_cli_sign_in(environ={}, home=tmp_path)
 
+    def test_a_host_the_engine_ran_on_keeps_the_first_spawns_reason_while_crew_is_signed_out(
+        self, packaged, monkeypatch, tmp_path
+    ):
+        """The repro: with no kiro-cli and no Kiro Crew sign-in, the sign-in reply said
+        "because kiro-cli is not installed" on the first turn and "because it is this
+        build's default" on every turn after the engine had run once."""
+        packaged["vault"] = False
+        monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: None)
+        first = kas_route.resolve_kas_route(environ={}, home=tmp_path)
+        kas_build_default.remember_engine_ran()
+        later = kas_route.resolve_kas_route(environ={}, home=tmp_path)
+        assert first.reason == later.reason == kas_route.REASON_NO_KIRO_CLI
+        assert later.describe() == first.describe()
+        assert "kiro-cli is not installed" in later.describe()
+
+    def test_a_host_the_engine_ran_on_names_the_build_default_while_crew_is_signed_in(
+        self, packaged, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: None)
+        kas_build_default.remember_engine_ran()
+        route = kas_route.resolve_kas_route(environ={}, home=tmp_path)
+        assert route.reason == kas_route.REASON_BUILD_DEFAULT
+
     def test_a_failed_preview_start_keeps_the_relay_for_its_cooldown(self, packaged):
         """The preview's fallback respawn must not be put back on the failing engine."""
         kas_route.note_preview_bundle_failed("node exited 1")
@@ -265,6 +288,28 @@ class TestTheSpawnPlan:
         monkeypatch.setattr(kas_harness.KasHarness, "_bundle_spawn_plan", no_engine)
         with pytest.raises(AcpRuntimeError, match="exited 126"):
             await kas_harness.KasHarness().resolve_spawn(_ctx(tmp_path))
+
+    @pytest.mark.asyncio
+    async def test_a_spawn_the_engine_keeps_names_the_reason_the_first_spawn_named(
+        self, packaged, monkeypatch, tmp_path
+    ):
+        """The route a sign-in reply names; the rule stays the build default's."""
+        seen: list = []
+
+        async def plan(self, ctx, route, **_kw):
+            seen.append(route)
+            return SimpleNamespace()
+
+        packaged["vault"] = False
+        kas_build_default.remember_engine_ran()
+        monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: None)
+        monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
+        monkeypatch.setattr(kas_harness, "_chat_sharing_preview_on", lambda: False)
+        monkeypatch.setattr(kas_harness.KasHarness, "_bundle_spawn_plan", plan)
+        harness = kas_harness.KasHarness()
+        await harness.resolve_spawn(_ctx(tmp_path))
+        assert [route.reason for route in seen] == [kas_route.REASON_NO_KIRO_CLI]
+        assert harness.spawn_route_reason == kas_route.REASON_BUILD_DEFAULT
 
 
 class _Runtime:

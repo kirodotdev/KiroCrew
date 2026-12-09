@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         SubagentInfo,
         emit_credits,
         format_subagent_usage,
+        kept_answer,
         logger,
         redact_credentials,
         redact_exfiltration_urls,
@@ -148,8 +149,14 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # completion copy dropped content (result_truncated), emit a summary +
     # result_path pointer so the parent reads the full
     # transcript on demand (read / grep / spawn_status) instead of re-running
-    # the subagent.
+    # the subagent. An incognito or temporary run writes no result.txt, so it
+    # names none: its kept answer is all the parent can receive.
     result_path = info.result_path or ""
+    _kept_result = (
+        info.result
+        if result_path
+        else kept_answer(info.result or "", truncated=info.result_truncated)
+    )
     # A whole answer a reap got to first: the reap owns the ending and the
     # report, so the stop's outcome stands, but the parent still receives the
     # answer, cut and pointed at result.txt like any other truncated result.
@@ -168,7 +175,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         _finished_answer = (
             summarize_result(info.result, result_path)
             if result_path and info.result_truncated
-            else info.result
+            else _kept_result
         )
     if info.user_stopped:
         _partial = info.result or ""
@@ -194,9 +201,10 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     elif info.error:
         detail = f"Error: {info.error}"
         if _finished_answer and _ending_claimed:
-            detail += (
-                "\n\nThe run's answer is complete; only stopping its process was not "
-                "confirmed. Do NOT re-run it.\n\nIts answer:"
+            # Ahead of the error text, so a digest line's cut never drops it.
+            detail = (
+                "The run's answer is complete; only stopping its process was not "
+                f"confirmed. Do NOT re-run it.\n\n{detail}\n\nIts answer:"
                 f"\n{_finished_answer}"
             )
         elif _finished_answer:
@@ -217,7 +225,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     elif result_path and info.result_truncated:
         detail = summarize_result(info.result, result_path)
     else:
-        detail = info.result or "_No response._"
+        detail = _kept_result or "_No response._"
     detail, _ = redact_exfiltration_urls(detail)
     detail, _ = redact_credentials(detail)
     task_text, _ = redact_exfiltration_urls(info.task)
@@ -262,6 +270,17 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     if isinstance(_withheld, str) and _withheld:
         _withheld_note = f"Warning: Agent `{info.id}` {_withheld}"
         no_tools_note = f"{no_tools_note}\n{_withheld_note}" if no_tools_note else _withheld_note
+    # A wave member's digest line names the served and requested models itself,
+    # so only a lone completion carries this note.
+    announce_notes = no_tools_note
+    _downgrade = "" if _flush_only or single_outcome != OUTCOME_OK else info.served_model_downgrade
+    if isinstance(_downgrade, str) and _downgrade:
+        # The requested id comes from the caller: redact before it is broadcast.
+        _downgrade, _ = redact_for_display(_downgrade, redact_via_context)
+        _downgrade_note = f"Warning: Agent `{info.id}` ran on {_downgrade}."
+        announce_notes = (
+            f"{announce_notes}\n{_downgrade_note}" if announce_notes else _downgrade_note
+        )
     announce = (
         f"{SUBAGENT_COMPLETION_PREFIX}\n"
         f"Agent `{info.id}`"
@@ -269,7 +288,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         f" {header_status}\n"
         f"Task: {task_text}\n\n"
         f"Usage: {usage}\n\n"
-        f"{detail}" + (f"\n\n{no_tools_note}" if no_tools_note else "")
+        f"{detail}" + (f"\n\n{announce_notes}" if announce_notes else "")
     )
     # Structured header facts for the dashboard card, stamped on the row
     # so a reword of the prose above cannot silently break rendering.
@@ -416,23 +435,25 @@ def _subagent_wave_digest(
         # model inline there — rather than in a structured meta field
         # with no consumer.
         #
-        # Print the SERVED model id only (no "(requested …)" qualifier):
-        # served != requested is NOT how the card decides a
-        # downgrade — `isModelDowngrade` folds auto/default to "no pin"
-        # and treats alias-vs-canonical / routing-prefix pairs as the
-        # same model, so a raw inequality would print a false downgrade
-        # on every member of a normal wave (default agent.model is
-        # "auto"). Until this uses the same fold (or the registry
-        # fold), show only the served id, and show nothing when there is
-        # no served model — matching what the card renders in that case.
-        # The value is caller-influenceable (spawn_run.model), so redact
-        # it through the display context before it enters the digest
-        # text broadcast to the dashboard/channels: credential-shaped
-        # input must not reach metadata.
+        # The served id, with the requested one beside it only when
+        # ``served_model_downgrade`` finds them different models: the card's
+        # ``isModelDowngrade`` rule, so an ``auto`` member or an alias of its
+        # pin never reads as a downgrade. Nothing when no model served. The
+        # ids are caller-influenceable (spawn_run.model), so both pass through
+        # the display redaction before they enter text broadcast to the
+        # dashboard and channels.
+        _downgrade = info.served_model_downgrade
+        if isinstance(_downgrade, str) and _downgrade:
+            _downgrade, _ = redact_for_display(_downgrade, redact_via_context)
+        else:
+            _downgrade = ""
         _res_model = info.resolved_model or ""
         if _res_model:
             _res_model, _ = redact_for_display(_res_model, redact_via_context)
-        _model_tag = f" · model {_res_model}" if _res_model else ""
+        if _downgrade:
+            _model_tag = f" · {_downgrade}"
+        else:
+            _model_tag = f" · model {_res_model}" if _res_model else ""
         # Exception-first digest content: failures/stops carry detail,
         # successes are one pointer line (full output stays on disk).
         if _oc == "completed":
@@ -453,26 +474,29 @@ def _subagent_wave_digest(
             _partial = info.ending is SubagentEnding.PARTIAL
             bp["ok_lines"].append(
                 f"— `{info.id}` completed{_kept if _partial else ''} · {task_text}"
-                f"{_model_tag} · {usage}"
-                + (f"\n  → {result_path}" if result_path else "")
+                f"{_model_tag} · {usage}" + (f"\n  → {result_path}" if result_path else "")
+                # An incognito or temporary run keeps no result.txt to point at,
+                # so its kept answer (bounded by the completion keep) is the line.
+                + (f"\n  {detail}" if info.memory_mode != "persistent" else "")
                 + (f"\n  {no_tools_note}" if no_tools_note else "")
             )
         else:
+            _finished = getattr(info, "_answer_finished", False) or getattr(
+                info, "_ending_claimed", False
+            )
+            # A finished answer the stop owned is cut at 400 here, so its
+            # transcript is named outside the slice, as an ok line's is. A run
+            # with no result.txt keeps its whole kept answer in the line instead.
+            _kept_whole = _finished and info.memory_mode != "persistent"
             bp["fail_lines"].append(
                 f"— `{info.id}` {status} · {task_text}{_model_tag}\n"
                 f"  Usage: {usage}\n"
-                f"  {detail[:400]}{'…' if len(detail) > 400 else ''}"
-                # A finished answer the stop owned is cut at 400 here, so its
-                # transcript is named outside the slice, as an ok line's is.
                 + (
-                    f"\n  → {result_path}"
-                    if result_path
-                    and (
-                        getattr(info, "_answer_finished", False)
-                        or getattr(info, "_ending_claimed", False)
-                    )
-                    else ""
+                    f"  {detail}"
+                    if _kept_whole
+                    else f"  {detail[:400]}{'…' if len(detail) > 400 else ''}"
                 )
+                + (f"\n  → {result_path}" if result_path and _finished else "")
                 + (f"\n  {no_tools_note}" if no_tools_note else "")
             )
         _last = bp["total"] > 0 and bp["done"] >= bp["total"]
@@ -536,11 +560,13 @@ def _subagent_wave_digest(
         if bp["total"] > 1:
             # ── Chunked wave delivery ── completed results feed the
             # parent queue-style: every SUBAGENT_DIGEST_CHUNK_SIZE
-            # completions flush ONE digest chunk (an injection turn);
-            # the final member flushes the remaining partial chunk.
-            # This bounds each digest's size AND gives the parent
-            # incremental signal — one straggler does not withhold
-            # every sibling's result for its entire runtime.
+            # completions, or 60KB of buffered text, flush ONE digest
+            # chunk (an injection turn); the final member flushes the
+            # remaining partial chunk. The text trigger keeps every member
+            # line whole, so its triggering line may carry a chunk past 60KB.
+            # This bounds each digest by member count or approximate text size
+            # AND gives the parent incremental signal — one straggler does not
+            # withhold every sibling's result for its entire runtime.
             #
             # The count trigger alone cannot deliver that incremental
             # signal for a wave smaller than the chunk size: _pending can
@@ -549,7 +575,13 @@ def _subagent_wave_digest(
             # lacks — the reaper's hold-deadline sweep forces the
             # pending chunk out once results have been held too long.
             _pending = bp["done"] - bp["flushed"]
-            _flush = _last or _flush_only or _pending >= SUBAGENT_DIGEST_CHUNK_SIZE
+            _pending_text = "\n".join(bp["fail_lines"] + bp["ok_lines"])
+            _flush = (
+                _last
+                or _flush_only
+                or _pending >= SUBAGENT_DIGEST_CHUNK_SIZE
+                or len(_pending_text) >= 60_000
+            )
             if not _flush:
                 # Held for the next chunk — the terminal WS event,
                 # tracker accounting, and stats above already ran;
@@ -619,8 +651,6 @@ def _subagent_wave_digest(
             _failures = bp["fail_lines"]
             _oks = bp["ok_lines"]
             _digest_body = "\n".join(_failures + _oks)
-            if len(_digest_body) > 60_000:
-                _digest_body = _digest_body[:60_000] + "\n…(digest truncated)"
             bp["chunks"] += 1
             bp["flushed"] = bp["done"]
             _chunk_k = bp["chunks"]

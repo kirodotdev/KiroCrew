@@ -228,6 +228,22 @@ def syntax_error_in(path: Path, *, overlay: bool = False) -> ConfigSyntaxError |
     return None
 
 
+def config_unreadable_fields() -> dict[str, str | int]:
+    """Where ``config.json`` stops parsing, for a refused save's answer. BLOCKING: reads it.
+
+    Always the file's path; the line, column and the parser's reason when the file
+    does not parse. A file that parses but still can't be read as settings (not one
+    object, not UTF-8, no read permission) has no position, so only the path. The
+    page that drew a screen before the app builds its sentence from these, since
+    the bell note that names the line can't be opened from there.
+    """
+    path = config_path()
+    found = syntax_error_in(path)
+    if found is None:
+        return {"path": str(path)}
+    return {"path": str(path), "line": found.line, "column": found.column, "reason": found.message}
+
+
 def find_config_syntax_errors() -> list[ConfigSyntaxError]:
     """The syntax errors in ``config.json`` then ``config.local.json``. BLOCKING: reads files."""
     found = [

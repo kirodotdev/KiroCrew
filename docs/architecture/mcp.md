@@ -768,8 +768,11 @@ is stdio.
 - **stdio** servers are spawned and driven through an MCP `initialize` handshake
   followed by `tools/list`. One of Kiro Crew's own servers that lists its tools
   before it loads its handlers (`mcp_entry.lists_before_handlers`) is then sent
-  one `ping`: its tool list does not show that it can run a tool, and only its
-  dispatch loop, which runs once the handlers have loaded, answers. Any answer
+  one `ping`: its tool list does not show that it can run a tool, and its
+  dispatch loop, which runs once the handlers have loaded, answers. A server
+  whose list its gateway relayed would answer that `ping` before it boots
+  (below, "The entry answers, then loads"), so the probe drops the session
+  token from the server's environment and the server never relays. Any answer
   passes; a stream that ends first is the error `the server listed its tools and
   then stopped before it could run one`, with the END of the child's stderr,
   which is where a handler import error shows. A failed probe of any stdio
@@ -1027,7 +1030,8 @@ is stdio.
 
   On the KAS harness, a remote row whose own `oauth` block Crew does not send
   (`oauthWithheld`, from `mcp_oauth_projection.oauth_withheld` with no engine
-  flag: the block names a `clientSecret`, or keeps nothing Crew sends) and that is neither a Connections
+  flag: the block names a `clientSecret`, or keeps nothing Crew sends, such as a
+  block with only an `oauth.mode`) and that is neither a Connections
   provider nor Crew-held offers no sign-in at all (`kasCannotSignIn` in
   `McpTab.tsx`). Neither the chat guidance nor Sign in could ever finish for it. A
   block Crew does send (a public `clientId`) keeps the normal row. A row with no
@@ -1050,7 +1054,11 @@ is stdio.
   chat says the same at session start, except on an engine that takes the
   secret, in a notice tagged
   `meta.kind: "mcp_sign_in_unsupported"`, which `TurnBlock.isAlwaysVisible` keeps
-  out of the turn's folded steps.
+  out of the turn's folded steps. `oauth.mode` and `oauth.issuer` reach only an
+  engine whose version takes them (`kas_engine_features.version_features`), which
+  the row cannot see either; a chat whose server then waits for a client secret
+  or the organization sign-in says so in its own row
+  (`mcp_client_secret_needed`, `mcp_organization_sign_in_needed`).
 
   The middle row is what gives the guided sign-in an ending: without it a user who
   followed the instruction landed back on the same badge they started from. It is
@@ -1714,10 +1722,24 @@ turn waits for the next one. The load runs inside
 activation refusal, a stale spec, a timed-out `set_mode`) ends the session
 through `terminate_session`, whose KAS verb `_kiro/session/delete` removes the
 stored record -- the conversation the apply exists to keep -- and inside the
-scope that call is the record-keeping `evict_session` instead. A failed load
-restores the mark and refuses that turn with the restart remedy, so the next
-boundary retries; a close of an id the host does not hold is an error the evict
-ignores, which is what makes a half-done apply converge. The close drops the
+scope that call is the record-keeping `evict_session` instead. A load that KAS answers `A close is in progress` (the close's
+own 5 s request budget can end before the close does) is sent again, but only
+after this apply sent the close (`_load_after_the_close`). That retry has the
+start path's bound for a held session lock: `_RESUME_MAX_ATTEMPTS` (4) tries
+with a doubling backoff from `_RESUME_BACKOFF_BASE_S` (1 s), and
+`providers/acp_runtime_start.py` lists the same text as a transient lock marker.
+A load that still fails takes one of two arms. When nothing was closed yet (the
+compose raised before the close), the new set is not known, so nothing shows
+the change only adds servers: the mark is restored and the turn is refused with
+the restart remedy, so the next boundary retries. Running the turn on the old
+set could call a server or tool the change turned off. When
+the session was already closed, the mark is not set again, and an `AcpError`
+marked `session_unknown` hands the chat to the turn's lost-session recovery,
+which starts it again from the spec. A load that timed out there is recorded
+(`take_load_timed_out`): the chat's next start on KAS
+(`_load_session_with_retry`) skips the native load and opens a fresh session
+with Kiro Crew history replay. A close of an id the host does not hold is an
+error the evict ignores, which is what makes a half-done apply converge. The close drops the
 engine's last hold on each of the session's MCP connections, so every server the
 session has restarts, and most marks change nothing the session carries (an app
 update that rewrites an identical entry, a server toggled on another agent). So
@@ -4647,8 +4669,9 @@ There is one listing path, for every launch mode:
   (`mcp_listing_gateway.session_listing_body`): the server's declared
   `list_tools` behind `within_policy`, and `initialize_result`, run in a worker
   thread under that session as the request-local caller, restored on failure,
-  with nothing kept between requests. The server writes both answers and goes
-  on starting; the handlers load where they always did. The relay imports the
+  with nothing kept between requests. The server writes both answers and then
+  waits for the client's first request before it loads anything more (below,
+  "The entry answers, then loads"). The relay imports the
   standard library and leaf modules only: no configuration loader, no platform,
   no audit log (`test/test_mcp_listing_relay.py` holds that, and that the bytes
   a client reads are the same from either builder, for all four servers and
@@ -4733,6 +4756,16 @@ There is one listing path, for every launch mode:
   waits in the pipe and is answered when they have. A client that stays silent
   after `initialize` holds the handler import back by at most
   `EARLY_FRAME_WAIT_SECS`.
+  A server whose list was relayed runs none of those start-up steps yet. It
+  holds the tree lock and reads on (`mcp_listing_relay.wait_for_a_request`)
+  until a frame needs its handlers: it answers a `ping` itself, as the loop
+  would, and carries each notification for the loop, at most
+  `MAX_CARRIED_BEFORE_BOOT` (64) of them, after which it boots anyway. The
+  first other frame, a malformed one included, is left unanswered last in the
+  frames and the server boots as above, so a session's servers that are never
+  called never load their configuration, platform or handlers. A client that
+  ends its stream before it asks for anything boots nothing: the entry returns
+  `mcp_entry._ended`, which exits cleanly.
 - **A handler that cannot load ends the process, as before.** The import runs
   where it always ran, so a missing dependency still heals and retries
   (`_bootstrap._load_healing`; the retry answers nothing twice), and any other
@@ -4740,10 +4773,21 @@ There is one listing path, for every launch mode:
   is when: the client already holds the tool list, so it sees a server that
   listed its tools and then closed its pipe, which an MCP client reports as a
   server that stopped, the same state as a server that crashed mid-session.
+  A server that booted on a waiting request answers that request first: a
+  final boot failure (a platform that fails closed, a handler that cannot
+  import) answers each waiting request with a `-32603` error naming the server
+  (`mcp_entry._refuse_waiting_requests`). The first missing module is not
+  final: it is left to the console script's heal, and the healed boot hands
+  the same request to the loop, which answers it once
+  (`RelayedFrames.missing_module_seen`; `test/test_mcp_relay_lazy_boot.py`).
+  Known limit: where no heal follows (`python -m kiro_crew`, a wheel install,
+  a heal whose pip run fails), that first missing module ends the process with
+  the request unanswered, not with `-32603`. The client sees the stream end, as
+  it does when the same server fails at start.
   The discovery probe, which `kirocrew doctor` and the dashboard's server list
   run, does not stop at the list for these servers: it asks for one more answer
-  (above, "stdio servers"), so such a server probes as an error with its reason,
-  never as `ok` (`test/test_mcp_probe_past_listing.py`).
+  (above, "stdio servers"), so such a server probes as an error with its
+  reason, never as `ok` (`test/test_mcp_probe_past_listing.py`).
 - **What a listing may import is bounded.** `test/test_mcp_listing_import_budget.py`
   runs each server's real entry in a fresh interpreter, feeds it the two
   requests, and holds the modules loaded at that moment to a named denylist

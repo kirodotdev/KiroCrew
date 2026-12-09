@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { cancelReclickPanelToggle } from '../lib/reclickPanelToggle'
+import { useDrawnPageStart } from '../hooks/useDrawnPageStart'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useSessionPalette } from '../hooks/useSessionPalette'
 import { resolveSessionColor, headerBandStyle } from '../utils/sessionColors'
@@ -984,7 +985,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   useEffect(() => { updatePinnedPrompt() }, [renderedDisplayItems, updatePinnedPrompt])
   // The newest prompt above the loaded rows, which the page read carried
   // (api/promptAbove): the banner's answer while no loaded prompt is above the fold.
-  const promptAbove = usePromptAbove(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null)
+  // Looked up by the first index of the rows drawn, which trail the list while a landed page waits to render.
+  const drawnPageStart = useDrawnPageStart(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null, rowsTrailList)
+  const promptAbove = usePromptAbove(activeSlot, drawnPageStart)
   useEffect(() => {
     promptAboveRef.current = promptAbove?.message ?? null
     updatePinnedPrompt()
@@ -1004,12 +1007,14 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const { stableMsgKey, stableAnchorId, anchorAltId, prefetchStartIndex, virtualKey } = useStableRowKeys({
     renderedDisplayItems, appToolCallIds, activeSlot,
   })
+  // Set by the pins hook while the pinned card's jump is pending; read by the paging hook's scroll listener.
+  const cardJumpWalkingRef = useRef(false)
   const {
     handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal,
   } = useTranscriptPaging({
     dispatch, activeSlot, slotRunning, slotHasMore, scrollerRef, canMeasure, scrollerWidthBucket, vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef,
     walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef, mountIndexRef, estimateRowTopRef, displayItemsRef, setPinExpanded, setPinned, updatePinnedPrompt, isStreaming,
-    setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey,
+    setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, cardJumpWalkingRef,
   })
   // A busy turn: steer into it, answer its question card, stop it, and the queued-message cards.
   const {
@@ -1077,17 +1082,18 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   } = useTranscriptPins({
     embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
-    isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply,
+    isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
+    renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer: insertDashboardReply, cardJumpWalkingRef,
   })
   // The banner's jump. A prompt older than the loaded rows (PROMPT_ABOVE_IDX)
   // has no row to glide to, so the pinned-message jump pages older history in
-  // until it lands, with the "earlier messages" copy if the history is gone.
+  // until it lands, under the card as a loaded prompt lands, with the "earlier
+  // messages" copy if the history is gone.
   const jumpToBannerPrompt = useCallback((target: number) => {
     if (target !== PROMPT_ABOVE_IDX) { scrollToPinnedPrompt(target); return }
     const mid = pinned?.meta?.mid
     // The jump resolves by `mid` when there is one, else by `ts`.
-    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier' })
+    if (typeof mid === 'string' || pinned?.ts) handleJumpToPinnedMessage(pinned?.ts ?? '', typeof mid === 'string' ? mid : undefined, { origin: 'earlier', landUnderCard: true })
   }, [scrollToPinnedPrompt, handleJumpToPinnedMessage, pinned?.ts, pinned?.meta])
   // The approval bar's "Show in chat", ?msg= deep links and Search all chats.
   useTranscriptJumps({

@@ -56,6 +56,7 @@ from kiro_crew.messaging.outbound_files import (
 from kiro_crew.search_shown_text import shown_text
 from kiro_crew.security import redact
 from kiro_crew.span_rewrite import rewrite_spans
+from kiro_crew.url_token_end import url_runs
 from kiro_crew.validation import sanitize_string
 from kiro_crew.widget_parse import is_markdown_widget_body, parse_widgets
 
@@ -287,8 +288,8 @@ def readable_text(content: str) -> str:
 
 
 def row_links(text: str) -> list[str]:
-    """The web links *text* carries, in order."""
-    return _URL_RE.findall(text)
+    """The web links *text* carries, in order; a fullwidth mark ends one."""
+    return [text[start:end] for start, end in url_runs(_URL_RE, text)]
 
 
 def artifact_links(text: str) -> list[tuple[str, str]]:
@@ -321,8 +322,7 @@ def artifact_links(text: str) -> list[tuple[str, str]]:
     return links
 
 
-def _short_url(match: re.Match) -> str:
-    url = match.group(0)
+def _short_url(url: str) -> str:
     if len(url) <= URL_SNIPPET_MAX:
         return url
     host = url.split("://", 1)[1].split("/", 1)[0]
@@ -333,7 +333,8 @@ def snippet_text(text: str) -> str:
     """*text* as a person reads it: link labels instead of markdown links, long
     URLs cut to their host, and table and emphasis markup dropped."""
     text = _MD_LINK_RE.sub(lambda m: m.group(1) or m.group(2), text)
-    text = _URL_RE.sub(_short_url, text)
+    links = [(start, end, _short_url(text[start:end])) for start, end in url_runs(_URL_RE, text)]
+    text = rewrite_spans(text, links)
     return _MD_NOISE_RE.sub(" ", text)
 
 

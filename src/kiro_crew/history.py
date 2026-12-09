@@ -272,6 +272,7 @@ from kiro_crew.preview_text import (  # noqa: F401 - facade re-export
     PREVIEW_MAX_CHARS,
     strip_markdown_preview,
 )
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.security import (  # noqa: F401 - facade re-export
     redact_credentials,
     redact_exfiltration_urls,
@@ -755,6 +756,7 @@ class ConversationLog:
         snippets: bool = True,
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
+        folders: FolderScope | None = None,
     ) -> list[dict]:
         return self._catalog_projection.search_sessions(
             query,
@@ -763,6 +765,7 @@ class ConversationLog:
             snippets=snippets,
             by_meaning=by_meaning,
             meaning_accept=meaning_accept,
+            folders=folders,
         )
 
     def warm_search(self) -> None:

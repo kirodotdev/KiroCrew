@@ -17,9 +17,13 @@ authorization issues to an app, and judges it by the matched route's row in
 paused its grant it is refused ``grant_paused`` there too, except on
 :data:`PAUSED_SERVED_ROUTES`.
 
+:func:`app_credential_refusal_now` judges an admitted app credential again, for a
+request that stays open (an event stream, a wait): the 401 or 403 the credential
+would get now, or ``None`` while it still holds.
+
 :data:`OWNER_ONLY_PUBLIC_ROUTES` names the Public routes (``/v1/models``,
 ``/v1/responses``, the two that read a response back and the one that cancels it,
-the two conversation routes, the two read-only approval routes,
+the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes and the chat
 list) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
@@ -121,12 +125,16 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/responses"),
         ("GET", "/v1/responses/{response_id}"),
         ("GET", "/v1/responses/{response_id}/input_items"),
+        ("POST", "/v1/responses/{response_id}/cancel"),
         ("POST", "/v1/conversations"),
         ("GET", "/v1/conversations"),
         ("GET", "/v1/conversations/{conversation_id}"),
         ("POST", "/v1/conversations/{conversation_id}"),
         ("DELETE", "/v1/conversations/{conversation_id}"),
         ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("GET", "/v1/crew/events"),
+        ("GET", "/v1/crew/approvals"),
+        ("GET", "/v1/crew/approvals/{approval_id}"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
@@ -274,6 +282,50 @@ async def _refused_app_credential(request: web.Request, credential: str) -> web.
         request, f"{APP_CREDENTIAL_USER_PREFIX}{_audit_text(grant_id)}", audit, request.path
     )
     return contract_error(401, code, message, request_id_for(request), {"X-Auth-Required": "true"})
+
+
+async def app_credential_refusal_now(request: web.Request) -> web.Response | None:
+    """The answer an admitted app credential's request would get now, or ``None``.
+
+    For a request that stays open after :func:`judge_app_credential` admitted it.
+    The same judgement, taken again: a token past its expiry is ``401 invalid_token``,
+    a revoked grant ``401 token_revoked``, a paused grant ``403 grant_paused``, and a
+    credential that fails to verify for any other reason the plain 401. A request
+    that carries no app credential is ``None``: its own admission judges it.
+    """
+    admitted = request.get(crew_api_scopes.CREDENTIAL_KEY)
+    if admitted is None:
+        return None
+    credential = crew_api_bearer(request) or ""
+    try:
+        found = await asyncio.to_thread(
+            lambda: local_authorization.gateway_local_authorization().verify(credential)
+        )
+    except Exception:
+        logger.warning("Crew API app credential check failed")
+        found = None
+    if found is not None and found.grant_id == admitted.grant_id:
+        if not found.paused:
+            return None
+        await _audit_app_credential(
+            request, f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}", GRANT_PAUSED, request.path
+        )
+        return crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED).response(
+            request
+        )
+    refused = await _refused_app_credential(request, credential)
+    if refused is not None:
+        return refused
+    await _audit_app_credential(
+        request, f"{APP_CREDENTIAL_USER_PREFIX}{admitted.grant_id}", "token-invalid", request.path
+    )
+    return contract_error(
+        401,
+        "invalid_token",
+        "The access token is not valid.",
+        request_id_for(request),
+        {"X-Auth-Required": "true"},
+    )
 
 
 async def judge_app_credential(

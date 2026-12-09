@@ -1456,7 +1456,7 @@ def test_the_mcp_reinjection_reload_keeps_the_persons_kind(layout):
         _harness_options=None,
         kas_memory_mode="",
     )
-    with pytest.raises(Exception, match="could not be applied"):
+    with pytest.raises(Exception, match="could not be loaded"):
         asyncio.run(apply_pending_mcp_reinjection(provider))
     assert [p.kas_folder_hooks_projected for p in seen] == [True]
     assert _folder_fired(seen[0]) == ["echo checkout-hook"]

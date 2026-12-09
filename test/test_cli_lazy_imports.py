@@ -43,6 +43,8 @@ _CLI_PARSER_PYS = tuple(
 #: with it; one of them loading here is the same cost. cli_setup, cli_doctor and
 #: cli_chat hold the setup, doctor and chat commands, and acp.client is the edge all
 #: three import (~0.4 s of import time together); cli.py reads their functions on use.
+#: The tunnel keeper, the SSH tunnel manager under it and aiohttp load when ``kirocrew
+#: desktop tunnel`` runs, so no other command line pays for them.
 _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_commands",
     "kiro_crew.cli_commands_workspace",
@@ -65,6 +67,9 @@ _BANNED_AFTER_CLI_IMPORT = (
     "kiro_crew.cli_doctor",
     "kiro_crew.cli_chat",
     "kiro_crew.acp.client",
+    "kiro_crew.instances.tunnel_keeper",
+    "kiro_crew.instances.ssh_tunnel_manager",
+    "aiohttp",
 )
 
 

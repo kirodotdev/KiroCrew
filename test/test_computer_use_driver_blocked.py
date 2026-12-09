@@ -457,6 +457,9 @@ def test_a_caught_action_failure_is_a_problem_never_a_limitation(
     from kiro_crew.computer_use import enable_state
 
     monkeypatch.setattr(enable_state, "locked_by_policy", lambda: False)
+    # A host where ``auto`` is the upstream driver: verify runs only there.
+    monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+    monkeypatch.setattr(setup, "_keystone", lambda: {})
     monkeypatch.setattr(
         setup,
         "get_setup_status",
