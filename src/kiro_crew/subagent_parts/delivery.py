@@ -251,6 +251,9 @@ DELIVERY_ROUTING_FIELDS: "dict[str, str]" = {
     # Run bookkeeping these modules also write. None of them says where an outcome is.
     "_deadline_ending": NOT_DELIVERY_STATE,
     "_finalized": NOT_DELIVERY_STATE,
+    # A reap's kill could not confirm the process ended. It holds the conversation
+    # against a continuation; the outcome's delivery is decided by the states above.
+    "_kill_unconfirmed": NOT_DELIVERY_STATE,
     "_reap_reason": NOT_DELIVERY_STATE,
     "_reap_started": NOT_DELIVERY_STATE,
     "_recovering": NOT_DELIVERY_STATE,
