@@ -4935,7 +4935,11 @@ MODEL card's numbers are folded from the session's crew log and re-bound on each
 crew-log event without a model call; the model writes only the layout and three sentences,
 and a card whose model part carries a digit is refused (see [artifacts](artifacts.md)). A
 derived write carries the source record's publish stamp and an older one cannot overwrite a
-newer card, so a delayed read cannot republish a stale board as current; a record that carries
+newer card, so a delayed read cannot republish a stale board as current. At an EQUAL stamp
+only the publish route wins, with one exception: a pipeline board's numbers come from the
+`work` fold, which moves without a publish, so a panel read rebuilt from the same record (the
+same template, title, data and fold generation), built later than the held card over at least
+as many fold entries, replaces the held card; otherwise the card would keep the counts of the last publish. A record that carries
 no board evicts the card instead of leaving the last one published, ordered by that same
 stamp. An absent record is the one removal with no stamp to order by, so it evicts only from
 the AUTHORITATIVE publish route -- the writer, which just read the record -- while a

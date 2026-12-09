@@ -160,11 +160,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_publishing_crew,
     )
     from kiro_crew.dashboard.handlers.agent_panel_read import (  # noqa: F401
+        _BOARD_BUILDS,
         _PANEL_SERVED_KEYS,
         _PANEL_WITHHELD_KEYS,
         _SHARED_KEY_LOGGED,
         _SHARED_KEY_WARN_CAP,
         BOARD_STALE_AFTER_SECONDS,
+        _board_order,
         _card_page,
         _card_slot,
         _is_work_board,
