@@ -1,8 +1,9 @@
 """Arming an update and restarting the gateway.
 
 ``POST /api/update`` (it ARMS the update for the next start and installs nothing),
-its cancel and simulate routes, and the restart ``POST /api/restart`` ends in. The
-apply itself runs at the next start (:mod:`kiro_crew.update_boot_apply`).
+its cancel and simulate routes, the restart ``POST /api/restart`` ends in, and
+``GET /api/restart``'s read of what a restart would cut. The apply itself runs at the
+next start (:mod:`kiro_crew.update_boot_apply`).
 
 Served through :mod:`kiro_crew.dashboard.handlers.updates`, which callers and tests import
 and patch; this module never imports it.
@@ -638,6 +639,61 @@ async def api_update_simulate(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "status": "simulating"})
 
 
+def _busy_census(state: DashboardState) -> Any:
+    """The census when a restart now would cut running work, else ``None``."""
+    census = _quiescence_of(state, quiet_window_secs=0.0)
+    if census is not None and isinstance(census.busy, int) and census.busy > 0:
+        return census
+    return None
+
+
+def _work_in_flight_response(census: Any, *, status: int) -> web.Response:
+    """The ``work_in_flight`` answer for a busy census, as a response with *status*."""
+    counts = census.payload()
+    # Named for this answer only: the owner gate on both routes that send it admits
+    # the owner and a Shared Crew teammate, who both list every slot and cron job.
+    holders, holders_more = census.named_holders()
+    return web.json_response(
+        {
+            "ok": False,
+            "error": (
+                "Running work would be interrupted by a restart. "
+                "Restart again once it has finished, or confirm to restart anyway."
+            ),
+            "code": "work_in_flight",
+            "turns": counts["turns"],
+            "background": counts["background"],
+            "queued_messages": counts["queued_messages"],
+            "pending_approvals": counts["pending_approvals"],
+            "busy": counts["busy"],
+            "quiet_remaining_secs": counts["quiet_remaining_secs"],
+            "settle_remaining_secs": counts["settle_remaining_secs"],
+            "holders": holders,
+            "holders_more": holders_more,
+            "force_available": True,
+        },
+        status=status,
+    )
+
+
+async def api_gateway_restart_census(request: web.Request) -> web.Response:
+    """GET /api/restart — what a restart now would cut. Restarts nothing.
+
+    For the desktop app's Restart, which stops and respawns the gateway it runs
+    instead of calling ``POST /api/restart``, and so cannot ask with
+    ``{"force": false}``: an idle answer to that restarts in place. Answers the
+    same ``work_in_flight`` body that POST refuses with, as a 200, or
+    ``{"ok": true, "busy": 0}``.
+    """
+    owner_denied = await require_owner_dashboard_request(request, "update.restart_census.read")
+    if owner_denied is not None:
+        return owner_denied
+    census = _busy_census(request.app["state"])
+    if census is None:
+        return web.json_response({"ok": True, "busy": 0})
+    return _work_in_flight_response(census, status=200)
+
+
 async def api_gateway_restart(request: web.Request) -> web.Response:
     """POST /api/restart — restart the gateway process without updating anything.
 
@@ -665,34 +721,10 @@ async def api_gateway_restart(request: web.Request) -> web.Response:
     if isinstance(force, web.Response):
         return force
     if not force:
-        census = _quiescence_of(state, quiet_window_secs=0.0)
-        if census is not None and isinstance(census.busy, int) and census.busy > 0:
-            counts = census.payload()
-            logger.info("Restart refused while work is in flight: %s", counts)
-            # Named for this answer only: the owner gate above admits the owner and
-            # a Shared Crew teammate, who both list every slot and cron job already.
-            holders, holders_more = census.named_holders()
-            return web.json_response(
-                {
-                    "ok": False,
-                    "error": (
-                        "Running work would be interrupted by a restart. "
-                        "Restart again once it has finished, or confirm to restart anyway."
-                    ),
-                    "code": "work_in_flight",
-                    "turns": counts["turns"],
-                    "background": counts["background"],
-                    "queued_messages": counts["queued_messages"],
-                    "pending_approvals": counts["pending_approvals"],
-                    "busy": counts["busy"],
-                    "quiet_remaining_secs": counts["quiet_remaining_secs"],
-                    "settle_remaining_secs": counts["settle_remaining_secs"],
-                    "holders": holders,
-                    "holders_more": holders_more,
-                    "force_available": True,
-                },
-                status=409,
-            )
+        census = _busy_census(state)
+        if census is not None:
+            logger.info("Restart refused while work is in flight: %s", census.payload())
+            return _work_in_flight_response(census, status=409)
 
     caller = str(request.get("user") or "unknown")
     return await _start_gateway_restart(state, force=force, refusal_caller=caller)

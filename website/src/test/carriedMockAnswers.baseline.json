@@ -492,9 +492,6 @@
       "api.defaultMcpSetAdd",
       "api.defaultMcpSetRemove"
     ],
-    "src/pages/settings/MobileLoginCard.test.tsx": [
-      "api.mobileLoginLink"
-    ],
     "src/pages/settings/RemoteCrewPanelResources.test.tsx": [
       "mocks.kirocrewConfig",
       "mocks.patchConfig"
@@ -799,7 +796,6 @@
       "mockGet"
     ],
     "src/test/ChatHeaderMenu.mcpSubmenu.test.tsx": [
-      "api.mcpActive",
       "sendTurn"
     ],
     "src/test/ChatHeaderMenu.slack.test.tsx": [
@@ -1505,21 +1501,6 @@
     "src/test/MemberMemoryPanel.test.tsx": [
       "api.memoryEditPreview",
       "api.memoryGraphOverview"
-    ],
-    "src/test/MemoryGraphTab.loading.test.tsx": [
-      "api.memoryGraphOverview"
-    ],
-    "src/test/MemoryGraphTab.revision.test.tsx": [
-      "api.memoryGraphNodes",
-      "api.memoryGraphSearch"
-    ],
-    "src/test/MemoryGraphTab.test.tsx": [
-      "api.memoryEditApply",
-      "api.memoryEditPreview",
-      "api.memoryGraphNodes",
-      "api.memoryGraphOverview",
-      "api.memoryGraphSearch",
-      "api.memoryGraphSelect"
     ],
     "src/test/MemoryPageShell.test.tsx": [
       "api.createLesson",

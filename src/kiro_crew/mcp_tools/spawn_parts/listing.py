@@ -317,7 +317,14 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         out = result
     else:
         out = f"[usage: {usage}]\n{result}" if usage else result
-    if ended_with_error:
+    resumed_as = d.get("resumed_as")
+    if ended_with_error and isinstance(resumed_as, str) and resumed_as.isalnum():
+        # A restart cut this run off and its work continues under another id:
+        # say so, as the resume notice did, rather than report a failure.
+        from kiro_crew.subagent_restart_resume import resumed_lines
+
+        out = "\n".join([*resumed_lines(agent_id, resumed_as), out])
+    elif ended_with_error:
         reason, _ = redact_exfiltration_urls(str(d["error"]))
         reason, _ = redact_credentials(reason)
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"

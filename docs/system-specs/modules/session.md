@@ -1330,7 +1330,21 @@ to the conversation the next workflow reuse ends.
   rather than writing the entry again with a later due time.
 - **Entry first.** Before the close is sent, `released_sessions.schedule` writes
   `released-sessions/<session id>.json` under the data home: the session, its backend and
-  when its record is due. A gateway that exits between the two leaves an entry the next
+  when its record is due, and optionally the `owner` transcript key it belongs to, which
+  `released_sessions.expedite` makes due at once when that transcript is deleted. Two
+  other writers schedule a persistent KAS session's delete, whose teardown keeps the
+  record (`kas_record_retirement`, #48691): a stateless cron run, owned by its run key;
+  a persistent cron job's session once the reset after its run ended it, due now; and a
+  session that never ran, due now: every session-manager teardown verb ends its provider
+  through `kas_record_retirement.shutdown_retiring_unused` (and `close_all` marks before
+  its flush, retires after its shutdowns). When the handle's `holds_engine_state` is
+  still False (set before a `session/prompt` or a KAS command is written, and by a load
+  that replayed turns), the map's unlanded marker is written and flushed first, so the
+  next start is fresh instead of a `session/load` that KAS would answer with a new empty
+  record, and the delete is scheduled only after a confirmed shutdown, with the flag read
+  again after the kill. An unclaimed warm-pool process takes the same delete when
+  `_discard_pool_provider` ends it (TTL, health, identity or deferral discard) and when
+  `close_all` drains the pool; no session key maps it, so no marker is written. A gateway that exits between the two leaves an entry the next
   gateway's sweep finds, never a record nothing deletes.
 - **Sweep.** The `released_sessions` cleanup hook (`released_sessions.sweep_on_tick`, which
   runs `released_sessions.sweep`) deletes the due records through the shared `_bg`
@@ -1811,7 +1825,9 @@ against sweep completeness, and are torn down at `close_all`.
   successful tool calls, both classified empty and the first verbatim-replayed.
   `chat_utils.EmptyTurnActivity.productive` is the guard: a flushed visible
   segment, a dispatched tool call, or thinking. A productive turn skips to rung 2,
-  which carries `_ACTIVITY_NO_REPLY_CONTINUE_MSG` instead — the same
+  which carries `_ACTIVITY_NO_REPLY_CONTINUE_MSG` instead (or
+  `_QUIET_END_REFUSED_CONTINUE_MSG` after a refused quiet end, see "Who may end
+  quietly") — the same
   `EMPTY_RESPONSE_RECOVERY_PREFIX` marker (so no new recovery card or locale pair
   is needed) with a body that does NOT claim the turn produced nothing, because
   that body is read by the model and would invite it to redo work whose side
@@ -1881,10 +1897,13 @@ against sweep completeness, and are torn down at `close_all`.
   a segment that opens like `(No assistant response was recorded` is held off
   the wire and the window while it could still be that text. It is dropped
   when the segment ends (a tool call, the turn's end) as the whole placeholder,
-  and any words after it in the same segment are kept. A segment that stops
-  matching is replayed in order. A turn is judged as if the dropped
-  placeholder never came: one whose only text was the placeholder gets the
-  usual empty-reply handling, the same as a turn with no text at all. A row an
+  and any words after it in the same segment are kept. Every placeholder right
+  after the first is dropped too (a filler held for a person's steer, then the
+  reply to that steer opening with it), and the words left go through the hold
+  again. A segment that stops matching is replayed in order. A turn is judged
+  as if the dropped placeholder never came: one whose only text was the
+  placeholder gets the usual empty-reply handling, the same as a turn with no
+  text at all. A row an
   older build stored with only that text (`is_stored_echo_row`: an assistant
   row, no `variants`, no `meta.file_changes`) keeps its place on disk and is
   sent by `_prepare_messages` with the content U+200B, the say-nothing reply
@@ -1900,6 +1919,11 @@ against sweep completeness, and are torn down at `close_all`.
   (`_directive_user_origin` True, or any channel turn) is REFUSED
   (`QUIET_END_REFUSED_USER_TURN`), so the ladder, Resume and the channel notice
   run as before and a model that dodged a question fails VISIBLY, not silently.
+  The runner records the refusal on the turn (`_terminal_directive_refused`),
+  and rung 2 then queues `_QUIET_END_REFUSED_CONTINUE_MSG` in place of
+  `_ACTIVITY_NO_REPLY_CONTINUE_MSG`: the same marker, with a body that names the
+  refusal and asks for a text reply, so the recovery turn answers instead of
+  calling the refused `nothing_to_do` again.
   A quiet end is also a FINISHED turn for the interrupted-turn scan: its tail
   (`[nudge, tool…]`) is shape-identical to a gateway that died mid-turn, so
   `state.is_turn_interrupted` and its mirror `selectTurnInterrupted` treat the

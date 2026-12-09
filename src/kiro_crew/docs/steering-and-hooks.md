@@ -695,6 +695,12 @@ Agents still read the files. You edit them as before, outside a chat. A hook
 script runs in the sandbox too, so one that writes a file of its own (a log,
 a state file) must write it somewhere else.
 
+On the Kiro Agent backend, a project's own `.kiro/hooks/*.json` files (the
+format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
+kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
+that folder. After a Turn on, editing, adding or renaming a file turns off all
+of that folder's project hooks, its agent file's included, until you press it again.
+
 ## `register_hook` is a different thing
 
 The `register_hook` MCP tool is **not** a lifecycle hook, despite the name. It
@@ -742,7 +748,7 @@ full. Three other routes reach the same prompt:
 - The search palette's **Prompts** tab matches names as you type and puts
   `@<name>` in the open chat's composer, or starts a new session with it when
   no chat is open. `Cmd+K` / `Ctrl+K` opens that palette only when
-  `dashboard.command_bar_enabled` is `false` (Settings → Display → View); by
+  `dashboard.command_bar_enabled` is `false` (Settings → General → Controls); by
   default the same keys open the Command Bar, which does not list prompts.
 
 A global prompt can also be a slash command. Add `slash_command: true` to its

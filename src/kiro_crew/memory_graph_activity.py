@@ -58,8 +58,8 @@ def activity_frame(
         # The Graph tab names the global store "", as the graph routes resolve it.
         "store": named_store_or_empty(store),
         "kind": kind,
-        # Redacted only: without the layout's salt an id the chain changed lights
-        # no node, and _located_frame replaces these with the graph's own ids.
+        # Redacted here; _located_frame replaces them with the graph's opaque ids
+        # and sends nothing when it cannot.
         "ids": [redact_graph_id(i) for i in keys],
         "ts": round(time.time() if now is None else now, 3),
     }
@@ -78,12 +78,12 @@ def recalled_ids(payload: object, lessons: Iterable[object] = ()) -> list[str]:
 
 
 def _graph_ids_and_clusters(sidecar: Any, keys: list[str]) -> dict[str, Any]:
-    """The graph's own id for each key, salted as the node route salts it, and the
+    """The graph's own opaque id for each key, as the node route makes it, and the
     cluster of each key the layout places."""
     from kiro_crew.dashboard.handlers.memory_graph_layout_api import _graph_id
 
     if sidecar.meta() is None:
-        # No layout file to salt with: keep the redacted ids activity_frame made.
+        # No layout file to key the digest with: _located_frame sends nothing.
         raise LookupError("no usable layout file")
     salt = sidecar.id_salt()
     placed = sidecar.placed(keys)
@@ -99,9 +99,7 @@ def _located_frame(store: str, kind: str, ids: list[str]) -> dict[str, Any] | No
     if frame is None:
         return None
     try:
-        from kiro_crew.dashboard.handlers.memory_graph_layout_api import (
-            _read_at_one_layout,
-        )
+        from kiro_crew.dashboard.handlers.memory_graph_layout_api import _read_at_one_layout
         from kiro_crew.memory_graph_service import graph_for
         from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, resolve_store_path
 
@@ -112,8 +110,11 @@ def _located_frame(store: str, kind: str, ids: list[str]) -> dict[str, Any] | No
                 lambda: _graph_ids_and_clusters(graph.sidecar, list(dict.fromkeys(ids))[:IDS_CAP]),
             )
         )
-    except Exception:  # noqa: BLE001 -- nodes can still light without a usable layout
+    except Exception:  # noqa: BLE001 -- a picture of a read must never fail the read
+        # No usable layout: the graph names every memory by the layout's keyed
+        # digest, so a raw id would light nothing and only carry a key out.
         logger.debug("memory activity layout not available", exc_info=True)
+        return None
     return frame
 
 

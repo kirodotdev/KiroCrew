@@ -102,6 +102,22 @@ def test_bad_flag_sets_are_usage_errors(argv, why):
         h.options_from_args(_parse(argv))
 
 
+@pytest.mark.parametrize("flag", ["--timeout", "--budget", "--idle-grace"])
+@pytest.mark.parametrize("value", ["nan", "-nan", "NaN", "inf", "-inf", "infinity"])
+def test_a_non_finite_cap_is_a_usage_error(flag, value):
+    # `credits >= nan` is always False, so a NaN cap would never fire.
+    with pytest.raises(h.UsageError, match=f"{flag} must be a finite number"):
+        h.options_from_args(_parse(["--headless", "-m", "x", f"{flag}={value}"]))
+
+
+@pytest.mark.parametrize("flag", ["timeout", "budget", "idle_grace"])
+@pytest.mark.parametrize("value", ["0", "1.5", "3600"])
+def test_a_finite_cap_is_kept_as_given(flag, value):
+    opt = f"--{flag.replace('_', '-')}={value}"
+    o = h.options_from_args(_parse(["--headless", "-m", "x", opt]))
+    assert getattr(o, flag) == float(value)
+
+
 def test_headless_flags_need_headless():
     assert (
         h.refuse_headless_flags_without_headless(_parse(["-m", "x", "--until-done"]))

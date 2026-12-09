@@ -3249,7 +3249,7 @@
         "repeated_failures_notice": false,
         "kind_routing": "enforce",
         "extraction_instructions": "",
-        "lesson_origin_gate": "off",
+        "lesson_origin_gate": "enforce",
         "fact_origin_gate": "off",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
@@ -3890,14 +3890,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Lesson Origin Gate",
-      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
+      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'enforce' (default) stores such a lesson as an on_topic finding, never dropping it, and gives an agent-triggered learn_add its own source. 'off' lets such a lesson keep the tier it was given. A stored 'shadow' reads as 'enforce'. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.fact_origin_gate",
@@ -3926,7 +3925,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -4010,7 +4009,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Rule Authority Order",
-      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. Set memory.lesson_origin_gate to 'enforce' too, or a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
+      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. With memory.lesson_origin_gate at 'off', a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -4647,6 +4646,8 @@
       "defaultValue": {
         "max_triggered": 0,
         "lazy_load": true,
+        "index_budget_chars": 0,
+        "project_always_budget_chars": 0,
         "auto_create_from_sessions": false,
         "auto_refine_on_deviation": false,
         "auto_min_tool_calls": 5,
@@ -4689,6 +4690,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "skills.index_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Skill Index Budget",
+      "help": "Characters the startup skill index may use to name on-demand skills with their descriptions. 0 (the default) keeps the built-in 24,750. A larger value lists more skills at session start, up to a ceiling of 5% of the model window (200,000 characters on a 1M window), never below 24,750. The security policy's skill_budgets.index_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
+    },
+    {
+      "path": "skills.project_always_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Project Always-On Skill Budget",
+      "help": "Characters a trusted project's always: true skill bodies share at session start. 0 (the default) keeps the built-in 24,750; a body that does not fit is left out and named with a pointer. Each body is still read up to 24,750 bytes, so a larger one is left out at any value. Clamped like index_budget_chars. The security policy's skill_budgets.project_always_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
     },
     {
       "path": "skills.auto_create_from_sessions",
@@ -11328,6 +11357,7 @@
         "bot_name": "",
         "avatar": "",
         "merge_queued_messages": false,
+        "title_refresh_enabled": true,
         "title_refresh_every_turns": 0,
         "title_ticket_prefix": false,
         "title_instructions": "",
@@ -12303,6 +12333,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.title_refresh_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Refresh Auto Titles",
+      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is the one after the first turn for a title that began as a bare link, a ticket key or the truncated first message. Takes effect on the next turn; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.title_refresh_every_turns",
@@ -14405,6 +14449,21 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "slack_channels.*.show_thinking",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Thinking",
+      "help": "Post the model's thinking as a thread reply in this channel. true or false wins over slack.show_thinking here; unset follows it.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
     },
     {
       "path": "slack_dm_activation",

@@ -86,9 +86,12 @@ export interface BrowserLiveStageProps {
   stage: BrowserStage
   /** The view is on screen (its tab is the selected one, its panel open). */
   active: boolean
+  /** The session's title, named in the header when the view shows a session
+   *  other than its host's own (a Bot's page showing one of its workers). */
+  sessionTitle?: string
 }
 
-export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserLiveStageProps) {
+export default function BrowserLiveStage({ sessionKey, stage, active, sessionTitle }: BrowserLiveStageProps) {
   const reduce = useReducedMotion()
   const instanceId = useId()
   const rootRef = useRef<HTMLDivElement>(null)
@@ -243,6 +246,11 @@ export default function BrowserLiveStage({ sessionKey, stage, active }: BrowserL
           <span className="flex items-center gap-1.5 text-[12px] font-semibold text-text whitespace-nowrap" data-testid="browser-live-stage-replay-badge">
             <History size={14} aria-hidden="true" className="text-muted" />
             {i18nT('pages.chat.browserLiveStage.replay')}
+          </span>
+        )}
+        {sessionTitle && (
+          <span className="min-w-0 max-w-[40%] truncate text-[12px] font-semibold text-text-strong" title={sessionTitle} data-testid="browser-live-stage-session">
+            {sessionTitle}
           </span>
         )}
         <div className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-bg-elevated px-2.5 py-1 text-[13px]">

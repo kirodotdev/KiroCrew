@@ -64,6 +64,7 @@ from kiro_crew.acp.harness.base import (
 from kiro_crew.acp.harness.kas_missing_agent import _kiro_cli_builtin_reason, _missing_agent_reason
 from kiro_crew.acp.harness.kas_spec_projection import (
     _skill_scope,
+    folder_hook_checkout,
     mate_worker_projection,
     muted_stubs,
     resolve_projected_spec,
@@ -973,6 +974,20 @@ class KasHarness(MembershipHarness):
         # Under the settings this process was started with, not the configured ones,
         # which may have changed since without a restart.
         vault_identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self)
+        # A run that requires a harness guarantee (``required_harness``): the session's
+        # own route and engine version are checked before anything is projected.
+        from kiro_crew import required_harness
+
+        required = required_harness.session_pick(session_key)
+        if required is not None:
+            try:
+                required_harness.check_session_engine(
+                    required,
+                    bundle=bool(getattr(self.spawn_route, "bundle", False)),
+                    engine_version=self.bundle_engine_version,
+                )
+            except required_harness.RequiredHarnessUnavailable as exc:
+                raise AcpRuntimeError(str(exc)) from None
         if not agent:
             # No entry is built for this session, so a parent's denies have no carrier.
             if session_key.startswith("subagent:") and await asyncio.to_thread(
@@ -1205,6 +1220,13 @@ class KasHarness(MembershipHarness):
             scope_rules, skill_copies = _skill_scope(
                 agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
             )
+            if required is not None:
+                # The spec rules again, on the spec object this session projects: an
+                # edit to the agent file since the spawn check cannot widen the run.
+                try:
+                    required_harness.check_session_spec(spec)
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
             projected = spec
             if skill_copies:
                 # Crew's own copies of the spec's skills, not a widening of the
@@ -1236,6 +1258,9 @@ class KasHarness(MembershipHarness):
                 governance_app=governance_app,
                 scope_muted=scope_muted,
                 prereg_out=prereg_clients,
+                # The folder whose own .kiro/hooks files the session fires
+                # (``spec_hooks.kas_hook_checkout``); none for a scheduled turn's batch.
+                hook_checkout=folder_hook_checkout(session_cwd or work_dir, session_key),
             )
             from kiro_crew.bot_chat_app_tools import carries_app_tools
 
@@ -1344,6 +1369,9 @@ class KasHarness(MembershipHarness):
                 # The same projection, for the person's own agents: called only
                 # once the default agent's engine mount is accepted.
                 own_agents=partial(project_targets, every_agent=True),
+                # A required run gets no engine-mounted tool on its own entry,
+                # whatever the preview and ``engine_subagents_on`` say.
+                mount_nothing=required is not None,
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
@@ -1379,10 +1407,20 @@ class KasHarness(MembershipHarness):
                 head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
                 custom_agents = session_head.with_head(custom_agents, head)
             folder = session_cwd or work_dir
-            if gated or (folder and prompt_dir == paths_mod.project_agents_dir(folder)):
-                from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
+            from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
+            from kiro_crew.agent_sdk.project_hook_files import project_files_pre_tool
 
-                custom_agents = with_folder_pre_tool_mark(custom_agents, agent, spec, bool(gated))
+            # A PreToolUse hook in the folder's .kiro/hooks files marks the batch as a
+            # folder agent's own one does, so a scheduled turn re-projects without it.
+            files_gate = project_files_pre_tool(folder_hook_checkout(folder, session_key))
+            if (
+                gated
+                or files_gate
+                or (folder and prompt_dir == paths_mod.project_agents_dir(folder))
+            ):
+                custom_agents = with_folder_pre_tool_mark(
+                    custom_agents, agent, spec, bool(gated or files_gate)
+                )
             try:
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
@@ -1394,6 +1432,18 @@ class KasHarness(MembershipHarness):
                 raise AcpAgentUnavailable(str(exc), agent=agent) from exc
             # Last, over the finished batch: a grant's session asks for every call.
             custom_agents = kas_grant_batch.batch_for_session(custom_agents, agent, session_key)
+            if required is not None:
+                # The sent-entry check: the session agent's finished entry holds only
+                # what ``_project_tools`` returned for the spec. Any tool added after
+                # the projection closes the start.
+                # shortcut: the read-only memory tool ``attach_kas_custom_agents`` adds
+                # at wire time is not seen here; move this check there if it must be.
+                try:
+                    required_harness.check_sent_entry(
+                        custom_agents, agent, kas_agents_mod._project_tools(projected, agent)
+                    )
+                except required_harness.RequiredHarnessUnavailable as exc:
+                    raise AcpRuntimeError(str(exc)) from None
             return (
                 custom_agents,
                 snapshot,

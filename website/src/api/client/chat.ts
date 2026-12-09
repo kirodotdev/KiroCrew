@@ -76,6 +76,8 @@ export interface ChatHistoryHit {
    *  names an app or a teammate the way the transcript does. */
   meta?: Record<string, unknown>
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
   /** Attached files that are not pictures. */
   file_count?: number
   link_count?: number

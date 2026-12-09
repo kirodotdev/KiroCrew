@@ -57,6 +57,8 @@ if TYPE_CHECKING:
         ACP_BACKENDS_LOCAL_CLEAR,
         ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
         MAX_PROMPT_BYTES,
+        STOP_REASON_CANCELLED,
+        STOP_REASON_END_TURN,
         DashboardState,
         KiroCrewConfig,
         RepeatLoopTracker,
@@ -123,6 +125,7 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
             getattr(agent_cfg, "acp_backend", ""),
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except CrewmateHarnessUnavailable:
         # Only a pre-check: the turn goes on to the session start, which refuses
@@ -957,6 +960,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     getattr(_agent_cfg, "acp_backend", ""),
                     backend_override=_pick,
                     crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
+                    required_pick=None,
                 )
             except CrewmateHarnessUnavailable:
                 # As in _slash_command_backend: the session start reports it.
@@ -1199,10 +1203,19 @@ async def _turn_compact_command(turn: _ChatTurn) -> None:
             # lease and the first-turn history debt stay for the next prompt.
             _append_compaction_notice(state, slot, empty_notice)
         elif capabilities_of(client).compacts_inline:
-            _restore_skills_context_after_compaction(turn)
-            msg = "Conversation compacted."
-            _append_compaction_notice(state, slot, msg)
-            state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
+            # The turn's own end boundary is the whole evidence an inline harness
+            # gives, so the test is the one ``AcpClient.turn_finished_cleanly``
+            # makes: the harness itself must report ``end_turn``. A /compact that
+            # was cancelled, refused, cut at a limit, reported no reason, or ended
+            # on a synthesized completion compacted nothing. A cancelled turn
+            # already has its Stop card.
+            if turn._stop_reason == STOP_REASON_END_TURN and not turn._terminal_synthetic:
+                _restore_skills_context_after_compaction(turn)
+                msg = "Conversation compacted."
+                _append_compaction_notice(state, slot, msg)
+                state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
+            elif turn._stop_reason != STOP_REASON_CANCELLED:
+                _append_compaction_notice(state, slot, "Error: Compaction failed.")
         else:
             # Tell frontend to show compacting state and disable input
             logger.info("Deferred compaction: waiting for compaction result")

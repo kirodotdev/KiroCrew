@@ -356,6 +356,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/memory_admin.py::api_memory_restore": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/memory_edit.py::_bulk": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_edit.py::api_memory_records_refresh": ("512 * 1024", _BOUNDED_EXPLICIT),
+    # A graph box select's disc boxes: five numbers per disc, a few thousand discs.
+    "handlers/memory_edit.py::api_memory_records": ("_RECORDS_BODY_BYTES", _BOUNDED_EXPLICIT),
+    "handlers/memory_graph_layout_api.py::api_memory_graph_select": (
+        "SELECT_BODY_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     "handlers/memory_member.py::api_memory_seed": ("16384", _BOUNDED_EXPLICIT),
     "handlers/memory_copy_jobs.py::api_memory_copy_job_start": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_copy_jobs.py::_job_body": ("4096", _BOUNDED_EXPLICIT),

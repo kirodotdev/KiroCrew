@@ -1894,13 +1894,23 @@ jobs:
             fi
             # Fork approval can start runs out of id order, so the max-id twin gets
             # cancelled; the latest-started same-head run wins (ties: whole seconds).
+            # Runs of one event burst enter their concurrency group out of id
+            # order too, so the max-id run can be cancelled while it waits for an
+            # earlier-started twin. That twin was still in flight when the cancel
+            # landed (it last changed at or after it), so it is the run that
+            # survived and it answers too. A twin that had already finished
+            # before the cancel stays out, so a cancelled re-run still reads red.
             if [ "$(jq -r '.conclusion // ""' <<<"${run:-null}")" = "cancelled" ]; then
               run="$(jq -c --argjson n "$run" '
                 [.workflow_runs[]
                  | select(.path == $n.path and .head_branch == $n.head_branch
                           and .head_repository.full_name == $n.head_repository.full_name
+                          and .head_sha == $n.head_sha
                           and .id != $n.id and .run_started_at != null
-                          and .run_started_at >= $n.run_started_at)]
+                          and (.run_started_at >= $n.run_started_at
+                               or ((.conclusion // "") != "cancelled"
+                                   and .updated_at != null and $n.updated_at != null
+                                   and .updated_at >= $n.updated_at)))]
                 | max_by([.run_started_at, .conclusion != "cancelled"]) // $n
               ' <<<"$src")"
             fi
@@ -2614,7 +2624,8 @@ jobs:
                 # Newest run per lane, collapsed exactly as the verdict step
                 # collapses it: max id, and a cancelled max-id run yields to a
                 # LATER-STARTED sibling (fork approval can start runs out of id
-                # order, so the max-id twin is the one that got cancelled).
+                # order, so the max-id twin is the one that got cancelled) or to
+                # a sibling still in flight when that cancel landed.
                 # Reading a lane differently here than the evaluation did would
                 # red a verdict it scored green, deterministically, on every
                 # recompute.
@@ -2622,8 +2633,12 @@ jobs:
                 | map(
                     (max_by(.id)) as $n
                     | if ($n.conclusion // "") == "cancelled" then
-                        ([.[] | select(.id != $n.id and .run_started_at != null
-                                        and .run_started_at >= $n.run_started_at)]
+                        ([.[] | select(.head_sha == $n.head_sha
+                                        and .id != $n.id and .run_started_at != null
+                                        and (.run_started_at >= $n.run_started_at
+                                             or ((.conclusion // "") != "cancelled"
+                                                 and .updated_at != null and $n.updated_at != null
+                                                 and .updated_at >= $n.updated_at)))]
                          | max_by([.run_started_at, .conclusion != "cancelled"])) // $n
                       else $n end)
                 # A red PR Policy run is not red here by its conclusion: like the
@@ -2724,8 +2739,12 @@ jobs:
                               and (.head_branch // "") == $ref)]
                     | (max_by(.id)) as $n
                     | (if $n != null and ($n.conclusion // "") == "cancelled" then
-                         ([.[] | select(.id != $n.id and .run_started_at != null
-                                         and .run_started_at >= $n.run_started_at)]
+                         ([.[] | select(.head_sha == $n.head_sha
+                                         and .id != $n.id and .run_started_at != null
+                                         and (.run_started_at >= $n.run_started_at
+                                              or ((.conclusion // "") != "cancelled"
+                                                  and .updated_at != null and $n.updated_at != null
+                                                  and .updated_at >= $n.updated_at)))]
                           | max_by([.run_started_at, .conclusion != "cancelled"])) // $n
                        else $n end) as $r
                     | if $r == null then "none|"

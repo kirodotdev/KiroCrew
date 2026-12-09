@@ -513,16 +513,14 @@ class KasMcpReadiness:
 
     @property
     def pending(self) -> str:
-        return ", ".join(
-            f"{name}: "
-            + (
-                "tools not advertised"
-                if self.states.get(name) == "connected"
-                else self.states.get(
-                    name, "filtered by the MCP registry" if name in self.filtered else "unreported"
-                )
-            )
-            for name in self.pending_names
+        return ", ".join(f"{name}: {self.pending_state(name)}" for name in self.pending_names)
+
+    def pending_state(self, name: str) -> str:
+        """How :attr:`pending` words one pending server's state."""
+        if self.states.get(name) == "connected":
+            return "tools not advertised"
+        return self.states.get(
+            name, "filtered by the MCP registry" if name in self.filtered else "unreported"
         )
 
     @property

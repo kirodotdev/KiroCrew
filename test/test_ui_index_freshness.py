@@ -19,6 +19,8 @@ from typing import Any, Optional
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "ui_index_freshness.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -159,6 +161,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env={**os.environ, **env},
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

@@ -12,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state
 from redaction_structured_cases import github_classic
 
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_utils import app_inject_row
 from kiro_crew.dashboard.session_deliver import cron, origin_row
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT
@@ -79,6 +80,59 @@ class TestRegenerateAndVariants:
         # The app relays a person's Regenerate: the app actor stays, with no quiet mark.
         assert run_chat.await_args.kwargs["_turn_actor"] == "app"
         assert "_sound_automation" not in run_chat.await_args.kwargs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("marks", "persons", "switched_off"),
+        [
+            (
+                {
+                    "textInjected": True,
+                    "cardOrigin": True,
+                    COMMANDS_OFF_META_KEY: True,
+                    EXPANSIONS_OFF_META_KEY: True,
+                },
+                False,
+                True,
+            ),
+            ({"textInjected": True, "personRequest": True}, True, False),
+            ({"textInjected": True}, False, False),
+        ],
+        ids=["an-apps-row", "the-owners-api-row", "an-injected-row-without-the-switches"],
+    )
+    async def test_a_reopened_session_refuses_an_apps_row_but_keeps_other_injected_rows(
+        self, tmp_path, monkeypatch, marks, persons, switched_off
+    ):
+        """A marked app row is refused outside a grant's session. On ordinary
+        sessions, the owner's API row and other injected rows still regenerate."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        name = "resp-g-1" if switched_off else "ordinary"
+        slot = state.get_or_create_slot(name)
+        assert slot._app == ""
+        slot.append("user", "/clear @notes $deploy", meta=dict(marks))
+        slot.append("assistant", "hello")
+        slot.drain()
+        run_chat = AsyncMock()
+
+        with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=run_chat):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(f"/api/chat/slots/{name}/regenerate")
+                if switched_off:
+                    assert resp.status == 409
+                    assert (await resp.json())["code"] == "app_message_replay_refused"
+                    run_chat.assert_not_awaited()
+                    assert slot.task is None
+                    return
+                assert resp.status == 200
+            await slot.task
+
+        kwargs = run_chat.await_args.kwargs
+        assert (kwargs["_text_injected"], kwargs["_directive_user_origin"]) == (True, persons)
+        assert kwargs.get("_commands_off", False) is switched_off
+        assert kwargs.get("_expansions_off", False) is switched_off
+        # The app's rerun takes no auto-approval either, as its first run took none.
+        assert kwargs.get("_card_origin", False) is switched_off
 
     @pytest.mark.asyncio
     async def test_regenerate_rejects_when_running(self, tmp_path, monkeypatch):

@@ -600,6 +600,7 @@ from kiro_crew.slack.gateway_runtime.nudge_channel_fire import (
     _NUDGE_TURN_TIMEOUT,
     _delivery_result,
     _DmDispatchAdapter,
+    _error_after_text_notice,
 )
 from kiro_crew.slack.gateway_runtime.process_entry import (
     _SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS,

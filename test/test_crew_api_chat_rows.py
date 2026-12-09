@@ -209,6 +209,22 @@ def test_a_channel_shaped_key_is_left_out() -> None:
     assert _build([row]) == []
 
 
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [
+        ("resp-g-" + "0" * 32, False),
+        ("dashboard:resp-g-" + "0" * 32, False),
+        ("resp-" + "0" * 32, True),
+    ],
+)
+def test_a_reopened_session_of_a_grants_turn_is_left_out(key: str, shown: bool) -> None:
+    """History reopens it as an ordinary chat of the owner's: no app, not exempt,
+    persistent. Its key still says a local grant's turn ran on it, so its title,
+    which may be that app's prompt, is listed to no app. The owner's own API
+    session, reopened the same way, is the control."""
+    assert bool(_build([_row(key)])) is shown
+
+
 def test_a_row_without_its_live_slot_is_left_out() -> None:
     assert _build([_row("c")], {}) == []
 
@@ -322,10 +338,11 @@ def test_rows_are_oldest_first_with_id_breaking_time_ties() -> None:
     assert [row["id"] for row in built] == tied + [rows_mod.chat_id(KEY, "dashboard:new")]
 
 
-def test_creation_time_comes_from_the_row_not_disk_metadata() -> None:
+def test_creation_time_is_the_transcripts_not_the_tabs() -> None:
+    # A cron tab opened again on its transcript has a new tab time.
     slot = _slot(_disk_meta_created_at="2026-12-01T09:00:00+00:00")
     built = _build([_row("a")], {"a": slot})
-    assert built[0]["created_at"] == 1796119200
+    assert built[0]["created_at"] == 1796115600
 
 
 @pytest.mark.parametrize("created", ["2026-12-01T10:00:00+00:00", "2026-12-02T11:00:00+00:00"])

@@ -177,10 +177,18 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         # the digest text.
         _origin = getattr(info, "_stop_origin", "") or "stopped by user"
         _who = "Stopped by the user" if _origin == "stopped by user" else f"Stopped ({_origin})"
+        # A stop keeps ``error`` unset unless the stop itself fell short (its
+        # kill failed or never decided): that text is what the stop could not
+        # do (``classify_ending``), and the process may still run, so the
+        # parent reads it as spawn_status does.
+        _stop_error = f"\n\nError: {info.error}" if info.error else ""
         if _finished_answer:
-            detail = f"{_who} {STOPPED_AS_IT_FINISHED}\n\nIts answer:\n{_finished_answer}"
+            detail = (
+                f"{_who} {STOPPED_AS_IT_FINISHED}{_stop_error}"
+                f"\n\nIts answer:\n{_finished_answer}"
+            )
         else:
-            detail = f"{_who} {STOPPED_BEFORE_COMPLETING}" + (
+            detail = f"{_who} {STOPPED_BEFORE_COMPLETING}{_stop_error}" + (
                 f"\n\nPartial output:\n{_partial}" if _partial else ""
             )
     elif info.error:

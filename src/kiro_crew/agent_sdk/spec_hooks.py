@@ -74,6 +74,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.hook_file_conversion import audit_cap_truncation, convert_hook_file
 from kiro_crew.agent_sdk.kas_project_hooks import (  # noqa: F401,E402 - re-exported
     CRON_SESSION_KEY_PREFIX,
     KasProjectHooks,
@@ -442,13 +443,17 @@ def envelope_named_tool_id(tool_id: str) -> bool:
     return parts is not None and parts[0] in ENVELOPE_NAMED_TOOL_BACKENDS
 
 
-def _reject(agent_id: str, event: object, value: object, reason: str) -> None:
+def _reject(
+    agent_id: str, event: object, value: object, reason: str, *, field: str | None = None
+) -> None:
     """Warn about, and SEL-audit, a spec hook that will not run.
 
     The same audit the kiro-cli merge writes for a hook it leaves out
     (``agent._sel_hook_rejected``, which redacts before it truncates), because what
     runs differs from what was authored either way. The conversion is cached by
     content, so an unchanged spec audits once, not once per turn.
+
+    *value* is the hook's command unless *field* names what was refused instead.
     """
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _sel_hook_rejected
@@ -459,7 +464,11 @@ def _reject(agent_id: str, event: object, value: object, reason: str) -> None:
         _diagnostic(event),
         reason,
     )
-    _sel_hook_rejected(str(event), str(value), f"spec hook for {agent_id}: {reason}")
+    audited = f"spec hook for {agent_id}: {reason}"
+    if field is None:
+        _sel_hook_rejected(str(event), str(value), audited)
+    else:
+        _sel_hook_rejected(str(event), "", audited, field=field, value=str(value))
 
 
 class OverlongHookCommand(NamedTuple):
@@ -655,14 +664,14 @@ def _from_object_form(agent_id: str, hooks: dict, past_cap: list[str]) -> list[S
     for key, entries in hooks.items():
         event = _OBJECT_EVENT_TO_HOOK_EVENT.get(key) if isinstance(key, str) else None
         if event is None or not isinstance(entries, list):
-            _reject(agent_id, key, entries, "not a hook event list")
+            _reject(agent_id, key, entries, "not a hook event list", field="entries")
             continue
         for index, entry in enumerate(entries):
             if len(out) >= _MAX_SPEC_HOOKS:
                 past_cap.append(str(key))
                 continue
             if not isinstance(entry, dict):
-                _reject(agent_id, event, entry, "entry is not an object")
+                _reject(agent_id, event, entry, "entry is not an object", field="entry")
                 continue
             timeout_ms = entry.get("timeout_ms")
             timeout = (
@@ -790,26 +799,6 @@ def spec_script_hooks(agent_id: str, spec: dict[str, Any]) -> list[ScriptHook]:
     return list(_convert(agent_id, spec)[0])
 
 
-def project_hook_file_names(project_dir: str | None) -> list[str]:
-    """The sorted names of the checkout's standalone ``<project>/.kiro/hooks/*.json``.
-
-    These files do NOT run in a dashboard KAS session: a project hook is a command
-    from a checkout, gated on the trust verdict Crew cannot read
-    (:func:`kiro_crew.acp.session_mcp._project_mcp_trusted`). This only reports that
-    such files exist, so a session-start notice can say they are withheld rather
-    than let them fail silently -- the same shape as the withheld project spec
-    hooks notice. The names tell a chat a changed file set. Best-effort: any read
-    error answers ``[]`` (no notice) rather than failing the turn.
-    """
-    if not project_dir:
-        return []
-    try:
-        hooks_dir = Path(project_dir) / ".kiro" / "hooks"
-        return sorted(p.name for p in hooks_dir.glob("*.json") if p.is_file())
-    except OSError:
-        return []
-
-
 def _user_hooks_dir() -> Path | None:
     """The directory standalone user hook files are read from, or ``None``.
 
@@ -891,10 +880,9 @@ def user_hook_files() -> list[ScriptHook]:
     crash or timeout does not -- the same as an agent spec's own hooks, which is the
     parity this exists for.
 
-    Only the USER directory is read, symlink- and containment-safe. Project
-    ``<project>/.kiro/hooks/*.json`` are not read here; they stay off on the trust
-    verdict Crew cannot read for a checkout
-    (:func:`kiro_crew.acp.session_mcp._project_mcp_trusted`). The total is bounded
+    Only the USER directory is read, symlink- and containment-safe. A checkout's
+    ``.kiro/hooks/*.json`` run only once its folder is on
+    (:mod:`kiro_crew.agent_sdk.project_hook_files`). The total is bounded
     by :data:`_MAX_SPEC_HOOKS`, the same cap a spec's hooks share.
 
     Each file's conversion is cached by its path and content digest, so an
@@ -933,33 +921,13 @@ def user_hook_files() -> list[ScriptHook]:
             continue
         digest = hashlib.sha256(raw).hexdigest()
         snapshot.update(digest.encode("ascii"))
-        key = (str(path), digest)
-        cached = _user_file_cache.get(key)
-        if cached is None:
-            documents = _hook_documents_from_bytes(path, raw)
-            if not documents:
-                converted: tuple[ScriptHook, ...] = ()
-                over_cap = False
-            else:
-                # ``_from_documents`` runs the same enabled/trigger/action/matcher
-                # screening a spec array gets; ``cap_overflow`` records a document
-                # it would have converted but for the per-file cap, so a disabled or
-                # unknown-trigger document is never read as a cap truncation.
-                agent_id = f"userfile:{path.stem}"
-                overflow: list[int] = []
-                converted = tuple(
-                    dataclasses.replace(h, spec_origin=_USER_FILE_ORIGIN)
-                    for h in _from_documents(agent_id, documents, [], overflow)
-                )
-                over_cap = bool(overflow)
-            if len(_user_file_cache) >= _CACHE_MAX:
-                _user_file_cache.clear()
-                _user_file_doc_counts.clear()
-            _user_file_cache[key] = converted
-            _user_file_doc_counts[key] = over_cap
-            cached = converted
-        if _user_file_doc_counts.get(key):
-            hooks_truncated = True
+        cached, over_cap = convert_hook_file(
+            (str(path), digest),
+            f"userfile:{path.stem}",
+            _USER_FILE_ORIGIN,
+            functools.partial(_hook_documents_from_bytes, path, raw),
+        )
+        hooks_truncated = hooks_truncated or over_cap
         for hook in cached:
             if len(out) >= _MAX_SPEC_HOOKS:
                 # Global cap across files: more convertible hooks than will run.
@@ -967,47 +935,21 @@ def user_hook_files() -> list[ScriptHook]:
                 break
             out.append(hook)
     if dropped_files or hooks_truncated:
-        _audit_user_file_truncation(snapshot.hexdigest(), dropped_files, hooks_truncated)
+        audit_cap_truncation(
+            "user hook files",
+            snapshot.hexdigest(),
+            _user_file_truncation_audited,
+            dropped_files=dropped_files,
+            hooks_truncated=hooks_truncated,
+        )
     return out
 
 
-def _audit_user_file_truncation(snapshot: str, dropped_files: int, hooks_truncated: bool) -> None:
-    """Warn and SEL-audit that a cap truncated the user's hook files or hooks, once
-    per changed snapshot.
-
-    A silent cut reads downstream as "the user has no more hooks", which is a
-    different fact, and a dropped PreToolUse guard neither runs nor withholds
-    auto-approval. The number of hooks a cap drops is not known here -- the loader
-    stops once the cap is reached -- so the message names the cap, not an exact
-    dropped count. Keyed on the directory snapshot digest so an unchanged set is
-    reported once, not on every turn.
-    """
-    if snapshot in _user_file_truncation_audited:
-        return
-    if len(_user_file_truncation_audited) >= _CACHE_MAX:
-        _user_file_truncation_audited.clear()
-    _user_file_truncation_audited.add(snapshot)
-    parts = []
-    if dropped_files:
-        parts.append(
-            f"more than {_MAX_HOOK_FILES} files (only the first {_MAX_HOOK_FILES} are read)"
-        )
-    if hooks_truncated:
-        parts.append(f"more than {_MAX_SPEC_HOOKS} hooks (only the first {_MAX_SPEC_HOOKS} run)")
-    reason = (
-        "user hook files exceed the caps: "
-        + " and ".join(parts)
-        + "; the rest will not run or gate auto-approval"
-    )
-    logger.warning("user hook files: %s", reason)
-    # circular import: agent imports hooks, which this module imports at load time.
-    from kiro_crew.agent import _sel_hook_rejected
-
-    _sel_hook_rejected("user_hook_files", "caps", reason)
-
-
-def merge_user_hook_files(provider: object, base_hooks: list[ScriptHook]) -> list[ScriptHook]:
-    """*base_hooks* (the spec's own hooks) plus the user's standalone files, on KAS.
+def merge_user_hook_files(
+    provider: object, base_hooks: list[ScriptHook], checkout: str | None = None
+) -> list[ScriptHook]:
+    """*base_hooks* plus the user's standalone files, and *checkout*'s own
+    ``.kiro/hooks`` files when its choice lets them run, on KAS.
 
     The ONE place every KAS turn -- dashboard, sub-agent and task-runner -- folds
     :func:`user_hook_files` into the hooks it fires, so a user's ``~/.kiro/hooks/*.json`` hook runs
@@ -1028,7 +970,10 @@ def merge_user_hook_files(provider: object, base_hooks: list[ScriptHook]) -> lis
         seen = {(h.event, h.command, h.matcher) for h in base_hooks}
         seen |= {(h.event, _spec_hook_script(h.command), h.matcher) for h in base_hooks}
         merged = list(base_hooks)
-        for hook in user_hook_files():
+        from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
+
+        # A consented file that cannot be read raises HookFilesUnreadable out of here.
+        for hook in [*user_hook_files(), *project_hook_files_for_gating(checkout)]:
             key = (hook.event, hook.command, hook.matcher)
             if key in seen:
                 continue
@@ -1056,7 +1001,7 @@ def _convert(agent_id: str, spec: dict[str, Any]) -> tuple[tuple[ScriptHook, ...
     elif isinstance(value, list):
         hooks = _from_documents(agent_id, value, unconfirmable, past_cap=past_cap)
     else:
-        _reject(agent_id, "hooks", value, "hooks is neither an object nor an array")
+        _reject(agent_id, "hooks", value, "hooks is neither an object nor an array", field="hooks")
         hooks = []
     if past_cap:
         # Named, not just counted: a PreToolUse entry past the cap is a guard
@@ -1067,6 +1012,7 @@ def _convert(agent_id: str, spec: dict[str, Any]) -> tuple[tuple[ScriptHook, ...
             len(past_cap),
             f"only the first {_MAX_SPEC_HOOKS} spec hooks run; {len(past_cap)} more "
             f"are not read ({', '.join(sorted(set(past_cap)))})",
+            field="hooks",
         )
     result = (tuple(hooks), len(unconfirmable))
     if digest:
@@ -1513,6 +1459,9 @@ class TurnSpecHooks(NamedTuple):
     gated: bool
     #: The spec keys nothing carries to this backend, for :func:`spec_keys_notice`.
     lost: tuple[str, ...] = ()
+    #: Why *unreadable* refuses, when it is not the agent spec itself (a folder's
+    #: turned-on ``.kiro/hooks`` files); ``""`` means the spec's hooks.
+    unreadable_reason: str = ""
 
 
 _NOT_GATED = TurnSpecHooks([], None, False, False)
@@ -1654,6 +1603,15 @@ def provider_session_key(provider: object) -> str:
     return ""
 
 
+def _hook_files_unreadable(work_dir: str | None, exc: OSError) -> TurnSpecHooks:
+    """A folder hook the owner turned on gave no verdict: refused, naming the file."""
+    from kiro_crew.tool_permission import project_hook_files_unreadable
+
+    logger.warning("project hook files could not be read; tool calls are blocked")
+    reason = project_hook_files_unreadable(getattr(exc, "path", ""), getattr(exc, "reason", ""))
+    return TurnSpecHooks([], work_dir, True, True, (), reason)
+
+
 async def turn_spec_hooks(
     provider: object, agent_id: str, *, project_hooks: bool = True
 ) -> TurnSpecHooks:
@@ -1687,6 +1645,7 @@ async def turn_spec_hooks(
     # The keys the session runs without, read as the chat turn reads them.
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+    from kiro_crew.project_hooks_consent import HookFilesUnreadable
 
     on_kas = capabilities_of(provider).backend == ACP_BACKEND_KAS  # harness-ok: kas_engine flags
     try:
@@ -1704,6 +1663,8 @@ async def turn_spec_hooks(
                 kas_folder=kas_session_folder(provider),
             )
         )
+    except HookFilesUnreadable as exc:
+        return _hook_files_unreadable(work_dir, exc)
     except Exception:  # noqa: BLE001 - the caller fails permission requests closed
         logger.warning(
             "agent spec hooks for %r could not be read; tool calls are blocked",
@@ -1715,8 +1676,11 @@ async def turn_spec_hooks(
     # only the dashboard chat turn, so a sub-agent or task-runner turn fires them
     # too (and the auto-approve withhold always has a hook to fire). KAS only; the
     # helper returns the spec hooks unchanged off KAS.
+    checkout = kas_hook_checkout(provider) if project_hooks else None  # none when scheduled
     try:
-        hooks = await asyncio.to_thread(merge_user_hook_files, provider, hooks)
+        hooks = await asyncio.to_thread(merge_user_hook_files, provider, hooks, checkout)
+    except HookFilesUnreadable as exc:
+        return _hook_files_unreadable(work_dir, exc)
     except Exception:  # noqa: BLE001 - a hook-file read must never fail the turn
         logger.debug("user hook files could not be merged for this turn", exc_info=True)
     return TurnSpecHooks(hooks, work_dir, False, True, tuple(lost))
@@ -1807,7 +1771,9 @@ async def hook_projection_stale(
         checkout = kas_hook_checkout(provider) if project_hooks else None
         folder = kas_session_folder(provider)
         spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout, kas_folder=folder)
-        matchers = pre_tool_hook_matchers(agent_id, spec, session_key=session_key or "")
+        matchers = pre_tool_hook_matchers(
+            agent_id, spec, session_key=session_key or "", checkout=checkout
+        )
         still: set[str] = set()
         for part in parts:
             covered = hook_gated_capabilities(

@@ -11,6 +11,7 @@ import { toolReturned } from '../../utils/toolReturned'
 import { ASK_QUESTION_SERVER, isAskQuestionToolName, MAX_TOOL_RESULT_CHARS } from '../../utils/askQuestionTool'
 import { entryActivityOpen, persistActivityOpen, restoreSavedActivityOpen, type ChatState } from './state'
 import { clampToolOutput, isUnsafeKey, safeKey } from './wire'
+import { endsInRunningCall } from './transcript'
 
 /** Write a clamped payload onto a tool-log entry as its `input`/`input_cut` or
  *  `output`/`output_cut` pair. An unclamped payload CLEARS a stale `*_cut`: an
@@ -147,6 +148,11 @@ function noteToolReturn(state: ChatState, slot: string, tid: string | undefined,
     // Record the return on the row itself (the server stores `done` too): a
     // row with no log entry (a transcript read mid-call, a trimmed log) reads it.
     markToolRowsDone(state, slot, tid)
+    // A view that opened mid-call read `tool_running` from its page, with no log entry for the call. Once
+    // the page's running calls have all returned, the quiet is the model's again, as for a live view.
+    if (slot === state.activeSlot && state.slotState === 'tool_running'
+      && !state.toolLog.some(e => e.type === 'tool' && e.tool_call_id === tid)
+      && !endsInRunningCall(state.messages)) state.slotState = 'streaming'
     const statusKey = safeKey(slot)
     // Optional: a store built from a partial chat state carries no status map.
     const status = state.slotStatusDetail?.[statusKey]

@@ -19,7 +19,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of
+from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -625,8 +625,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         return _Flow.END
     # An app's session never runs as a Bot, whichever route stamped the name and
     # whether or not a record already names it. Refused here, before the store is
-    # attached or a record is written.
-    if _refuse_app_bot_turn(slot, bindings):
+    # attached or a record is written. The one exception: a session of a local grant
+    # that may run this Bot.
+    if _refuse_app_bot_turn(
+        slot, bindings, granted=await runs_listed_bot(slot, bindings, loaded_cfg)
+    ):
         return _Flow.END
     # A local grant's session starts only on an engine that asks for every tool call.
     from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
