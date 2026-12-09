@@ -565,7 +565,13 @@ review dialog or folder question for such a server.
   digest the watch compares (`folder_use._launch_digest`) leaves that value out,
   as the MCP source-file digest does, so a launcher that re-stamps it into the
   agent specs on every launch changes no launch. The key itself and every other
-  env value still count. It forces a broker restart (`launch_approved=True`,
+  env value still count. The digest takes the command as the rewriter resolves
+  it (`rewriter_launch._resolve_target_command`), the value the daemon target and
+  the launch approval are keyed on, so a tool that rewrites an absolute command
+  to the bare name that resolves to it changes no launch; a command that
+  resolves nowhere keeps its written spelling, and a bare name that now resolves
+  to another file is a changed launch. No `args` and `[]`, and no `env` and `{}`,
+  are one launch. It forces a broker restart (`launch_approved=True`,
   which also resets open chats so they pick the change up) only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing

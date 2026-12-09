@@ -73,6 +73,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
@@ -993,6 +994,10 @@ async def _handle_connection(
             # Stash the initialize frame so a transparent respawn can re-prime
             # a fresh backend without kiro-cli re-sending initialize.
             if msg.get("method") == "initialize":
+                # Counted here so the stub never builds a recorder; the first
+                # ``initialize`` on a reconnect Register is the replayed handshake.
+                if register.get("reconnect") is True and captured_init is None:
+                    emit_counter(MCP_RECONNECTS, {"pool": not exclusive_stub_uuid})
                 captured_init = dict(msg)
                 session_describe.track_initialize(conn, captured_init)
 

@@ -150,7 +150,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_store_version": ("data", False, "", ""),
     "_sync": ("function", False, "b60c5fea256e", "store_sync"),
     "_sync_for_write": ("function", False, "b60c5fea256e", "store_sync"),
-    "_synced_snapshot": ("function", False, "74cca144766b", "store_sync"),
+    "_synced_snapshot": ("function", False, "230c35765504", "store_sync"),
     "_tick_scan_locked": ("function", False, "20629d2361f6", "wake_timer"),
     "_unack_job_locked": ("function", False, "6bfa9f8fda21", "job_writes"),
     "_unknown_fields": ("data", False, "", ""),
@@ -182,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "finish_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "get_history": ("function", False, "ad97cb884e09", "run_registry"),
     "get_job": ("function", False, "04e3cc96a38d", "store_sync"),
-    "get_job_async": ("function", True, "04e3cc96a38d", "store_sync"),
+    "get_job_async": ("function", True, "1d4cbf067060", "store_sync"),
     "is_running": ("function", False, "3da177de389d", "run_registry"),
     "list_jobs": ("function", False, "767f787d6393", "store_sync"),
     "list_jobs_async": ("function", True, "767f787d6393", "store_sync"),
@@ -423,13 +423,15 @@ def test_no_owner_imports_the_facade_but_through_its_seams(owner: str) -> None:
 
 def _test_tree_files() -> Iterator[Path]:
     """The files pytest collects tests or fixtures from: the root conftest, ``test/``, and
-    the test modules and conftests under ``src/kiro_crew/apps/builtins``."""
+    the test modules and conftests under ``src/kiro_crew/apps/builtins`` and
+    ``src/kiro_crew/crew_image``."""
     yield _REPO / "conftest.py"
     yield from sorted((_REPO / "test").rglob("*.py"))
-    for path in sorted((_REPO / "src" / "kiro_crew" / "apps" / "builtins").rglob("*.py")):
-        rel = path.relative_to(_REPO).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            yield path
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        for path in sorted(_REPO.joinpath("src", "kiro_crew", *tree).rglob("*.py")):
+            rel = path.relative_to(_REPO).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                yield path
 
 
 def _loop_names(tree: ast.Module, line: int) -> list[str] | None:

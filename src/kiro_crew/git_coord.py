@@ -233,7 +233,12 @@ async def get_state_summary(run: Project) -> str:
         return ""
     try:
         log = await _git(
-            run.work_dir, "log", "--oneline", f"{run.base_branch}..HEAD", errors="replace"
+            run.work_dir,
+            "log",
+            "--no-show-signature",
+            "--oneline",
+            f"{run.base_branch}..HEAD",
+            errors="replace",
         )
         stat = await _git(run.work_dir, "diff", "--stat", run.base_branch, errors="replace")
     except Exception:

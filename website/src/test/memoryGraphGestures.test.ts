@@ -5,7 +5,7 @@ import { panBy, toLayout, toScreen, zoomAt, type View } from '../pages/overview/
 const SIZE = { width: 400, height: 300 }
 
 /** The real view maths behind the gestures, one layout unit per pixel at the start. */
-function mount(overNode = false, touchBox = false) {
+function mount(overNode = false, selectBox = false) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const view: { current: View } = { current: { cx: 0, cy: 0, k: 1 } }
@@ -13,7 +13,7 @@ function mount(overNode = false, touchBox = false) {
     panBy: d => { view.current = panBy(view.current, d) },
     zoomAt: (at, f) => { view.current = zoomAt(view.current, SIZE, at, f) },
   }
-  const handlers = { overNode: () => overNode, onBox: vi.fn(), onSelect: vi.fn(), onClear: vi.fn(), touchBox: () => touchBox }
+  const handlers = { overNode: () => overNode, onBox: vi.fn(), onSelect: vi.fn(), onClear: vi.fn(), selectBox: () => selectBox }
   const { detach, cancel } = attachGraphGestures(container, target, handlers)
   return { container, view, handlers, detach, cancel }
 }
@@ -35,7 +35,7 @@ afterEach(() => { document.body.replaceChildren() })
 
 describe('where a gesture lands on the drawing', () => {
   it('measures a box from inside the canvas border, where the canvas draws', () => {
-    const { container, handlers } = mount()
+    const { container, handlers } = mount(false, true)
     Object.defineProperty(container, 'clientLeft', { value: 1 })
     Object.defineProperty(container, 'clientTop', { value: 1 })
     pointer('pointerdown', container, { button: 0, clientX: 41, clientY: 31 })
@@ -65,8 +65,8 @@ describe('the memory graph gestures (Figma model)', () => {
     expect(view.current.k).toBeLessThan(zoomed)
   })
 
-  it('draws a box on an empty-canvas drag and hands it over without moving the view', () => {
-    const { container, view, handlers } = mount()
+  it('with the select switch on, draws a box on a drag and hands it over without moving the view, over a memory too', () => {
+    const { container, view, handlers } = mount(true, true)
     pointer('pointerdown', container, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 120, clientY: 90 })
     expect(handlers.onBox).toHaveBeenLastCalledWith({ x: 10, y: 10, width: 110, height: 80 })
@@ -76,7 +76,7 @@ describe('the memory graph gestures (Figma model)', () => {
   })
 
   it('cancels a box drag without selecting on pointer-up and allows a new drag', () => {
-    const { container, handlers, cancel, detach } = mount()
+    const { container, handlers, cancel, detach } = mount(false, true)
     try {
       pointer('pointerdown', container, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 120, clientY: 90 })
@@ -94,7 +94,6 @@ describe('the memory graph gestures (Figma model)', () => {
   it('keeps a pan and a pinch going when a box is cancelled', () => {
     const { container, view, cancel, detach } = mount()
     try {
-      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', cancelable: true }))
       pointer('pointerdown', container, { button: 0, clientX: 100, clientY: 100 })
       pointer('pointermove', window, { clientX: 80, clientY: 100 })
       const panned = view.current.cx
@@ -102,7 +101,6 @@ describe('the memory graph gestures (Figma model)', () => {
       pointer('pointermove', window, { clientX: 60, clientY: 100 })
       expect(view.current.cx).not.toBe(panned)
       pointer('pointerup', window, { clientX: 60, clientY: 100 })
-      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }))
       const touch = (type: string, target: EventTarget, id: number, x: number) => {
         const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 100 })
         Object.assign(event, { pointerId: id, pointerType: 'touch' })
@@ -117,31 +115,53 @@ describe('the memory graph gestures (Figma model)', () => {
     } finally { detach() }
   })
 
-  it('pans on Space + drag, with the grab cursor, and leaves node presses to the click', () => {
+  it('with the switch off, pans on a plain mouse drag, with the grabbing cursor while it moves, and draws no box', () => {
     const { container, view, handlers } = mount()
-    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', cancelable: true }))
-    expect(container.style.cursor).toBe('grab')
+    pointer('pointerdown', container, { button: 0, clientX: 100, clientY: 100 })
+    expect(container.style.cursor).toBe('')
+    pointer('pointermove', window, { clientX: 60, clientY: 100 })
+    expect(container.style.cursor).toBe('grabbing')
+    pointer('pointerup', window, { clientX: 60, clientY: 100 })
+    expect(container.style.cursor).toBe('')
+    // The content follows the hand: dragging left moves the view right.
+    expect(view.current.cx).toBeCloseTo(40)
+    expect(handlers.onBox).not.toHaveBeenCalled()
+    expect(handlers.onSelect).not.toHaveBeenCalled()
+    expect(handlers.onClear).not.toHaveBeenCalled()
+  })
+
+  it('with the switch off, leaves a press on a memory to its click: no pan, no box', () => {
+    const { container, view, handlers } = mount(true)
+    pointer('pointerdown', container, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 90, clientY: 90 })
+    pointer('pointerup', window, { clientX: 90, clientY: 90 })
+    expect(view.current).toEqual({ cx: 0, cy: 0, k: 1 })
+    expect(handlers.onBox).not.toHaveBeenCalled()
+  })
+
+  it('clears the selection on a plain click on empty canvas, switch on or off', () => {
+    for (const on of [false, true]) {
+      const { container, handlers, detach } = mount(false, on)
+      pointer('pointerdown', container, { button: 0, clientX: 50, clientY: 50 })
+      pointer('pointerup', window, { clientX: 50, clientY: 50 })
+      expect(handlers.onClear).toHaveBeenCalledTimes(1)
+      expect(handlers.onSelect).not.toHaveBeenCalled()
+      detach()
+    }
+  })
+
+  it('gives Space no meaning: it is not taken from the page, and a drag after it still pans', () => {
+    const { container, view, handlers } = mount()
+    const event = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
+    window.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(container.style.cursor).toBe('')
     pointer('pointerdown', container, { button: 0, clientX: 100, clientY: 100 })
     pointer('pointermove', window, { clientX: 60, clientY: 100 })
     pointer('pointerup', window, { clientX: 60, clientY: 100 })
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }))
-    // The content follows the hand: dragging left moves the view right.
     expect(view.current.cx).toBeCloseTo(40)
-    expect(handlers.onSelect).not.toHaveBeenCalled()
-    const node = mount(true)
-    pointer('pointerdown', node.container, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 90, clientY: 90 })
-    expect(node.handlers.onBox).not.toHaveBeenCalled()
-  })
-
-  it('leaves Space to a focused button outside the graph', () => {
-    const { container } = mount()
-    const button = document.createElement('button')
-    document.body.appendChild(button)
-    const event = new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true, cancelable: true })
-    button.dispatchEvent(event)
-    expect(event.defaultPrevented).toBe(false)
-    expect(container.style.cursor).toBe('')
+    expect(handlers.onBox).not.toHaveBeenCalled()
   })
 
   it('pans on a middle-button drag too', () => {

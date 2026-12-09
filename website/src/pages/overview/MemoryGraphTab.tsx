@@ -42,7 +42,7 @@ import { useNewPicture } from './memoryGraph/useNewPicture'
 import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { GraphBoxStatus } from './memoryGraph/GraphOverlay'
-import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
+import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, SELECT_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -117,7 +117,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   /** The layout box and zoom of the last node pick, including picks that keep every node. */
   const drawnBoxRef = useRef<{ box: GraphBbox; k: number } | null>(null)
   const phone = useIsMobile()
-  // A touch screen has no Space key: one finger pans there.
+  // A touch screen gets thumb-sized controls (GraphViewControls).
   const touch = useIsTouchDevice()
   const touchRef = useRef(touch)
   touchRef.current = touch
@@ -170,7 +170,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const boxPickRef = useRef(picked)
   boxPickRef.current = picked
   const [selectPending, setSelectPending] = useState(false)
-  const [touchSelect, setTouchSelect] = useState(false) // On a touch screen: one finger draws a box where it would pan, until a lifted box holds a drawn memory.
+  const [touchSelect, setTouchSelect] = useState(false) // The select switch: a drag (a mouse or one finger) draws a box where it would pan, until a lifted box holds a drawn memory.
   const [liftTook, setLiftTook] = useState(false) // The last box held a drawn memory when it was lifted: known before its count.
   const touchSelectRef = useRef(touchSelect), dimSink = useRef<DimSink>(NO_DIM)
   touchSelectRef.current = touchSelect
@@ -224,8 +224,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const recountRef = useRef(recountBox)
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
-  useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
-  useEscapeLayer(touchSelect, () => setTouchSelect(false))
+  // Escape on a box being drawn also ends selection mode, whichever of the two layers
+  // below was armed last, so the next drag pans.
+  useEscapeLayer(picked !== null || box !== null || selectPending, () => { if (box) setTouchSelect(false); clearSelection() })
+  // Escape turns the switch off and drops a box still being drawn, so its lift cannot replace the selection.
+  useEscapeLayer(touchSelect, () => { cancelGesture.current?.(); setTouchSelect(false) })
   // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
   useEffect(() => {
     if (!selectPending) return
@@ -488,7 +491,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const budget = marks.length === 0 ? MAX_LABELS : labelBudget(zoom)
     // Topic names: one per cell of a grid about 2 names wide by 3 names tall.
     const nameH = Math.round(topicPx(size.width) * TOPIC_LINE_HEIGHT * 2 + topicPx(size.width) * 0.5)
-    const avoid = touchRef.current ? [CONTROLS_BOX(size, true)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
+    const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size, touchRef.current)] : [])]
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
@@ -988,6 +991,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }, [])
   const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, fetchDetails, detailsIn, placeOverlay, syncActivity, followLabels, nameDot })
   liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, fetchDetails, detailsIn, placeOverlay, syncActivity, followLabels, nameDot }
+  // The select hint takes the bottom-left corner while the switch is on: the names leave it, and come back after.
+  useEffect(() => { if (cosmosRef.current) liveFns.current.placeOverlay(true) }, [touchSelect])
   useEffect(() => { syncActivity() }, [reduced, syncActivity])
   useEffect(() => {
     document.addEventListener('visibilitychange', syncActivity)
@@ -1148,7 +1153,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const topicLines = title && topic ? fit(topic) : null
         const lines = title && (topicLines ? [...title, ...topicLines] : title)
         const text = topicLines ? `${label} · ${topic}` : label
-        const avoid = touchRef.current ? [CONTROLS_BOX(size, true)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
+        const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size, touchRef.current)] : [])]
         const placed = lines ? placeLabels([{ id: 'hover', at, text, lines, rank: 1, centred: true }], size, 1, widthOf, [], undefined, avoid)[0] : undefined
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
@@ -1255,7 +1260,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       // A drag begun while the marks move means no picture; one begun at rest means the drawn one.
       onBoxStart: () => { const p = picRef.current.picture; boxOn.current = { shifts: p?.shifts, layout: drawnLayoutRef.current }; if (marksMove()) cancelGesture.current?.() },
       onClear: clearSelection,
-      touchBox: () => touchSelectRef.current,
+      selectBox: () => touchSelectRef.current,
       onSelect: area => {
         // Marks that moved since the drag began, or another picture drawn: the box means neither.
         const on = boxOn.current, p0 = picRef.current.picture
@@ -1730,8 +1735,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
-      {drawn && canvasError == null && !touch && <p data-testid="memory-graph-pan-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.hold_space_to_pan')}</p>}
-      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} select={touch ? { on: touchSelect, toggle: () => setTouchSelect(on => !on) } : undefined} />}
+      {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className={`pointer-events-none absolute m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm ${touch ? 'bottom-[58px] right-2 max-w-[calc(100%-16px)]' : 'bottom-3 left-3'}`}>{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
+      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">

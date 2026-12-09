@@ -880,11 +880,26 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     if unreadable:
         # Rung after the config lock is released, as dashboard_config.py does, so
         # other saves do not wait behind a refusal while the note is stored.
+        from kiro_crew.config.syntax_report import config_unreadable_fields
         from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
 
         await ring_for_refused_save(request.app.get("state"))
+        # The owner's own file path and the parser's position: the screens drawn
+        # before the app (prerequisite gate, Harness setup) save through this
+        # route and can't open the bell note, so their sentence names them.
+        # line, column and reason are null when the file parses but still isn't
+        # one settings object: there is no position to name.
+        where = await asyncio.to_thread(config_unreadable_fields)
         return web.json_response(
-            {"error": "failed to read config file", "code": "config_unreadable"}, status=500
+            {
+                "error": "failed to read config file",
+                "code": "config_unreadable",
+                "path": where["path"],
+                "line": where.get("line"),
+                "column": where.get("column"),
+                "reason": where.get("reason"),
+            },
+            status=500,
         )
 
     # A structured value is audited by path only; a whole record would bloat each line.

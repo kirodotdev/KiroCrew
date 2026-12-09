@@ -25,7 +25,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
-import { saveFailureText } from '../api/apiError'
+import { outsideAppSaveFailureText } from '../api/apiError'
+import RevealOnShow from './RevealOnShow'
 import KasLoginGate from './KasLoginGate'
 import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
 import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
@@ -842,10 +843,11 @@ function OtherCodingAgents({
   // instead" — the way the recheck notice names Check again: a bare "Try
   // again" pointed at a control this screen does not have.
   // A refusal with a way forward (config.json unreadable, a change waiting for
-  // review) names it and links the place; the Use button stays the retry.
+  // review) says what to do in the sentence, with no link: this screen is drawn
+  // before the app, so a link would reopen it. The Use button stays the retry.
   const switchErrorFor = (backend: string): string | null =>
     switchMut.isError && switchMut.variables === backend
-      ? saveFailureText(switchMut.error, markerWriteError
+      ? outsideAppSaveFailureText(switchMut.error, markerWriteError
         ?? (backend === KIRO_BACKEND
           ? i18nT('components.kiroPrerequisiteGate.could_not_switch_to_kiro')
           : i18nT('components.kiroPrerequisiteGate.could_not_save_agent_choice', { name })))
@@ -1069,18 +1071,27 @@ function OtherCodingAgents({
                               Use button above is the retry, so the notice sits in
                               this row beside it; at the foot of the list it would
                               read as a verdict on whichever row is open. */}
-                          <ErrorNotice
-                            className="text-xs"
-                            message={switchErrorFor(shown.id)}
-                            testId="other-agent-switch-error"
-                          />
+                          {/* The row sits low in the panel's scroll region, so a
+                              notice that appears after the press would be below
+                              the fold: RevealOnShow brings it whole into view. */}
+                          <RevealOnShow when={switchErrorFor(shown.id) ? switchMut.error : null}>
+                            <ErrorNotice
+                              className="text-xs"
+                              message={switchErrorFor(shown.id)}
+                              testId="other-agent-switch-error"
+                              // Closing it keeps the retry: the Use button stays.
+                              onDismiss={() => switchMut.reset()}
+                            />
+                          </RevealOnShow>
                           {/* No hand-off: preserve the unsaved agent choice; this
                               setup gate also hides the chat the hand-off would open. */}
-                          <ErrorNotice
-                            className="text-xs"
-                            message={recheckErrorFor(shown.id, name)}
-                            testId="other-agent-recheck-error"
-                          />
+                          <RevealOnShow when={recheckErrorFor(shown.id, name) ? recheckMut.error : null}>
+                            <ErrorNotice
+                              className="text-xs"
+                              message={recheckErrorFor(shown.id, name)}
+                              testId="other-agent-recheck-error"
+                            />
+                          </RevealOnShow>
                         </>
                       )}
                     </AgentPickerRow>

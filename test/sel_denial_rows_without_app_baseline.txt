@@ -1,0 +1,26 @@
+# Refusal rows an installed app's token can reach that do not name the app: a
+# log_api_access call with no app= (or a call of the requestless audit_decision
+# writer) in the gate modules test/test_sel_denial_rows_name_the_app.py reads.
+# One "<path under src/kiro_crew/>::<function>" per line.
+# RATCHET: only delete lines. A writer that passes the request's app claim loses its line.
+dashboard/chat_handlers.py::deny_non_dashboard_caller
+dashboard/crew_api_grant_requests.py::_host_owner_refusal
+dashboard/crew_api_grant_self.py::_audit_refusal
+dashboard/handlers/auth_mobile.py::_audit
+dashboard/handlers/autonudge.py::_audit_monitor_access
+dashboard/handlers/aws_consent.py::_deny_non_owner
+dashboard/handlers/browser_ops.py::_audit
+dashboard/handlers/computer_use.py::_audit
+dashboard/handlers/decisions.py::_audit
+dashboard/handlers/external_terminal.py::_audit
+dashboard/handlers/kas_bundle.py::_audit
+dashboard/handlers/kas_login.py::_audit
+dashboard/handlers/knowledge_agent_context.py::remote_search
+dashboard/handlers/mobile_connect.py::_audit
+dashboard/handlers/project_hooks_consent.py::_audit
+dashboard/handlers/redacted_reveal.py::_audit
+dashboard/handlers/source_providers.py::_audit_source_api
+dashboard/handlers/terminal.py::api_terminal_ws
+dashboard/messaging_api/feishu_settings.py::_feishu_config_save_locked
+dashboard/messaging_api/feishu_settings.py::api_feishu_sdk_install
+shared_crew/routes_invites.py::audit_read_refusal

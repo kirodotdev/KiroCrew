@@ -42,7 +42,7 @@ const refusal = (status: number, code: string, message: string) =>
 
 let qc: QueryClient
 const wrap = (ui: React.ReactElement) => render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>)
-const addButton = () => screen.getByRole('button', { name: /Add dashboard and debug MCPs/i }) as HTMLButtonElement
+const addButton = () => screen.getByRole('button', { name: /Add to default agent/i }) as HTMLButtonElement
 const removeButton = () => screen.getAllByRole('button', { name: /^Remove dashboard and debug MCPs$/i })[0] as HTMLButtonElement
 const stateText = (name: string) => screen.getByTestId(`default-mcp-state-${name}`).textContent ?? ''
 
@@ -129,11 +129,11 @@ describe('DefaultMcpGrantsSection', () => {
     expect(notice.textContent).toMatch(/Couldn't reach the gateway/)
   })
 
-  it('names agent.session_control when it is off', async () => {
+  it('says the session tools refuse while Session Control is off', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { session_control: false } })
     wrap(<DefaultMcpGrantsSection />)
     const note = await screen.findByTestId('default-mcp-session-control-note')
-    expect(note.textContent).toMatch(/agent\.session_control/)
+    expect(note.textContent).toMatch(/Session Control is off, so this set's session tools refuse every call/)
   })
 
   it('says the Session Control read failed and retries it', async () => {
