@@ -6,7 +6,7 @@ created: 2026-11-25
 last-audited: 2026-12-09
 audited-at: 7e073f594c
 doc-pr: 47197
-implementation-prs: []
+implementation-prs: [50110]
 tracking-issues: [26266]
 supersedes: []
 superseded-by: []
@@ -17,8 +17,8 @@ superseded-by: []
 > **Status:** `in-progress`. Accepted 2026-12-08 when maintainer buluoray approved and
 > merged [#47197](https://github.com/kirodotdev/KiroCrew/pull/47197), deciding open
 > question 1 there: standing approval is enough, with no "ask each time" mode. Phase 1 is
-> in its implementation pull request (`implementation-prs`), not yet on main; its contract
-> is [app-kit-platform §60](../system-specs/modules/app-kit-platform.md#60-an-app-calls-the-connection-tools-the-owner-approved-with-crews-sign-in-seam-level-71).
+> in [#50110](https://github.com/kirodotdev/KiroCrew/pull/50110), not yet on main; its contract
+> is [app-kit-platform §60](../system-specs/modules/app-kit-platform.md#60-an-app-calls-the-connection-tools-the-owner-approved-with-crews-sign-in-seam-level-72).
 > Phases 2 and 3 are not built.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).
 > It is the follow-up that section 9 of the accepted
