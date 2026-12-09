@@ -7896,6 +7896,11 @@ silence, and a muted conversation is one the operator switched off. The
 awaiting-compact flag records that the nudge WAS SENT, so it is set only when one
 goes out: setting it while suppressed would spend the single nudge a conversation
 gets on a message nobody read. `/compact` and a fresh generation both clear it.
+A reply still running when `/new` arrives ends on the old generation, so its
+reading describes a conversation the chat no longer has: it still records the
+reading and compacts, but posts no notice and neither sets nor clears the flag,
+which belongs to the fresh conversation (`_maybe_notice`'s `gen`, read again
+after the compaction, since `/new` can land while it runs).
 
 WhatsApp never steers into a compaction, whose prompt answers nothing a steer could
 join. `_compacting` holds the session key while `_handle_compact` holds the session

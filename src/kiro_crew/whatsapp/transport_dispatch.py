@@ -497,6 +497,7 @@ class WhatsAppDispatcher:
             daily_reset_hour=m.daily_reset_hour,
         )
         session_key = self._session_key(scope, is_operator=is_operator)
+        gen = self._conv.current_gen(scope)
         agent = self._resolve_agent(scope)
         # Interactive approval by typed reply, only for a sender allowed to
         # approve and only for a turn someone is actually watching. An
@@ -606,7 +607,11 @@ class WhatsAppDispatcher:
             # for the backend autocompactor. Omitting it leaves a
             # shared-pipeline channel with no compaction of any kind.
             notice=lambda sk, provider: self._maybe_notice(
-                scope, sk, provider, unprompted=unprompted
+                scope,
+                sk,
+                provider,
+                unprompted=unprompted,
+                gen=gen,
             ),
             audit_caller=f"whatsapp:{inbound.user_id}",
             bind_provider=_bind_provider,
@@ -764,7 +769,13 @@ class WhatsAppDispatcher:
         await self._say(inbound.conversation_id, FOLD_NOTE if ok else BUSY_NOTE)
 
     async def _maybe_notice(
-        self, scope: str, session_key: str, provider: Any, *, unprompted: bool
+        self,
+        scope: str,
+        session_key: str,
+        provider: Any,
+        *,
+        unprompted: bool,
+        gen: int | None = None,
     ) -> None:
         """Context accounting for the turn that just ended.
 
@@ -781,14 +792,29 @@ class WhatsAppDispatcher:
         The reading and the compaction always run, because an overflowing window
         costs the conversation. Only the TEXT follows ``_react``'s two rules: no
         message on an unprompted group turn or a muted conversation.
+
+        *gen* is the chat's generation when the turn started. A turn that ``/new``
+        moved the chat off, before this runs or while it compacts, read the OLD
+        conversation, and the notices and the once-per-conversation flag belong to
+        the conversation the chat has now: such a turn neither speaks nor sets or
+        clears that flag.
         """
+
+        def is_current() -> bool:
+            return gen is None or self._conv.current_gen(scope) == gen
+
+        current = is_current()
         pct = self.sessions.check_context_usage(session_key, provider)
-        may_speak = not unprompted and not delivery_is_muted(self.sessions, session_key, "whatsapp")
+        may_speak = (
+            current
+            and not unprompted
+            and not delivery_is_muted(self.sessions, session_key, "whatsapp")
+        )
         soft, hard = self._thresholds()
         if recycle_backend(provider):
             # Crew restarts this backend's session at the threshold; warn once
             # before it, offering a fresh start instead of a compaction.
-            if recycle_warning_should_send(
+            if current and recycle_warning_should_send(
                 self.sessions, self._conv, scope, session_key, pct, may_speak=may_speak
             ):
                 await self._say(scope, context_recycle_warning())
@@ -805,7 +831,8 @@ class WhatsAppDispatcher:
                 )
                 return
         if pct >= hard:
-            self._conv.clear_awaiting(scope)
+            if current:
+                self._conv.clear_awaiting(scope)
             try:
                 self._compacting.add(session_key)
                 await start_compaction(provider)
@@ -823,7 +850,7 @@ class WhatsAppDispatcher:
             if kind != "completed":
                 logger.warning("whatsapp: hard-threshold compaction reported %s", kind)
                 return
-            if may_speak:
+            if may_speak and is_current():
                 await self._say(scope, COMPACT_AUTO_TEXT)
         elif pct >= soft and not self._conv.is_awaiting(scope):
             # The flag records that the nudge WAS SENT, so it is set only when
