@@ -185,6 +185,15 @@ it is that swap's own replay, and restoring there would send it back to the mode
 that just refused the account. A cancelled replay drops the skip, so the next
 genuine turn probes as usual.
 
+A cancel (a Stop, a bounded wait) can reach a swap inside its `set_model` after the
+session has switched, while the provider still awaits its own work (the effort
+re-apply, the settings re-seed). The throttle walk, its dashboard adapter, the
+refusal hop and the model-access swap then still write the record their restore
+reads, when the provider's model string shows the session moved
+(`swap_landed_before_cancel`), and let the cancel go on. A cancel before the switch
+lands writes nothing. `test/test_model_fallback_swap_cancel.py` cancels at each await
+of the swap.
+
 `TestRunChatModelFallback` in `test/test_dashboard_chat.py` and
 `TestSlotProbeWrapsSharedRestoreBody` in `test/test_dashboard_chat_model_pick.py`,
 together with the restore tests in
