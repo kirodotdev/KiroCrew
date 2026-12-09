@@ -948,14 +948,19 @@ for apps with little data, times one minus the uninstall share. A listing with
 no usable score keeps name order, with no explore picks. Only rows without a
 server-attached `_registry` are scored, so an added
 registry cannot borrow an official app's standing by reusing its name. Of the
-first ten rows, eight are the best scores in order and two are explore picks
-drawn without repeats from every other row, scored or not, spread through
-those ten. The picks come from a seed of the UTC day and a random id kept in
-this browser's storage, so they hold for a day and differ between people; the
-id never leaves the browser. Rows after the first ten keep score order, then
+first ten rows, eight are score slots and two are explore picks. The score
+slots are scored apps drawn without repeats, each weighted by its score to
+the eighth power, in draw order, so a better app is on more first screens and
+higher, but apps with close scores share the slots
+([rfc-app-store-recommended-score-slots.md](../../request-for-change/rfc-app-store-recommended-score-slots.md));
+with fewer than eight scored apps, unscored rows fill the rest by name. The
+explore picks are drawn without repeats from every other row, scored or not,
+spread through those ten. Both draws come from a seed of the UTC day and a
+random id kept in this browser's storage, so they hold for a day and differ
+between people; the id never leaves the browser. Rows after the first ten keep score order, then
 unscored rows by name. A list of ten rows or fewer (a narrow category, say)
 has nothing beyond its first screen to explore from, so it keeps plain score
-order.
+order, with no draw.
 
 List rows, featured app rows (including collections), and the detail header show
 a visible Source line. Configured labels come from the shared registries query,
