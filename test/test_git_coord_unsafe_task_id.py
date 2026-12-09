@@ -15,6 +15,7 @@ import pytest
 
 from conftest import requires_git
 from kiro_crew import git_coord
+from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.taskrunner import TaskRun
 
 pytestmark = requires_git
@@ -72,6 +73,12 @@ def test_a_long_rewritten_id_stays_within_a_file_name() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.xfail(
+    IS_WINDOWS,
+    strict=True,
+    raises=RuntimeError,
+    reason="GH #50130: Git for Windows refuses a $GIT_DIR past 220 characters",
+)
 async def test_worktree_is_created_for_a_long_rewritten_id(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
