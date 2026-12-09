@@ -383,7 +383,7 @@ class TelegramDispatcher:
         # over-permissive.
         self.bot_id: int = 0
         self._default_agent = LiveDefaultAgent()
-        self._conv = ConversationState(seed_fn=self._seed_gen, bucket_fn=self._resolve_agent)
+        self._conv = ConversationState(seed_fn=self._seed_gen, bucket_fn=self._conv_bucket)
         # Published so a peer channel sharing this queue can wake this drain. Under
         # ``dm_scope = "unified"`` a Telegram DM and a Discord DM to the same agent
         # resolve to ONE session key and therefore one queue, and a drain can only
@@ -435,6 +435,17 @@ class TelegramDispatcher:
         # same store the text channels keep, and the picker's press switches it
         # through ``switch_channel_agent`` like theirs.
         self._agent_picks: ChannelAgentPicks[tuple[str, str]] = ChannelAgentPicks()
+        # route -> the Bot it runs as, set only by a ``/bots`` pick. A Bot is a
+        # ``config.agents`` key, and installing a template gives it a record of
+        # the same name, so the NAME cannot say which command picked it: only a
+        # route listed here runs as a Bot (``turn_engine``), and an ``/agent``
+        # pick of the same name stays a template.
+        self._bot_picks: ChannelAgentPicks[tuple[str, str]] = ChannelAgentPicks()
+        # (session_key, runs as a Bot) -> messages that froze that key and kind and
+        # have not finished their turn. A turn waiting in fair admission has no
+        # provider, record or transcript yet, so this is what tells a ``/bots`` or
+        # ``/agent`` pick that the destination key is already taken by the other kind.
+        self._pending_turn_keys: dict[tuple[str, bool], int] = {}
         # route -> whether this conversation speaks its answers (/voice on|off).
         # Keyed by ROUTE for the same reason as the two above: "read replies aloud
         # to me" is a preference about the peer, not about one session, so it must
@@ -700,6 +711,23 @@ class TelegramDispatcher:
                         await self._session_resume.settle(chat_id, reply_thread, decision)
                     return
         resumed_key = decision.resumed_key
+        # One owner gate for every command on a Bot's conversation, asked before
+        # any of them runs, so a command needs no check of its own to be fenced.
+        # The work commands run against the target it authorized, never a re-read.
+        command_target: _commands.CommandTarget | None = None
+        if cmd is not None:
+            command_target = await _commands._authorize_bot_command(
+                self,
+                cmd,
+                parse_command_argument(text),
+                route,
+                chat_id,
+                user_id,
+                resumed_key=resumed_key,
+                thread=reply_thread,
+            )
+            if command_target is None:
+                return
 
         if cmd == "new":
             try:
@@ -727,7 +755,11 @@ class TelegramDispatcher:
             self._conv.clear_awaiting(route)
             focus = clean_compact_focus(parse_command_argument(text))
             await self._handle_compact(
-                route, chat_id, session_key=resumed_key, **({"focus": focus} if focus else {})
+                route,
+                chat_id,
+                session_key=resumed_key,
+                target=command_target,
+                **({"focus": focus} if focus else {}),
             )
             return
         if cmd == "link":
@@ -754,6 +786,11 @@ class TelegramDispatcher:
             return
         if cmd == "agent":
             await self._handle_agent(route, chat_id, parse_command_argument(text))
+            return
+        if cmd == "bot":
+            await self._handle_bot(
+                route, chat_id, parse_command_argument(text), user_id=int(msg.user_id)
+            )
             return
         # A privacy modifier is DEFERRED, not applied here. The session key this
         # early in the ladder is the pre-rotation one, and the idle/daily rotation
@@ -869,6 +906,8 @@ class TelegramDispatcher:
                     arg,
                     thread=reply_thread,
                     session_key=resumed_key,
+                    user_id=user_id,
+                    target=command_target,
                 )
             else:
                 await self._handle_task(
@@ -877,6 +916,8 @@ class TelegramDispatcher:
                     route=route,
                     thread=reply_thread,
                     session_key=resumed_key,
+                    user_id=user_id,
+                    target=command_target,
                 )
             return
         if cmd == "yolo":
@@ -945,66 +986,82 @@ class TelegramDispatcher:
         # /new during fair admission repins the route, and the turn must still run
         # the agent its frozen key names.
         turn_agent: str | None = None
+        turn_bot: bool | None = None
         if resumed_key is None:
             session_key = self._rotated_session_key(route)
             turn_agent = self._resolve_agent(route)
-        if origin_tag and session_provenance_tag(session_key) != origin_tag:
-            await self._reply(chat_id, _STALE_OPTIONS_REFUSAL, thread=reply_thread)
-            return
-        await privacy_mode.hydrate_inbound(self.sessions, session_key)
-        if privacy_request:
-            try:
-                await privacy_mode.apply_mode(
-                    privacy_request,
-                    session_key,
-                    source="telegram",
-                    caller=str(user_id),
-                    sessions=self.sessions,
-                    notify=lambda note: self._notify(chat_id, note, thread=reply_thread),
-                )
-            except privacy_mode.PrivacyModeRefused:
-                # Audited and announced by apply_mode. The message is NOT run:
-                # running it with the mode dropped is the leak the modifier
-                # exists to prevent.
+            # The kind too: a /bots or /agent pick during the wait must not run
+            # this key's message as the other kind.
+            turn_bot = self._route_runs_bot(route, turn_agent)
+        # Held until the turn settles, admission wait included: a pick of the
+        # other kind meanwhile must not land on this key (``_landed_on_other_kind``).
+        pending = (session_key, bool(turn_bot))
+        self._pending_turn_keys[pending] = self._pending_turn_keys.get(pending, 0) + 1
+        try:
+            if origin_tag and session_provenance_tag(session_key) != origin_tag:
+                await self._reply(chat_id, _STALE_OPTIONS_REFUSAL, thread=reply_thread)
                 return
-        # Shared Crew fair admission (``shared_crew.turn_gate``): a pass-through
-        # when admission is off; a refused message is told so in its chat.
-        from kiro_crew.shared_crew.admission import ReasonCode
-        from kiro_crew.shared_crew.turn_gate import capacity_note, run_channel_turn
+            await privacy_mode.hydrate_inbound(self.sessions, session_key)
+            if privacy_request:
+                try:
+                    await privacy_mode.apply_mode(
+                        privacy_request,
+                        session_key,
+                        source="telegram",
+                        caller=str(user_id),
+                        sessions=self.sessions,
+                        notify=lambda note: self._notify(chat_id, note, thread=reply_thread),
+                    )
+                except privacy_mode.PrivacyModeRefused:
+                    # Audited and announced by apply_mode. The message is NOT run:
+                    # running it with the mode dropped is the leak the modifier
+                    # exists to prevent.
+                    return
+            # Shared Crew fair admission (``shared_crew.turn_gate``): a pass-through
+            # when admission is off; a refused message is told so in its chat.
+            from kiro_crew.shared_crew.admission import ReasonCode
+            from kiro_crew.shared_crew.turn_gate import capacity_note, run_channel_turn
 
-        async def _refused(reason: Any) -> None:
-            nonlocal drain
-            drain = False
-            # A message its sender stopped while it waited is not a capacity refusal.
-            if reason is not ReasonCode.CANCELLED_BY_USER:
-                await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
+            async def _refused(reason: Any) -> None:
+                nonlocal drain
+                drain = False
+                # A message its sender stopped while it waited is not a capacity refusal.
+                if reason is not ReasonCode.CANCELLED_BY_USER:
+                    await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
 
-        reached_drain = await run_channel_turn(
-            session_key=session_key,
-            text=text,
-            automation=False,
-            run=lambda: self._run_turn(
-                msg,
-                text,
+            reached_drain = await run_channel_turn(
                 session_key=session_key,
-                resumed_key=resumed_key,
-                route=route,
-                user_id=user_id,
-                chat_id=chat_id,
-                thread=thread,
-                reply_thread=reply_thread,
-                interpret_commands=interpret_commands,
-                drain=False,
-                agent=turn_agent,
-                # Only an option press carries a tag; its label goes as written.
-                quick_prompts=not origin_tag,
-            ),
-            refused=_refused,
-            # The token ``/stop`` and the queue name this sender by.
-            owner=_entry_owner(_inbound_origin(msg)),
-        )
-        if resumed_key is None:
-            self._conv.record_turn_end(route, time.time())
+                text=text,
+                automation=False,
+                run=lambda: self._run_turn(
+                    msg,
+                    text,
+                    session_key=session_key,
+                    resumed_key=resumed_key,
+                    route=route,
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    thread=thread,
+                    reply_thread=reply_thread,
+                    interpret_commands=interpret_commands,
+                    drain=False,
+                    agent=turn_agent,
+                    bot=turn_bot,
+                    # Only an option press carries a tag; its label goes as written.
+                    quick_prompts=not origin_tag,
+                ),
+                refused=_refused,
+                # The token ``/stop`` and the queue name this sender by.
+                owner=_entry_owner(_inbound_origin(msg)),
+            )
+            if resumed_key is None:
+                self._conv.record_turn_end(route, time.time())
+        finally:
+            left = self._pending_turn_keys.get(pending, 1) - 1
+            if left > 0:
+                self._pending_turn_keys[pending] = left
+            else:
+                self._pending_turn_keys.pop(pending, None)
         # The drain runs after this turn's admission settled, so the next queued
         # message faces admission itself instead of waiting behind this one.
         if drain and reached_drain is True:
@@ -1205,6 +1262,8 @@ class TelegramDispatcher:
     _agent_labels = staticmethod(_pickers._agent_labels)
     _agent_choices = _pickers._agent_choices
     _handle_agent = _pickers._handle_agent
+    _handle_bot = _pickers._handle_bot
+    _apply_pick = _pickers._apply_pick
     _apply_agent = _pickers._apply_agent
 
     # ── /title and the service-backed commands ─────────────────────────────
@@ -1450,26 +1509,46 @@ class TelegramDispatcher:
         assert self.client is not None
         return await self.client.send_message(chat_id, text, message_thread_id=thread, **kw)
 
+    def _route_runs_bot(self, route: tuple[str, str], agent: str | None = None) -> bool:
+        """Whether *route* runs *agent* (its resolved agent by default) as a ``/bots`` Bot."""
+        agent = self._resolve_agent(route) if agent is None else agent
+        return bool(agent) and self._bot_picks.get(route) == agent
+
+    def _key_dm_scope(self, *, bot: bool) -> str:
+        """The ``dm_scope`` a key is built under: never ``unified`` for a Bot's.
+
+        A ``unified:{agent}`` key is computed from the name alone by every channel,
+        and only Telegram checks a Bot's owner, so another channel's template of the
+        same name would land on the Bot's conversation and its private memory. A Bot
+        conversation keeps the Telegram key no other channel can build.
+        """
+        from kiro_crew.messaging.link import DM_SCOPE_PER_CHANNEL_PEER
+
+        dm_scope = str(self.cfg.messaging.dm_scope)
+        return DM_SCOPE_PER_CHANNEL_PEER if bot and dm_scope == DM_SCOPE_UNIFIED else dm_scope
+
+    def _conv_bucket(self, route: tuple[str, str]) -> tuple[str, str]:
+        """What *route*'s bucket depends on: its agent and the scope its kind keys under."""
+        agent = self._resolve_agent(route)
+        return agent, self._key_dm_scope(bot=self._route_runs_bot(route, agent))
+
     def _session_key(self, route: tuple[str, str]) -> str:
         slot, comp = route
         gen = self._conv.current_gen(route)
+        agent, dm_scope = self._conv_bucket(route)
         return build_dm_session_key(
-            "telegram",
-            self._resolve_agent(route),
-            comp,
-            gen=gen,
-            dm_scope=str(self.cfg.messaging.dm_scope),
-            chat_type=slot,
+            "telegram", agent, comp, gen=gen, dm_scope=dm_scope, chat_type=slot
         )
 
     def _seed_gen(self, route: tuple[str, str]) -> int:
         slot, comp = route
+        agent, dm_scope = self._conv_bucket(route)
         return seed_generation(
             self.sessions,
             channel="telegram",
-            agent=self._resolve_agent(route),
+            agent=agent,
             user_id=comp,
-            dm_scope=str(self.cfg.messaging.dm_scope),
+            dm_scope=dm_scope,
             chat_type=slot,
         )
 

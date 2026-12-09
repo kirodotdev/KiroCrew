@@ -44,6 +44,41 @@ _RESUMED_BUSY_REFUSAL = (
 )
 
 
+async def _refuse_non_owner_on_bot_key(
+    self: TelegramDispatcher,
+    session_key: str,
+    chat_id: int,
+    caller: str,
+    thread: int | None,
+    *,
+    operation: str = "telegram.bot_steer",
+) -> bool:
+    """Refuse a mid-turn message on a Bot-bound key from anyone but the owner.
+
+    A steer folds the message into the running turn, which runs on the Bot's
+    memory and workspace, so it needs the same owner check the turn itself
+    passed (``turn_engine``). A queued message would be refused when it drains,
+    so it is refused now instead of sitting in the queue. What the KEY records
+    decides, as in the turn's own gate. Returns whether it refused.
+
+    ``/spawn <task>`` and ``/task run`` start work on the key too, so
+    ``dispatch/commands.py`` asks the same question under its own *operation*.
+    An empty or non-numeric *caller* is nobody, so it never passes as the owner.
+    """
+    from kiro_crew.telegram.dispatch import pickers as _pickers
+    from kiro_crew.telegram.dispatch.turn_engine import _bot_bound_store
+
+    user_id = int(caller) if caller.lstrip("-").isdigit() else 0
+    if self._is_owner(user_id):
+        return False
+    bound = await asyncio.to_thread(_bot_bound_store, session_key)
+    if not bound:
+        return False
+    _pickers._audit_bot_refusal(user_id, operation, bound)
+    await self._reply(chat_id, _pickers.BOT_OWNER_ONLY, thread=thread)
+    return True
+
+
 async def _handle_busy(
     self: TelegramDispatcher,
     session_key: str,
@@ -74,6 +109,8 @@ async def _handle_busy(
     """
     assert self.client is not None
     chat_id = int(msg.conversation_id)
+    if await _refuse_non_owner_on_bot_key(self, session_key, chat_id, caller, thread):
+        return
     mode = override_mode or str(self._live_cfg().messaging.queue_mode)
     # An attachment-bearing message can never take the steer path: ``steer``
     # forwards TEXT ONLY, so steering a photo/document message would deliver

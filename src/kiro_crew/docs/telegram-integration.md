@@ -97,6 +97,34 @@ At startup the bot publishes the menu commands from `COMMAND_SPEC` through `setM
   agent cannot be swapped inside a running session — the spec decides which MCP
   servers and skills that process loaded at spawn — so a pick opens a fresh
   conversation. The previous one is not destroyed: switching back returns to it.
+- `/bots` (or `/bot`) — pick one of your **bots** from an inline-button list,
+  each marked 🤖 with its display name, the built-in `default` bot included (the
+  Default row goes back to the default agent template). A bot picked here runs
+  that conversation as the bot: its own agent, workspace folder and memory, the
+  same as Slack's `!bot`. Like an `/agent` pick, it opens a fresh conversation.
+  Only a `/bots` pick runs as a bot: a template picked with `/agent` stays a
+  template even when a bot has the same name.
+  With forum Topics on, each Topic keeps its own pick, so one forum can give
+  every bot a Topic of its own. As on Slack, a bot run outside its thread on the
+  **Bots** page has no worker, so abilities added to the bot do not reach it. A
+  pick is kept in memory: after a gateway restart a Topic is back on the default
+  agent until you pick again. Bots are owner-only, because a bot pick opens
+  that bot's memory to everyone in the Topic: `/bots`, a press on a bot row, a
+  bot's turn and a message sent while it runs (a `/steer` or a queued follow-up)
+  are all refused unless the owner sends them: `telegram.owner_user_id`, or, when
+  that is unset, the one ID in `telegram.allowed_user_ids`, the same owner who
+  answers approvals and turns `/yolo` on. On a bot's conversation every command
+  that acts on it (`/compact`, `/model` and its buttons, `/stop`, `/new`,
+  `/spawn`, `/task run` and the rest) is owner-only too, while `/help`, `/ping`,
+  `/status` and the listings still answer everyone. A
+  conversation bound to a bot's memory only runs as that bot: reached any other
+  way (an `/agent` pick of the bot's name, say) it is refused, and `/new` starts
+  a fresh one. This holds for a bot on Global memory too: its first turn records
+  the conversation as the bot's. A bot and a template that share a name keep
+  separate conversations: switching to one, or pressing **Default** when the
+  default template has the bot's name, never lands on the other's. Under
+  `messaging.dm_scope: unified` a bot conversation stays Telegram-only: it never
+  joins the shared cross-channel conversation, so no other channel reaches it.
 - `/status` — uptime, message counts, tool decisions, sessions
 - `/ping` — answers `pong`. Answered by the gateway itself, never by the model,
   so it still works when the thing that is wedged is the model.

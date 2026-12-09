@@ -72,9 +72,11 @@ from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.safety_override import safety_override
 from kiro_crew.session_allocation import SessionClosingError
+from kiro_crew.slack.channel_crew import bind_bot_memory, resolve_channel_crew
 from kiro_crew.start_priority import person_priority
 from kiro_crew.telegram.attachments import process_telegram_attachments
 from kiro_crew.telegram.client import frame_reply_context_for_message
+from kiro_crew.telegram.dispatch import pickers as _pickers
 from kiro_crew.telegram.renderer import _GENERIC_ERROR_TEXT
 from kiro_crew.telegram.renderer import TelegramApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
@@ -150,6 +152,90 @@ async def _record_failed_turn(
     )
 
 
+async def _bind_route_bot(self: TelegramDispatcher, session_key: str, bot: str) -> None:
+    """Bind *session_key* to Bot *bot*, once, before its first turn.
+
+    The same seam Slack's ``!bot`` binds through (``bind_bot_memory``), so its
+    fences hold. That seam publishes a record only for a Bot with a named store,
+    so a Bot on Global memory then gets a member selection recorded here: the
+    owner gates (``_bot_bound_store``) read the record, and without one a
+    Global Bot's key would look like a template's. Slack leaves Global unrecorded
+    because a thread outlives ``!bot off``; a Telegram key carries the agent's
+    name, so a record on it can only be this Bot's. A session that already
+    carries an execution record keeps it, and re-publishing it every turn would
+    only race the reader.
+    """
+    if await asyncio.to_thread(_has_execution_record, session_key):
+        return
+    await bind_bot_memory(session_key, bot, self.sessions, self.conv_log)
+    if await asyncio.to_thread(_has_execution_record, session_key):
+        return
+    await _record_bot_selection(session_key, bot)
+
+
+async def _record_bot_selection(session_key: str, bot: str) -> None:
+    """Record *bot* as *session_key*'s member selection (its store stays Global).
+
+    Fails closed: a record that cannot be written refuses the turn, since every
+    gate that tells a Bot's key from a template's reads it.
+    """
+    from kiro_crew.config import KiroCrewConfig, live
+    from kiro_crew.config.loader import resolve_agent_bindings
+    from kiro_crew.dashboard.chat_handlers import _record_explicit_agent_selection
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    try:
+        # The last APPLIED reload first, as ``bind_bot_memory`` reads it.
+        cfg = live.snapshot()
+        if cfg is None:
+            cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        bindings = await asyncio.to_thread(
+            resolve_agent_bindings,
+            cfg,
+            bot,
+            None,
+            validate_memory_files=False,
+            selection_kind="member",
+        )
+        await _record_explicit_agent_selection(session_key, bot, bindings, config=cfg)
+    except UnknownMemoryStore:
+        raise
+    except Exception as exc:
+        logger.warning("telegram bot %s: selection record failed", bot, exc_info=True)
+        raise UnknownMemoryStore(
+            "🔒 Could not record this conversation as the bot's, so it did not run. "
+            "Try again, or send /new."
+        ) from exc
+
+
+def _bot_bound_store(session_key: str) -> str:
+    """The Bot *session_key*'s execution record binds it to, or ``""``.
+
+    A member selection names its Bot whatever its memory store, Global included
+    (``_bind_route_bot`` records one for every Bot). Any other record binds a Bot
+    only through a named store: a template selection always resolves to the
+    default store, so a named one is a Bot's memory, as on a record from before
+    member selections, or a Bot's record with no member id that a provider agent
+    switch relabelled ``template`` and kept the store of
+    (``record_provider_agent_switch``). Blocking.
+    """
+    from kiro_crew.execution_context import read_session_execution
+
+    record = read_session_execution(session_key)
+    if record is None:
+        return ""
+    if record.selection_kind == "member":
+        return record.selection_name or record.member_id or record.store.legacy_name or "bot"
+    return record.store.legacy_name
+
+
+def _has_execution_record(session_key: str) -> bool:
+    """Whether *session_key* already carries an execution record. Blocking."""
+    from kiro_crew.execution_context import read_session_execution
+
+    return read_session_execution(session_key) is not None
+
+
 async def _run_turn(
     self: TelegramDispatcher,
     msg: InboundMessage,
@@ -165,6 +251,7 @@ async def _run_turn(
     interpret_commands: bool,
     drain: bool,
     agent: str | None = None,
+    bot: bool | None = None,
     quick_prompts: bool = True,
 ) -> bool:
     """Run one model turn for a message ``handle_message`` admitted, then drain.
@@ -182,14 +269,21 @@ async def _run_turn(
     *thread* is the message's own Topic id, which the voice leg answers in;
     *reply_thread* is the Topic the route resolved for every other reply.
     *agent* is the agent read with *session_key* before admission; ``None``
-    resolves the route's agent here. *quick_prompts* off sends a leading
+    resolves the route's agent here. *bot* is whether *agent* runs as the Bot
+    ``/bots`` picked, read with it for the same reason: a pick made while the
+    message waits must not turn it into the other kind on its frozen key.
+    ``None`` reads it here. *quick_prompts* off sends a leading
     quick-prompt token as written: an option press passes it.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
     assert self.client is not None, "TelegramDispatcher.client must be set"
     channel_id = f"telegram:{user_id}"
-    agent = agent or self._resolve_agent(route)
+    if not agent:
+        agent = self._resolve_agent(route)
+        bot = None
+    if bot is None:
+        bot = self._route_runs_bot(route, agent)
     bot_start: dict[str, str] = {}
     if resumed_key is not None:
         persisted = await asyncio.to_thread(persisted_session_agent, self.conv_log, resumed_key)
@@ -202,6 +296,24 @@ async def _run_turn(
             )
     session_agent = bot_start.get("agent", agent)
     crew = {"crew_agent": bot_start["crew_agent"]} if bot_start else {}
+
+    # A Bot (a ``config.agents`` key) picked with ``/bots`` runs the route's
+    # conversation AS that Bot: its kiro agent mode, its workspace directory and
+    # its member identity (``slack/channel_crew.py``, the collapse Slack's
+    # ``!bot`` uses). ``agent`` keeps the Bot's NAME for the records and gates;
+    # the provider gets the Bot's mode and the context builder its template. A
+    # resumed dashboard session is left as it is: its own runner owns its binding.
+    _channel_crew = (
+        await asyncio.to_thread(resolve_channel_crew, agent)
+        if resumed_key is None and agent and bot
+        else None
+    )
+    _alloc: dict[str, Any] = (
+        _channel_crew.allocation_kwargs(with_cwd=True)
+        if _channel_crew is not None
+        else {"agent": session_agent, **crew}
+    )
+    _context_agent = _channel_crew.kiro_agent if _channel_crew is not None else agent
 
     # Only the owner is asked to approve a tool. Anyone else would be answering
     # their own request, so they get no prompt and the tool is denied.
@@ -289,6 +401,26 @@ async def _run_turn(
         # Skipped when muted, as in the Discord twin.
         if not muted:
             await renderer.on_turn_start()
+        if _channel_crew is not None and not self._is_owner(user_id):
+            # The pick was made by the owner, but the Topic is shared, or the
+            # owner changed since: nobody else runs on the Bot's memory.
+            _pickers._audit_bot_refusal(user_id, "telegram.bot_turn", _channel_crew.crew_agent)
+            raise UnknownMemoryStore(_pickers.BOT_OWNER_ONLY)
+        if _channel_crew is None and resumed_key is None:
+            # A template turn on a key a Bot bound. The key carries only the name,
+            # and the generation is seeded by name, so an ``/agent`` pick of a
+            # Bot's name (after a restart clears the picks, or by another member
+            # of the allow-list) can land on the Bot's conversation without its
+            # owner check. What the KEY records decides, not the in-memory pick.
+            _bound = await asyncio.to_thread(_bot_bound_store, session_key)
+            if _bound:
+                _pickers._audit_bot_refusal(user_id, "telegram.bot_bound_turn", _bound)
+                raise UnknownMemoryStore(_pickers.BOT_BOUND_REFUSAL)
+        if _channel_crew is not None:
+            # Before the store is read, so the Bot's first turn already runs on its
+            # own memory. Raises ``UnknownMemoryStore`` with a user-worded reason,
+            # which the failure handler below shows as it is.
+            await _bind_route_bot(self, session_key, _channel_crew.crew_agent)
         _memory_store = await session_store_for_turn(self.ctx_builder, session_key)
         _opens_crew_log = resumed_key is None or bool(channel_namespace_of(session_key))
         # The slot's newest crew log on disk, read off the loop before the claim so the
@@ -309,9 +441,8 @@ async def _run_turn(
             self.sessions,
             session_key,
             start_priority=person_priority(msg.person_origin),
-            agent=session_agent,
             channel_id=channel_id,
-            **crew,
+            **_alloc,
             # "" is the Auto row's stored value; collapse it to None so Auto
             # means "as if never picked". get_or_create gates its own model
             # resolution on `model is None`, so passing "" would skip that
@@ -392,9 +523,8 @@ async def _run_turn(
                 self.sessions,
                 session_key,
                 start_priority=person_priority(msg.person_origin),
-                agent=session_agent,
                 channel_id=channel_id,
-                **crew,
+                **_alloc,
                 model=(None if resumed_key is not None else _pick_before or None),
             )
             turn_chat = (chat_id, got[0])
@@ -417,7 +547,7 @@ async def _run_turn(
         _reprojection = await reproject_unattended_claim(
             self.sessions,
             session_key,
-            running_agent(provider, session_agent),
+            running_agent(provider, _alloc["agent"]),
             (provider, is_new, resumed),
             _reclaim,
             _claim_token,
@@ -531,7 +661,7 @@ async def _run_turn(
             is_new,
             session_key,
             channel_id=channel_id,
-            agent=agent,
+            agent=_context_agent,
             memory_store=_memory_store,
             resumed=resumed,
             needs_reinjection=_needs_reinjection,
@@ -616,7 +746,9 @@ async def _run_turn(
             ),
             undelivered_watch_key=session_key,
             script_hooks=hook_turn,
-            hook_agent=session_agent or "",
+            # The template the session runs, as Slack's twin passes: a Bot's
+            # NAME has no spec file, so its template's hooks would never fire.
+            hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
         )
         accumulated = await driver.run(full_message)

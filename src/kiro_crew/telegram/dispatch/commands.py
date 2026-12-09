@@ -3,7 +3,8 @@
 ``TelegramDispatcher.handle_message`` parses a command and dispatches it through
 ``self``; the handlers here implement ``/kirocrew dashboard``, ``/yolo``, ``/cron``,
 ``/spawn``, ``/task``, ``/link``, ``/unlink`` and ``/compact``, the direct-message gate
-for host-wide listings, and markdown replies. The channel-neutral half of each
+for host-wide listings, the owner gate every command on a Bot's conversation passes
+(``_authorize_bot_command``), and markdown replies. The channel-neutral half of each
 command lives in ``messaging/commands.py`` and ``messaging/link.py``. ``/stop`` and
 ``/title`` stay in ``transport_dispatch.py``, where repository guards read them, and
 the bare privacy modifiers stay inline in ``handle_message``; ``/model`` and
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from kiro_crew.messaging.commands import (
     COMPACT_ACCOUNT_CHANGED_TEXT,
@@ -23,6 +24,7 @@ from kiro_crew.messaging.commands import (
     compact_unsupported_reply,
     cron_command_reply,
     format_ttl,
+    normalize_task_arg,
     parse_dashboard_ttl,
     run_yolo_command,
     spawn_task_reply,
@@ -209,17 +211,36 @@ async def _handle_spawn(
     *,
     thread: int | None = None,
     session_key: str | None = None,
+    user_id: int | None = None,
+    target: CommandTarget | None = None,
 ) -> None:
-    """Run a task in a background subagent, or list the running ones."""
+    """Run a task in a background subagent, or list the running ones.
+
+    A task started on a Bot's key runs on that Bot's memory: the key is bound to
+    the Bot before the subagent reads its record, and only for the owner, on the
+    conversation the owner gate authorized (*target*, :func:`_bind_bot_before_work`).
+    """
     if self.subagent_manager is None:
         await self._reply(chat_id, "Subagents are not available on this instance.", thread=thread)
         return
     # Rotated: the subagent's completion arrives later and is routed by this
     # key, so binding it to a generation the next message abandons sends the
     # result to a conversation nobody is reading.
-    reply = await spawn_task_reply(
-        arg, self.subagent_manager, session_key or self._rotated_session_key(route)
-    )
+    key = session_key or self._rotated_session_key(route)
+    if await _bind_bot_before_work(
+        self,
+        "spawn",
+        arg,
+        key,
+        chat_id,
+        thread,
+        route=route,
+        resumed=bool(session_key),
+        user_id=user_id,
+        target=target,
+    ):
+        return
+    reply = await spawn_task_reply(arg, self.subagent_manager, key)
     if reply is None:
         await self._reply(chat_id, "Usage: /spawn <task>  ·  /spawn list", thread=thread)
         return
@@ -234,12 +255,15 @@ async def _handle_task(
     route: tuple[str, str],
     thread: int | None = None,
     session_key: str | None = None,
+    user_id: int | None = None,
+    target: CommandTarget | None = None,
 ) -> None:
     """Drive the task runner: ``run <spec>`` / ``status`` / ``cancel``.
 
     The originating session key rides along so a task that later blocks on an
     approval can tell THIS conversation, rather than only the Slack owner's DM
-    — which is the whole notice a Telegram-only operator would never see.
+    — which is the whole notice a Telegram-only operator would never see. A run
+    on a Bot's key is owner-only and binds the key first, as for ``/spawn``.
     """
     if self.task_runner is None:
         await self._reply(
@@ -248,11 +272,21 @@ async def _handle_task(
         return
     # Rotated, for the same reason as /spawn: the approval notice comes back
     # later and is routed by this key.
-    reply = await task_arg_reply(
+    key = session_key or self._rotated_session_key(route)
+    if await _bind_bot_before_work(
+        self,
+        "task",
         arg,
-        self.task_runner,
-        session_key=session_key or self._rotated_session_key(route),
-    )
+        key,
+        chat_id,
+        thread,
+        route=route,
+        resumed=bool(session_key),
+        user_id=user_id,
+        target=target,
+    ):
+        return
+    reply = await task_arg_reply(arg, self.task_runner, session_key=key)
     if reply is None:
         await self._reply(
             chat_id,
@@ -261,6 +295,201 @@ async def _handle_task(
         )
         return
     await self._reply_markdown(chat_id, reply, thread=thread)
+
+
+def _starts_work(cmd: str, arg: str) -> bool:
+    """Whether ``/spawn`` or ``/task`` with *arg* starts work on the conversation's key.
+
+    ``/spawn <task>`` and ``/task run <spec>`` do; the listings and ``/task
+    cancel`` read or stop the host's runner and never run anything on the key.
+    """
+    if cmd == "task":
+        arg = normalize_task_arg(arg)
+        return bool(arg) and arg.lower() not in ("status", "cancel")
+    arg = arg.strip()
+    return bool(arg) and arg.lower() not in ("list", "status")
+
+
+#: The commands anyone allow-listed may still send on a Bot's conversation. Each
+#: answers without touching the conversation (``help``, ``ping``, ``status``), acts
+#: on the whole host behind a gate of its own (``sessions``, ``cron``, ``yolo``,
+#: ``dashboard``), or is a picker (``agent``, ``bot``): ``/bots`` and a press on a
+#: Bot row check the owner themselves, and an ``/agent`` template pick only moves
+#: the route off the Bot's key (a template turn on a Bot-bound key is refused).
+#: Every other command acts on the conversation or its provider, so on a Bot's it
+#: is the owner's alone; a command added later is refused there until it is
+#: listed here.
+_BOT_OPEN_COMMANDS = frozenset(
+    {"help", "ping", "status", "sessions", "cron", "yolo", "dashboard", "agent", "bot"}
+)
+
+
+class CommandTarget(NamedTuple):
+    """The conversation a command was authorized against, read without awaiting.
+
+    *key* is the resumed key, else the route's un-rotated key; *agent* is the
+    route's resolved agent and *runs_bot* whether its ``/bots`` pick is current
+    (never for a resumed key, the dashboard's conversation). The owner gate
+    returns it, and the work it lets through runs and binds against it alone.
+    """
+
+    key: str
+    agent: str
+    runs_bot: bool
+
+
+#: How many times the owner gate re-reads a target that moved under its record
+#: lookup before it refuses: a target still moving is not one it can authorize.
+_AUTHORIZE_ATTEMPTS = 3
+
+#: The reply when a ``/spawn`` or ``/task run`` finds its conversation changed
+#: between the owner gate and the work.
+TARGET_CHANGED = (
+    "⚠️ This conversation changed while your command was being checked, so "
+    "nothing ran. Send it again."
+)
+
+
+def _command_target(
+    self: TelegramDispatcher, route: tuple[str, str], resumed_key: str | None
+) -> CommandTarget:
+    """The conversation a command on *route* acts on right now (no await).
+
+    The native key is read without settling rotation: a rotated generation is a
+    fresh key, which only a current pick can make a Bot's.
+    """
+    agent = self._resolve_agent(route)
+    runs_bot = resumed_key is None and self._route_runs_bot(route, agent)
+    return CommandTarget(resumed_key or self._session_key(route), agent, runs_bot)
+
+
+async def _target_bot(target: CommandTarget) -> str:
+    """The Bot *target* belongs to, or ``""``.
+
+    A current ``/bots`` pick runs the key as that Bot, as ``_run_turn`` does, so the
+    pick alone answers; otherwise what the key's execution record names decides
+    (``_bot_bound_store``), read off the loop.
+    """
+    from kiro_crew.telegram.dispatch.turn_engine import _bot_bound_store
+
+    if target.runs_bot:
+        return target.agent
+    return await asyncio.to_thread(_bot_bound_store, target.key)
+
+
+async def _conversation_bot(
+    self: TelegramDispatcher, route: tuple[str, str], resumed_key: str | None
+) -> str:
+    """The Bot the conversation a command on *route* acts on belongs to, or ``""``.
+
+    A *resumed_key* is the dashboard's conversation, so only its record is asked.
+    """
+    return await _target_bot(_command_target(self, route, resumed_key))
+
+
+async def _authorize_bot_command(
+    self: TelegramDispatcher,
+    cmd: str,
+    arg: str,
+    route: tuple[str, str],
+    chat_id: int,
+    user_id: int,
+    *,
+    resumed_key: str | None,
+    thread: int | None,
+) -> CommandTarget | None:
+    """Refuse a command on a Bot's conversation from anyone but the owner.
+
+    The one owner gate for commands, asked before any of them runs: ``/compact``
+    feeds the Bot's provider a focus, ``/model`` and ``/stop`` act on its running
+    session, ``/new``, ``/link``, ``/title`` and the privacy modifiers change its
+    conversation, and ``/spawn`` and ``/task run`` start work on its memory. Only
+    :data:`_BOT_OPEN_COMMANDS` and the ``/spawn`` and ``/task`` listings pass; the
+    listings keep their direct-message gate. The audit names the command;
+    ``/spawn`` and ``/task`` record ``telegram.bot_spawn`` and ``telegram.bot_task``.
+
+    Returns the :class:`CommandTarget` it authorized, or ``None`` when it refused.
+    The record lookup awaits, and an owner's ``/bots`` or ``/agent`` pick can move
+    the route meanwhile, so the target is read again after it: a moved target is
+    authorized afresh, and one still moving after :data:`_AUTHORIZE_ATTEMPTS`
+    reads is refused, never let through on a stale answer.
+    """
+    from kiro_crew.telegram.dispatch import pickers as _pickers
+
+    work = cmd in ("spawn", "task")
+    bot = ""
+    for _attempt in range(_AUTHORIZE_ATTEMPTS):
+        target = _command_target(self, route, resumed_key)
+        if cmd in _BOT_OPEN_COMMANDS or self._is_owner(user_id):
+            return target
+        if work and not _starts_work(cmd, arg):
+            return target
+        bot = await _target_bot(target)
+        if _command_target(self, route, resumed_key) != target:
+            continue
+        if not bot:
+            return target
+        break
+    operation = f"telegram.bot_{cmd}" if work else f"telegram.bot_cmd_{cmd}"
+    _pickers._audit_bot_refusal(user_id, operation, bot or target.agent)
+    await self._reply(chat_id, _pickers.BOT_OWNER_ONLY, thread=thread)
+    return None
+
+
+async def _bind_bot_before_work(
+    self: TelegramDispatcher,
+    cmd: str,
+    arg: str,
+    session_key: str,
+    chat_id: int,
+    thread: int | None,
+    *,
+    route: tuple[str, str],
+    resumed: bool,
+    user_id: int | None,
+    target: CommandTarget | None,
+) -> bool:
+    """Bind a ``/bots``-picked route's key to its Bot before ``/spawn`` or ``/task run``.
+
+    The subagent or task runs under the key's execution record, so work sent
+    before the Bot's first turn would otherwise find no record and run on Global
+    memory with no Bot identity. It binds only the Bot of the *target* the owner
+    gate authorized, and refuses when the route now runs another agent or kind:
+    the work would land on a conversation nobody authorized. The owner is asked
+    again before the bind, so a sender the gate let through on a template key
+    never opens a Bot's memory. A binding that fails refuses the work, as it
+    refuses the turn. A *resumed* key is the dashboard's to bind. Returns whether
+    it refused.
+    """
+    if resumed or not _starts_work(cmd, arg):
+        return False
+    now = _command_target(self, route, None)
+    if target is None:
+        target = now
+    elif (now.agent, now.runs_bot) != (target.agent, target.runs_bot):
+        await self._reply(chat_id, TARGET_CHANGED, thread=thread)
+        return True
+    if not target.runs_bot:
+        return False
+    if user_id is None or not self._is_owner(user_id):
+        from kiro_crew.telegram.dispatch import pickers as _pickers
+
+        _pickers._audit_bot_refusal(user_id or 0, f"telegram.bot_{cmd}", target.agent)
+        await self._reply(chat_id, _pickers.BOT_OWNER_ONLY, thread=thread)
+        return True
+    from kiro_crew.memory_stores import UnknownMemoryStore
+    from kiro_crew.slack.channel_crew import resolve_channel_crew
+    from kiro_crew.telegram.dispatch.turn_engine import _bind_route_bot
+
+    crew = await asyncio.to_thread(resolve_channel_crew, target.agent)
+    if crew is None:
+        return False
+    try:
+        await _bind_route_bot(self, session_key, crew.crew_agent)
+    except UnknownMemoryStore as exc:
+        await self._reply(chat_id, str(exc), thread=thread)
+        return True
+    return False
 
 
 async def _require_direct_chat(
@@ -489,11 +718,14 @@ async def _handle_compact(
     *,
     session_key: str | None = None,
     focus: str = "",
+    target: CommandTarget | None = None,
 ) -> None:
     """In-place ACP ``/compact`` on the user's session (mirrors Slack).
 
     *focus* is the cleaned text a person typed after ``/compact``; empty (a bare
     ``/compact``) calls ``provider.compact()`` with no argument, as before.
+    *target* is the conversation the owner gate authorized; the compaction runs
+    only on its key.
 
     Holds the per-session semaphore for the WHOLE compaction. Each Telegram
     update is dispatched as its own task, so a bare ``locked()`` check
@@ -506,6 +738,11 @@ async def _handle_compact(
     assert self.client is not None
     target_key = session_key or self._session_key(route)
     thread = self._route_thread(route)
+    # The owner gate authorized *target*; a key that moved since is not the
+    # conversation it let this sender compact.
+    if target is not None and target.key != target_key:
+        await self._reply(chat_id, TARGET_CHANGED, thread=thread)
+        return
     # Atomically take the turn semaphore, or refuse. Distinguish "busy" (a
     # turn is streaming) from "no session yet" for the user-facing note.
     if not await self.sessions.try_acquire(target_key):
