@@ -3794,8 +3794,7 @@
   },
   "connectedComputers": {
     "preview": {
-      "description": "Chats on this server can work in a folder on your own computer.",
-      "hint": "Your computer connects to this server and shares only the folder you approve. Turning this off stops sharing and never deletes files. Remote Crew is the reverse: it lets you use this server from another device.",
+      "hint": "Chats on this server can work in a folder you approve on your own computer. Turning this off stops sharing and never removes files.",
       "label": "Connected computers",
       "shared_crew_off": "Off on a shared Crew"
     }
@@ -5727,8 +5726,7 @@
     "developer": {
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
-        "orchestrator_memory_description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-        "orchestrator_memory_hint": "Uses Kiro Memory alongside {{productName}}’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. {{productName}}’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
+        "orchestrator_memory_hint": "Personal chats can read memories saved by other Kiro clients, read-only. Off, Kiro Agent chats here read none of them, and {{productName}}'s own memory stays the same. Applies from the next new chat.",
         "orchestrator_memory_preview": "Preview",
         "orchestrator_memory_save_failed": "Could not save the Kiro Memory setting. Try again.",
         "approval_agent_spec": "Asks before each tool, because {{productName}} tells it to.",
@@ -5772,12 +5770,10 @@
         "claude_code_description": "Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.",
         "kiro_account_not_signed_in": "Not signed in",
         "kiro_account_signed_in_as": "Signed in as {{name}}",
-        "kiro_row_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so there is nothing to switch here. Kiro Agent runs through kiro-cli when Engine in the Kiro Agent row is set to Kiro CLI.",
-        "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use Kiro Agent. Save Kiro Agent here to match?",
+        "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use it. Save Kiro Agent to match.",
         "kiro_runs_on_kas_save": "Save Kiro Agent as my setting",
         "kiro_runs_on_kas_saved": "Saved: Kiro Agent.",
         "kiro_runs_on_kas_states": "Your setting: {{saved}} · New sessions use: {{running}}",
-        "kiro_runs_on_kas_your_setting": "Your setting",
         "loading_configuration": "Loading configuration…",
         "mcp_concern_auto_approve": "The auto-approve rules your agent config file sets — {{name}} does not apply them",
         "mcp_concern_denied_tools": "The tools you turned off — they stay available here",
@@ -5824,7 +5820,7 @@
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Overlays the chat with live scroll and anchor diagnostics",
         "scroll_inspector": "Scroll inspector",
         "slow_frame_log": "Slow frame log",
-        "slow_frame_log_desc": "Keeps this tab's slowest frames and interactions, with the script behind each one. It stays in this tab and nothing is sent. Turning it off clears it.",
+        "slow_frame_log_desc": "Records this tab's slowest frames and the script behind each. Nothing is sent, and turning it off clears it.",
         "slow_frame_log_empty": "Nothing slow recorded yet.",
         "slow_frame_log_interactions": "Slow interactions",
         "slow_frame_log_frames": "Long frames",
@@ -5835,7 +5831,7 @@
       },
       "deepseekKey": {
         "title": "Provider key",
-        "intro": "Paste the API key DeepSeek Harness uses for DeepSeek's hosted models. It goes to Settings > Secrets, and the config keeps only a reference to it. A model served on this machine needs no key.",
+        "intro": "Paste the API key for DeepSeek's hosted models. It is stored in Settings > Secrets. A model on this machine needs no key.",
         "desc_api_key": "Your DeepSeek API key, from the DeepSeek platform.",
         "value_missing": "The key this names is no longer in Secrets, so new DeepSeek Harness sessions are refused. Save a new key, or remove it.",
         "read_failed": "Could not read your DeepSeek Harness settings. Reload the page to try again."
@@ -5860,7 +5856,7 @@
         "desc_ollama_host": "The Ollama address, for example http://localhost:11434.",
         "desc_openai_api_key": "Your OpenAI API key.",
         "field_label_optional": "{{name}} (optional)",
-        "intro": "Pick the provider Strands talks to and paste what it needs. Keys and other values go to Settings > Secrets, and the config keeps only a reference to them.",
+        "intro": "Pick the provider and paste what it needs. Keys are stored in Settings > Secrets.",
         "model_desc_default": "Leave it empty to use the default model.",
         "model_desc_required": "The model id your provider lists. This provider needs one.",
         "model_label": "Model",
@@ -8362,7 +8358,7 @@
         "gateway": "Gateway",
         "how_to_set_up_an_ssh_tunnel": "How to set up an SSH tunnel",
         "run_a_local_gateway": "Run a local gateway",
-        "turn_it_off_only_when_a_gateway_already_answers": "Start a gateway on this machine. Leave it on unless this app's port already reaches a crew on another machine, or the app cannot connect the next time it opens, which is when this takes effect. That needs the crew saved for this port with “Set Remote Host…” in the Connection menu, plus a tunnel: tick “Keep an SSH tunnel to this crew open” there (macOS and Linux) or keep your own SSH tunnel running. Settings → Remote Crew connections stop when this is off, so they do not count.",
+        "turn_it_off_only_when_a_gateway_already_answers": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect."
       },
       "displayPanel": {
@@ -10040,10 +10036,8 @@
     "adv_load_failed": "Could not load these settings.",
     "adv_save_failed": "Could not save. Try again.",
     "preview_title": "Shared Crew",
-    "preview_desc": "People tab, invites and shared sessions",
     "preview_env_on": "On via environment",
     "preview_restart_notice": "Restart the gateway to apply",
-    "preview_restart_hint": "Takes effect after a restart",
     "preview_restart": "Restart gateway",
     "preview_restarting": "Restarting…",
     "preview_load_failed": "Could not read the Shared Crew setting.",
@@ -10078,7 +10072,8 @@
     "source_make_invite_link": "Make invite link",
     "setup_source": "Set up {{name}}",
     "people_list_note": "The same person can appear once for each source they came in through.",
-    "invite_revoke_invite": "Revoke invite"
+    "invite_revoke_invite": "Revoke invite",
+    "preview_hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart."
   },
   "shell": {
     "nav": {

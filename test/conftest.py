@@ -502,6 +502,9 @@ from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest
 from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unreceipted_stamp_pacing,
 )
+from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_refused_refresh_tokens,
+)
 from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,

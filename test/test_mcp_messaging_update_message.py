@@ -29,7 +29,12 @@ from kiro_crew.dashboard.handlers.messaging import api_update_message
 from kiro_crew.dashboard.server import _STRICT_INTERNAL_API_PATHS, _register_mcp_routes
 from kiro_crew.mcp_core import _call_tool
 from kiro_crew.mcp_tools.messaging import schemas
-from kiro_crew.validation import MCP_CORE_SCHEMAS
+from kiro_crew.validation import (
+    MCP_CORE_SCHEMAS,
+    ValidationError,
+    validate_mcp_tool_arguments,
+    validate_tool_args,
+)
 
 _CHANNEL = "C0ABC123"
 _TS = "1780088134.952549"
@@ -63,6 +68,38 @@ def test_tool_has_a_validation_schema() -> None:
     assert "update_message" in MCP_CORE_SCHEMAS
     required = {f.name for f in MCP_CORE_SCHEMAS["update_message"].fields if f.required}
     assert {"channel", "ts"} <= required
+
+
+def _accepts(check) -> bool:
+    try:
+        check()
+    except ValidationError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("over", [-1, 0, 1])
+def test_the_advertised_text_bound_is_the_one_the_schema_refuses_past(over: int) -> None:
+    """The model is told ``text``'s bound before it writes the replacement.
+
+    The registered schema refuses a longer ``text`` and the message is left as it
+    was, so a bound the descriptor does not state is learned only from that refusal.
+    The advertised ``inputSchema`` and the declared ``max_len`` must accept and
+    refuse the same lengths, and the description names the number.
+    """
+    schema = MCP_CORE_SCHEMAS["update_message"]
+    bound = next(spec.max_len for spec in schema.fields if spec.name == "text")
+    input_schema = _descriptor()["inputSchema"]
+    assert f"HARD LIMIT: {bound} characters" in input_schema["properties"]["text"]["description"]
+    args = {"channel": _CHANNEL, "ts": _TS, "text": "x" * (bound + over)}
+    accepted = (
+        _accepts(lambda: validate_mcp_tool_arguments(dict(args), input_schema)),
+        _accepts(lambda: validate_tool_args(dict(args), schema)),
+    )
+    assert accepted == (over <= 0, over <= 0), (
+        f"a {bound + over}-character text: advertised schema accepts={accepted[0]}, "
+        f"registered schema accepts={accepted[1]}"
+    )
 
 
 # ── The tool ──

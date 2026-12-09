@@ -9759,7 +9759,10 @@
         "tags": [
           "responses"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-not-served-yet": {
           "request-headers": [
             "Idempotency-Key"

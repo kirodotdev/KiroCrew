@@ -107,6 +107,15 @@ def test_deepseek_write_snapshots_the_file(tmp_path: Path) -> None:
     ]
 
 
+def test_mimocode_notebook_edit_snapshots_the_notebook(tmp_path: Path) -> None:
+    notebook = tmp_path / "nb.ipynb"
+    notebook.write_text('{"cells": []}\n')
+    snaps = _replay("mimocode/notebook-edit-live.jsonl", "~/mimo-proj", tmp_path, cwd="")
+    # The read before it sends ``{file_path}`` alone, which is not a write.
+    assert {call_id for call_id, _ in snaps} == {"call-2"}
+    assert all(Path(s["path"]) == notebook and s["content"] == '{"cells": []}\n' for _, s in snaps)
+
+
 def _event(**fields: object) -> SimpleNamespace:
     base: dict = {
         "raw_tool_params": None,
@@ -142,6 +151,22 @@ def test_shapes_that_are_not_a_builtin_write_record_nothing(tmp_path: Path) -> N
     # A redacted patch may name other files than the ones it writes.
     redacted = _event(tool_kind="edit", tool_input=patch, tool_input_redacted=True)
     assert _snapshot_tool_writes(redacted) == []
+
+
+def test_claude_notebook_edit_snapshots_the_notebook(tmp_path: Path) -> None:
+    notebook = tmp_path / "nb.ipynb"
+    notebook.write_text('{"cells": []}\n')
+    # claude streams the path alone first, as for its Edit: not read as a write.
+    assert _snapshot_tool_writes(_event(raw_tool_params={"notebook_path": str(notebook)})) == []
+    params = {
+        "notebook_path": str(notebook),
+        "cell_id": "c1",
+        "new_source": "x = 1",
+        "cell_type": "code",
+        "edit_mode": "replace",
+    }
+    (snap,) = _snapshot_tool_writes(_event(raw_tool_params=params))
+    assert Path(snap["path"]) == notebook and snap["content"] == '{"cells": []}\n'
 
 
 def test_sensitive_paths_are_refused(tmp_path: Path, monkeypatch) -> None:

@@ -3487,8 +3487,12 @@ an allow-mode `commands` allowlist is a deny-by-default gate enforced solely by
 Because `security_policy.json` is on the `_SENSITIVE_HOME_DIRS` keystone (the
 agent cannot write it — `assert_governance_paths_protected`), a pin is
 un-opt-out-able by construction. NOTE: the governance `command` matcher is
-case-sensitive `fnmatchcase` while the security union matches case-insensitively;
-a pin is an independent ceiling that *covers the same command*, not literally the
+case-sensitive `fnmatchcase` while the security union matches case-insensitively.
+For the pin-only ADA print row, deny-mode command matching resolves the persisted
+pattern to its built-in id and uses the same argv predicate as the security gate.
+This preserves profile-scoped pins without changing other patterns or allow-mode
+matching; unpinned profiles still permit the command.
+A pin is an independent ceiling that *covers the same command*, not literally the
 same rule string. Double coverage (gate + security union) is intended and
 harmless — both only deny. New public surface (reflected in `__all__`):
 `COMMANDS_SCOPE`, `resolve_pinned_commands`; purely additive — no new

@@ -39,12 +39,16 @@ export const stable = (value: string) => value === DEFAULT_ACP_BACKEND || value 
  * install and use verdict, its display name and its status sentence. Pure: the
  * caller owns the queries and passes their answers in.
  */
-export function harnessList({ backends, selectable, current }: {
+export function harnessList({ backends, selectable, current, kiroCliRunsOnKas = false }: {
   backends: AcpBackendProbe[] | undefined
   /** The `agent.acp_backend` schema enum; `undefined` while it is in flight. */
   selectable: string[] | undefined
   /** The configured harness, which always keeps a row. */
   current: string
+  /** The probe's `kiro_cli_runs_on_kas` (or `kiro_selection_runs_on_kas`, the saved
+   *  Kiro CLI pick already does): a Kiro CLI pick would run on KAS on this computer.
+   *  Unknown counts as no, so the Kiro CLI row stays. */
+  kiroCliRunsOnKas?: boolean
 }) {
   /**
    * This machine's verdict for one backend, or `undefined` when there is none —
@@ -153,7 +157,18 @@ export function harnessList({ backends, selectable, current }: {
    *
    * Deployment-denied agents stay out — that is `offered`'s rule and it is unchanged.
    */
-  const rows = candidates.filter(value => offered.includes(value) || buildExcluded(value))
+  const listed = candidates.filter(value => offered.includes(value) || buildExcluded(value))
+
+  /**
+   * Kiro CLI gets no row of its own while Kiro Agent can be picked and a Kiro CLI
+   * pick would run on KAS here: Kiro Agent's Engine control already runs it on
+   * kiro-cli (decision 2026-10-28-a-kiro-cli-choice-runs-on-kas). The row stays when
+   * it is the saved choice, so nobody loses sight of what runs; when Kiro Agent is
+   * not offered (a policy that denies KAS leaves Kiro CLI as the floor); and when a
+   * Kiro CLI pick keeps the v2 launch (a kiro-cli without v3, the bundle route).
+   */
+  const rows = listed.filter(value =>
+    value !== KIRO || value === current || !offered.includes(KAS) || !kiroCliRunsOnKas)
 
   /**
    * Installed === 'missing' is the only verdict that disables. `'unknown'` and an
