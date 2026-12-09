@@ -3306,6 +3306,7 @@
       "allow_once": "Bir kez izin ver",
       "alt_action_hint_queues": "{{chord}} bunun yerine bu mesajı kuyruğa alır",
       "alt_action_hint_steers": "{{chord}} bunun yerine bu mesajla yönlendirir",
+      "appSpotLabel": "{{app}} denetimleri",
       "approval_hint_adjust": "Onay modunu ayarla",
       "approval_hint_question": "Her adımı onaylamaktan yoruldunuz mu?",
       "approve": "Onayla",
