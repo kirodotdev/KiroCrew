@@ -1850,6 +1850,25 @@ this snapshot.
   `refused` when `windowsTaskkill` refused before running taskkill; never the
   error's message, which carries taskkill's path and output. Pinned by
   `website/electron/test/gateway-stop.test.js`.
+- The stop both update lanes await before the installer swaps the bundle
+  (`stopGatewayForUpdate` in `runtime/gateway/shutdown.js`) also ends, on
+  POSIX, what the gateway this app spawned left running from the bundle: a
+  kiro-cli or MCP child it did not reap keeps Squirrel.Mac's ShipIt from
+  installing ("App Still Running Error"). The graceful stop, the quit-time one
+  included, lists the child's descendants before the child stops and records
+  each one's start time and command line for the update stop (`psIdentity` in
+  `runtime/gateway/port-holders.js`), keeping those whose command runs from
+  `process.resourcesPath`. Once the gateway is gone, each one still alive with
+  the same start time (a changed command alone is not an exit) gets SIGTERM,
+  then SIGKILL after 5 seconds, each signal right after a read of that pid's
+  own start time, and the stop waits up to 5 seconds more for it to exit. A
+  pid whose start time changed was reused and is never signalled. A pid whose
+  identity ps could not read is never signalled either, and it does not count
+  as exited. The list is kept until the leftovers are gone, so a retry after a
+  refusal checks them again. The stop rejects with `GATEWAY_STILL_RUNNING` (the lane refuses the swap and
+  keeps the stage) while such a pid, or one that outlived SIGKILL, is alive.
+  Windows is left to the graceful stop's tree kill. Pinned by
+  `website/electron/test/update-stop-bundle-leftovers.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS
