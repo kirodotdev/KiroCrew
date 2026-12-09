@@ -116,10 +116,11 @@ def resolve_worker_project(
     ws_dir = str(workspace_dir_for(getattr(record, "workspace", "") or None))
     prefix = config.agent.member_branch_prefix
     moved_rel = _moved_relpath(moved_from_repo, project)
-    candidates = [
-        *cw.paths_in(message),
-        *([moved_from_repo] if moved_rel is not None else [project] if project else []),
-    ]
+    candidates = list(cw.paths_in(message))
+    if moved_rel is not None:
+        candidates.append(moved_from_repo)
+    elif project:
+        candidates.append(project)
     for candidate in candidates:
         try:
             found = cw.ensure(slug, ws_dir, candidate, prefix, worker)
@@ -157,7 +158,9 @@ def _moved_relpath(repo: str, project: str) -> str | None:
     if not cw._contains(root, path):
         return None
     rel = os.path.relpath(path, root)
-    return "" if rel == "." else rel if cw._plain(rel) else None
+    if rel == ".":
+        return ""
+    return rel if cw._plain(rel) else None
 
 
 def _folder_in(worktree: str, rel: str) -> str:

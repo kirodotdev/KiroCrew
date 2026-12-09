@@ -753,6 +753,15 @@ cancel is still in flight.
 `session_revive` brings it back — but it does discard a running turn's work. Read the session first
 when you are not sure what it is doing.
 
+A close can take longer than the tool waits for its reply, because stopping the
+target's agent process takes time. The tool then answers `no reply from the
+gateway to this close` instead of a refusal: the close may still finish. Do not
+close the target again. Look for it in `session_status` or `session_history_list`
+first. Once the first close has finished, a repeat answers `no open session
+matches`. With `crew`, read the target with `session_read_message` and `crew`:
+once the close has finished, a repeat or a read answers
+`crew_target_not_dispatched` or `crew_slot_not_found`.
+
 A session may close **itself**: pass your own session key as `target`. This is
 for a session that was opened for one job and has finished it, so it does not
 leave a tab for the person to dismiss. It is the same archival as closing a

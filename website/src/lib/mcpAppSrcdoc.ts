@@ -139,6 +139,19 @@ function sanitizeDomains(list: string[] | undefined): string[] {
   return out
 }
 
+const MAX_STASH_SOURCES = 32
+
+/** The sanitized origins an app may connect to and base its URLs on: what
+ *  its stashed document's CSP header keeps (`connect-src`, `base-uri`). */
+export function mcpAppStashPolicy(csp: McpAppCsp | null | undefined): { connect: string[]; base_uri: string[] } {
+  // shortcut: the stash takes at most 32 sources per list (MAX_STASH_SOURCES,
+  // `_MAX_APP_SOURCES` server-side); an app declaring more keeps the first 32.
+  return {
+    connect: sanitizeDomains(csp?.connectDomains).slice(0, MAX_STASH_SOURCES),
+    base_uri: sanitizeDomains(csp?.baseUriDomains).slice(0, MAX_STASH_SOURCES),
+  }
+}
+
 /**
  * Build the per-app Content-Security-Policy string from (sanitized) csp
  * metadata, following the MCP Apps SEP-1865 defaults. `resourceDomains` widen

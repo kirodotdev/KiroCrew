@@ -240,7 +240,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // composer does for a pasted file, instead of swallowing the drop.
   const [dropRefused, setDropRefused] = useState(false)
   const refuseDroppedFiles = useCallback(() => setDropRefused(true), [])
-  const { dropTargetProps: fileDrop } = useChatFileDrop(refuseDroppedFiles)
+  const { dropTargetProps: fileDrop } = useChatFileDrop(refuseDroppedFiles, { cancelOnEscape: false })
   // The two editors' voice keys, as the Composer below names them, so the
   // dictation record (`dictationProvenance`) follows the box it was spoken into.
   const draftVoiceKey = crewWindowSlot(instanceId, key)

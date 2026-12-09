@@ -1225,12 +1225,12 @@ export default function SchedulePage() {
                     >
                       <span className="block truncate">{fmtIn(j.next_run_ts)}</span>
                       {backoffNote && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn">{backoffNote}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text">{backoffNote}</span>
                       )}
                       {/* A schedule that matches no date (Feb 30) has no next run
                           to show: a short note here, the full sentence on the badge. */}
                       {j.never_runs && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
                       )}
                     </TableCell>
                   )

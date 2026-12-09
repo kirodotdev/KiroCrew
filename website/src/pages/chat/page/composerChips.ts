@@ -33,7 +33,7 @@ interface ComposerChipsOptions {
   selectionCapabilitiesQ: {
     isError: boolean
     error?: unknown
-    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean }
+    data?: { models_backend?: string; effort_supported?: boolean | null; effort_levels?: string[]; effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean; pin_row?: { pin: string; row: string } }
   }
   dispatch: AppDispatch
   queryClient: QueryClient
@@ -142,6 +142,10 @@ export function useComposerChips({
   // A slot with no pick names the model an engine promotion moved its session
   // onto while the session still serves it, else the model it inherits.
   const promoted = !!currentSlot?.served_model && currentSlot?.served_model === currentSlot?.engine_promoted_model
+  // The list row the chat's own pick is a spelling of, while it answers for that pick.
+  const _pinAnswer = selectionCapabilitiesQ.data?.pin_row
+  const _pinRowRaw = _pinAnswer && currentSlot?.model && _pinAnswer.pin === currentSlot.model ? _pinAnswer.row : ''
+  const pinRow = codexPairModels ? modelWithoutEffort(_pinRowRaw) : _pinRowRaw
   const shownModel = displayModel(
     (!currentSlot?.model && promoted && servedModel) || displayPin,
     displayModels,
@@ -150,6 +154,7 @@ export function useComposerChips({
     // Names the backend's own choice when the slot inherits, so the chip is not
     // a bare `auto` for a session running one specific model.
     servedModel,
+    pinRow,
   )
   // An unknown effort verdict leaves the currently shown model to answer.
   const effortCaps = selectionCapabilities ?? selectionCapabilitiesQ.data
@@ -174,6 +179,8 @@ export function useComposerChips({
     displayModels,
     _modelsUnconfirmed,
     currentSlot?.model_withheld,
+    '',
+    pinRow,
   )
   // The chip says `default` only for the Settings default; a model picked for
   // the user (Auto router, withheld pin's fallback) is marked `auto` instead.

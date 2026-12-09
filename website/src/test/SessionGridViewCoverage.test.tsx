@@ -793,6 +793,24 @@ describe('SessionGridView — picker list', () => {
     expect(rowsOf(onlyPicker())[0].textContent).toContain('Bravo')
   })
 
+  it('finds a title written in another form of the same characters', async () => {
+    seedApi([
+      { key: 'd1', title: 'Cafe\u0301 plans' },
+      { key: 'b2', title: 'Budget' },
+    ])
+    renderGrid(null)
+    await waitFor(() => expect(rowsOf(onlyPicker())).toHaveLength(2))
+    const input = screen.getByPlaceholderText('Search sessions…')
+
+    fireEvent.change(input, { target: { value: 'caf\u00e9' } })
+    expect(rowsOf(onlyPicker())).toHaveLength(1)
+    expect(rowsOf(onlyPicker())[0].textContent).toContain('plans')
+
+    // A box holding only spaces is not a search.
+    fireEvent.change(input, { target: { value: '  ' } })
+    expect(rowsOf(onlyPicker())).toHaveLength(2)
+  })
+
   it('shows the empty state when nothing matches the search', async () => {
     seedApi([{ key: 'a1', title: 'Alpha' }])
     renderGrid(null)
