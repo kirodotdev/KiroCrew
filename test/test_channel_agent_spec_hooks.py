@@ -33,7 +33,14 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.channel import _stream_task
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHookResult, ScriptHookStore
-from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, LLMEvent
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+    LLMEvent,
+)
 from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
 _AGENT = "kas-channel-member"
@@ -48,7 +55,7 @@ def _fresh_cache():
 
 @pytest.fixture
 def runs(monkeypatch) -> list[tuple[str, bool]]:
-    """``(command, from the spec)`` of every hook run; ``guard`` exits 2."""
+    """``(command, from the spec)`` of every hook run; ``guard`` exits 2, the rest print."""
     seen: list[tuple[str, bool]] = []
     monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
 
@@ -60,6 +67,7 @@ def runs(monkeypatch) -> list[tuple[str, bool]]:
             hook_name=hook.name,
             event=hook.event,
             exit_code=code,
+            stdout=f"out-{hook.command}" if code == 0 else "",
             stderr="denied by the guard" if code == 2 else "",
         )
 
@@ -222,3 +230,94 @@ async def test_a_hooks_page_pre_tool_use_hook_does_not_gate_an_agent_channel(
     client = await _run(tmp_path)
     assert runs == [("allow", True)]
     client.approve_tool.assert_awaited_once_with("r1")
+
+
+class _ObservedClient(_Client):
+    """A KAS member's session that runs one shell call to its end and replies."""
+
+    session_id = "acp-1"
+
+    def __init__(self, tmp_path) -> None:
+        super().__init__(tmp_path, ACP_BACKEND_KAS)
+        self.prompts: list[str] = []
+
+    async def stream(self, message):
+        self.prompts.append(str(message))
+        yield LLMEvent(
+            kind=EVENT_TOOL_CALL,
+            tool_call_id="t1",
+            title="Running: echo hi",
+            tool_kind="execute",
+            is_shell=True,
+            harness_tool_id="run_command",
+        )
+        yield LLMEvent(
+            kind=EVENT_TOOL_RESULT, tool_call_id="t1", tool_status="completed", tool_output="hi"
+        )
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Ran it.")
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+def _write_observer_spec() -> None:
+    agents = paths_mod.kiro_agents_dir()
+    agents.mkdir(parents=True, exist_ok=True)
+    hooks = {
+        "agentSpawn": [{"command": "spawn"}],
+        "userPromptSubmit": [{"command": "prompt"}],
+        "postToolUse": [{"matcher": "execute_bash", "command": "post"}],
+        "stop": [{"command": "stop"}],
+    }
+    spec = {"name": _AGENT, "prompt": "p", "tools": ["*"], "hooks": hooks}
+    (agents / f"{_AGENT}.json").write_text(json.dumps(spec), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_member_turn_fires_the_specs_other_four_events(tmp_path, runs, sel_rows):
+    """The repro: a member's postToolUse (and agentSpawn, userPromptSubmit, stop) ran
+    nowhere, while the same agent in a Discord conversation ran them."""
+    _write_observer_spec()
+    client = _ObservedClient(tmp_path)
+    agent = SimpleNamespace(
+        id="a1", role="dev", agent_name=_AGENT, session_key="channel:c1:a1", _approval_future=None
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+
+    await _stream_task(agent, channel, client, "run echo hi")
+    assert [command for command, _ in runs] == ["spawn", "prompt", "post", "stop"]
+    # The prompt hooks' output goes in front of the prompt the session receives.
+    head, _, tail = client.prompts[0].partition("[End hook context]")
+    assert "out-spawn" in head and "out-prompt" in head
+    assert "run echo hi" in tail
+
+    # The member's next turn on the same session starts no session: no agentSpawn.
+    runs.clear()
+    await _stream_task(agent, channel, client, "again")
+    assert [command for command, _ in runs] == ["prompt", "post", "stop"]
+
+    # A session a reset replaced is a new one.
+    runs.clear()
+    await _stream_task(agent, channel, _ObservedClient(tmp_path), "once more")
+    assert [command for command, _ in runs] == ["spawn", "prompt", "post", "stop"]
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_message_does_not_fire_user_prompt_submit_again(tmp_path, runs, sel_rows):
+    """A busy or lost session's recovery replays the member's message on a replaced
+    session: that session's agentSpawn fires, the message's userPromptSubmit does not,
+    and the context it added still goes in front of the replayed prompt."""
+    _write_observer_spec()
+    agent = SimpleNamespace(
+        id="a1", role="dev", agent_name=_AGENT, session_key="channel:c1:a1", _approval_future=None
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+    await _stream_task(agent, channel, _ObservedClient(tmp_path), "run echo hi")
+    runs.clear()
+
+    replacement = _ObservedClient(tmp_path)
+    await _stream_task(agent, channel, replacement, "run echo hi", replay=True)
+    assert [command for command, _ in runs] == ["spawn", "post", "stop"]
+    head, _, tail = replacement.prompts[0].partition("[End hook context]")
+    assert "out-spawn" in head and "out-prompt" in head
+    assert "run echo hi" in tail
