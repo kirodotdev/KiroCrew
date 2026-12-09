@@ -4,10 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
-from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
-from kiro_crew.kas_workflows.router import reconnect_from_turn as reconnect_kas_workflow_from_turn
-
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
     from kiro_crew.dashboard.chat_turn.kas_step_mode import (
@@ -35,6 +31,13 @@ async def _turn_kas_workflows(
     *observes_run_parent* that an observe turn reads a run on the session this claim
     created (both read by ``_turn_admit``).
     """
+    # Imported by the first turn rather than at gateway start (``_turn_admit``).
+    from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
+    from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
+    from kiro_crew.kas_workflows.router import (
+        reconnect_from_turn as reconnect_kas_workflow_from_turn,
+    )
+
     client = turn.client
     is_new = turn.is_new
     message = turn.message

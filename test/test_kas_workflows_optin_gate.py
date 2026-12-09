@@ -11,11 +11,16 @@ engine endpoint, the route refusal, boot recovery and the chat surface.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
+import kiro_crew
 from kiro_crew.kas_workflows.engine import (
     ENGINE_CREW,
     ENGINE_KAS,
@@ -23,6 +28,8 @@ from kiro_crew.kas_workflows.engine import (
     engine_for,
     kas_workflows_enabled,
 )
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import default_timeout
 
 # `kas` is a native-workflows backend; `""` is not. (engine_for pins this.)
 KAS = "kas"
@@ -280,3 +287,46 @@ def test_workflow_settings_sends_explicit_enabled():
     off = with_client_meta_settings({}, workflow_settings(False))
     # Explicit False, not absent.
     assert off["_meta"]["kiro"]["settings"]["workflows"] == {"enabled": False}
+
+
+# ── A gateway start loads none of it before its socket binds ──
+
+
+def test_registering_the_routes_loads_no_kiro_workflows_module(tmp_path):
+    """``start_dashboard`` and ``start_api_server`` import the server and register its
+    MCP route table before the socket binds, whatever ``agent.kas_workflows`` says.
+
+    In a fresh interpreter, because this test module itself imports the handlers.
+    """
+    # Given: a fresh interpreter on this tree with an empty data home
+    feature = [
+        "kiro_crew.dashboard.handlers.kas_workflows",
+        "kiro_crew.dashboard.kas_workflow_triggers",
+        "kiro_crew.kas_workflows.router",
+    ]
+    program = (
+        "import json, sys\n"
+        "from aiohttp import web\n"
+        "from kiro_crew.dashboard import server\n"
+        "server._register_mcp_routes(web.Application())\n"
+        f"print(json.dumps([n for n in {feature!r} if n in sys.modules]))\n"
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    src = str(Path(kiro_crew.__file__).resolve().parents[1])
+    path = os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p)
+    env = {**os.environ, "KIROCREW_HOME": str(home), "HOME": str(home), "PYTHONPATH": path}
+
+    # When: it imports the server and registers the routes as a gateway start does
+    done = subprocess.run(
+        [sys.executable, "-c", program],
+        capture_output=True,
+        env=env,
+        timeout=default_timeout(),
+        check=False,
+        **UTF8_TEXT,
+    )
+
+    # Then: no Kiro Workflows handler, trigger or router module is loaded
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == []

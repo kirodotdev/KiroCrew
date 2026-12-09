@@ -29,10 +29,6 @@ from kiro_crew.dashboard.project_mcp_cards import (
 )
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
-from kiro_crew.kas_workflows.router import KasWorkflowRouter
-from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
-from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
-from kiro_crew.kas_workflows.router import session_binding as kas_session_binding
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
@@ -144,6 +140,9 @@ _WORKTREE_NOT_READY_TEXT = (
 
 def _drives_a_run_under(client: Any) -> bool:
     """Whether *client*'s Kiro Agent process drives a run under *client*'s own session."""
+    from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
+    from kiro_crew.kas_workflows.router import session_binding as kas_session_binding
+
     binding = kas_session_binding(client)
     return binding is not None and get_kas_workflow_router().drives_a_run_under(*binding)
 
@@ -1302,6 +1301,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
+    # Imported by the first turn rather than at gateway start: the router belongs
+    # to the opt-in ``agent.kas_workflows`` engine, off by default.
+    from kiro_crew.kas_workflows.router import KasWorkflowRouter
+    from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
+
     # A KAS workflow reconnect message (kiro_crew.kas_workflows.router) is the
     # other post-claim turn that dispatches no prompt: it reattaches the chat's
     # runs on the claimed session itself, so it is answered only here.
