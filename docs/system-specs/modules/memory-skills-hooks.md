@@ -2991,7 +2991,14 @@ failed read over a drawn picture (Refresh stays in the header), the failed read 
 memory data" and Refresh stay), and search by meaning not ready. A failure that is all an area shows is that
 area's state and has none: the failed first read (its Retry stays beside it) and the canvas that could not
 start. A closed notice stays gone for that failure; the next failure shows again whatever its text, and so
-does whatever a read leaves when it ends (`useClosable`). The tiles of the drawn picture are read from it in
+does whatever a read leaves when it ends (`useClosable`). Over a drawn graph every notice stands in one
+column over the canvas's top edge (`memoryGraph/GraphNotices.tsx`, `memory-graph-notices`), so none moves or
+resizes the canvas: the lit and box counts first, then a copy's status, then the failures, each on the card's own ground. The column takes no pointer events around
+what it holds, keeps clear of an open detail panel on the right; on a canvas under 676 px (12 + `NOTICES_MIN_PX` 280 +
+`PANEL_PX` 360 + 24) it takes the full width and at most half the height, and the panel starts under it
+(`MemoryGraphDetail`'s `top`), so no notice covers the panel's title, close, Edit or Forget. It ends above the zoom controls (and the
+select line while it shows); taller than that, it scrolls inside itself. With no graph drawn (the first
+read, an empty store) a notice stays in the card's flow. The tiles of the drawn picture are read from it in
 memory, so no tile read of its own fails. A swap keeps the titles and
 links read for views only when its revision is unchanged and nobody asked for
 it; it never moves the camera (a search read again updates what is lit), and a
