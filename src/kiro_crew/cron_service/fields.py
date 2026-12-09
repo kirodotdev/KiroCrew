@@ -137,6 +137,14 @@ _NOTIFY_ONLY_MESSAGE_ONLY = (
     "A reminder (notify_only) delivers its message as written: it cannot also "
     "run a script, a command or several agents."
 )
+# ``silent`` leaves notifying to the agent's own ``send_message``; a reminder runs
+# no agent, so a silent one would reach nobody while its run reads as a success.
+_NOTIFY_ONLY_NOT_SILENT = (
+    "A reminder (notify_only) is delivered as written, and silent turns that "
+    "delivery off: it has no agent turn to notify instead. Leave silent off, or "
+    "make it a message job without notify_only and let the agent decide when to "
+    "notify."
+)
 _NEW_CHAT_PER_RUN_AGENT_ONLY = (
     "A new chat per run applies to a single-agent (message) job: a script, "
     "command or multi-agent job never opens a chat tab."
@@ -461,6 +469,8 @@ def build_job(
         raise ValueError(_PROJECT_PATH_AGENT_ONLY)
     if notify_only and (command or script or agent_sequence_dispatches(agent_sequence or [])):
         raise ValueError(_NOTIFY_ONLY_MESSAGE_ONLY)
+    if notify_only and silent:
+        raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
     project_path = resolve_project_path(project_path)
     validate_create_timeouts(timeout, timeout_secs, command=command, script=script)
     _auto_pause = (
@@ -598,6 +608,8 @@ def apply_job_update(
         job.command or job.script or agent_sequence_dispatches(job.agent_sequence)
     ):
         raise ValueError(_NEW_CHAT_PER_RUN_AGENT_ONLY)
+    if bool(kwargs.get("silent")) and job.notify_only is True:
+        raise ValueError(_NOTIFY_ONLY_NOT_SILENT)
     if "on_tab_close" in kwargs:
         validate_on_tab_close(kwargs["on_tab_close"])
     if (
