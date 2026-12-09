@@ -1,7 +1,7 @@
 """Track S3: launch the Kiro Crew backend headless and supervise the process tree.
 
 This package owns the container entrypoint. It runs the startup order the
-contract makes a correctness requirement (`docs/system-specs/modules/aws-control.md`, "Four
+contract makes a correctness requirement (`docs/system-specs/modules/cloud.md`, "Four
 processes, one task"): gate the environment and install the bundle, claim writer ownership
 in the bucket, restore the authority files, then the backend, then the front process, then
 the backup sidecar. It also owns shutdown, which terminates process *groups* rather than

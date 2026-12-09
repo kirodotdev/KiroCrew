@@ -1,9 +1,8 @@
 """Registration seams a core feature asks and an app fills, so core never imports an app.
 
-Some core features need something only an app ships. The MicroVM remote-crew lane
-builds its image from the crew container runtime the aws-control app carries. The
-paid-service consent cards and the composer's project pill resolve an AWS profile
-through that app's account policy. A stop of a legacy autonudge loop asks whether
+Some core features need something only an app ships. The paid-service consent cards
+and the composer's project pill resolve an AWS profile through the aws-control app's
+account policy. A stop of a legacy autonudge loop asks whether
 an app reads the stopped row back. The chat create paths accept the slot mode an app's
 throwaway worker slots are born with. Core names each such need as a SEAM here and asks
 for its provider when it runs. The app registers the provider, and core never imports
@@ -61,8 +60,9 @@ from typing import Protocol, cast
 
 logger = logging.getLogger(__name__)
 
-#: The crew container runtime the remote-crew image is built from. Provider:
-#: :class:`CrewRuntime`.
+#: The crew container runtime the remote-crew image is built from. No core caller asks
+#: it: the runtime ships with core (:mod:`kiro_crew.crew_image`). The name stays so a
+#: provider module that still registers it is not refused.
 SEAM_CREW_RUNTIME = "crew_runtime"
 #: Which AWS profile an account-level paid service runs under, and what kind of
 #: sign-in a profile uses. Provider: :class:`AwsAccountPolicy`.
@@ -81,19 +81,6 @@ BUILTIN_SEAMS_MODULE = "seams"
 #: The ``module:function`` in an adopted former built-in's tree that registers its
 #: providers, called with a registry that takes the record's own id alone.
 ADOPTED_SEAMS_HOOK = "backend.seams:register"
-
-
-class CrewRuntime(Protocol):
-    """The crew container runtime: its directory on disk.
-
-    The bundle digest the image cache keys on is not asked here: core's own bundle
-    builder (:mod:`kiro_crew.crew_packaging.build`) computes it.
-    """
-
-    @property
-    def runtime_dir(self) -> Path:
-        """The directory that holds ``Dockerfile``, ``Dockerfile.crew`` and ``container/``."""
-        ...
 
 
 class AwsAccountPolicy(Protocol):
@@ -195,11 +182,6 @@ def provider(seam: str) -> object | None:
     with _lock:
         held = _providers.get(seam)
     return held[1] if held is not None else None
-
-
-def crew_runtime() -> CrewRuntime | None:
-    """The :data:`SEAM_CREW_RUNTIME` provider, or ``None``."""
-    return cast("CrewRuntime | None", provider(SEAM_CREW_RUNTIME))
 
 
 def aws_account_policy() -> AwsAccountPolicy | None:

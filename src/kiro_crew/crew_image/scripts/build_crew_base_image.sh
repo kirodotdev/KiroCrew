@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the AWS Control crew BASE image from a checkout.
+# Build the crew BASE image from a checkout.
 #
-# src/kiro_crew/apps/builtins/aws_control/crew/runtime/Dockerfile names this
+# src/kiro_crew/crew_image/runtime/Dockerfile names this
 # script as the producer of the wheel it installs, and the script did not exist:
 # the image that merged in #9223 could not be built from a clean checkout at all,
 # because `runtime/vendor/` holds only a `.gitkeep` and nothing else in the tree
@@ -18,13 +18,13 @@
 # not folded in here.
 #
 # Usage:
-#   src/kiro_crew/apps/builtins/aws_control/crew/scripts/build_crew_base_image.sh [--tag TAG]
+#   src/kiro_crew/crew_image/scripts/build_crew_base_image.sh [--tag TAG]
 #
 #   --tag  image tag to build (default: kirocrew-crew-base:dev)
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../../../../.." && pwd)" # src/kiro_crew/apps/builtins/aws_control/crew/scripts
+readonly REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)" # src/kiro_crew/crew_image/scripts
 readonly RUNTIME_DIR="$(dirname "${SCRIPT_DIR}")/runtime"
 readonly VENDOR_DIR="${RUNTIME_DIR}/vendor"
 
@@ -143,4 +143,4 @@ docker image inspect "${TAG}" --format '    id:   {{.Id}}
     arch: {{.Architecture}}'
 echo
 echo "This is the BASE image. Add one crew on top with:"
-echo "  src/kiro_crew/apps/builtins/aws_control/crew/scripts/build_crew_image.sh --base <repo@sha256:...> --bundle <bundle-dir>"
+echo "  src/kiro_crew/crew_image/scripts/build_crew_image.sh --base <repo@sha256:...> --bundle <bundle-dir>"

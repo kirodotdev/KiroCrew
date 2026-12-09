@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Discover the AWS Control crew image recipes and derive how to build each one.
+"""Discover the crew image recipes and derive how to build each one.
 
 WHY THIS EXISTS RATHER THAN TWO NAMES IN A WORKFLOW. The defect this lane closes
 is not "the crew image did not build" but "a check existed and covered one
@@ -53,7 +53,7 @@ from pathlib import Path
 
 #: The crew tree, from the repository root: this file sits in its ``scripts/``,
 #: beside the ``runtime/`` whose recipes it plans.
-CREW_SUBPATH = "src/kiro_crew/apps/builtins/aws_control/crew"
+CREW_SUBPATH = "src/kiro_crew/crew_image"
 
 ROOT = Path(__file__).resolve().parents[1 + len(Path(CREW_SUBPATH).parts)]
 
@@ -382,7 +382,7 @@ def make_bundle(out: Path) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Derive the AWS Control crew image build plan from the tree.",
+        description="Derive the crew image build plan from the tree.",
     )
     parser.add_argument(
         "--tsv",

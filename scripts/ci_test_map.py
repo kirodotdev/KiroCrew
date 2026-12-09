@@ -201,7 +201,7 @@ NO_GUARD = "corpus_gates found no guard test"
 
 # Where pytest collects (setup.cfg `testpaths`). A changed test file outside
 # these is not a test pytest would run, so it falls back like any other file.
-TESTPATHS = ("test/", "src/kiro_crew/apps/builtins/")
+TESTPATHS = ("test/", "src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")
 
 # Shared with the recorder (`scripts/ci_test_file_map.py`), which names the same four.
 CORE_LIST = "scripts/ci_test_map_core.txt"

@@ -327,7 +327,7 @@ custom-rules:
         rootdir conftest plus that app's own
         `tests/conftest.py` where one exists (`auto_improvement` has one;
         the other apps do not), and
-        `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
+        `src/kiro_crew/crew_image/runtime/container_tests/` sees the rootdir conftest
         plus its own.
         So a test there gets the host floor -- which now includes the data home,
         the import-time `~/.kiro` bindings, the SEL dir, the subagent registry,

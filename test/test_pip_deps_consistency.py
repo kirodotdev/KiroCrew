@@ -78,6 +78,10 @@ _EXCLUDED_SUBTREES: tuple[str, ...] = (
     # The Strands gate module runs inside the Strands project's own venv (strands,
     # strands_harness), started by the Strands CLI; the gateway only hashes it.
     "agent_sdk/gate_extensions/strands/",
+    # The crew container image's build context runs inside that image, whose own pins
+    # are container/requirements.txt (fastapi, uvicorn, boto3); the gateway never
+    # imports it.
+    "crew_image/runtime/",
 )
 
 

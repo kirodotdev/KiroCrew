@@ -383,7 +383,7 @@ def build_app(
     fetch. Production leaves it None and gets a lazily built
     :class:`~container.front.transcript.S3TranscriptReader`; a test passes a fake
     with a ``get`` and no credentials. It is keyword-only so the public seam
-    named in ``docs/system-specs/modules/aws-control.md`` (``build_app(settings)``) still holds.
+    named in ``docs/system-specs/modules/cloud.md`` (``build_app(settings)``) still holds.
     """
     # Before the app exists, so it cannot be missing for a request. Under uvicorn's own
     # logging configuration this process's module loggers resolve to WARNING with no

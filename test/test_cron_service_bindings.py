@@ -423,13 +423,15 @@ def test_no_owner_imports_the_facade_but_through_its_seams(owner: str) -> None:
 
 def _test_tree_files() -> Iterator[Path]:
     """The files pytest collects tests or fixtures from: the root conftest, ``test/``, and
-    the test modules and conftests under ``src/kiro_crew/apps/builtins``."""
+    the test modules and conftests under ``src/kiro_crew/apps/builtins`` and
+    ``src/kiro_crew/crew_image``."""
     yield _REPO / "conftest.py"
     yield from sorted((_REPO / "test").rglob("*.py"))
-    for path in sorted((_REPO / "src" / "kiro_crew" / "apps" / "builtins").rglob("*.py")):
-        rel = path.relative_to(_REPO).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            yield path
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        for path in sorted(_REPO.joinpath("src", "kiro_crew", *tree).rglob("*.py")):
+            rel = path.relative_to(_REPO).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                yield path
 
 
 def _loop_names(tree: ast.Module, line: int) -> list[str] | None:
