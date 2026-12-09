@@ -24,8 +24,9 @@ marked ``certain: False``:
 * ``ctx.parallel(<not a literal list or tuple>)`` — fan-out width is a runtime value.
 * ``ctx.pipeline(...)`` — width times stage count, both runtime.
 * ``ctx.workflow(...)`` — a nested workflow, whose own body is not read here.
-* ``ctx.phase(<not a literal string>)`` — work certainly happens, under a name only
-  the run knows, so it cannot be paired with a ``phase_started`` event at all.
+* ``ctx.phase(<not a literal string>)``, and a ``ctx.agent(..., phase=...)`` whose value is
+  neither a string literal nor a falsy constant — work certainly happens, under a name
+  only the run knows, so it cannot be paired with a ``phase_started`` event at all.
 * ``<helper>(...)`` where ``helper`` is defined in the script — inside the
   entrypoint, or at module level and either handed the context or reading the
   injected global ``ctx`` (itself or through another such helper) — the validator
@@ -387,6 +388,26 @@ class _Planner:
         target["nodes"].append({"kind": kind, "label": label, "certain": certain})
         self._nodes += 1
 
+    def _add_agent(self, call: ast.Call, *, certain: bool) -> None:
+        """One ``ctx.agent`` box, filed where the runner files it: ``phase or`` the current.
+
+        A falsy constant (``phase=""``, ``phase=None``) keeps the current phase, as the
+        runner's ``or`` does. Any other value that is not a string literal names a phase
+        only the run knows, so it is fenced like ``ctx.phase(<not a literal>)``. A box
+        that may not run, filed into a named phase, is fenced there too: the enclosing
+        region's own marker sits in the current phase only.
+        """
+        value = next((kw.value for kw in call.keywords if kw.arg == "phase"), None)
+        if isinstance(value, ast.Constant) and not value.value:
+            value = None
+        phase = _literal_str(value)
+        if value is not None and phase is None:
+            self._add("unknown", "phase", certain=False)
+            certain = False
+        elif phase is not None and not certain:
+            self._add("unknown", "phase", certain=False, phase=phase)
+        self._add("agent", _agent_label(call), certain=certain, phase=phase)
+
     # --- statements ---------------------------------------------------------
 
     def visit_body(self, body: list[ast.stmt], *, certain: bool) -> None:
@@ -490,11 +511,7 @@ class _Planner:
         """Model *call* if it is one this module draws. True when fully consumed."""
         method = _ctx_method(call, self._ctx)
         if method == "agent":
-            phase = None
-            for kw in call.keywords:
-                if kw.arg == "phase":
-                    phase = _literal_str(kw.value)
-            self._add("agent", _agent_label(call), certain=certain, phase=phase)
+            self._add_agent(call, certain=certain)
             return True
         if method == "parallel":
             self._visit_parallel(call, certain=certain)
@@ -544,7 +561,7 @@ class _Planner:
                 inner = _unwrap(inner.body)
             if _ctx_method(inner, self._ctx) == "agent":
                 assert isinstance(inner, ast.Call)  # _ctx_method implies Call
-                self._add("agent", _agent_label(inner), certain=certain)
+                self._add_agent(inner, certain=certain)
             else:
                 # A task that is not literally an agent call — a helper thunk, a
                 # nested parallel, anything. One node, no claim about its contents.

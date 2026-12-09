@@ -2159,12 +2159,21 @@ stored row cannot disagree. The bound travels as
 title and the runner emits that title whole: without the number, a cut title would
 read as a phase the plan missed.
 
+A `ctx.agent` box is filed where the runner files the call, under `phase or` the
+current phase, for a plain call and for a literal `ctx.parallel` element alike: a
+string-literal `phase=` names its phase, and a falsy one (`phase=""`) keeps the current
+phase. A box filed under the wrong phase shifts every later box of that phase, because
+the graph pairs boxes by position. A box that may not run (inside a branch or loop) and
+names a phase gets an `unknown` `phase` node in that phase too, since the region's own
+marker sits only in the current phase.
+
 An `unknown` node is the whole safety property. A construct whose shape depends on a
 runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` with
 `except*`) / `match`, a
 conditional expression, a comprehension, `ctx.parallel` over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
-literal (the title is read positionally or as `title=`, as the runner accepts both), and
+literal (the title is read positionally or as `title=`, as the runner accepts both), a
+`ctx.agent` whose `phase=` is neither a string literal nor a falsy constant, and
 a call into a helper the script defines (inside `workflow(ctx)`, or at module level
 and either handed the context or reading the injected global `ctx`, directly or
 through another such helper) each contribute exactly one `unknown` node
