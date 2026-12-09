@@ -8639,6 +8639,9 @@
       "previous_terminal": "Terminal anterior",
       "next_terminal": "Terminal siguiente",
       "stop_reply": "Detener la respuesta",
+      "recent_filter_day": "Filtro Recientes: último día",
+      "recent_filter_week": "Filtro Recientes: últimos 7 días",
+      "recent_filter_off": "Filtro Recientes: desactivado",
       "clear_terminal": "Borrar el terminal",
       "toggle_dictation_mute": "Silenciar o activar el dictado"
     },

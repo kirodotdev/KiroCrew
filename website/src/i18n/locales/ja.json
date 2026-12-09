@@ -8317,6 +8317,9 @@
       "previous_terminal": "前のターミナル",
       "next_terminal": "次のターミナル",
       "stop_reply": "返信を停止",
+      "recent_filter_day": "最近フィルター: 過去 1 日",
+      "recent_filter_week": "最近フィルター: 過去 7 日",
+      "recent_filter_off": "最近フィルター: オフ",
       "clear_terminal": "ターミナルをクリア",
       "toggle_dictation_mute": "音声入力のミュートを切り替え"
     },
