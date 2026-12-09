@@ -7524,7 +7524,10 @@ health watch does not report healthy, that sends memory off the machine without 
 Bot's store (`multi_store: false` for a store other than `default`), or that is asked
 for in a Shared Crew, gives a route with `unavailable` set. Prompts then carry
 `[Memory unavailable] <name> did not answer (...)`, recall carries a notice, and
-`learn_add` answers `refused` / `provider_unavailable`. Crew's own memory never stands
+`learn_add` answers `refused` / `provider_unavailable`; `learn_list`, `learn_remove`
+and `learn_update` name the route's reason (`too_many_lessons` too, for a remove or
+update past the scan bound) instead of "no lessons", "nothing matches" or "cannot change
+a tier". Crew's own memory never stands
 in. A resolver fault for a configured provider reads the same way
 (`chokepoints.session_route`).
 
