@@ -115,7 +115,7 @@ async def adopt_task_rows(self: TaskRunner) -> "_runner_adapter.AdoptReport | No
         # The row's own ``params.task_id`` names its run, as ``_resume`` reads it: the
         # id ends in ``~N`` for a resumed or retried run, and a spec stem may hold a
         # ``~`` too, so parsing the id is only the fallback for a row without one: the
-        # exact id, then ``owner_of``, which drops the ``~N`` but cuts at the first ``~``.
+        # exact id, then ``owner_of``, which drops the ``:task<N>`` and ``~N`` suffixes.
         try:
             rec = await store.run(store.get, rec_id)
         except TaskStoreUnavailable:
