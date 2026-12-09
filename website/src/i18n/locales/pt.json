@@ -8591,7 +8591,6 @@
       "conductor_send_failed": "Não foi possível enviar a mensagem",
       "conductor_working": "Trabalhando…",
       "error_title": "Não foi possível atualizar a superfície",
-      "open_thread": "Abrir conversa",
       "protect": "Proteger dos agentes",
       "protected_hint": "Os agentes não podem alterar esta seção",
       "state_blocked": "Bloqueado",
@@ -8599,10 +8598,7 @@
       "state_failed": "Falhou",
       "state_running": "Em andamento",
       "state_waiting": "Aguardando",
-      "thread": "Conversa",
-      "thread_title": "Conversa · {{section}}",
       "tool_conductor": "Maestro da superfície",
-      "tool_thread": "Conversa",
       "unprotect": "Deixar os agentes editarem",
       "untitled_section": "Seção sem título",
       "conductor_needs_you": "Needs your OK"

@@ -47,8 +47,7 @@ space rather than rebuilding it, unless the person asks you to tidy it.
 A step that cannot apply refuses the whole call with the reason; fix it and send the
 call again. If the canvas changed under you, read the summary again first.
 
-Anchors on a canvas: {{"section": "<section id>"}} names a section; a thread started
-by clicking a spot also carries that spot as {{"x": ..., "y": ...}}.
+Anchors on a canvas: {{"section": "<section id>"}} names a section.
 
 """
 

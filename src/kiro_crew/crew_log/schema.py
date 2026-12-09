@@ -92,8 +92,8 @@ KIND_SURFACE = "surface"
 #: someone remembering to list it.
 #:
 #: A surface's log is a fourth kind for the reason a member's is a third, plus one
-#: of its own: a surface outlives every conversation that works on it. Its
-#: threads, access rules and status recorded in a conductor's session units would
+#: of its own: a surface outlives the conversation that works on it. Its access
+#: rules and status recorded in a conductor's session units would
 #: drop out when retention removes a closed unit, so the surface gets a unit no
 #: sweep ages, removed only when the surface is deleted.
 KINDS: frozenset[str] = frozenset({KIND_CREW, KIND_SESSION, KIND_MEMBER, KIND_SURFACE})
@@ -120,11 +120,11 @@ TYPE_OWNERSHIP: dict[str, frozenset[str]] = {
     # the same sense it has messages -- what differs is the unit the file belongs
     # to, which is the kind's job to say.
     KIND_MEMBER: frozenset({"member", "activity", "slot", "patrol"}),
-    # One surface's state: the surface itself (its target and conductor), the
-    # threads anchored on it, who may change which part of it, and the status
-    # drawn over it. A thread's messages are not here; they stay in the thread's
-    # own conversation, which ``thread/opened`` names.
-    KIND_SURFACE: frozenset({"surface", "thread", "access", "status"}),
+    # One surface's state: the surface itself (its target and conductor), who may
+    # change which part of it, and the status drawn over it. The conductor's
+    # messages are not here; they stay in its own conversation, which
+    # ``surface/conductor_set`` names.
+    KIND_SURFACE: frozenset({"surface", "access", "status"}),
     KIND_SESSION: frozenset(
         {
             "session",

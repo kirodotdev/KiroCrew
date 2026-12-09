@@ -5,11 +5,12 @@ MCP-only, under the strict ``/api/surface/agent`` prefix (``server_internal_path
 loopback plus the internal secret, never a cookie. The surface a call acts on is
 never named by the caller. It is the one the calling conversation works on: the
 session key must be one the transport attests, its dashboard slot must carry a
-``surface_tag``, and the surface unit must name that slot as its conductor or as the
-open thread the tag names (:func:`kiro_crew.surfaces.store.surface_for_conversation`).
-A conversation that is not on a surface is refused with ``not_on_surface``.
+``surface_tag``, and the surface unit must name that slot as its conductor
+(:func:`kiro_crew.surfaces.store.surface_for_conversation`). A conversation that is
+not a surface's conductor is refused with ``not_on_surface``, the conductor's own
+workers included: they report to the conductor, which is the board's one writer.
 
-* ``GET  /api/surface/agent/state``        -> the record, with the caller's role
+* ``GET  /api/surface/agent/state``        -> the record
 * ``POST /api/surface/agent/status``       ``{"anchor", "state", "label"?}``
 * ``POST /api/surface/agent/status/clear`` ``{"anchor"}``
 * ``POST /api/surface/agent/canvas``       ``{"steps": [...]}`` -> edits the canvas target
@@ -76,8 +77,8 @@ def _over_quota(slot_key: str, *, now: float | None = None) -> bool:
         return False
 
 
-async def _resolve(request: web.Request) -> "tuple[str, str, str]":
-    """``(slot key, surface id, thread id or "")`` for the verified caller."""
+async def _resolve(request: web.Request) -> "tuple[str, str]":
+    """``(slot key, surface id)`` for the verified caller, its surface's conductor."""
     from kiro_crew.dashboard.handlers._shared import _read_session_key
     from kiro_crew.dashboard.session_control import caller_slot_key
     from kiro_crew.member_memory_auth import session_key_is_attested
@@ -107,8 +108,7 @@ async def _resolve(request: web.Request) -> "tuple[str, str, str]":
     )
     if found is None:
         raise _Refused(403, "not_on_surface", "this conversation is not working on a surface")
-    surface_id, thread_id = found
-    return slot_key, surface_id, thread_id
+    return slot_key, found
 
 
 #: The largest batch of canvas steps this door reads.
@@ -128,29 +128,25 @@ async def _body(request: web.Request, limit: int = MAX_BODY_BYTES) -> dict[str, 
     return body
 
 
-def _answer(record: surfaces.SurfaceRecord, thread_id: str) -> dict[str, Any]:
-    return {
-        "surface": record.to_dict(),
-        "role": "thread" if thread_id else "conductor",
-        "thread": thread_id or None,
-    }
+def _answer(record: surfaces.SurfaceRecord) -> dict[str, Any]:
+    return {"surface": record.to_dict(), "role": "conductor"}
 
 
 async def api_surface_agent_state(request: web.Request) -> web.Response:
     """GET /api/surface/agent/state -- the caller's surface record."""
     try:
-        _slot_key, surface_id, thread_id = await _resolve(request)
+        _slot_key, surface_id = await _resolve(request)
         record = await asyncio.to_thread(surfaces.read, surface_id)
     except _Refused as exc:
         return exc.response
     except surfaces.SurfaceError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
-    return web.json_response(_answer(record, thread_id))
+    return web.json_response(_answer(record))
 
 
 async def _append(request: web.Request, entry_type: str, fields: tuple[str, ...]) -> web.Response:
     try:
-        slot_key, surface_id, thread_id = await _resolve(request)
+        slot_key, surface_id = await _resolve(request)
         if _over_quota(slot_key):
             raise _Refused(
                 429,
@@ -174,7 +170,7 @@ async def _append(request: web.Request, entry_type: str, fields: tuple[str, ...]
         return exc.response
     except surfaces.SurfaceError as exc:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
-    return web.json_response({"ok": True, **_answer(record, thread_id)})
+    return web.json_response({"ok": True, **_answer(record)})
 
 
 async def api_surface_agent_status(request: web.Request) -> web.Response:
@@ -255,7 +251,7 @@ async def api_surface_agent_canvas(request: web.Request) -> web.Response:
     )
 
     try:
-        slot_key, surface_id, _thread_id = await _resolve(request)
+        slot_key, surface_id = await _resolve(request)
         if _over_quota(slot_key):
             raise _Refused(
                 429,
@@ -357,7 +353,7 @@ def _embeds_now(doc: dict[str, Any]) -> str:
 async def api_surface_agent_canvas_summary(request: web.Request) -> web.Response:
     """GET /api/surface/agent/canvas/summary -- the board summary of the surface's canvas."""
     try:
-        _slot_key, surface_id, _thread_id = await _resolve(request)
+        _slot_key, surface_id = await _resolve(request)
         raw = request.query.get("ids", "")
         ids = [i for i in raw.split(",") if i][:MAX_FULL_SHAPES]
         pattern = request.query.get("pattern", "")[:40]

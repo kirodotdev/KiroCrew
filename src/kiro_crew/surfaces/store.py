@@ -37,9 +37,6 @@ from kiro_crew.crew_log.entry_types import (
     SURFACE_CONDUCTOR_SET_TYPE,
     SURFACE_ENTRY_TYPES,
     SURFACE_OPENED_TYPE,
-    THREAD_ANCHOR_CHANGED_TYPE,
-    THREAD_CLOSED_TYPE,
-    THREAD_OPENED_TYPE,
 )
 from kiro_crew.crew_log.errors import CODE_NO_LEDGER, CrewLogError
 from kiro_crew.crew_log.schema import KIND_SURFACE, Entry
@@ -60,7 +57,7 @@ from kiro_crew.surfaces.record import (
     fold_surface,
     record_from_dict,
 )
-from kiro_crew.surfaces.tag import THREAD_ID_RE, surface_tag
+from kiro_crew.surfaces.tag import surface_tag
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +66,7 @@ logger = logging.getLogger(__name__)
 SURFACE_ID_PREFIX = "srf_"
 
 #: The types the person writes through the Artifacts page.
-PERSON_TYPES: frozenset[str] = frozenset(
-    {
-        SURFACE_CONDUCTOR_SET_TYPE,
-        THREAD_OPENED_TYPE,
-        THREAD_ANCHOR_CHANGED_TYPE,
-        THREAD_CLOSED_TYPE,
-        ACCESS_SET_TYPE,
-    }
-)
+PERSON_TYPES: frozenset[str] = frozenset({SURFACE_CONDUCTOR_SET_TYPE, ACCESS_SET_TYPE})
 
 #: The types an agent on the surface writes through its tools.
 AGENT_TYPES: frozenset[str] = frozenset({STATUS_SET_TYPE, STATUS_CLEARED_TYPE})
@@ -91,7 +80,6 @@ MAX_ANCHOR_BYTES = 2048
 MAX_LABEL_CHARS = 200
 MAX_NAME_CHARS = 200
 MAX_ACCESS_RULES = 200
-MAX_THREADS = 500
 
 _SAVEPOINT_FILE = "surface-record.json"
 _SAVEPOINT_FORMAT = 1
@@ -283,25 +271,7 @@ def _check(record: SurfaceRecord, entry_type: str, data: dict[str, Any]) -> None
         raise _refuse(
             "bad_anchor", f"an anchor is a non-empty object of at most {MAX_ANCHOR_BYTES} bytes"
         )
-    if entry_type == THREAD_OPENED_TYPE:
-        thread_id = data.get("thread")
-        if not isinstance(thread_id, str) or not THREAD_ID_RE.match(thread_id):
-            raise _refuse("bad_thread_id", "a thread id is one plain name of at most 64 characters")
-        if thread_id in record.threads:
-            raise _refuse("thread_exists", "this surface already has a thread with that id")
-        if len(record.threads) >= MAX_THREADS:
-            raise _refuse("too_many_threads", f"a surface holds at most {MAX_THREADS} threads")
-    elif entry_type in (THREAD_ANCHOR_CHANGED_TYPE, THREAD_CLOSED_TYPE):
-        thread = record.threads.get(data.get("thread", ""))
-        if thread is None:
-            raise _refuse("unknown_thread", "this surface has no thread with that id")
-        if thread.closed:
-            raise _refuse("thread_closed", "that thread is closed")
-        if entry_type == THREAD_ANCHOR_CHANGED_TYPE:
-            lost = data.get("lost") is True
-            if lost == ("anchor" in data):
-                raise _refuse("bad_anchor_change", "send either 'anchor' or 'lost': true")
-    elif entry_type == ACCESS_SET_TYPE:
+    if entry_type == ACCESS_SET_TYPE:
         rules = data.get("rules", [])
         if len(rules) > MAX_ACCESS_RULES:
             raise _refuse("too_many_rules", f"at most {MAX_ACCESS_RULES} access rules")
@@ -470,35 +440,23 @@ def repair(store: Any) -> dict[str, int]:
 # --------------------------------------------------------------------------- #
 
 
-def _tag_parts(raw: Any) -> "tuple[str, str] | None":
-    tag = surface_tag(raw)
-    if tag is None:
-        return None
-    return tag["id"], tag.get("thread", "")
-
-
-def surface_for_conversation(slot_key: str, tag: Any) -> "tuple[str, str] | None":
-    """``(surface id, thread id or "")`` for the conversation *slot_key*, or ``None``.
+def surface_for_conversation(slot_key: str, tag: Any) -> "str | None":
+    """The id of the surface the conversation *slot_key* conducts, or ``None``.
 
     *tag* is the conversation's ``surface_tag``. It only says where to look: the
-    unit must name this same conversation as its conductor, or as the thread the tag
-    names, before the conversation is treated as working on the surface. A tag on a
-    conversation the unit does not name, or on a closed thread, grants nothing.
+    unit must name this same conversation as its conductor before the conversation
+    is treated as working on the surface. A tag on a conversation the unit does not
+    name grants nothing.
     """
-    parts = _tag_parts(tag)
-    if parts is None:
+    parsed = surface_tag(tag)
+    if parsed is None:
         return None
-    surface_id, thread_id = parts
+    surface_id = parsed["id"]
     try:
         record = read(surface_id)
     except SurfaceError:
         return None
-    if thread_id:
-        thread = record.threads.get(thread_id)
-        if thread is None or thread.closed or thread.conversation != slot_key:
-            return None
-        return surface_id, thread_id
     conductor = record.conductor or {}
     if conductor.get("conversation") != slot_key:
         return None
-    return surface_id, ""
+    return surface_id

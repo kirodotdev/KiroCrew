@@ -1,5 +1,5 @@
 /**
- * The conductor's or a thread's conversation, in the canvas page's right column. Mounted only
+ * The surface conductor's conversation, in the canvas page's right column. Mounted only
  * while one is open, so the canvas page needs no router or store until then.
  */
 

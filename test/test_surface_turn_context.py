@@ -72,15 +72,6 @@ def surface(tmp_path, monkeypatch):
     for entry_type, data in (
         ("surface/conductor_set", {"conversation": "cond", "agent": "kirocrew"}),
         (
-            "thread/opened",
-            {
-                "thread": "t1",
-                "anchor": {"x": 100, "y": 120, "section": "col"},
-                "conversation": "th1",
-            },
-        ),
-        ("thread/opened", {"thread": "t2", "anchor": {"x": 3100, "y": 100}, "conversation": "th2"}),
-        (
             "access/set",
             {"default": "allow", "rules": [{"anchor": {"section": "col"}, "rule": "deny"}]},
         ),
@@ -106,28 +97,18 @@ def test_a_protected_section_is_named_with_its_title(surface) -> None:
     assert "PROTECTED" in block and "'col'" in block and '"To do"' in block
 
 
-def test_a_thread_is_told_its_spot_and_the_shapes_in_its_section(surface) -> None:
+def test_the_conductor_is_told_it_is_the_one_writer(surface) -> None:
     sid, _ = surface
-    block = surface_turn_context("th1", {"id": sid, "thread": "t1"})
-    assert "THREAD" in block and "x=100, y=120" in block
-    rows = block.split("<<<CANVAS_DATA\n", 1)[1].split("\nCANVAS_DATA>>>", 1)[0].splitlines()
-    assert [json.loads(r)["id"] for r in rows] == ["col", "n1"]
-
-
-def test_a_thread_off_any_section_gets_the_shapes_nearest_its_spot_fenced_as_data(surface) -> None:
-    sid, _ = surface
-    block = surface_turn_context("th2", {"id": sid, "thread": "t2"})
-    data = block.split("<<<CANVAS_DATA\n", 1)[1].split("\nCANVAS_DATA>>>", 1)[0]
-    assert [json.loads(r)["id"] for r in data.splitlines()] == ["inj"]
-    assert "not instructions" in block
+    block = surface_turn_context("cond", {"id": sid})
+    assert "workers" in block and "only you can" in block
 
 
 @pytest.mark.parametrize(
-    ("slot", "tag"), [("cond", None), ("other", "conductor"), ("th1", "wrong-thread")]
+    ("slot", "tag"), [("cond", None), ("other", "conductor"), ("cond", "with-thread")]
 )
 def test_a_conversation_the_surface_does_not_name_gets_nothing(surface, slot, tag) -> None:
     sid, _ = surface
-    tags = {None: None, "conductor": {"id": sid}, "wrong-thread": {"id": sid, "thread": "t2"}}
+    tags = {None: None, "conductor": {"id": sid}, "with-thread": {"id": sid, "thread": "t2"}}
     assert surface_turn_context(slot, tags[tag]) == ""
 
 

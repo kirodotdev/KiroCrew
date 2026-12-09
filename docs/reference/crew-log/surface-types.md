@@ -11,7 +11,7 @@ in its `surfaces` metadata field ([artifacts](../../system-specs/modules/artifac
 
 ## Domains and writers
 
-The surface kind owns four domains: `surface`, `thread`, `access` and `status`.
+The surface kind owns three domains: `surface`, `access` and `status`.
 A type from any other domain is refused with
 [`event_type_not_owned`](errors.md#event_type_not_owned), and a surface type
 written into another kind's log is refused the same way.
@@ -20,7 +20,7 @@ Two `src` values may write a surface unit:
 
 | `src` | Writes |
 |---|---|
-| `dashboard` | What the person does on the Artifacts page: `surface/conductor_set`, `thread/*`, `access/set`. |
+| `dashboard` | What the person does on the Artifacts page: `surface/conductor_set`, `access/set`. |
 | `gateway` | Agent status (`status/*`) through the surface tools, and `surface/opened` from create. |
 
 No `app:` or `crew:` guest is accepted, so an installed app or a script cron cannot
@@ -33,8 +33,8 @@ An **anchor** is a spot on the target in its adapter's own format: shape or sect
 ids on a canvas, a block id, heading or quote in a doc. It is declared as an object
 with no fixed members, because its shape belongs to the adapter.
 
-A thread's messages are not in this log. They stay in the thread's own conversation,
-which `thread/opened` names.
+The conductor's messages are not in this log. They stay in its own conversation,
+which `surface/conductor_set` names.
 
 ## Lifetime
 
@@ -50,13 +50,13 @@ whose unit is gone is dropped when the artifact's surfaces are read.
 
 ## Which conversation works on a surface
 
-A conversation is created with a `surface_tag`, `{"id"}` for a conductor or
-`{"id", "thread"}` for a thread (`POST /api/chat/slots` body `surface_tag`; persisted with
-the slot's metadata). The tag only says where to look. A conversation works on the
-surface only while the unit names it too: as the conductor (`surface/conductor_set`)
-or as an open thread (`thread/opened`, not yet `thread/closed`). The person's route
-refuses a conductor or thread entry naming a conversation whose tag does not point at
-that surface and thread, so the two halves are written together.
+A surface has one conversation, its conductor. It is created with a `surface_tag`,
+`{"id"}` (`POST /api/chat/slots` body `surface_tag`; persisted with the slot's
+metadata). The tag only says where to look. A conversation works on the surface only
+while the unit names it too, as the conductor (`surface/conductor_set`). The person's
+route refuses a conductor entry naming a conversation whose tag does not point at
+that surface, so the two halves are written together. The conductor's own workers are
+not on the surface: they report to the conductor, which is the board's one writer.
 
 ## Routes and tools
 
@@ -78,11 +78,11 @@ tools behind them send the strict session key and never name a surface:
 
 | Tool | Route | Does |
 |---|---|---|
-| `surface_state` | `GET /api/surface/agent/state` | The record, and whether the caller is the conductor or a thread. |
+| `surface_state` | `GET /api/surface/agent/state` | The record. |
 | `surface_status_set` | `POST /api/surface/agent/status` | `status/set` on an anchor, with the caller's slot as `conversation`. |
 | `surface_status_clear` | `POST /api/surface/agent/status/clear` | `status/cleared` on an anchor. |
 | `canvas_summary` | `GET /api/surface/agent/canvas/summary` | The surface's own canvas as a short outline: containers with their arrangement and whether they still fit their layout, cards in order with ids, loose shapes and lines; with `ids`, those shapes in full (`kiro_crew.surfaces.canvas_summary`). |
-| `canvas_apply` | `POST /api/surface/agent/canvas` | A batch of up to 60 steps applied to the surface's own canvas and saved as one agent version (`kiro_crew.surfaces.canvas_ops`): `container` steps the gateway lays out (`grid`, `sequence`, `tree`, `cluster`, nested, placed clear of the board by `kiro_crew.surfaces.canvas_layout`), and `add`, `move`, `text`, `style`, `delete`, `connect`, `unlink` by id. |
+| `canvas_apply` | `POST /api/surface/agent/canvas` | A batch of up to 200 steps applied to the surface's own canvas and saved as one agent version (`kiro_crew.surfaces.canvas_ops`): `container` steps the gateway lays out (`grid`, `sequence`, `tree`, `cluster`, nested, placed clear of the board by `kiro_crew.surfaces.canvas_layout`), and `add`, `move`, `text`, `style`, `delete`, `connect`, `unlink` by id. |
 
 A subagent, an app, an unattested session and a conversation not on a surface are
 refused, and each conversation may write 60 entries a minute; a `canvas_apply` batch
@@ -102,13 +102,10 @@ copy that repeats another card's place is treated as loose.
 
 The canvas brief has the conductor read the board with `canvas_summary`, describe new
 content with `container` steps, and send a whole change in one call,
-in a natural order, splitting it only past the 60-step limit.
+in a natural order, splitting it only past the 200-step limit.
 
 **Limits the writer enforces.** An anchor is a non-empty object of at most 2 KiB; a
-thread id is one plain name of at most 64 characters, unique on the surface; a thread
-change names an open thread and carries either `anchor` or `lost: true`; a status
-label is at most 200 characters; a surface holds at most 500 threads and 200 access
-rules.
+status label is at most 200 characters; a surface holds at most 200 access rules.
 
 ## The surface record
 
@@ -129,7 +126,6 @@ The record:
 |---|---|
 | `target`, `name` | `surface/opened`, then the latest `surface/target_changed` |
 | `conductor` | the latest `surface/conductor_set` |
-| `threads` | `thread/opened`, updated by `thread/anchor_changed` and `thread/closed` |
 | `access` | the latest `access/set`; `allow` with no rules before the first one |
 | `status` | `status/set` per anchor, removed by `status/cleared` |
 
@@ -176,38 +172,6 @@ The surface was pointed at another artifact.
 | `target` | object | required | -- | The artifact this surface is about. |
 | `target.adapter` | string | required | `canvas` \| `md` \| `generic-file` | How the target is read, written and anchored. |
 | `target.artifact` | string | required | -- | The target artifact's slug. |
-
-### `thread/opened`
-
-A thread started on a spot of the surface.
-
-| Field | Type | Req/Opt | Values | Meaning |
-|---|---|---|---|---|
-| `thread` | string | required | -- | The thread's id on this surface. |
-| `anchor` | object | required | -- | The spot on the target. |
-| `conversation` | string | required | -- | The thread's own conversation, where its messages live. |
-| `agent` | string | optional | -- | The agent the thread runs on. |
-
-### `thread/anchor_changed`
-
-A thread's anchor was moved, found again, or lost.
-
-Carries either `anchor` or `lost: true`. The writer enforces that; a conditional requirement has no spelling in a declaration.
-
-| Field | Type | Req/Opt | Values | Meaning |
-|---|---|---|---|---|
-| `thread` | string | required | -- | The thread's id on this surface. |
-| `anchor` | object | optional | -- | The new spot. Absent when the anchor is lost. |
-| `lost` | bool | optional | -- | True when the spot can no longer be found. |
-| `last_text` | string | optional | -- | The anchored text last seen, kept so a lost thread can be re-placed. |
-
-### `thread/closed`
-
-A thread was resolved or removed.
-
-| Field | Type | Req/Opt | Values | Meaning |
-|---|---|---|---|---|
-| `thread` | string | required | -- | The thread's id on this surface. |
 
 ### `access/set`
 

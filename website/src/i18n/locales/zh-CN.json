@@ -8269,7 +8269,6 @@
       "conductor_send_failed": "消息未能发送",
       "conductor_working": "处理中…",
       "error_title": "无法更新工作面",
-      "open_thread": "打开话题",
       "protect": "禁止智能体修改",
       "protected_hint": "智能体无法修改此分区",
       "state_blocked": "受阻",
@@ -8277,10 +8276,7 @@
       "state_failed": "失败",
       "state_running": "进行中",
       "state_waiting": "等待中",
-      "thread": "话题",
-      "thread_title": "话题 · {{section}}",
       "tool_conductor": "工作面指挥",
-      "tool_thread": "话题",
       "unprotect": "允许智能体修改",
       "untitled_section": "未命名分区",
       "conductor_needs_you": "Needs your OK"

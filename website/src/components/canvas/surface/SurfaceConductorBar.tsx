@@ -8,8 +8,8 @@
  * conductor conversation; after that every message goes to the same one.
  *
  * This is not the artifact page's companion chat (its own button in the page
- * header): the conductor belongs to the surface, and its threads and agents work
- * on the canvas through the surface's tools.
+ * header): the conductor belongs to the surface and works on the canvas through
+ * the surface's tools, sending larger work to its own workers.
  */
 
 import { useEffect, useRef, useState } from 'react'

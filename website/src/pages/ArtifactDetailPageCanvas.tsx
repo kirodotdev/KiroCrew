@@ -6,8 +6,8 @@
  * The pill holds two groups: Back and the title (click to rename) with the save state,
  * then the version, the agent chat and a menu. The menu holds Star, Comments, Tags,
  * Activity, Snapshot, Copy, Send to a session and Download; on a past version it leads
- * with Revert instead of Star and Tags. The board's surface conductor and its threads
- * (the dock's Kiro and Thread tools) open their conversations in the same right column. The page's failure notices and the generic page's
+ * with Revert instead of Star and Tags. The board's surface conductor (the dock's
+ * Kiro tool) opens its conversation in the same right column. The page's failure notices and the generic page's
  * publication status float under the pill. Tags open in a popover under the pill; comments,
  * activity and the agent chat each open as the one full-height column on the right.
  *
@@ -146,7 +146,7 @@ export default function ArtifactDetailPageCanvas({
   const [boardFailed, setBoardFailed] = useState(false)
   // Opening the chat (from the pill or anywhere else) replaces this page's own column.
   useEffect(() => { if (panel === 'chat') setOwn(null) }, [panel])
-  // The board's surface conversation (its conductor or a thread), rendered by the board
+  // The board's surface conductor's conversation, rendered by the board
   // into this slot: the board asks for the column, and closes its conversation when the
   // column goes to something else.
   const [surfaceSlot, setSurfaceSlot] = useState<HTMLDivElement | null>(null)

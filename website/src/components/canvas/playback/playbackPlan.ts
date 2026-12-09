@@ -1,6 +1,6 @@
 /**
  * What a canvas change looks like as a sequence of steps, and how long each
- * takes, so a change made elsewhere (the surface conductor, a thread) can play
+ * takes, so a change made elsewhere (the surface conductor) can play
  * on the board one step at a time instead of appearing all at once.
  *
  * The saved canvas is never touched here: the steps only drive a display copy

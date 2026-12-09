@@ -128,9 +128,6 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "surface/opened": "89d9b808fbf93695dad5703cf645b746",
     "surface/conductor_set": "2138a6047c418507aa5761708eab61ec",
     "surface/target_changed": "ac8ad18d7b80467045583a0a3d2594e0",
-    "thread/opened": "2150a2ef8dd1b44fdfc2e4ebcf3f6cfb",
-    "thread/anchor_changed": "21004af3b7ea56489d97683f22606b24",
-    "thread/closed": "a7749dede1d6018dfe488d56dd406352",
     "access/set": "d6b6af1227180ccd6bb7b127d9fa01e0",
     "status/set": "5ddfbd0f6b5b6d21db156c3d7ffc2a4f",
     "status/cleared": "4715f06cb63a9934730bafebe6f5386c",
@@ -490,7 +487,7 @@ def test_the_family_modules_hold_nothing_that_runs_after_import() -> None:
     allowed = {
         LEAF: {"Field", "EntryType", "_turn"},
         "kiro_crew.crew_log.entry_types_surfaces": {"_conversation_row"},
-        "kiro_crew.crew_log.entry_types_surface_unit": {"_target", "_anchor", "_thread_id"},
+        "kiro_crew.crew_log.entry_types_surface_unit": {"_target", "_anchor"},
     }
     for name, path in _owner_paths().items():
         defined = {

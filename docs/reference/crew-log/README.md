@@ -57,7 +57,7 @@ the same storage and envelope, while the [member event log specification](../../
 owns its event vocabulary and projections.
 
 **the surface's log** — a `surface`-kind crew log keyed by a surface id, holding one
-surface's target, conductor, threads, access rules and status. It is never aged by
+surface's target, conductor, access rules and status. It is never aged by
 retention and is removed when the surface is deleted.
 [surface-types.md](surface-types.md) covers it.
 

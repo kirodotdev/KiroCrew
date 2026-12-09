@@ -24,11 +24,10 @@ def schemas() -> list[dict[str, Any]]:
         {
             "name": "surface_state",
             "description": (
-                "Read the surface this conversation works on: its target artifact, its "
-                "conductor, its threads with their anchors, which parts agents may not "
-                "change, and the status shown on it. Works only in a conversation started "
-                "for a surface (its conductor or one of its threads); anywhere else it "
-                "answers that this conversation is not on a surface."
+                "Read the surface this conversation conducts: its target artifact, which "
+                "parts agents may not change, and the status shown on it. Works only in a "
+                "surface's conductor conversation; anywhere else it answers that this "
+                "conversation is not on a surface."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

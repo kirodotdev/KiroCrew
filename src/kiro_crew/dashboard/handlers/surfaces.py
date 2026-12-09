@@ -3,8 +3,8 @@
 Owner-only cookie auth, the gate every state-changing artifact route uses. An
 internal-secret caller (an agent's MCP server) is refused here even when the
 transport admitted it: the entry types this door writes (who conducts the surface,
-its threads, what agents may change) are the person's alone, and the agent half has
-its own door, :mod:`kiro_crew.dashboard.handlers.surface_agent`.
+what agents may change) are the person's alone, and the agent half has its own door,
+:mod:`kiro_crew.dashboard.handlers.surface_agent`.
 
 * ``POST   /api/surfaces``                 ``{"artifact", "name"?}`` -> the new record
 * ``GET    /api/surfaces/{surface_id}``    -> the record
@@ -12,10 +12,10 @@ its own door, :mod:`kiro_crew.dashboard.handlers.surface_agent`.
 * ``DELETE /api/surfaces/{surface_id}``
 * ``GET    /api/artifacts/{slug}/surfaces`` -> the artifact's live surfaces
 
-Every entry this door writes is stamped ``src: "dashboard"``. A conductor or thread
-entry must name a conversation whose ``surface_tag`` already points at this surface
-(and, for a thread, at that thread): the tag and the entry together are what lets the
-conversation's tools act on the surface, so neither half is accepted alone.
+Every entry this door writes is stamped ``src: "dashboard"``. A conductor entry must
+name a conversation whose ``surface_tag`` already points at this surface: the tag and
+the entry together are what lets the conversation's tools act on the surface, so
+neither half is accepted alone.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.crew_log.entry_types import SURFACE_CONDUCTOR_SET_TYPE, THREAD_OPENED_TYPE
+from kiro_crew.crew_log.entry_types import SURFACE_CONDUCTOR_SET_TYPE
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.surfaces import store as surfaces
 from kiro_crew.surfaces.tag import SURFACE_ID_RE
@@ -115,7 +115,7 @@ async def api_surface_get(request: web.Request) -> web.Response:
 
 def _tag_refusal(request: web.Request, surface_id: str, entry_type: str, data: Any) -> str:
     """Why the conversation an entry names cannot be bound, or ``""`` when it can."""
-    if entry_type not in (SURFACE_CONDUCTOR_SET_TYPE, THREAD_OPENED_TYPE):
+    if entry_type != SURFACE_CONDUCTOR_SET_TYPE:
         return ""
     conversation = data.get("conversation") if isinstance(data, dict) else None
     if not isinstance(conversation, str) or not conversation:
@@ -127,10 +127,6 @@ def _tag_refusal(request: web.Request, surface_id: str, entry_type: str, data: A
     tag = getattr(slot, "_surface_tag", None) or {}
     if tag.get("id") != surface_id:
         return "that conversation was not started for this surface"
-    if entry_type == THREAD_OPENED_TYPE and tag.get("thread") != data.get("thread"):
-        return "that conversation was started for another thread"
-    if entry_type == SURFACE_CONDUCTOR_SET_TYPE and tag.get("thread"):
-        return "that conversation was started as a thread, not a conductor"
     return ""
 
 

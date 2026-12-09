@@ -16,11 +16,11 @@ def calls(monkeypatch):
 
     def _post(path, body=None, *, session_key=None, **_kw):
         seen.append(("POST", path, body, session_key))
-        return {"ok": True, "role": "thread", "thread": "t1", "surface": {"id": "srf_x"}}
+        return {"ok": True, "role": "conductor", "surface": {"id": "srf_x"}}
 
     def _get(path, session_key=None, **_kw):
         seen.append(("GET", path, None, session_key))
-        return {"role": "conductor", "thread": None, "surface": {"id": "srf_x"}}
+        return {"role": "conductor", "surface": {"id": "srf_x"}}
 
     monkeypatch.setattr(mcp_core, "_post", _post)
     monkeypatch.setattr(mcp_core, "_get", _get)

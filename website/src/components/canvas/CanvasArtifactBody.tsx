@@ -22,9 +22,9 @@
  * stay while its chunk loads or fails: the body reports its save state through
  * `onStatus` and renders its notices into the page's `noticeSlot`.
  *
- * The board's surface (`useCanvasSurfaceUi`) adds the dock's Thread and Kiro tools,
- * thread pins, section protection and the conductor's input above the dock. A thread's
- * or the conductor's conversation opens in the page's right column through `sideSlot`:
+ * The board's surface (`useCanvasSurfaceUi`) adds the dock's Kiro tool, section
+ * protection and the conductor's input above the dock. The conductor's conversation
+ * opens in the page's right column through `sideSlot`:
  * the body says when it wants the column (`onSideOpen`) and closes it when the page
  * gives the column to something else (`sideOpen` turning false).
  */

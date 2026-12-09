@@ -535,7 +535,7 @@ class _Builder:
 
             pw = spec.get("w")
             width = pw if isinstance(pw, (int, float)) and not isinstance(pw, bool) else None
-            page = canvas_diagram.page(text, width)
+            page = canvas_diagram.page_card(text, width)
             return Item(
                 id=self.new_id(spec.get("id"), f"{cid}-{at + 1}"),
                 kind="rect",

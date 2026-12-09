@@ -8430,7 +8430,6 @@
       "conductor_send_failed": "Die Nachricht konnte nicht gesendet werden",
       "conductor_working": "Wird bearbeitet…",
       "error_title": "Die Arbeitsfläche konnte nicht aktualisiert werden",
-      "open_thread": "Thread öffnen",
       "protect": "Vor Agenten schützen",
       "protected_hint": "Agenten können diesen Abschnitt nicht ändern",
       "state_blocked": "Blockiert",
@@ -8438,10 +8437,7 @@
       "state_failed": "Fehlgeschlagen",
       "state_running": "Läuft",
       "state_waiting": "Wartet",
-      "thread": "Thread",
-      "thread_title": "Thread · {{section}}",
       "tool_conductor": "Dirigent der Arbeitsfläche",
-      "tool_thread": "Thread",
       "unprotect": "Agenten bearbeiten lassen",
       "untitled_section": "Abschnitt ohne Titel",
       "conductor_needs_you": "Needs your OK"

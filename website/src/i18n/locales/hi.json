@@ -8430,7 +8430,6 @@
       "conductor_send_failed": "संदेश नहीं भेजा जा सका",
       "conductor_working": "काम हो रहा है…",
       "error_title": "सरफ़ेस अपडेट नहीं हो सका",
-      "open_thread": "थ्रेड खोलें",
       "protect": "एजेंटों से बचाएँ",
       "protected_hint": "एजेंट इस सेक्शन को नहीं बदल सकते",
       "state_blocked": "रुका हुआ",
@@ -8438,10 +8437,7 @@
       "state_failed": "विफल",
       "state_running": "चल रहा है",
       "state_waiting": "प्रतीक्षा में",
-      "thread": "थ्रेड",
-      "thread_title": "थ्रेड · {{section}}",
       "tool_conductor": "सरफ़ेस कंडक्टर",
-      "tool_thread": "थ्रेड",
       "unprotect": "एजेंटों को बदलने दें",
       "untitled_section": "बिना नाम का सेक्शन",
       "conductor_needs_you": "Needs your OK"

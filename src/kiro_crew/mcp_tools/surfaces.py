@@ -1,7 +1,7 @@
 """``kirocrew-core`` surface tools: read the caller's surface, show status on it, edit its canvas.
 
 The tools never name a surface. The gateway's ``/api/surface/agent`` routes act on the
-surface the calling conversation works on (its conductor or one of its threads), so
+surface the calling conversation conducts, so
 the session key sent is the strict one -- the identity the gateway can attest -- and
 a session without one is refused here rather than sent under a guessed identity.
 """
@@ -34,15 +34,13 @@ def _refusal(d: dict[str, Any]) -> str:
     if d.get("code") == "not_on_surface":
         return (
             "Error: this conversation is not working on a surface. Surface tools work "
-            "only in a surface's conductor conversation or one of its threads."
+            "only in a surface's conductor conversation."
         )
     return f"Error: {d['error']}" + (f" ({d['code']})" if d.get("code") else "")
 
 
 def _render(d: dict[str, Any]) -> str:
-    return json.dumps(
-        {k: d[k] for k in ("role", "thread", "surface") if k in d}, ensure_ascii=False
-    )
+    return json.dumps({k: d[k] for k in ("role", "surface") if k in d}, ensure_ascii=False)
 
 
 def surface_state(name: str, args: dict[str, Any]) -> str:

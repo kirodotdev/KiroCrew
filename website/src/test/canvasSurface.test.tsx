@@ -1,7 +1,7 @@
 /**
  * A canvas surface on the Artifacts page: reading a record per section, the
  * stickers drawn over each section, the section menu's items, and the two-write
- * flows that start a thread or the conductor.
+ * flow that starts the conductor.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
@@ -42,7 +42,6 @@ const record = (extra: Partial<SurfaceRecord> = {}): SurfaceRecord => ({
   target: { adapter: 'canvas', artifact: 'board' },
   name: null,
   conductor: null,
-  threads: [],
   access: { default: 'allow', rules: [] },
   status: [],
   last_seq: 1,
@@ -61,29 +60,8 @@ afterEach(() => {
 
 describe('a surface record, per section', () => {
   const r = record({
-    threads: [
-      { id: 't1', conversation: 'c1', agent: null, anchor: { section: 'a' }, lost: false, last_text: null, closed: false },
-      { id: 't2', conversation: 'c2', agent: null, anchor: { section: 'a' }, lost: false, last_text: null, closed: true },
-      { id: 't3', conversation: 'c3', agent: null, anchor: { block: 'x' }, lost: false, last_text: null, closed: false },
-    ],
     status: [{ anchor: { section: 'b' }, state: 'running', label: 'Drafting', conversation: null }],
     access: { default: 'allow', rules: [{ anchor: { section: 'a' }, rule: 'deny' }] },
-  })
-
-  it('pins only open threads started on a point', () => {
-    const pinned = record({
-      threads: [
-        { id: 'p1', conversation: 'c1', agent: null, anchor: { x: 10, y: 20, section: 'a' }, lost: false, last_text: null, closed: false },
-        { id: 'p2', conversation: 'c2', agent: null, anchor: { x: 5, y: 5 }, lost: false, last_text: null, closed: true },
-        { id: 'p3', conversation: 'c3', agent: null, anchor: { section: 'a' }, lost: false, last_text: null, closed: false },
-      ],
-    })
-    expect(model.threadPins(pinned).map(p => [p.thread.id, p.at])).toEqual([['p1', { x: 10, y: 20 }]])
-  })
-
-  it('anchors a click to its point and the section it landed in', () => {
-    expect(model.pointAnchor({ x: 10.4, y: 19.6 }, section('a', 0, 0, 50, 50))).toEqual({ x: 10, y: 20, section: 'a' })
-    expect(model.pointAnchor({ x: 1, y: 2 }, null)).toEqual({ x: 1, y: 2 })
   })
 
   it('reads status per section', () => {
@@ -111,46 +89,26 @@ describe('a surface record, per section', () => {
     expect(model.sectionAt(shapes, { x: 900, y: 900 })).toBeNull()
   })
 
-  it('mints a thread id the surface has not used', () => {
-    const rolls = [0, 0, 0.5]
-    const id = model.newThreadId(record({ threads: [{ ...r.threads[0], id: 't-000000' }] }), () => rolls.shift() ?? 0.9)
-    expect(id).not.toBe('t-000000')
-    expect(id).toMatch(/^t-[0-9a-z]{6}$/)
-  })
 })
 
 describe('the overlay', () => {
   const shapes = [section('a', 0, 0, 300, 200, 'Intro'), section('b', 0, 400, 300, 200), section('c', 0, 800, 300, 200)]
   const view = { place: (s: Shape) => ({ x: s.x, y: s.y, w: s.w, h: s.h }), point: (p: { x: number; y: number }) => p }
   const r = record({
-    threads: [
-      { id: 't1', conversation: 'older', agent: null, anchor: { x: 40, y: 50, section: 'a' }, lost: false, last_text: null, closed: false },
-      { id: 't2', conversation: 'newer', agent: null, anchor: { x: 400, y: 60 }, lost: false, last_text: null, closed: false },
-    ],
     status: [{ anchor: { section: 'b' }, state: 'running', label: 'Drafting', conversation: null }],
     access: { default: 'allow', rules: [{ anchor: { section: 'a' }, rule: 'deny' }] },
   })
 
-  it('draws a lock and the status over sections, and a pin per thread', () => {
-    render(<SurfaceOverlay record={r} shapes={shapes} view={view} onOpenThread={() => {}} />)
+  it('draws a lock and the status over sections', () => {
+    render(<SurfaceOverlay record={r} shapes={shapes} view={view} />)
     expect(screen.getAllByTestId('surface-section-row').map(x => x.dataset.sectionId)).toEqual(['a', 'b'])
     expect(screen.getAllByTestId('surface-lock')).toHaveLength(1)
     expect(screen.getByTestId('surface-status').textContent).toContain('Drafting')
-    const pins = screen.getAllByTestId('surface-thread-pin')
-    expect(pins.map(p => p.dataset.threadId)).toEqual(['t1', 't2'])
-    expect((pins[1] as HTMLElement).style.left).toBe('400px')
-  })
-
-  it('opens a thread from its pin', () => {
-    const onOpen = vi.fn()
-    render(<SurfaceOverlay record={r} shapes={shapes} view={view} onOpenThread={onOpen} />)
-    fireEvent.click(screen.getAllByTestId('surface-thread-pin')[1])
-    expect(onOpen).toHaveBeenCalledWith('t2', 'newer')
   })
 
   it('shows an unknown state by its own name', () => {
     const odd = record({ status: [{ anchor: { section: 'c' }, state: 'paused', label: null, conversation: null }] })
-    render(<SurfaceOverlay record={odd} shapes={shapes} view={view} onOpenThread={() => {}} />)
+    render(<SurfaceOverlay record={odd} shapes={shapes} view={view} />)
     expect(screen.getByTestId('surface-status').textContent).toBe('paused')
   })
 })
@@ -162,10 +120,10 @@ describe('the section menu items', () => {
     render(
       <CanvasContextMenu x={0} y={0} bounds={{ w: 999, h: 999 }} hasSelection={false} canEdit={false} canPaste={false} anyLocked={false}
         onAction={() => {}} onClose={onClose}
-        extra={[{ id: 'one', label: 'Start thread here', onSelect }, { id: 'two', label: 'Off', disabled: true, onSelect: () => {} }]} />,
+        extra={[{ id: 'one', label: 'Protect from agents', onSelect }, { id: 'two', label: 'Off', disabled: true, onSelect: () => {} }]} />,
     )
     const group = screen.getByTestId('canvas-context-menu-extra')
-    fireEvent.click(screen.getByText('Start thread here'))
+    fireEvent.click(screen.getByText('Protect from agents'))
     expect(onSelect).toHaveBeenCalledOnce()
     expect(onClose).toHaveBeenCalledOnce()
     expect((group.querySelectorAll('button')[1] as HTMLButtonElement).disabled).toBe(true)
@@ -173,26 +131,30 @@ describe('the section menu items', () => {
 })
 
 describe('the surface flows', () => {
-  it('creates the surface with the first thread, then the tagged conversation and the entry naming it', async () => {
+  it('creates the surface with the first conductor, then the tagged conversation and the entry naming it', async () => {
     artifactSurfaces.mockResolvedValue({ surfaces: [] })
     const made = record()
     createSurface.mockResolvedValue({ surface: made })
-    createSurfaceSlot.mockResolvedValue({ key: 'slot-9' })
-    appendSurfaceEntry.mockImplementation(async (_id: string, entry: { data: { thread: string } }) => ({
-      surface: record({ threads: [{ id: entry.data.thread, conversation: 'slot-9', agent: null, anchor: { x: 1, y: 2 }, lost: false, last_text: null, closed: false }] }),
-    }))
+    createSurfaceSlot.mockResolvedValue({ key: 'slot-9', agent: 'kirocrew' })
+    appendSurfaceEntry.mockResolvedValue({ surface: record({ conductor: { conversation: 'slot-9', agent: 'kirocrew' } }) })
     const { result } = renderHook(() => useCanvasSurface('board', true), { wrapper })
     await waitFor(() => expect(result.current.loading).toBe(false))
-    let out: { thread: string; conversation: string } | null = null
-    await act(async () => { out = await result.current.startThread({ x: 1, y: 2 }, 'Thread') })
+    let out: string | null = null
+    await act(async () => { out = await result.current.conductor('Conductor') })
     expect(createSurface).toHaveBeenCalledWith('board')
-    expect(out!.conversation).toBe('slot-9')
-    expect(createSurfaceSlot).toHaveBeenCalledWith({ id: made.id, thread: out!.thread }, 'Thread')
+    expect(out).toBe('slot-9')
+    expect(createSurfaceSlot).toHaveBeenCalledWith({ id: made.id }, 'Conductor')
     expect(appendSurfaceEntry).toHaveBeenCalledWith(made.id, {
-      type: 'thread/opened',
-      data: { thread: out!.thread, anchor: { x: 1, y: 2 }, conversation: 'slot-9' },
+      type: 'surface/conductor_set',
+      data: { conversation: 'slot-9', agent: 'kirocrew' },
     })
-    expect(result.current.surface?.threads).toHaveLength(1)
+    expect(result.current.surface?.conductor?.conversation).toBe('slot-9')
+  })
+
+  it('offers only the conductor in the dock', async () => {
+    artifactSurfaces.mockResolvedValue({ surfaces: [] })
+    const { result } = renderHook(() => useCanvasSurfaceUi({ slug: 'board', isCurrent: true, shapes: [] }), { wrapper })
+    expect(result.current.hostTools.map(t => t.id)).toEqual(['conductor'])
   })
 
   it('reuses the conductor the surface names instead of making another', async () => {

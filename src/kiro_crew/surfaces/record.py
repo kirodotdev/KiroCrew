@@ -25,9 +25,6 @@ from kiro_crew.crew_log.entry_types import (
     SURFACE_CONDUCTOR_SET_TYPE,
     SURFACE_OPENED_TYPE,
     SURFACE_TARGET_CHANGED_TYPE,
-    THREAD_ANCHOR_CHANGED_TYPE,
-    THREAD_CLOSED_TYPE,
-    THREAD_OPENED_TYPE,
 )
 from kiro_crew.crew_log.schema import Entry
 
@@ -39,19 +36,6 @@ DEFAULT_ACCESS = "allow"
 def anchor_key(anchor: Mapping[str, Any]) -> str:
     """The canonical identity of *anchor*, for keying state by spot."""
     return json.dumps(anchor, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-@dataclass
-class SurfaceThread:
-    """One thread anchored on the surface."""
-
-    id: str
-    conversation: str
-    agent: str | None
-    anchor: dict[str, Any] | None
-    lost: bool = False
-    last_text: str | None = None
-    closed: bool = False
 
 
 @dataclass
@@ -73,31 +57,18 @@ class SurfaceRecord:
     target: dict[str, Any] | None = None
     name: str | None = None
     conductor: dict[str, Any] | None = None
-    threads: dict[str, SurfaceThread] = field(default_factory=dict)
     access_default: str = DEFAULT_ACCESS
     access_rules: dict[str, dict[str, Any]] = field(default_factory=dict)
     status: dict[str, SurfaceStatus] = field(default_factory=dict)
     last_seq: int = 0
 
     def to_dict(self) -> dict[str, Any]:
-        """The record as JSON-ready data, threads and status in a stable order."""
+        """The record as JSON-ready data, status in a stable order."""
         return {
             "id": self.id,
             "target": self.target,
             "name": self.name,
             "conductor": self.conductor,
-            "threads": [
-                {
-                    "id": t.id,
-                    "conversation": t.conversation,
-                    "agent": t.agent,
-                    "anchor": t.anchor,
-                    "lost": t.lost,
-                    "last_text": t.last_text,
-                    "closed": t.closed,
-                }
-                for t in self.threads.values()
-            ],
             "access": {
                 "default": self.access_default,
                 "rules": list(self.access_rules.values()),
@@ -130,16 +101,6 @@ def record_from_dict(raw: Mapping[str, Any]) -> SurfaceRecord:
             access_default=str(raw["access"]["default"]),
             last_seq=int(raw["last_seq"]),
         )
-        for t in raw["threads"]:
-            record.threads[str(t["id"])] = SurfaceThread(
-                id=str(t["id"]),
-                conversation=str(t["conversation"]),
-                agent=t.get("agent"),
-                anchor=dict(t["anchor"]) if t.get("anchor") is not None else None,
-                lost=bool(t.get("lost")),
-                last_text=t.get("last_text"),
-                closed=bool(t.get("closed")),
-            )
         for rule in raw["access"]["rules"]:
             record.access_rules[anchor_key(rule["anchor"])] = {
                 "anchor": dict(rule["anchor"]),
@@ -168,30 +129,6 @@ def _step(record: SurfaceRecord, entry: Entry) -> None:
             record.name = data["name"]
     elif kind == SURFACE_CONDUCTOR_SET_TYPE:
         record.conductor = {"conversation": data["conversation"], "agent": data["agent"]}
-    elif kind == THREAD_OPENED_TYPE:
-        record.threads[data["thread"]] = SurfaceThread(
-            id=data["thread"],
-            conversation=data["conversation"],
-            agent=data.get("agent"),
-            anchor=dict(data["anchor"]),
-        )
-    elif kind == THREAD_ANCHOR_CHANGED_TYPE:
-        thread = record.threads.get(data["thread"])
-        # A change for a thread the unit never opened names nothing to change.
-        if thread is None:
-            return
-        if data.get("lost") is True:
-            thread.lost = True
-            thread.anchor = None
-        elif "anchor" in data:
-            thread.lost = False
-            thread.anchor = dict(data["anchor"])
-        if "last_text" in data:
-            thread.last_text = data["last_text"]
-    elif kind == THREAD_CLOSED_TYPE:
-        thread = record.threads.get(data["thread"])
-        if thread is not None:
-            thread.closed = True
     elif kind == ACCESS_SET_TYPE:
         record.access_default = data["default"]
         record.access_rules = {

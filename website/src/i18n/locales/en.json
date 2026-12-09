@@ -3812,7 +3812,6 @@
       "conductor_send_failed": "The message could not be sent",
       "conductor_working": "Working…",
       "error_title": "The surface could not be updated",
-      "open_thread": "Open thread",
       "mode_to_diagram": "Use Diagram mode",
       "mode_to_whiteboard": "Use Whiteboard mode",
       "pattern_cancel": "Cancel",
@@ -3839,10 +3838,7 @@
       "state_failed": "Failed",
       "state_running": "Running",
       "state_waiting": "Waiting",
-      "thread": "Thread",
-      "thread_title": "Thread · {{section}}",
       "tool_conductor": "Surface conductor",
-      "tool_thread": "Thread",
       "unprotect": "Let agents edit",
       "untitled_section": "Untitled section",
       "conductor_needs_you": "Needs your OK"

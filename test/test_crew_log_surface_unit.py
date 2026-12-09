@@ -1,7 +1,7 @@
 """The ``surface`` crew log kind, its fold, and the artifact's ``surfaces`` index.
 
-A surface unit holds one surface's threads, access rules and status. It is written
-only by the gateway and the dashboard, accepts only its own four domains, is never
+A surface unit holds one surface's target, conductor, access rules and status. It is
+written only by the gateway and the dashboard, accepts only its own three domains, is never
 aged by the retention sweep, and folds to the surface record.
 """
 
@@ -62,22 +62,6 @@ def _append_all(log: CrewLog) -> None:
         src="gateway",
     )
     log.append(
-        "thread/opened",
-        {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1", "agent": "kirocrew"},
-        src="dashboard",
-    )
-    log.append(
-        "thread/opened",
-        {"thread": "t2", "anchor": PLAN, "conversation": "dashboard:t2"},
-        src="dashboard",
-    )
-    log.append(
-        "thread/anchor_changed",
-        {"thread": "t1", "lost": True, "last_text": "Intro"},
-        src="gateway",
-    )
-    log.append("thread/closed", {"thread": "t2"}, src="dashboard")
-    log.append(
         "access/set",
         {"default": "allow", "rules": [{"anchor": INTRO, "rule": "deny"}]},
         src="dashboard",
@@ -113,26 +97,6 @@ def test_every_declared_type_folds_to_the_documented_record() -> None:
         "target": {"adapter": "md", "artifact": "roadmap-doc"},
         "name": "Roadmap",
         "conductor": {"conversation": "dashboard:c1", "agent": "kirocrew-surface-conductor"},
-        "threads": [
-            {
-                "id": "t1",
-                "conversation": "dashboard:t1",
-                "agent": "kirocrew",
-                "anchor": None,
-                "lost": True,
-                "last_text": "Intro",
-                "closed": False,
-            },
-            {
-                "id": "t2",
-                "conversation": "dashboard:t2",
-                "agent": None,
-                "anchor": PLAN,
-                "lost": False,
-                "last_text": None,
-                "closed": True,
-            },
-        ],
         "access": {"default": "allow", "rules": [{"anchor": INTRO, "rule": "deny"}]},
         "status": [
             {
@@ -142,7 +106,7 @@ def test_every_declared_type_folds_to_the_documented_record() -> None:
                 "conversation": "dashboard:c1",
             }
         ],
-        "last_seq": 11,
+        "last_seq": 7,
     }
     # Every declared type took part, so a type added without a fold step shows here.
     assert {entry.type for entry in log.iter_from(1)} == set(SURFACE_ENTRY_TYPES)
@@ -152,23 +116,20 @@ def test_continuing_a_fold_matches_folding_the_whole_unit() -> None:
     log = _new_unit()
     _append_all(log)
     entries = list(log.iter_from(1))
-    head = fold_surface(SURFACE, entries[:5])
-    continued = fold_surface(SURFACE, entries[5:], into=head)
+    head = fold_surface(SURFACE, entries[:3])
+    continued = fold_surface(SURFACE, entries[3:], into=head)
     assert continued.to_dict() == fold_surface(SURFACE, entries).to_dict()
 
 
-def test_a_found_anchor_clears_lost() -> None:
+def test_a_thread_type_is_refused_in_a_surface_unit() -> None:
     log = _new_unit()
-    log.append("surface/opened", {"target": CANVAS}, src="gateway")
-    log.append(
-        "thread/opened",
-        {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"},
-        src="dashboard",
-    )
-    log.append("thread/anchor_changed", {"thread": "t1", "lost": True}, src="gateway")
-    log.append("thread/anchor_changed", {"thread": "t1", "anchor": PLAN}, src="gateway")
-    thread = _read_surface(SURFACE).threads["t1"]
-    assert (thread.lost, thread.anchor) == (False, PLAN)
+    with pytest.raises(CrewLogError) as caught:
+        log.append(
+            "thread/opened",
+            {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"},
+            src="dashboard",
+        )
+    assert caught.value.code == CODE_EVENT_TYPE_NOT_OWNED
 
 
 def test_status_is_keyed_by_anchor_whatever_the_key_order() -> None:
@@ -181,7 +142,7 @@ def test_status_is_keyed_by_anchor_whatever_the_key_order() -> None:
 def test_an_empty_unit_folds_to_defaults() -> None:
     record = fold_surface(SURFACE, [])
     assert record.access_default == "allow"
-    assert (record.target, record.threads, record.status) == (None, {}, {})
+    assert (record.target, record.status) == (None, {})
 
 
 @pytest.mark.parametrize("entry_type", sorted(SURFACE_ENTRY_TYPES))

@@ -162,9 +162,8 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     # active binding from the slots snapshot, and the binding must survive
     # gateway restarts.
     self._artifact = ""
-    # Surface tag: ``{"id"}`` for a surface's conductor, ``{"id", "thread"}`` for a
-    # thread on it, or ``None``. Set once at creation (``slot_create``) and never
-    # cleared. It only says where to look: the surface unit must name this slot
+    # Surface tag: ``{"id"}`` for a surface's conductor, or ``None``. Set once at
+    # creation (``slot_create``) and never cleared. It only says where to look: the surface unit must name this slot
     # before the slot is treated as working on the surface
     # (``surfaces.store.surface_for_conversation``).
     self._surface_tag = None

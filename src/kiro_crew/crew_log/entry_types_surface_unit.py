@@ -1,10 +1,10 @@
 """Crew log declarations for the surface kind: one unit per surface.
 
-The ``surface/``, ``thread/``, ``access/`` and ``status/`` types. A surface is an
-artifact (a markdown doc or a canvas) that a person drives work from, and its unit
-holds everything about it that is not the artifact's own content: which artifact it
-is about, which conversation conducts it, the threads anchored on it, which parts
-agents may change, and the status drawn over it. The surface record is the fold of
+The ``surface/``, ``access/`` and ``status/`` types. A surface is an artifact (a
+markdown doc or a canvas) that a person drives work from, and its unit holds
+everything about it that is not the artifact's own content: which artifact it is
+about, which conversation conducts it, which parts agents may change, and the status
+drawn over it. The surface record is the fold of
 these entries (:mod:`kiro_crew.surfaces.record`).
 
 Not to be confused with :mod:`kiro_crew.crew_log.entry_types_surfaces`, which uses
@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from kiro_crew.crew_log.entry_types_fields import (
     JSON_ARRAY,
-    JSON_BOOL,
     JSON_OBJECT,
     JSON_STRING,
     EntryType,
@@ -45,9 +44,6 @@ STATUS_STATES: tuple[str, ...] = ("running", "waiting", "blocked", "done", "fail
 SURFACE_OPENED_TYPE = "surface/opened"
 SURFACE_CONDUCTOR_SET_TYPE = "surface/conductor_set"
 SURFACE_TARGET_CHANGED_TYPE = "surface/target_changed"
-THREAD_OPENED_TYPE = "thread/opened"
-THREAD_ANCHOR_CHANGED_TYPE = "thread/anchor_changed"
-THREAD_CLOSED_TYPE = "thread/closed"
 ACCESS_SET_TYPE = "access/set"
 STATUS_SET_TYPE = "status/set"
 STATUS_CLEARED_TYPE = "status/cleared"
@@ -75,10 +71,6 @@ def _target(*, required: bool) -> Field:
 
 def _anchor(*, required: bool, note: str = "The spot on the target.") -> Field:
     return Field("anchor", JSON_OBJECT, required=required, note=note)
-
-
-def _thread_id() -> Field:
-    return Field("thread", JSON_STRING, required=True, note="The thread's id on this surface.")
 
 
 TYPES: tuple[EntryType, ...] = (
@@ -109,44 +101,6 @@ TYPES: tuple[EntryType, ...] = (
         type=SURFACE_TARGET_CHANGED_TYPE,
         summary="The surface was pointed at another artifact.",
         fields=(_target(required=True),),
-    ),
-    EntryType(
-        type=THREAD_OPENED_TYPE,
-        summary="A thread started on a spot of the surface.",
-        fields=(
-            _thread_id(),
-            _anchor(required=True),
-            Field(
-                "conversation",
-                JSON_STRING,
-                required=True,
-                note="The thread's own conversation, where its messages live.",
-            ),
-            Field("agent", JSON_STRING, note="The agent the thread runs on."),
-        ),
-    ),
-    EntryType(
-        type=THREAD_ANCHOR_CHANGED_TYPE,
-        summary="A thread's anchor was moved, found again, or lost.",
-        fields=(
-            _thread_id(),
-            _anchor(required=False, note="The new spot. Absent when the anchor is lost."),
-            Field("lost", JSON_BOOL, note="True when the spot can no longer be found."),
-            Field(
-                "last_text",
-                JSON_STRING,
-                note="The anchored text last seen, kept so a lost thread can be re-placed.",
-            ),
-        ),
-        note=(
-            "Carries either `anchor` or `lost: true`. The writer enforces that; a "
-            "conditional requirement has no spelling in a declaration."
-        ),
-    ),
-    EntryType(
-        type=THREAD_CLOSED_TYPE,
-        summary="A thread was resolved or removed.",
-        fields=(_thread_id(),),
     ),
     EntryType(
         type=ACCESS_SET_TYPE,

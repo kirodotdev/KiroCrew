@@ -64,25 +64,18 @@ def _call(state: FakeState, method: str, path: str, headers: dict, body=None):
     return _run(state, go)
 
 
-def _surface_with_conductor_and_thread(state: FakeState, store: ArtifactStore) -> str:
+def _surface_with_conductor(state: FakeState, store: ArtifactStore) -> str:
     slug = store.create(name="Roadmap", content="{}", kind="canvas").slug
     status, body = _call(state, "POST", "/api/surfaces", OWNER, {"artifact": slug, "name": "Q1"})
     assert status == 201, body
     sid = body["surface"]["id"]
     state.open_slot("conductor-1")._surface_tag = {"id": sid}
-    state.open_slot("thread-1")._surface_tag = {"id": sid, "thread": "t1"}
-    for entry in (
-        {
-            "type": "surface/conductor_set",
-            "data": {"conversation": "conductor-1", "agent": "kirocrew-surface-conductor"},
-        },
-        {
-            "type": "thread/opened",
-            "data": {"thread": "t1", "anchor": INTRO, "conversation": "thread-1"},
-        },
-    ):
-        status, body = _call(state, "POST", f"/api/surfaces/{sid}/entries", OWNER, entry)
-        assert status == 200, body
+    entry = {
+        "type": "surface/conductor_set",
+        "data": {"conversation": "conductor-1", "agent": "kirocrew-surface-conductor"},
+    }
+    status, body = _call(state, "POST", f"/api/surfaces/{sid}/entries", OWNER, entry)
+    assert status == 200, body
     return sid
 
 
@@ -114,7 +107,7 @@ def test_only_the_owner_reaches_the_person_routes(store, who) -> None:
 
 def test_an_internal_caller_cannot_write_the_persons_entries(store) -> None:
     state = FakeState()
-    sid = _surface_with_conductor_and_thread(state, store)
+    sid = _surface_with_conductor(state, store)
     status, body = _call(
         state,
         "POST",
@@ -127,7 +120,7 @@ def test_an_internal_caller_cannot_write_the_persons_entries(store) -> None:
 
 def test_the_person_cannot_write_agent_status(store) -> None:
     state = FakeState()
-    sid = _surface_with_conductor_and_thread(state, store)
+    sid = _surface_with_conductor(state, store)
     status, body = _call(
         state,
         "POST",
@@ -139,48 +132,65 @@ def test_the_person_cannot_write_agent_status(store) -> None:
 
 
 @pytest.mark.parametrize(
-    ("tag", "entry"),
+    ("tag", "conversation"),
     [
-        ("untagged", {"thread": "t9", "anchor": INTRO, "conversation": "loose-1"}),
-        ("other-surface", {"thread": "t9", "anchor": INTRO, "conversation": "loose-1"}),
-        ("other-thread", {"thread": "t9", "anchor": INTRO, "conversation": "loose-1"}),
-        ("this-thread", {"thread": "t9", "anchor": INTRO, "conversation": "no-such-slot"}),
+        ("untagged", "loose-1"),
+        ("other-surface", "loose-1"),
+        ("this-surface", "no-such-slot"),
     ],
 )
-def test_a_thread_needs_a_conversation_tagged_for_it(store, tag, entry) -> None:
+def test_a_conductor_needs_a_conversation_tagged_for_it(store, tag, conversation) -> None:
     state = FakeState()
-    sid = _surface_with_conductor_and_thread(state, store)
+    sid = _surface_with_conductor(state, store)
     slot = state.open_slot("loose-1")
     slot._surface_tag = {
         "untagged": None,
         "other-surface": {"id": "srf_0000000000000000"},
-        "other-thread": {"id": sid, "thread": "t8"},
-        "this-thread": {"id": sid, "thread": "t9"},
+        "this-surface": {"id": sid},
     }[tag]
     status, body = _call(
         state,
         "POST",
         f"/api/surfaces/{sid}/entries",
         OWNER,
-        {"type": "thread/opened", "data": entry},
+        {
+            "type": "surface/conductor_set",
+            "data": {"conversation": conversation, "agent": "kirocrew"},
+        },
     )
     assert (status, body["code"]) == (409, "conversation_not_tagged")
 
 
-def test_a_thread_worker_writes_status_into_its_own_surface(store) -> None:
+def test_a_thread_entry_is_refused(store) -> None:
     state = FakeState()
-    sid = _surface_with_conductor_and_thread(state, store)
+    sid = _surface_with_conductor(state, store)
+    status, body = _call(
+        state,
+        "POST",
+        f"/api/surfaces/{sid}/entries",
+        OWNER,
+        {
+            "type": "thread/opened",
+            "data": {"thread": "t1", "anchor": INTRO, "conversation": "conductor-1"},
+        },
+    )
+    assert (status, body["code"]) == (400, "type_not_allowed")
+
+
+def test_the_conductor_writes_status_into_its_own_surface(store) -> None:
+    state = FakeState()
+    sid = _surface_with_conductor(state, store)
     status, body = _call(
         state,
         "POST",
         "/api/surface/agent/status",
-        agent("dashboard:thread-1"),
+        agent("dashboard:conductor-1"),
         {"anchor": INTRO, "state": "running", "label": "Reading", "conversation": "forged"},
     )
     assert status == 200, body
-    assert (body["role"], body["thread"]) == ("thread", "t1")
+    assert body["role"] == "conductor"
     assert body["surface"]["status"] == [
-        {"anchor": INTRO, "state": "running", "label": "Reading", "conversation": "thread-1"}
+        {"anchor": INTRO, "state": "running", "label": "Reading", "conversation": "conductor-1"}
     ]
     entries = list(CrewLog.open(KIND_SURFACE, sid).iter_from(1))
     assert (entries[-1].type, entries[-1].src) == ("status/set", "gateway")
@@ -188,7 +198,7 @@ def test_a_thread_worker_writes_status_into_its_own_surface(store) -> None:
 
 def test_the_conductor_reads_and_clears_status(store) -> None:
     state = FakeState()
-    _surface_with_conductor_and_thread(state, store)
+    _surface_with_conductor(state, store)
     caller = agent("dashboard:conductor-1")
     _call(state, "POST", "/api/surface/agent/status", caller, {"anchor": INTRO, "state": "done"})
     status, body = _call(
@@ -206,14 +216,14 @@ def test_the_conductor_reads_and_clears_status(store) -> None:
         (agent("dashboard:forged-1"), "not_on_surface"),
         (agent("dashboard:nobody"), "no_live_slot"),
         (agent("subagent:abc"), "subagent_caller"),
-        (agent("dashboard:thread-1", auth="internal-unattested"), "unattested_caller"),
-        (agent("dashboard:thread-1", auth="internal-app"), "app_caller"),
+        (agent("dashboard:conductor-1", auth="internal-unattested"), "unattested_caller"),
+        (agent("dashboard:conductor-1", auth="internal-app"), "app_caller"),
         (OWNER, "internal_secret_required"),
     ],
 )
 def test_a_caller_not_working_on_the_surface_writes_nothing(store, headers, code) -> None:
     state = FakeState()
-    sid = _surface_with_conductor_and_thread(state, store)
+    sid = _surface_with_conductor(state, store)
     state.open_slot("loose-1")
     # A tag the unit does not confirm: this slot is not the surface's conductor.
     state.open_slot("forged-1")._surface_tag = {"id": sid}
@@ -228,8 +238,8 @@ def test_a_caller_not_working_on_the_surface_writes_nothing(store, headers, code
 def test_a_conversation_is_held_to_its_append_quota(store, monkeypatch) -> None:
     monkeypatch.setattr(agent_routes, "APPENDS_PER_MINUTE", 2)
     state = FakeState()
-    _surface_with_conductor_and_thread(state, store)
-    caller = agent("dashboard:thread-1")
+    _surface_with_conductor(state, store)
+    caller = agent("dashboard:conductor-1")
     codes = []
     for _ in range(3):
         status, body = _call(
@@ -247,7 +257,7 @@ def _canvas_surface(state: FakeState, store: ArtifactStore, monkeypatch, content
     import kiro_crew.artifacts as artifacts
 
     monkeypatch.setattr(artifacts, "get_default_store", lambda: store)
-    sid = _surface_with_conductor_and_thread(state, store)
+    sid = _surface_with_conductor(state, store)
     slug = surfaces.read(sid).target["artifact"]
     if content != "{}":
         store.update(slug, content=content)

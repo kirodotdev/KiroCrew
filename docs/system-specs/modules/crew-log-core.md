@@ -185,8 +185,8 @@ envelope, storage, lease, and damage rules it uses.
 A surface log is the fourth crew-log kind: one unit per surface, under
 `crew-log/surfaces/`, keyed by the surface id. A surface is an artifact a person
 drives work from, and its unit holds what the artifact's content does not: its
-target, conductor, threads, access rules and status. The header carries nothing
-beyond the common four fields. The kind owns the `surface`, `thread`, `access` and
+target, conductor, access rules and status. The header carries nothing
+beyond the common four fields. The kind owns the `surface`, `access` and
 `status` domains; `src` is `gateway` or `dashboard`, with no guest prefix, so an app
 or a script cron cannot write one. Its types are declared in
 `kiro_crew.crew_log.entry_types_surface_unit` and composed into `SURFACE_ENTRY_TYPES`;
@@ -521,7 +521,7 @@ with the first fold that actually performs it rather than shipped ahead of any c
 
 Every refusal is a `CrewLogError` carrying a stable `code`; the codes are API surface and are additive-only.
 
-**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; surface: `surface` `thread` `access` `status`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
+**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; surface: `surface` `access` `status`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
 
 **Namespacing** answers whether an emitter may write it, and it is a rule about `src`. Two halves:
 

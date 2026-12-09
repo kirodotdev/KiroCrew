@@ -77,7 +77,6 @@ def test_person_and_agent_writes_fold_into_the_record(store) -> None:
         "surface/conductor_set",
         {"conversation": "dashboard:c1", "agent": "kirocrew-surface-conductor"},
     )
-    _person(sid, "thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"})
     _person(sid, "access/set", {"default": "allow", "rules": [{"anchor": INTRO, "rule": "deny"}]})
     _agent(sid, "status/set", {"anchor": PLAN, "state": "running", "label": "Drafting"})
     record = surfaces.read(sid)
@@ -85,7 +84,7 @@ def test_person_and_agent_writes_fold_into_the_record(store) -> None:
         "conversation": "dashboard:c1",
         "agent": "kirocrew-surface-conductor",
     }
-    assert list(record.threads) == ["t1"]
+    assert "threads" not in record.to_dict()
     assert record.to_dict()["access"]["rules"] == [{"anchor": INTRO, "rule": "deny"}]
     assert record.to_dict()["status"][0]["label"] == "Drafting"
 
@@ -95,7 +94,6 @@ def test_person_and_agent_writes_fold_into_the_record(store) -> None:
     [
         (_person, "status/set", {"anchor": PLAN, "state": "running"}),
         (_agent, "access/set", {"default": "deny"}),
-        (_agent, "thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "x"}),
         (_person, "surface/opened", {"target": {"adapter": "md", "artifact": "x"}}),
     ],
 )
@@ -109,40 +107,31 @@ def test_each_caller_writes_only_its_own_types(store, writer, entry_type, data) 
 @pytest.mark.parametrize(
     ("entry_type", "data", "code"),
     [
-        ("thread/anchor_changed", {"thread": "t9", "lost": True}, "unknown_thread"),
-        ("thread/anchor_changed", {"thread": "t1"}, "bad_anchor_change"),
         (
-            "thread/anchor_changed",
-            {"thread": "t1", "lost": True, "anchor": PLAN},
-            "bad_anchor_change",
+            "access/set",
+            {"default": "deny", "rules": [{"anchor": {}, "rule": "allow"}]},
+            "bad_anchor",
         ),
-        ("thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "x"}, "thread_exists"),
-        ("thread/opened", {"thread": "t2", "anchor": {}, "conversation": "x"}, "bad_anchor"),
         (
-            "thread/opened",
-            {"thread": "t2", "anchor": {"q": "x" * 3000}, "conversation": "x"},
+            "access/set",
+            {"default": "deny", "rules": [{"anchor": {"q": "x" * 3000}, "rule": "allow"}]},
             "bad_anchor",
         ),
         ("access/set", {"default": "maybe"}, "bad_entry"),
+        (
+            "thread/opened",
+            {"thread": "t1", "anchor": INTRO, "conversation": "x"},
+            "type_not_allowed",
+        ),
     ],
 )
 def test_the_writer_rules_refuse_before_anything_lands(store, entry_type, data, code) -> None:
     sid = surfaces.create(store, _canvas(store)).id
-    _person(sid, "thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"})
     before = CrewLog.open(KIND_SURFACE, sid).last_seq
     with pytest.raises(SurfaceError) as caught:
         _person(sid, entry_type, data)
     assert caught.value.code == code
     assert CrewLog.open(KIND_SURFACE, sid).last_seq == before
-
-
-def test_a_closed_thread_takes_no_more_changes(store) -> None:
-    sid = surfaces.create(store, _canvas(store)).id
-    _person(sid, "thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"})
-    _person(sid, "thread/closed", {"thread": "t1"})
-    with pytest.raises(SurfaceError) as caught:
-        _person(sid, "thread/anchor_changed", {"thread": "t1", "anchor": PLAN})
-    assert caught.value.code == "thread_closed"
 
 
 def test_a_long_status_label_is_refused(store) -> None:
@@ -167,7 +156,7 @@ def test_a_read_after_restart_resumes_from_the_savepoint(store, monkeypatch) -> 
 
 def test_a_missing_savepoint_rebuilds_the_same_record(store) -> None:
     sid = surfaces.create(store, _canvas(store)).id
-    _person(sid, "thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"})
+    _person(sid, "access/set", {"default": "allow", "rules": [{"anchor": INTRO, "rule": "deny"}]})
     _agent(sid, "status/set", {"anchor": PLAN, "state": "done"})
     expected = surfaces.read(sid).to_dict()
     surfaces.reset_for_tests()
@@ -230,41 +219,30 @@ def test_repair_removes_a_unit_whose_target_is_gone(store) -> None:
 def _tagged_surface(store) -> str:
     sid = surfaces.create(store, _canvas(store)).id
     _person(sid, "surface/conductor_set", {"conversation": "dashboard:c1", "agent": "kirocrew"})
-    _person(sid, "thread/opened", {"thread": "t1", "anchor": INTRO, "conversation": "dashboard:t1"})
     return sid
 
 
 def test_a_tag_the_unit_confirms_names_the_surface(store) -> None:
     sid = _tagged_surface(store)
-    assert surfaces.surface_for_conversation("dashboard:c1", {"id": sid}) == (sid, "")
-    assert surfaces.surface_for_conversation("dashboard:t1", {"id": sid, "thread": "t1"}) == (
-        sid,
-        "t1",
-    )
+    assert surfaces.surface_for_conversation("dashboard:c1", {"id": sid}) == sid
 
 
 @pytest.mark.parametrize(
     ("slot", "tag"),
     [
         ("dashboard:intruder", "conductor"),
-        ("dashboard:intruder", "thread"),
-        ("dashboard:t1", "conductor"),
         ("dashboard:c1", None),
         ("dashboard:c1", "not-a-surface"),
+        # A tag naming anything besides the surface is not a tag at all.
+        ("dashboard:c1", "with-thread"),
     ],
 )
 def test_a_tag_the_unit_does_not_confirm_grants_nothing(store, slot, tag) -> None:
     sid = _tagged_surface(store)
     tags = {
         "conductor": {"id": sid},
-        "thread": {"id": sid, "thread": "t1"},
+        "with-thread": {"id": sid, "thread": "t1"},
         "not-a-surface": {"id": "dashboard:c1"},
         None: None,
     }
     assert surfaces.surface_for_conversation(slot, tags[tag]) is None
-
-
-def test_a_closed_thread_no_longer_names_the_surface(store) -> None:
-    sid = _tagged_surface(store)
-    _person(sid, "thread/closed", {"thread": "t1"})
-    assert surfaces.surface_for_conversation("dashboard:t1", {"id": sid, "thread": "t1"}) is None

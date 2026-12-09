@@ -635,7 +635,7 @@ def apply(
             # colour wins, and its size only when it asks for more room.
             try:
                 if step["type"] == "page":
-                    typed = canvas_diagram.page(_text(index, step) or "", step.get("w"))
+                    typed = canvas_diagram.page_card(_text(index, step) or "", step.get("w"))
                     step = {k: v for k, v in step.items() if k != "w"}
                 else:
                     typed = canvas_diagram.node(str(step["type"]), _text(index, step) or "")

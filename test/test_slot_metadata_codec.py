@@ -82,7 +82,7 @@ _POPULATED: dict = {
     "_channel_folder_filed": True,
     "_origin": "cron",
     "_artifact": "my-artifact",
-    "_surface_tag": {"id": "srf_0123456789abcdef", "thread": "t1"},
+    "_surface_tag": {"id": "srf_0123456789abcdef"},
     "pinned": True,
     "mutes_opened": True,
     "muted": True,

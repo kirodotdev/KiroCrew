@@ -107,9 +107,6 @@ from kiro_crew.crew_log.entry_types_surface_unit import (  # noqa: F401
     SURFACE_CONDUCTOR_SET_TYPE,
     SURFACE_OPENED_TYPE,
     SURFACE_TARGET_CHANGED_TYPE,
-    THREAD_ANCHOR_CHANGED_TYPE,
-    THREAD_CLOSED_TYPE,
-    THREAD_OPENED_TYPE,
 )
 from kiro_crew.crew_log.entry_types_surfaces import (  # noqa: F401
     CARD_FINISHED_STATUSES,

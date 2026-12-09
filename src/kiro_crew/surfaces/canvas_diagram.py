@@ -232,7 +232,7 @@ def _plain(text: str) -> str:
     return re.sub(r"`([^`]+)`", lambda m: M.mono(m.group(1)), text)
 
 
-def page(text: str, w: Any = None) -> dict[str, Any]:
+def page_card(text: str, w: Any = None) -> dict[str, Any]:
     """The ``add`` fields a page takes: a white card sized to its markdown."""
     width = float(w) if isinstance(w, (int, float)) and not isinstance(w, bool) else PAGE_W
     pw, ph = page_size(text, max(192.0, min(800.0, width)))

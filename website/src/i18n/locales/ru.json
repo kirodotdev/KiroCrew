@@ -8752,7 +8752,6 @@
       "conductor_send_failed": "Не удалось отправить сообщение",
       "conductor_working": "В работе…",
       "error_title": "Не удалось обновить поверхность",
-      "open_thread": "Открыть ветку",
       "protect": "Защитить от агентов",
       "protected_hint": "Агенты не могут изменять этот раздел",
       "state_blocked": "Заблокировано",
@@ -8760,10 +8759,7 @@
       "state_failed": "Ошибка",
       "state_running": "Выполняется",
       "state_waiting": "Ожидание",
-      "thread": "Ветка",
-      "thread_title": "Ветка · {{section}}",
       "tool_conductor": "Дирижёр поверхности",
-      "tool_thread": "Ветка",
       "unprotect": "Разрешить агентам изменять",
       "untitled_section": "Раздел без названия",
       "conductor_needs_you": "Needs your OK"

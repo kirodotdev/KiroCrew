@@ -8430,7 +8430,6 @@
       "conductor_send_failed": "বার্তা পাঠানো যায়নি",
       "conductor_working": "কাজ চলছে…",
       "error_title": "সারফেস আপডেট করা যায়নি",
-      "open_thread": "থ্রেড খুলুন",
       "protect": "এজেন্টদের থেকে সুরক্ষিত রাখুন",
       "protected_hint": "এজেন্টরা এই সেকশন বদলাতে পারবে না",
       "state_blocked": "আটকে আছে",
@@ -8438,10 +8437,7 @@
       "state_failed": "ব্যর্থ",
       "state_running": "চলছে",
       "state_waiting": "অপেক্ষায়",
-      "thread": "থ্রেড",
-      "thread_title": "থ্রেড · {{section}}",
       "tool_conductor": "সারফেস কন্ডাক্টর",
-      "tool_thread": "থ্রেড",
       "unprotect": "এজেন্টদের বদলাতে দিন",
       "untitled_section": "নামহীন সেকশন",
       "conductor_needs_you": "Needs your OK"

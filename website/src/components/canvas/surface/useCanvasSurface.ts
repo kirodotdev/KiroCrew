@@ -1,16 +1,15 @@
 /**
- * A canvas artifact's surface: read it, start a thread on a spot, protect a
- * section, and reach the conductor.
+ * A canvas artifact's surface: read it, protect a section, and reach the conductor.
  *
- * There is no separate step to start a surface. The first thread or the first
- * word to the conductor creates it, so a canvas nobody works on through a surface
- * never gets one.
+ * There is no separate step to start a surface. The first word to the conductor (or
+ * the first protected section) creates it, so a canvas nobody works on through a
+ * surface never gets one.
  *
  * The record is read again every few seconds while the page is in view, so the
  * status agents write shows without a reload. Every write answers with the new
  * record, which replaces the cached one at once.
  *
- * A thread or the conductor is two writes: a conversation created with the
+ * The conductor is two writes: a conversation created with the
  * surface's tag, then the entry that names it on the surface. Neither half grants
  * anything alone, so a failure between them leaves a plain conversation behind
  * and nothing on the surface.
@@ -19,8 +18,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
-import type { SurfaceAnchor, SurfaceRecord } from '../../../api/client/surfaces'
-import { newThreadId, withProtection } from './surfaceModel'
+import type { SurfaceRecord } from '../../../api/client/surfaces'
+import { withProtection } from './surfaceModel'
 
 /** How often the record is read again while the page is visible. */
 export const SURFACE_POLL_MS = 3000
@@ -72,18 +71,6 @@ export function useCanvasSurface(slug: string, enabled: boolean) {
     return created
   }, [slug, keep])
 
-  const startThread = useCallback((anchor: SurfaceAnchor, title: string) => run(async () => {
-    const s = await ensure()
-    const thread = newThreadId(s)
-    const slot = await api.createSurfaceSlot({ id: s.id, thread }, title)
-    const { surface: next } = await api.appendSurfaceEntry(s.id, {
-      type: 'thread/opened',
-      data: { thread, anchor, conversation: slot.key },
-    })
-    keep(next)
-    return { thread, conversation: slot.key }
-  }), [run, ensure, keep])
-
   /** The conductor's conversation, created with the surface the first time. */
   const conductor = useCallback((title: string) => run(async () => {
     const s = await ensure()
@@ -107,5 +94,5 @@ export function useCanvasSurface(slug: string, enabled: boolean) {
     return next
   }), [run, ensure, keep])
 
-  return { surface, loading: query.isLoading, busy, error, clearError: () => setError(null), startThread, conductor, setProtected }
+  return { surface, loading: query.isLoading, busy, error, clearError: () => setError(null), conductor, setProtected }
 }
