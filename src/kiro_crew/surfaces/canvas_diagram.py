@@ -382,7 +382,17 @@ def plan_frame(
     of_frames = any(i in frames for r in rows for i in r if i)
     gap = _gap(step.get("gap"), GAP if of_frames else NODE_GAP)
     row_gap = _gap(step.get("row_gap"), GAP if of_frames else NODE_ROW_GAP)
-    if docs is not None and all(i in docs for r in rows for i in r if i):
+    if step.get("table") is True:
+        # A comparison: each row is one question across every column, so a row's
+        # cells share their top and the next row starts under the tallest of them.
+        offs, w, h = grid(
+            [[boxes[i] if i else None for i in r] for r in rows],
+            gap,
+            row_gap,
+            set(),
+            "left",
+        )
+    elif docs is not None and all(i in docs for r in rows for i in r if i):
         # A section of figures and pages reads as columns of a document: each column
         # stacks its own pieces from the top, whatever the next column holds.
         offs, w, h = columns([[boxes[i] if i else None for i in r] for r in rows], gap, row_gap)
@@ -423,13 +433,50 @@ def _gap(v: Any, default: float) -> float:
     return float(v)
 
 
+def rows_of_panels(
+    rows: list[list[Box | None]], gap: float, row_gap: float, framed_rows: set[int]
+) -> tuple[list[list[tuple[float, float] | None]], float, float]:
+    """Top-left offsets for rows of panels, each row packed on its own.
+
+    A row of frames and pages reads as a row of cards: its panels start at the left
+    edge and follow one another at *gap*, tops level, whatever the rows above and
+    below hold. A shared grid would make every column as wide as the widest panel in
+    it, and centre a narrow row's panels in columns sized for a wide one.
+    """
+    offs: list[list[tuple[float, float] | None]] = []
+    width, y = 0.0, 0.0
+    for r, row in enumerate(rows):
+        if r in framed_rows and r > 0:
+            y += TITLE_TAB
+        line: list[tuple[float, float] | None] = []
+        x, tallest = 0.0, 0.0
+        for b in row:
+            if b is None:
+                line.append(None)
+                continue
+            line.append((_snap(x), _snap(y)))
+            x += b[2] + gap
+            tallest = max(tallest, b[3])
+        offs.append(line)
+        width = max(width, x - gap)
+        if tallest:
+            y += tallest + row_gap
+    return offs, max(width, 0.0), max(y - row_gap, 0.0)
+
+
 def plan_arrange(
-    boxes: dict[str, Box], sections: set[str], step: dict[str, Any], frames: set[str] | None = None
+    boxes: dict[str, Box],
+    sections: set[str],
+    step: dict[str, Any],
+    frames: set[str] | None = None,
+    panels: set[str] | None = None,
 ) -> tuple[dict[str, tuple[float, float]], float, float]:
     """Each arranged item's top-left, from the arrangement's own top-left, and its size.
 
     *boxes* holds every arranged item's box (a frame's is its section's); *sections*
-    names the items that are frames.
+    names the items that are frames. When every cell is one of *panels* (frames and
+    pages), each row is packed on its own, as a row of cards; a grid holding nodes
+    keeps one width per column, so the lines between its nodes run straight.
     """
     rows = _ids(step.get("rows"), "rows")
     above_raw = step.get("above") or []
@@ -455,14 +502,20 @@ def plan_arrange(
     row_gap = _gap(step.get("row_gap"), gap)
     framed = {r for r, row in enumerate(rows) if any(i in sections for i in row if i)}
     tops = {r for r, row in enumerate(rows) if any(i in (frames or set()) for i in row if i)}
-    offs, gw, gh = grid(
-        [[boxes[i] if i else None for i in r] for r in rows],
-        gap,
-        row_gap,
-        framed,
-        _align(step),
-        tops,
-    )
+    cells = [i for r in rows for i in r if i is not None]
+    if panels is not None and cells and all(i in panels for i in cells):
+        offs, gw, gh = rows_of_panels(
+            [[boxes[i] if i else None for i in r] for r in rows], gap, row_gap, framed
+        )
+    else:
+        offs, gw, gh = grid(
+            [[boxes[i] if i else None for i in r] for r in rows],
+            gap,
+            row_gap,
+            framed,
+            _align(step),
+            tops,
+        )
     out: dict[str, tuple[float, float]] = {}
     y = 0.0
     for line in above_rows:

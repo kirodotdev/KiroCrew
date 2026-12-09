@@ -286,7 +286,8 @@ def _board_shape(nodes: list[dict[str, Any]], boxes: dict[str, Box]) -> list[Fin
                 "board-shape",
                 4,
                 f"the board is {w / h:.1f}x wider than tall ({int(w)}x{int(h)}) and will not fit "
-                "a screen: arrange its sections in two rows, with fewer in each",
+                "a screen: move whole groups that sit beside the main row under it instead. "
+                "Keep a row of stretches of time or of options in one row",
             )
         ]
     if h / w > MAX_TALL and h > TOWER_MIN_H:

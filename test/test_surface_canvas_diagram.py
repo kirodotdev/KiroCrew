@@ -653,3 +653,96 @@ def test_a_new_section_placed_below_another_sits_at_the_board_gap() -> None:
     assert {i: (by[i]["x"], by[i]["y"]) for i in before} == before
     assert by["s9"]["x"] == by["s0"]["x"]
     assert by["s9"]["y"] - (by["s0"]["y"] + by["s0"]["height"]) <= 2 * D.BOARD_GAP
+
+
+def test_a_table_frame_lines_each_row_up_across_its_columns() -> None:
+    long_what = "## B · Functions\n" + "\n".join(f"- point {k}" for k in range(6))
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "aw", "type": "page", "text": "## A · Dashboard\n- one"},
+            {"op": "add", "id": "bw", "type": "page", "text": long_what},
+            {"op": "add", "id": "ag", "type": "page", "text": "### Good\n- quick"},
+            {"op": "add", "id": "bg", "type": "page", "text": "### Good\n- native\n- scales"},
+            {
+                "op": "frame",
+                "id": "opts",
+                "label": "Options",
+                "table": True,
+                "rows": [["aw", "bw"], ["ag", "bg"]],
+            },
+        ],
+    )
+    by = _nodes(doc)
+    # Each row shares its top and its height, so the cells read as one table.
+    assert by["aw"]["y"] == by["bw"]["y"] and by["ag"]["y"] == by["bg"]["y"]
+    assert by["aw"]["height"] == by["bw"]["height"]
+    assert by["ag"]["height"] == by["bg"]["height"]
+    # The second row starts under the first row's tallest cell, in both columns.
+    assert by["ag"]["y"] >= by["bw"]["y"] + by["bw"]["height"]
+    # Columns line up on the left.
+    assert by["aw"]["x"] == by["ag"]["x"] and by["bw"]["x"] == by["bg"]["x"]
+
+
+def test_a_frame_of_pages_widened_by_its_section_fills_with_its_pages() -> None:
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "p1", "type": "page", "text": "## What\n- one"},
+            {"op": "add", "id": "p2", "type": "page", "text": "## Risks\n- two"},
+            {"op": "frame", "id": "opt", "label": "A · Dashboard", "rows": [["p1"], ["p2"]]},
+            {"op": "add", "id": "wide", "type": "page", "w": 480 * 2, "text": "## Gap\n- x"},
+            {"op": "frame", "id": "sec", "label": "Vercel", "rows": [["wide"], ["opt"]]},
+        ],
+    )
+    by = _nodes(doc)
+    opt = by["opt"]
+    # The option frame took the section's column width, and its pages grew with it
+    # instead of sitting centred in an empty band.
+    for i in ("p1", "p2"):
+        assert by[i]["x"] - opt["x"] <= D.FRAME_PAD + 1
+        assert (opt["x"] + opt["width"]) - (by[i]["x"] + by[i]["width"]) <= D.FRAME_PAD + 1
+
+
+def test_rows_of_panels_pack_from_the_left_instead_of_sharing_columns() -> None:
+    week = "## This week · Dec 8-12\n- [ ] Pick a budget (me)"
+    wide = "## Budget\n| Item | Planned | Spent |\n|---|---|---|\n| Gifts | $500 | $0 |"
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            *[{"op": "add", "id": f"w{k}", "type": "page", "text": week} for k in range(4)],
+            {"op": "add", "id": "track", "type": "page", "w": 1500, "text": wide},
+            {
+                "op": "arrange",
+                "rows": [["w0", "w1"], ["w2", "w3"], ["track"]],
+            },
+        ],
+    )
+    by = _nodes(doc)
+    # Every row starts at the same left edge, and a row's panels sit one gap apart,
+    # rather than each being centred in a column as wide as the wide page under it.
+    assert by["w0"]["x"] == by["w2"]["x"] == by["track"]["x"]
+    gap = by["w1"]["x"] - (by["w0"]["x"] + by["w0"]["width"])
+    assert 0 < gap <= D.BOARD_GAP
+    assert by["w0"]["y"] == by["w1"]["y"]
+    assert by["w2"]["y"] >= by["w0"]["y"] + by["w0"]["height"]
+
+
+def test_a_grid_of_nodes_keeps_one_width_per_column() -> None:
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "a", "type": "step", "text": "A"},
+            {"op": "add", "id": "b", "type": "step", "text": "A much longer step name"},
+            {"op": "add", "id": "c", "type": "step", "text": "C"},
+            {"op": "arrange", "rows": [["a"], ["b"], ["c"]]},
+        ],
+    )
+    by = _nodes(doc)
+    # Nodes stay centred in their column, so a line from one to the next runs straight.
+    centres = {by[i]["x"] + by[i]["width"] / 2 for i in ("a", "b", "c")}
+    assert max(centres) - min(centres) <= D.STEP

@@ -514,6 +514,7 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
             "row_gap",
             "place",
             "align",
+            "table",
         }
     ),
     "arrange": frozenset(
@@ -968,11 +969,47 @@ def apply(
                 guard(index, n)
                 n["width"] = _round(widest)
                 nid = str(n.get("id"))
-                if nid in held:
-                    shift(index, held[nid], extra / 2, 0)
-                else:
+                if nid not in held:
                     _, ph = canvas_diagram.page_size(str(n.get("text") or ""), widest)
                     n["height"] = _round(ph)
+                elif not widen_pages(index, held[nid], extra):
+                    shift(index, held[nid], extra / 2, 0)
+
+    def widen_pages(index: int, ids: list[str], extra: float) -> bool:
+        """Widen a frame's pages by *extra* when the frame holds one column of pages.
+
+        A frame of pages widened to its section's column would otherwise leave its
+        pages centred in an empty band; a figure, whose nodes and lines have a shape of
+        their own, is centred instead (False).
+        """
+        held = [node(index, {"id": i}) for i in ids]
+        if not held or any(n.get("format") != "md" for n in held):
+            return False
+        if max(_num(n.get("x")) for n in held) - min(_num(n.get("x")) for n in held) > 1:
+            return False
+        for n in held:
+            guard(index, n)
+            n["width"] = _round(_num(n.get("width")) + extra)
+            _, ph = canvas_diagram.page_size(str(n.get("text") or ""), _num(n["width"]))
+            n["height"] = _round(ph)
+        return True
+
+    def even_rows(index: int, rows: list[Any]) -> None:
+        """Give the pages in each row of a table frame the row's tallest height."""
+        for r in rows:
+            if not isinstance(r, list):
+                continue
+            pages = [
+                node(index, {"id": i})
+                for i in r
+                if isinstance(i, str) and node(index, {"id": i}).get("format") == "md"
+            ]
+            if len(pages) < 2:
+                continue
+            tallest = max(_num(n.get("height")) for n in pages)
+            for n in pages:
+                guard(index, n)
+                n["height"] = _round(tallest)
 
     def frame(index: int, step: dict[str, Any]) -> None:
         """A section round its children, laid out in their grid, placed clear of the board."""
@@ -1007,8 +1044,10 @@ def apply(
             for n in boxy:
                 guard(index, n)
                 n["width"] = _round(widest)
-        if held:
+        if held or step.get("table") is True:
             stretch_columns(index, rows, held)
+        if step.get("table") is True:
+            even_rows(index, rows)
         boxes = {i: _box(node(index, {"id": i})) for i in ids}
         # A labelled line between two of the frame's nodes needs a gap its label fits
         # in (11px text and 6 either side, as ConnectorLabel.tsx draws it).
@@ -1098,7 +1137,8 @@ def apply(
         try:
             # Only a section whose title is drawn above it needs room for that tab.
             tabbed = {f for f in members if not items[f].get("titleInside")}
-            rel, w, h = canvas_diagram.plan_arrange(boxes, tabbed, step, set(members))
+            panels = set(members) | {i for i, n in items.items() if n.get("format") == "md"}
+            rel, w, h = canvas_diagram.plan_arrange(boxes, tabbed, step, set(members), panels)
         except canvas_diagram.DiagramError as exc:
             raise CanvasOpError(index, str(exc)) from exc
         moving = set(items) | {m for ms in members.values() for m in ms}
