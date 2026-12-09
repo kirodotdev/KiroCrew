@@ -29,7 +29,6 @@ def _forget_unpersisted_scratch_refusals():
         )
         if held is not None:
             held.clear()
-            sys.modules["kiro_crew.agent_scratch_trees"]._REFUSALS_OVERFLOWED = False
         # The spawn parents of live bindings: a parent one test recorded would be
         # copied into the next test's owner file under a reused key.
         parents = getattr(

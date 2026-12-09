@@ -21,7 +21,6 @@ def isolated_tree_bindings(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_RETIRED_TICKET", -1, raising=False)
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_DISK_SNAPSHOT", None, raising=False)
     _floor_monkeypatch.setattr(trees, "_REFUSED_UNPERSISTED", {}, raising=False)
-    _floor_monkeypatch.setattr(trees, "_REFUSALS_OVERFLOWED", False, raising=False)
 
 
 @pytest.fixture(name="scratch_root")
@@ -771,9 +770,11 @@ class TestHeldRefusalsAreBounded:
         monkeypatch.setattr(trees, "_write_marks", lambda root, marks, former=None: False)
 
     @pytest.mark.parametrize("overflow", ["entries", "owners"])
-    def test_an_overflow_refuses_without_growing_and_never_settles(
+    def test_a_full_map_never_grows_never_evicts_and_refuses_nothing_else(
         self, scratch_root: Path, monkeypatch, overflow: str
     ) -> None:
+        """A refusal past a bound is not held, and none already held is dropped for
+        it; a directory unrelated to the refusals stays mountable."""
         scratch_root.mkdir(parents=True)
         dirs = [scratch_root / f"dashboard-chat-{n}-abcdef0{n}" for n in range(3)]
         for d in dirs:
@@ -783,20 +784,16 @@ class TestHeldRefusalsAreBounded:
             monkeypatch.setattr(trees, "_REFUSED_MAX_ENTRIES", 2)
             for n, d in enumerate(dirs):
                 trees.quarantine_tree(d, frozenset({f"dashboard:chat-{n}"}))
-            assert len(trees._REFUSED_UNPERSISTED) == 2
+            assert set(trees._REFUSED_UNPERSISTED) == {dirs[0].name, dirs[1].name}
+            assert trees.refused_across_trees(dirs[0]) and trees.refused_across_trees(dirs[1])
         else:
             monkeypatch.setattr(trees, "_REFUSED_MAX_OWNERS", 2)
             many = frozenset(f"dashboard:chat-{n}" for n in range(3))
             trees.quarantine_tree(dirs[0], many)
             assert dirs[0].name not in trees._REFUSED_UNPERSISTED
-        assert trees._REFUSALS_OVERFLOWED
         unmarked = scratch_root / "dashboard-chat-9-abcdef09"
         unmarked.mkdir()
-        assert trees.refused_across_trees(unmarked)  # fail closed for every tree
-        assert not trees.clear_quarantine(
-            dirs[0], frozenset(f"dashboard:chat-{n}" for n in range(9))
-        )
-        assert trees.refused_across_trees(dirs[0])
+        assert not trees.refused_across_trees(unmarked)
 
     def test_under_the_caps_nothing_overflows(self, scratch_root: Path, monkeypatch) -> None:
         scratch_root.mkdir(parents=True)
@@ -804,5 +801,4 @@ class TestHeldRefusalsAreBounded:
         tree.mkdir()
         self._failing(monkeypatch)
         assert not trees.quarantine_tree(tree, frozenset({"dashboard:chat-1"}))
-        assert not trees._REFUSALS_OVERFLOWED
         assert trees.held_refusal(tree) == frozenset({"dashboard:chat-1"})

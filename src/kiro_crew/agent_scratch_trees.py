@@ -388,9 +388,17 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
             parent_known = not parent or _read_parents(root).get(key) == parent
             if rows.get(key) != tree.name or not parent_known:
                 leaving = rows.get(key) != tree.name or (prior is not None and prior != tree)
-                if leaving and not _mark_before_leaving(
-                    root, rows, key, prior if prior != tree else None
-                ):
+                marked = (
+                    _mark_before_leaving(root, rows, key, prior if prior != tree else None)
+                    if leaving
+                    else True
+                )
+                if marked is None and prior is not None and prior != tree:
+                    # Neither a mark nor a hold took the owners: the key stays bound
+                    # to the tree it was leaving, its only record there.
+                    with _TREE_INDEX_LIVE_LOCK:
+                        _TREE_INDEX_LIVE[key] = prior
+                if not marked:
                     # The mark did not land and is held in this process instead; the
                     # disk row stays, and the key keeps the tree it was admitted to.
                     return False
@@ -470,7 +478,9 @@ def abandon_tree(key: str, only: Path | None = None) -> bool:
             marked = not (key in rows or live is not None) or _mark_before_leaving(
                 root, rows, key, live
             )
-            # The live binding goes either way, so this process never hands the
+            if marked is None:
+                return False  # no mark and no hold: the binding stays as the record
+            # The live binding goes otherwise, so this process never hands the
             # tree back; a mark that did not land is held in this process.
             with _TREE_INDEX_LIVE_LOCK:
                 _exclude_tree_disk_fallback(key)
@@ -507,12 +517,14 @@ def abandon_tree_all(tree: Path, owners: frozenset[str]) -> bool:
     it. Under the index lock, so no resume can read the directory as still
     bound to some keys after others were retired, and one write, so no restart
     finds the bindings gone without the mark. Returns True once both are on
-    disk. A write that fails or would not fit is not made: the in-memory
-    bindings are still retired, so this process never hands *tree* back, and the
-    disk rows all stay, so every owner is still bound and the next ownership
-    check, in this process or after a restart, refuses the directory again. No
-    writer can thin those owners without a mark: a key leaving the directory
-    writes the mark first or keeps its row (:func:`_mark_before_leaving`).
+    disk. A write that fails or would not fit is not made, and the disk rows all
+    stay, so every owner is still bound and the next ownership check, in this
+    process or after a restart, refuses the directory again. The in-memory
+    bindings are retired first only when the refusal can be held in this process
+    (:func:`_hold_refusal`), so this process never hands *tree* back; when it
+    cannot, they stay until the mark lands, so a key bound only in memory is not
+    forgotten. No writer can thin those owners without a mark: a key leaving the
+    directory writes the mark first or keeps its row (:func:`_mark_before_leaving`).
 
     The owners marked are *owners* plus every owner the index, the live bindings,
     the former-owner row, the owner file's owner and refused rows and a held
@@ -524,31 +536,43 @@ def abandon_tree_all(tree: Path, owners: frozenset[str]) -> bool:
         # recorded while the caller awaited the lineage also owns what it staged.
         merged = owners | _REFUSED_UNPERSISTED.get(tree.name, frozenset())
 
-        def _retire_live(disk_keys: set[str]) -> frozenset[str]:
+        def _live_keys(disk_keys: set[str]) -> frozenset[str]:
             with _TREE_INDEX_LIVE_LOCK:
                 keys = disk_keys | {k for k, live in _TREE_INDEX_LIVE.items() if live == tree}
                 if _TREE_INDEX_DISK_SNAPSHOT is not None and _TREE_INDEX_DISK_SNAPSHOT[0] == root:
                     rows = _TREE_INDEX_DISK_SNAPSHOT[1]
                     keys |= {k for k, name in rows.items() if name == tree.name}
+                return frozenset(keys)
+
+        def _retire_live(keys: frozenset[str]) -> None:
+            with _TREE_INDEX_LIVE_LOCK:
                 for key in keys:
                     live = _TREE_INDEX_LIVE.get(key)
                     if live is None or live == tree:
                         _exclude_tree_disk_fallback(key)
                         _retire_tree_binding(key)
-                return frozenset(keys)
+
+        def _fail(keys: frozenset[str], retired: bool) -> bool:
+            # Hold the refusal before the lock is released; retire the live bindings
+            # only if it was held, so either a hold or the bindings record the owners.
+            if _hold_refusal(root, tree.name, merged) and not retired:
+                _retire_live(keys)
+            _write_owner_row(root, "refused", tree.name, merged)
+            return False
 
         try:
             try:
                 info = os.lstat(root)
             except FileNotFoundError:
-                _retire_live(set())
+                _retire_live(_live_keys(set()))
                 return True
             if stat.S_ISLNK(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
-                _retire_live(set())
+                _retire_live(_live_keys(set()))
                 return True
             rows = _read_tree_index(root)
             doomed = {k for k, name in rows.items() if name == tree.name}
-            merged |= _retire_live(doomed)
+            live_keys = _live_keys(doomed)
+            merged |= live_keys
             former = _read_former(root)
             # The former owners join the mark, so the row they came from can go.
             merged |= former.pop(tree.name, frozenset())
@@ -559,28 +583,28 @@ def abandon_tree_all(tree: Path, owners: frozenset[str]) -> bool:
             marks[tree.name] = marks.get(tree.name, frozenset()) | merged
             kept = {k: v for k, v in rows.items() if k not in doomed}
             payload = _index_payload(root, kept, marks, former=former)
-            # Every failure holds the refusal before the lock is released: the live
-            # bindings are gone, so nothing else refuses the directory until a mark lands.
+            retired = _fits_held(root, tree.name, merged)
+            if retired:
+                _retire_live(live_keys)
             if len(payload.encode("utf-8")) > _TREE_INDEX_MAX_BYTES:
-                _hold_refusal(root, tree.name, merged)
-                _write_owner_row(root, "refused", tree.name, merged)
-                return False
+                return _fail(live_keys, retired)
             atomic_write(root / TREE_INDEX_FILENAME, payload)
             if tree.name in _read_tree_index(root).values() or (
                 _read_marks(root).get(tree.name) != marks[tree.name]
             ):
-                _hold_refusal(root, tree.name, merged)
-                _write_owner_row(root, "refused", tree.name, merged)
-                return False
+                return _fail(live_keys, retired)
+            if not retired:
+                _retire_live(live_keys)
             _REFUSED_UNPERSISTED.pop(tree.name, None)  # the durable mark holds it now
             return True
         except (OSError, agent_scratch.ScratchBoundaryError):
-            merged |= _retire_live(set())
-            _hold_refusal(root, tree.name, merged)
-            _write_owner_row(root, "refused", tree.name, merged)
+            keys = _live_keys(set())
+            merged |= keys
+            _fail(keys, False)
             logger.warning(
                 "agent-scratch: could not persist the retirement of %s; its bindings "
-                "remain retired until gateway restart",
+                "stay retired, or bound if the refusal could not be held, until gateway "
+                "restart",
                 tree.name,
                 exc_info=True,
             )
@@ -657,45 +681,39 @@ _REFUSED_UNPERSISTED: dict[str, frozenset[str]] = {}
 _REFUSED_MAX_ENTRIES = _TREE_INDEX_MAX_ENTRIES
 _REFUSED_MAX_OWNERS = _TREE_INDEX_MAX_ENTRIES
 
-#: Set once a held refusal would pass either bound. The map does not grow; every
-#: directory without a durable mark is refused instead, and no resume settles it,
-#: until the process restarts.
-_REFUSALS_OVERFLOWED = False
 
-#: The owner :func:`clear_quarantine` adds to a held refusal while
-#: :data:`_REFUSALS_OVERFLOWED` is set, so no checked owner set settles it. In
-#: memory only: no session key contains NUL, and it is never written.
-_OVERFLOW_OWNER = "\x00refusals-overflowed"
-
-
-def _hold_refusal(root: Path, name: str, owners: frozenset[str]) -> None:
-    """Refuse *name* in this process after its mark could not be written. Lock held."""
-    global _REFUSALS_OVERFLOWED
+def _fits_held(root: Path, name: str, owners: frozenset[str]) -> bool:
+    """Whether a refusal of *name* with *owners* can be held in this process. Lock held."""
     for gone in [n for n in _REFUSED_UNPERSISTED if not agent_scratch._is_plain_dir(root / n)]:
         del _REFUSED_UNPERSISTED[gone]
     merged = _REFUSED_UNPERSISTED.get(name, frozenset()) | owners
-    new_entry = name not in _REFUSED_UNPERSISTED
-    if len(merged) > _REFUSED_MAX_OWNERS or (
-        new_entry and len(_REFUSED_UNPERSISTED) >= _REFUSED_MAX_ENTRIES
-    ):
-        if not _REFUSALS_OVERFLOWED:
-            logger.warning(
-                "agent-scratch: too many refusals are held in memory (at %r); every "
-                "scratch directory without a durable mark is refused until the gateway "
-                "restarts. Staged files are untouched on disk.",
-                name,
-            )
-        _REFUSALS_OVERFLOWED = True
-        return
-    _REFUSED_UNPERSISTED[name] = merged
+    if len(merged) > _REFUSED_MAX_OWNERS:
+        return False
+    return name in _REFUSED_UNPERSISTED or len(_REFUSED_UNPERSISTED) < _REFUSED_MAX_ENTRIES
+
+
+def _hold_refusal(root: Path, name: str, owners: frozenset[str]) -> bool:
+    """Refuse *name* in this process after its mark could not be written. Lock held.
+
+    False when the refusal does not fit the bounds. A held refusal is never dropped
+    or evicted to make room: the caller then fails closed for *name* alone, leaving
+    every binding and row of it as it is, so each later ownership check still sees
+    all its owners and refuses it again.
+    """
+    if not _fits_held(root, name, owners):
+        logger.warning(
+            "agent-scratch: too many refusals are held in memory; %r stays bound to all "
+            "its owners, so it is refused again on its next ownership check. Staged "
+            "files are untouched on disk.",
+            name,
+        )
+        return False
+    _REFUSED_UNPERSISTED[name] = _REFUSED_UNPERSISTED.get(name, frozenset()) | owners
+    return True
 
 
 def held_refusal(tree: Path) -> frozenset[str] | None:
-    """The owners of *tree*'s in-process refusal, or None when none is held.
-
-    Real owners only: an overflow is refused by :func:`refused_across_trees`, so
-    its in-memory owner never reaches an ownership check or a durable mark.
-    """
+    """The owners of *tree*'s in-process refusal, or None when none is held."""
     root = agent_scratch.scratch_root()
     if tree.parent != root:
         return None
@@ -1018,7 +1036,7 @@ def refused_across_trees(tree: Path) -> bool:
                 return True
         except OSError:
             return True
-        if _REFUSALS_OVERFLOWED or tree.name in _REFUSED_UNPERSISTED:
+        if tree.name in _REFUSED_UNPERSISTED:
             return True
         return tree.name in marks
 
@@ -1088,7 +1106,7 @@ def _keys_bound_to(root: Path, rows: dict[str, str], name: str) -> frozenset[str
 
 def _mark_before_leaving(
     root: Path, rows: dict[str, str], key: str, prior: Path | None = None
-) -> bool:
+) -> bool | None:
     """Keep the owner set of the directory *key* is leaving as its former owners. Lock held.
 
     A key that moves away from a directory other keys are still bound to still
@@ -1099,7 +1117,9 @@ def _mark_before_leaving(
     former owner (:func:`former_owners`). True when nothing is owed or it was
     persisted; False when it could not be, which holds the owed owners in this
     process (:func:`_hold_refusal`) and tells the caller to leave the disk row as
-    it is. A directory gone from disk holds nothing and needs no mark.
+    it is. None when a hold did not fit either: the caller also keeps *key*'s live
+    binding where it was, so no record of it is lost. A directory gone from disk
+    holds nothing and needs no mark.
     """
     # The disk row and the live binding can name different trees (a binding whose
     # write failed): the key is leaving both, so both are owed, all or nothing.
@@ -1115,11 +1135,9 @@ def _mark_before_leaving(
         if others:
             owed[old] = others | {key}
     if unreadable:
-        for old in unreadable:
-            _hold_refusal(root, old, frozenset({key}))
-        for old, owners in owed.items():
-            _hold_refusal(root, old, owners)
-        return False
+        held = [_hold_refusal(root, old, frozenset({key})) for old in unreadable]
+        held += [_hold_refusal(root, old, owners) for old, owners in owed.items()]
+        return False if all(held) else None
     if not owed:
         return True
     try:
@@ -1134,9 +1152,8 @@ def _mark_before_leaving(
         pass
     # A mark is owed but did not land: this process holds each one, so no co-owner
     # here reads a directory as its sole owner's.
-    for old, owners in owed.items():
-        _hold_refusal(root, old, owners)
-    return False
+    held = [_hold_refusal(root, old, owners) for old, owners in owed.items()]
+    return False if all(held) else None
 
 
 def quarantine_tree(tree: Path, keys: frozenset[str]) -> bool:
@@ -1161,8 +1178,8 @@ def quarantine_tree(tree: Path, keys: frozenset[str]) -> bool:
             pass
         _hold_refusal(root, tree.name, keys)
         logger.error(
-            "agent-scratch: could not persist the quarantine of %s; this process "
-            "refuses it to every mount, and the next ownership check refuses it again",
+            "agent-scratch: could not persist the quarantine of %s; the next ownership "
+            "check refuses it again",
             tree.name,
         )
     return False
@@ -1196,8 +1213,6 @@ def clear_quarantine(tree: Path, checked: frozenset[str]) -> bool:
             if not _mark_is_settled_by(former.get(tree.name), checked):
                 return False
             held = _REFUSED_UNPERSISTED.get(tree.name)
-            if _REFUSALS_OVERFLOWED:
-                held = (held or frozenset()) | {_OVERFLOW_OWNER}
             if not _mark_is_settled_by(held, checked):
                 return False
             sentinel = _refused_markers(root, tree)
