@@ -171,3 +171,24 @@ def _reset_crew_workers_cache():
     if mod is not None:
         mod._reset_for_tests()
     yield
+
+
+@per_test_guard
+def _fresh_dashboard_reopen_memo():
+    """Start and end every test with no closed-session judgements memoized.
+
+    ``dashboard_session_reopen._JUDGED`` maps a state to the mtimes its reopen pass
+    already judged, so a state one test leaves alive would skip a later test's read.
+    """
+
+    def clear():
+        reopen = sys.modules.get("kiro_crew.dashboard.dashboard_session_reopen")
+        judged = getattr(reopen, "_JUDGED", None)
+        if judged is not None:
+            judged.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

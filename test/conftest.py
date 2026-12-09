@@ -327,7 +327,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
-    _fresh_dashboard_reopen_memo,
     _fresh_hardlink_spec_warnings,
     _fresh_harness_floor_warnings,
     _fresh_orphan_scan_skip_warning,
@@ -465,6 +464,7 @@ from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # n
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
+    _fresh_dashboard_reopen_memo,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
