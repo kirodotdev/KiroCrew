@@ -263,8 +263,9 @@ def _dependency_group_requirements(group: str) -> list[str]:
     """Requirement strings from a pyproject ``[dependency-groups]`` list.
 
     Text-level, like every other pyproject read in this module. The list items
-    are plain double-quoted strings, so collecting quoted spans between the
-    group's opening ``[`` and its closing ``]`` reads exactly what pip's
+    are plain double-quoted strings or ``{include-group = "<name>"}`` tables,
+    so collecting quoted spans between the group's opening ``[`` and its
+    closing ``]``, and the included groups' spans, reads exactly what pip's
     ``--group`` resolver sees.
     """
     lines = _pyproject_text().splitlines()
@@ -282,6 +283,10 @@ def _dependency_group_requirements(group: str) -> list[str]:
         if in_list:
             if stripped.startswith("]"):
                 break
+            include = re.match(r'\{\s*include-group\s*=\s*"([^"]+)"\s*\}', stripped)
+            if include:
+                requirements.extend(_dependency_group_requirements(include.group(1)))
+                continue
             match = re.match(r'"([^"]+)"', stripped)
             if match:
                 requirements.append(match.group(1))
