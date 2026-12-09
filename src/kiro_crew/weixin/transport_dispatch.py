@@ -54,6 +54,7 @@ from kiro_crew.messaging.commands import (
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
+    TOOLLESS_TURN_AGENT,
     ChannelTurn,
     build_directive_consumer,
     drive_turn,
@@ -62,7 +63,12 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
-from kiro_crew.messaging.link import ChannelLink, build_dm_session_key, seed_generation
+from kiro_crew.messaging.link import (
+    DM_SCOPE_PER_CHANNEL_PEER,
+    ChannelLink,
+    build_dm_session_key,
+    seed_generation,
+)
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.messaging.upload_gate import uploads_restricted
@@ -388,6 +394,15 @@ class WeixinDispatcher:
         session_key = self._session_key(user_id)
         conversation_id = f"weixin:{user_id}"
         agent = self._resolve_agent(user_id)
+        # A sender admitted only by dm_policy="open" may CHAT, not act: the guest
+        # posture the shared dispatcher gives an untrusted sender (Audience.GUEST).
+        # The configured mode would let `auto` approve their tool calls, YOLO would
+        # too, and the owner's memory would reach their prompt.
+        guest = self._is_guest(user_id)
+        # The guest's turn runs on the tool-less agent, so its transcript and the
+        # slot surfaced from it must name that agent, not the operator's.
+        if guest:
+            agent = TOOLLESS_TURN_AGENT
 
         renderer = WeixinRenderer(
             self.client,
@@ -440,7 +455,7 @@ class WeixinDispatcher:
                 agent=agent,
                 user_text=text,
                 renderer=renderer,
-                approval_mode=self.approval_mode,
+                approval_mode=APPROVAL_INTERACTIVE if guest else self.approval_mode,
                 decider=None,  # iLink can't render approve/deny buttons
                 # No buttons means no way to approve a tool in band, so without
                 # an out-of-band grant the INTERACTIVE ladder denies every tool
@@ -454,7 +469,9 @@ class WeixinDispatcher:
                 # governance ceiling and the deny-list ahead of this rung, so a
                 # hard deny still wins. With no grant the predicate is False and
                 # every tool still needs an approval this channel cannot give.
-                auto_approve_session=lambda: safety_override().is_active(),
+                auto_approve_session=None if guest else lambda: safety_override().is_active(),
+                minimal_context=guest,
+                deny_all_tools=guest,
                 # Pictures upload only from the provider's OWN resolved cwd and its
                 # `$KIROCREW_SCRATCH`, read when the provider binds: on a session's
                 # first turn there is no provider before this point.
@@ -642,24 +659,40 @@ class WeixinDispatcher:
             self._conv, user_id, self.cfg, self._live_cfg
         )
 
+    def _is_guest(self, user_id: str) -> bool:
+        return self.transport is not None and self.transport.is_guest(user_id)
+
     def _session_key(self, user_id: str) -> str:
+        # A guest's bucket is per-peer and under the tool-less agent, as on
+        # WhatsApp: never the operator's unified bucket (its history), and never a
+        # key bound to a tooled session (`get_or_create` keeps a session's agent).
         gen = self._conv.current_gen(user_id)
+        guest = self._is_guest(user_id)
         return build_dm_session_key(
             "weixin",
-            self._resolve_agent(user_id),
+            TOOLLESS_TURN_AGENT if guest else self._resolve_agent(user_id),
             user_id,
             gen=gen,
-            dm_scope=str(self.cfg.messaging.dm_scope),
+            dm_scope=DM_SCOPE_PER_CHANNEL_PEER if guest else str(self.cfg.messaging.dm_scope),
         )
 
     def _seed_gen(self, user_id: str) -> int:
-        return seed_generation(
+        # Both buckets share this peer's generation counter, so seed from the max.
+        operator_gen = seed_generation(
             self.sessions,
             channel="weixin",
             agent=self._resolve_agent(user_id),
             user_id=user_id,
             dm_scope=str(self.cfg.messaging.dm_scope),
         )
+        guest_gen = seed_generation(
+            self.sessions,
+            channel="weixin",
+            agent=TOOLLESS_TURN_AGENT,
+            user_id=user_id,
+            dm_scope=DM_SCOPE_PER_CHANNEL_PEER,
+        )
+        return max(operator_gen, guest_gen)
 
     def _persist_turn(
         self,
