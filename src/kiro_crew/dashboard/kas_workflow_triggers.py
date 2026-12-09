@@ -67,16 +67,31 @@ def revision_publisher(
     running loop unless a caller supplies one; with no running loop and no
     window armed, the frame is sent inline, uncoalesced. Returns at once, as the
     hook must: it runs inside the router's own state changes.
+
+    A send also pushes the chat list when the chats that need a person changed
+    since its last push, the one thing the list reads from the router
+    (``slot_projection.kas_slots_needing_person``); a run's progress pushes none.
     """
     latest = 0
     armed = False
     owed = False
+    pushed: frozenset[str] = frozenset()
 
     def send() -> None:
+        nonlocal pushed
         try:
             state.broadcast_ws_owners(KAS_REVISION_FRAME, {"revision": latest})
         except Exception:  # noqa: BLE001 -- a lost frame costs a redraw, never the run
             logger.debug("kas_workflow_revision push failed", exc_info=True)
+        try:
+            from kiro_crew.dashboard.slot_projection import kas_slots_needing_person
+
+            needing = kas_slots_needing_person()
+            if needing != pushed:
+                state.push_slots_update()
+                pushed = needing
+        except Exception:  # noqa: BLE001 -- a lost push costs a late row, never the run
+            logger.warning("slots push after a workflow change failed", exc_info=True)
 
     def arm(scheduler: Scheduler) -> None:
         nonlocal armed
