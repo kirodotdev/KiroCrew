@@ -1520,18 +1520,26 @@ def hydrate_slot_from_history(
     """
     if hidden[0]:
         slot._disk_older_count, slot._disk_older_durable_count = hidden
+    # Only rows a reused slot held BEFORE this replay are skipped. Checking the
+    # growing window would drop a replayed row that repeats an earlier one (a
+    # second "yes"), and the next save would then write it ahead of the window.
+    held = {m.get("content") for m in slot.messages}
     for msg in messages[-50:]:
         role = msg.get("role", "assistant")
         content = msg.get("content", "")
         if not content:
             continue
         content = redact_display_content(content)
-        if any(m.get("content") == content for m in slot.messages):
+        if content in held:
             continue
+        ts = msg.get("ts")
         slot.append(
             role,
             content,
             f"msg msg-{'a' if role == 'assistant' else 'u'}",
+            # The row's own time, as _load_rehydrated_window replays it: the save
+            # writes the window back, so a missing ts would stamp the reopen's time.
+            ts=ts if isinstance(ts, str) else "",
             broadcast=False,
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
             mint_mid=False,
