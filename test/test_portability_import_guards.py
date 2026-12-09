@@ -393,6 +393,7 @@ def test_a_malformed_crons_store_is_replaced_not_installed(tmp_path, payload):
     from kiro_crew.cron import CronService
 
     svc = CronService.__new__(CronService)
+    svc._dir = target
     svc._path = target / _CRONS_FILE
     svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
@@ -564,7 +565,8 @@ def test_a_malformed_job_cannot_reach_the_cron_loader(tmp_path):
     from kiro_crew.cron import CronService
 
     svc = CronService.__new__(CronService)
-    svc._path = tmp_path / "target_mc" / _CRONS_FILE
+    svc._dir = tmp_path / "target_mc"
+    svc._path = svc._dir / _CRONS_FILE
     svc._path_writable = True  # a fixed path: nothing re-resolves it
     svc._jobs = []
     svc._running = {}
