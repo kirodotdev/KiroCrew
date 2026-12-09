@@ -3933,8 +3933,11 @@ per-sub-agent completion note. Dashboard chat only.
 - **A different model served the pin** — when `model_registry.is_model_downgrade`
   (the Python twin of the card's `isModelDowngrade`) finds the served id and the
   effective pin to be different models, `SubagentInfo.served_model_downgrade` is
-  `model <served> (asked for <requested>)`, both ids display-redacted, and `""`
-  otherwise. A wave member's digest line shows it in place of `model <served>`, on
+  `model <served> (asked for <requested>)` with both ids unredacted, and `""`
+  otherwise. It is redacted where it is emitted: the wave digest line and the
+  lone completion event in `subagent_report`, and `GET /api/spawn/{id}` in
+  `run_views`, which the `spawn_sub_agents` record and `spawn_status` read.
+  A wave member's digest line shows it in place of `model <served>`, on
   any outcome. A completed lone run gets one ``Warning: Agent `<id>` ran on
   model …`` line on its completion event, a `served_model_downgrade` field on the
   `spawn_sub_agents` record, a `This agent ran on …` line ahead of a `spawn_status` result, and
