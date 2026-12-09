@@ -1649,7 +1649,7 @@ def run_batch(
             for arm in arms:
                 record = run_one(case, arm, index, eval_root, out_dir, suite_dir, model, source_env)
                 records.append(record)
-                if suite_digest(suite_dir) != expected:
+                if _suite_changed(suite_dir, expected):
                     record.update(
                         verdict="VOID", reason="audit: the case suite changed during this run"
                     )
@@ -1657,6 +1657,14 @@ def run_batch(
                     print("Stopped: the case suite changed during a run.", file=sys.stderr)
                     return records
     return records
+
+
+def _suite_changed(suite_dir: Path, expected: str) -> bool:
+    """Whether the suite fingerprints differently from *expected*; a file it cannot read counts."""
+    try:
+        return suite_digest(suite_dir) != expected
+    except OSError:
+        return True
 
 
 def requested_runs(cases: list[Case], repeat: int | None) -> dict[str, int]:
