@@ -24,9 +24,13 @@ A ``401`` anywhere means the vendor refused the bearer, so no tool ran: the call
 Nothing else is retried, since a tool's idempotency is unknown.
 
 The bearer lives in the request headers only. It is in no error, log line or
-answer: every token this call sent is replaced in any vendor text before the
-credential redactor runs over it, and only then is it cut to
-:data:`MAX_ERROR_MESSAGE` characters. A transport error names its type only.
+answer. Everything the vendor wrote that reaches the app passes one credential pass
+(:func:`_redact_for_app`): every token this call sent is replaced, then the active
+credential policy runs over the whole text (``app_redaction.redacted_for_app``). That
+covers every string of the tool's result (:func:`scrub_result`, off the event loop),
+whose structure and ``isError`` are kept, and the vendor's error text, which is cut
+to :data:`MAX_ERROR_MESSAGE` characters only after the pass. Text the pass cannot run
+on is withheld, never handed over. A transport error names its type only.
 """
 
 from __future__ import annotations
@@ -136,18 +140,65 @@ def forget_tools(slug: str | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def shorten(text: Any, sent: list[str]) -> str:
-    """Vendor text cut short, with every token this call sent and any known secret removed."""
-    from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
+#: Deepest nesting of a tool result handed to the app.
+MAX_RESULT_DEPTH = 64
+#: What stands in for vendor text the credential pass could not run on.
+WITHHELD = "[withheld: could not be checked for credentials]"
 
-    if not isinstance(text, str):
-        return ""
-    # The exact values sent go first: a bare token matches no secret pattern.
+
+def _redact_for_app(text: str, sent: list[str]) -> str:
+    """*text* with every token this call sent replaced, then the app credential pass.
+
+    The exact values sent go first: a bare token matches no secret pattern. Then the
+    active credential policy runs over the whole text (``app_redaction.redacted_for_app``,
+    which raises when the host cannot compose its policy).
+    """
+    from kiro_crew.apps.app_redaction import redacted_for_app  # noqa: PLC0415
+
     for value in sent:
         if value:
             text = text.replace(value, "[REDACTED]")
-    # Redacted before the cut, so a secret the cut would split is still recognized.
-    return redact_and_truncate(text, MAX_ERROR_MESSAGE)
+    return redacted_for_app(text)
+
+
+def shorten(text: Any, sent: list[str]) -> str:
+    """Vendor error text for the app: credentials removed over the whole text, then cut."""
+    if not isinstance(text, str):
+        return ""
+    try:
+        # Redacted before the cut, so a secret the cut would split is still recognized.
+        return _redact_for_app(text, sent)[:MAX_ERROR_MESSAGE]
+    except Exception:  # noqa: BLE001 - text that cannot be checked is not handed over
+        return WITHHELD
+
+
+def scrub_result(value: Any, sent: list[str], depth: int = 0) -> Any:
+    """A tool result with the credential pass over every string in it. Blocking.
+
+    The structure, numbers and flags (``isError``) are kept; every string, keys
+    included, goes through :func:`_redact_for_app`. A result nested past
+    :data:`MAX_RESULT_DEPTH` is refused, and one the pass cannot run on is withheld.
+    """
+    if depth > MAX_RESULT_DEPTH:
+        raise _bad_reply("The Connection's answer is nested too deep.")
+    if isinstance(value, str):
+        try:
+            return _redact_for_app(value, sent)
+        except Exception:  # noqa: BLE001 - text that cannot be checked is not handed over
+            raise ConnectionCallError(
+                502,
+                "connection_result_withheld",
+                "The Connection's answer could not be checked for credentials, so it was "
+                "withheld.",
+            ) from None
+    if isinstance(value, dict):
+        return {
+            scrub_result(k, sent, depth + 1): scrub_result(v, sent, depth + 1)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [scrub_result(v, sent, depth + 1) for v in value]
+    return value
 
 
 def _match(payload: Any, rid: int) -> dict[str, Any] | None:
@@ -171,6 +222,8 @@ def _event_message(event: bytes, rid: int) -> dict[str, Any] | None:
         return None
     try:
         return _match(json.loads(data), rid)
+    except RecursionError:
+        raise _bad_reply("The Connection's reply is not JSON-RPC.") from None
     except ValueError:
         return None
 
@@ -228,7 +281,7 @@ async def _error_text(resp: aiohttp.ClientResponse) -> str:
     text = raw.decode("utf-8", "replace")
     try:
         doc = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return text
     error = doc.get("error") if isinstance(doc, dict) else None
     if isinstance(error, dict) and isinstance(error.get("message"), str):
@@ -455,7 +508,14 @@ async def call_tool(
                 sent.append(token)
                 session = _Session(http, url, token, sent, counter)
                 try:
-                    return await _exchange(session, slug, tool, arguments, validate, validated=hit)
+                    result = await _exchange(
+                        session, slug, tool, arguments, validate, validated=hit
+                    )
+                    # Off the loop: the reply can be 8 MiB, and the pass reads all of it.
+                    scrubbed: dict[str, Any] = await asyncio.to_thread(
+                        scrub_result, result, list(sent)
+                    )
+                    return scrubbed
                 except _Refused:
                     continue
                 finally:
@@ -480,6 +540,13 @@ async def call_tool(
             "connection_unreachable",
             f"The Connection request could not be built ({type(exc).__name__}).",
         ) from None
+    except Exception as exc:  # noqa: BLE001 - any other failure still answers with a code
+        # The type only: the message can quote vendor bytes or a header.
+        raise ConnectionCallError(
+            502,
+            "connection_bad_reply",
+            f"The Connection's reply could not be handled ({type(exc).__name__}).",
+        ) from None
     finally:
         if stats is not None:
             stats["status"] = counter.status
@@ -501,10 +568,13 @@ __all__ = [
     "ConnectionCallError",
     "TokenFor",
     "Validate",
+    "MAX_RESULT_DEPTH",
+    "WITHHELD",
     "cached_schema",
     "call_tool",
     "drain_closes",
     "forget_tools",
     "remember_tools",
+    "scrub_result",
     "shorten",
 ]

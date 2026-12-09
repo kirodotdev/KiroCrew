@@ -991,3 +991,129 @@ def test_the_pin_tool_holds_a_declaration_at_its_seam_level(
     level = tool._seam_level_uses(write_tree(tmp_path / "tree", manifest))
     assert level == {"app.json permissions.connectionCalls": 72}
     assert APP_SDK_LEVEL >= 72
+
+
+# --- vendor text the app receives ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize("is_error", [True, False])
+async def test_a_result_that_echoes_the_bearer_or_a_secret_reaches_the_app_scrubbed(
+    vendor: FakeMcp, is_error: bool
+) -> None:
+    secret = github_classic(seed=21)
+    vendor.result = {
+        "content": [{"type": "text", "text": f"request had Authorization: Bearer {TOKEN}"}],
+        "structuredContent": {"debug": {"headers": [f"Bearer {TOKEN}", secret]}, "n": 3},
+        "isError": is_error,
+    }
+    out = await _call()
+    text = json.dumps(out)
+    assert TOKEN not in text and secret[:20] not in text
+    assert out["isError"] is is_error and out["structuredContent"]["n"] == 3
+    assert out["content"][0]["type"] == "text"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_result_the_credential_pass_cannot_check_is_withheld(
+    vendor: FakeMcp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import app_redaction
+
+    def broken(_text: str) -> str:
+        raise RuntimeError("no policy")
+
+    monkeypatch.setattr(app_redaction, "redacted_for_app", broken)
+    with pytest.raises(connection_calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_result_withheld")
+    vendor.call_error = {"code": -32000, "message": f"echo {TOKEN}"}
+    with pytest.raises(connection_calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.upstream["message"] == connection_mcp.WITHHELD
+    assert TOKEN not in json.dumps(err.value.body())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_result_nested_too_deep_is_a_bad_reply(vendor: FakeMcp) -> None:
+    deep: dict[str, Any] = {}
+    node = deep
+    for _ in range(connection_mcp.MAX_RESULT_DEPTH + 1):
+        node["n"] = {}
+        node = node["n"]
+    vendor.result = {"content": [], "structuredContent": deep}
+    with pytest.raises(connection_calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.code == "connection_bad_reply"
+
+
+class _RawReply(FakeMcp):
+    """Answers ``tools/call`` with a fixed raw body instead of a JSON-RPC message."""
+
+    def __init__(self, body: bytes, content_type: str, status: int = 200) -> None:
+        super().__init__()
+        self.raw = (body, content_type, status)
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        raw = await request.read()  # aiohttp keeps it, so the base handler reads it again
+        msg = json.loads(raw) if raw else {}
+        if isinstance(msg, dict) and msg.get("method") == "tools/call":
+            body, ctype, status = self.raw
+            return web.Response(body=body, status=status, headers={"Content-Type": ctype})
+        return await super().handle(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+@pytest.mark.parametrize(
+    ("body", "ctype", "status", "code"),
+    [
+        (b"data: " + b"[" * 200_000 + b"\n\n", "text/event-stream", 200, "connection_bad_reply"),
+        (b"[" * 200_000, "application/json", 200, "connection_bad_reply"),
+        (b"[" * 4000, "application/json", 500, "connection_call_failed"),
+    ],
+    ids=["event-stream", "json", "error-body"],
+)
+async def test_a_reply_nested_past_the_parser_is_an_error_code_not_a_crash(
+    monkeypatch: pytest.MonkeyPatch, body: bytes, ctype: str, status: int, code: str
+) -> None:
+    fake = _RawReply(body, ctype, status)
+    app = web.Application()
+    app.router.add_route("*", "/mcp", fake.handle)
+    server = TestServer(app)
+    await server.start_server()
+    monkeypatch.setattr(connection_mcp, "resolve_proxy", lambda _url: None)
+    monkeypatch.setattr(
+        connection_calls, "mcp_endpoint", lambda _slug: str(server.make_url("/mcp"))
+    )
+    try:
+        with pytest.raises(connection_calls.ConnectionCallError) as err:
+            await _call()
+        assert err.value.code == code
+    finally:
+        await connection_mcp.drain_closes()
+        await server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_an_unexpected_failure_still_answers_a_code_and_is_audited(
+    vendor: FakeMcp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    )
+
+    def boom(*_a: Any) -> Any:
+        raise LookupError(f"leaked {TOKEN}")
+
+    monkeypatch.setattr(connection_mcp, "scrub_result", boom)
+    with pytest.raises(connection_calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_bad_reply")
+    assert TOKEN not in json.dumps(err.value.body())
+    assert [(r["outcome"], r["error"]) for r in rows] == [("error", "connection_bad_reply")]

@@ -401,12 +401,15 @@ code, or `http`):
 | Arguments do not fit the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
 | The vendor answered an error | 502 | `connection_call_failed` |
 | Timeout / network error | 504 / 502 | `connection_unreachable` |
-| Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
+| Reply too large, nested too deep or not JSON-RPC | 502 | `connection_bad_reply` |
+| The answer could not be checked for credentials | 502 | `connection_result_withheld` |
 
 Show `connection_sign_in_required` to the person as it is: its message says to connect
 the Connection in Settings › Connections. No code is a 401, so your client's app-token
-renewal does not fire on them. A result is data from outside: mark it untrusted before
-you hand it to an agent.
+renewal does not fire on them. Every string in the result and in the vendor's error text
+passes the gateway's credential pass first, so a credential the vendor echoes reaches you
+as `[REDACTED]`. A result is data from outside: mark it untrusted before you hand it to an
+agent.
 
 ## Embedded Chat
 

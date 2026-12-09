@@ -364,11 +364,14 @@ error. No status is 401, because an app client renews its app token on a 401.
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
 | Timeout or network error | 504 / 502 | `connection_unreachable` |
 | Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
+| The answer could not be checked for credentials | 502 | `connection_result_withheld` |
 | More than 8 calls of one app in flight | 429 | `too_many_calls` |
 
 `connection_sign_in_required` carries the hint "Connect it in Settings ›
 Connections." `connection_call_failed` carries `upstream: {status, type, message}`,
-the message cut to 300 characters and passed through `security/text_redaction.py`.
+the message passed through the app credential pass (`apps/app_redaction.redacted_for_app`,
+after every token the call sent is replaced) and only then cut to 300 characters. Every
+string of a successful result passes the same pass.
 
 ### I. Logs and audit
 

@@ -16907,10 +16907,16 @@ message}` when the vendor answered an error, `type` being the JSON-RPC error cod
 `connection_sign_in_required` says to connect it in Settings › Connections.
 
 **The token stays in the gateway.** It is in no answer, error body, log line, audit row or
-process environment; the session object's `repr` names only the URL. Every token the call
-sent is replaced in vendor text, the credential redactor runs over the whole text, and only
-then is it cut to 300 characters (`redact_and_truncate`). A transport error names its type
-only. One log line per call names the app, slug, tool, vendor status, duration and byte
+process environment; the session object's `repr` names only the URL. Everything the vendor
+wrote that reaches the app passes one credential pass (`connection_mcp._redact_for_app`):
+every token the call sent is replaced, then `app_redaction.redacted_for_app` runs the active
+credential policy over the whole text. That covers every string of the tool's result, keys
+included and `isError` kept (`scrub_result`, off the event loop; a result nested past 64
+levels is 502 `connection_bad_reply`), and the vendor's error text, cut to 300 characters
+only after the pass. Text the pass cannot run on is withheld: a result is 502
+`connection_result_withheld`, an error message reads as withheld. A reply whose JSON is
+nested past the parser's limit is `connection_bad_reply`, never an unhandled error. A
+transport error names its type only. One log line per call names the app, slug, tool, vendor status, duration and byte
 counts; one SEL row (`connection_call`, `connection_calls.audit_connection_call`) names the
 caller kind, the app, the slug, the tool, the outcome and the grant entry, never the
 arguments or the result. A slug or tool that is not a valid one is recorded as `<invalid>`.

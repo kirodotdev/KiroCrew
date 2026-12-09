@@ -1280,12 +1280,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
     (
-        "App Connection call error bodies",
+        "App Connection call results and error bodies",
         "apps/connection_mcp.py",
-        "The Connection vendor's own error message, passed back to the app that made "
-        "the call in `upstream.message`. The vendor can echo request headers, so every "
-        "token the call sent is replaced first (a bare token matches no secret "
-        "pattern) and the credential scanner then runs over the text, cut to 300 "
-        "characters.",
+        "Everything a Connection vendor wrote that reaches the app that made the call: "
+        "every string of the tool's result (its structure and `isError` kept) and the "
+        "vendor's error message in `upstream.message`. The vendor can echo request "
+        "headers, so every token the call sent is replaced first (a bare token matches "
+        "no secret pattern), then `redacted_for_app` runs the active credential policy "
+        "over the whole text; an error message is cut to 300 characters only after. "
+        "Text the pass cannot run on is withheld.",
     ),
 )
