@@ -1,11 +1,11 @@
 """A job's ``auto`` approval and Bot owner grant count only when Kiro Crew wrote them.
 
-``crons.json`` is read-write inside every sandbox (``sandbox_leaves``), because
-in-sandbox code still reads and writes the store. So a sandboxed shell could add a
-job with ``"approval_mode": "auto"`` (or edit the message of a job the owner set to
-``auto``) and the scheduler would fire it with every tool call approved. The
-``cron_add`` / ``cron_update`` tools and ``POST /api/crons`` refuse that; a direct
-file write skipped them.
+The sandbox seals the store's directory ``cron-store`` read-only, so a sandboxed shell
+cannot write a job with ``"approval_mode": "auto"`` into it. This module is the second
+layer for a store written some other way (a sandbox that fails open, a store restored from
+a backup, a host process that is not the gateway): the scheduler would otherwise fire such
+a job with every tool call approved. The ``cron_add`` / ``cron_update`` tools and
+``POST /api/crons`` refuse that; a direct file write skipped them.
 
 The fix keeps every writer working and changes what a fire trusts:
 

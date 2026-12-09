@@ -1,8 +1,8 @@
 """A cron job's ``auto`` approval and Bot owner grant count only when Kiro Crew wrote them.
 
-``crons.json`` is read-write inside a sandbox, so a sandboxed shell could plant a job
-with ``"approval_mode": "auto"`` or edit one the owner set to ``auto``. Each test
-writes the store the way such a shell would (straight to the file) and checks the
+The store directory is sealed read-only inside a sandbox; the vouch is the second layer
+for a store changed some other way, so a job could carry ``"approval_mode": "auto"`` or be
+edited after the owner set ``auto``. Each test writes the store straight to the file and checks the
 trusted load drops the grant, while every trusted writer's ``auto`` keeps working.
 """
 
@@ -18,6 +18,7 @@ import pytest
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import auto_vouch
 from kiro_crew.cron_service.owner_grant import migrate_owner_grants
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 @pytest.fixture(autouse=True)
@@ -32,15 +33,16 @@ def _outside_sandbox(_floor_monkeypatch):
 
 
 def _store(tmp_path: Path) -> dict:
-    return json.loads((tmp_path / "crons.json").read_text())
+    return json.loads((tmp_path / _CRONS_FILE).read_text())
 
 
 def _write_store(tmp_path: Path, data: dict, *, via_rename: bool = False) -> None:
     """Write the store as a sandboxed shell would: no service, no vouch."""
     text = json.dumps(data, indent=2)
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(exist_ok=True)
     if via_rename:
-        tmp = tmp_path / ".crons.json.planted"
+        tmp = path.parent / ".crons.json.planted"
         tmp.write_text(text)
         os.replace(tmp, path)
     else:
@@ -259,13 +261,14 @@ def _cli_cron_add_with_unreadable_vouch(tmp_path, monkeypatch, *, marker: bool) 
         try:
             main()
         except SystemExit as exc:
-            assert exc.code in (None, 0)
+            # Inside a sandbox the CLI refuses: the store is read-only there.
+            assert exc.code == 1 if marker else exc.code in (None, 0)
     finally:
         vouch.chmod(0o600)
     monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
     monkeypatch.setattr("kiro_crew.sandbox_launch_mark._launched_in_sandbox", False)
     names = {j.name for j in CronService(base_dir=home).list_jobs(include_disabled=True)}
-    assert "agent-job" in names  # the CLI still did its work
+    assert ("agent-job" in names) is not marker  # a sandboxed CLI add is refused
     return job_id
 
 
@@ -273,9 +276,9 @@ def _cli_cron_add_with_unreadable_vouch(tmp_path, monkeypatch, *, marker: bool) 
 def test_an_in_sandbox_cli_cron_add_keeps_the_owner_auto_job(tmp_path, monkeypatch, marker):
     """``cli.main`` drops the sandbox marker, and the mask refuses the vouch read.
 
-    With the marker the launch mark says "inside"; without it the unreadable file
-    still means "cannot judge". Either way the owner's job keeps ``auto``, on disk
-    and in the next host load.
+    With the marker the launch mark says "inside" and the CLI refuses to write; without
+    it the unreadable file still means "cannot judge". Either way the owner's job keeps
+    ``auto``, on disk and in the next host load.
     """
     job_id = _cli_cron_add_with_unreadable_vouch(tmp_path, monkeypatch, marker=marker)
     record = next(r for r in _store(tmp_path)["jobs"] if r["id"] == job_id)
@@ -384,12 +387,12 @@ def test_a_load_does_not_write_back_a_grant_the_owner_just_pruned(tmp_path):
     from kiro_crew.cron_service.store import decode_store
 
     job_id = _owner_auto_job(tmp_path)
-    old_raw = (tmp_path / "crons.json").read_bytes()
+    old_raw = (tmp_path / _CRONS_FILE).read_bytes()
     old = decode_store(old_raw)
     CronService(base_dir=tmp_path).update_job(job_id, approval_mode="")  # owner prunes
 
     auto_vouch.vouch_loaded_jobs(tmp_path, old_raw, old.jobs, [], old.unknown_fields)
-    (tmp_path / "crons.json").write_bytes(old_raw)  # the old record put back
+    (tmp_path / _CRONS_FILE).write_bytes(old_raw)  # the old record put back
     assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
 
 
@@ -423,7 +426,7 @@ def test_a_failed_first_record_write_saves_nothing(tmp_path, _floor_monkeypatch)
     from kiro_crew.cron_service.store import CronStoreBusy
 
     job_id = _owner_auto_job(tmp_path)
-    before = (tmp_path / "crons.json").read_bytes()
+    before = (tmp_path / _CRONS_FILE).read_bytes()
     svc = CronService(base_dir=tmp_path)
 
     def broken(store_dir, macs):
@@ -432,7 +435,7 @@ def test_a_failed_first_record_write_saves_nothing(tmp_path, _floor_monkeypatch)
     _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", broken)
     with pytest.raises(CronStoreBusy):
         svc.update_job(job_id, approval_mode="")
-    assert (tmp_path / "crons.json").read_bytes() == before
+    assert (tmp_path / _CRONS_FILE).read_bytes() == before
 
 
 def _needs_chmod():
