@@ -746,3 +746,27 @@ def test_a_grid_of_nodes_keeps_one_width_per_column() -> None:
     # Nodes stay centred in their column, so a line from one to the next runs straight.
     centres = {by[i]["x"] + by[i]["width"] / 2 for i in ("a", "b", "c")}
     assert max(centres) - min(centres) <= D.STEP
+
+
+def test_a_row_of_option_cards_shares_one_height() -> None:
+    short = "## A · SVG\nOne element per shape.\n### Good\n- Easy\n### Risks\n- Slow"
+    long = (
+        "## B · Canvas 2D\nOne bitmap.\n### Good\n- Fast\n- Full control\n- Sharp\n"
+        "### Risks\n- You build clicks\n- You build focus"
+    )
+    doc, _ = ops.apply(
+        {"nodes": [], "edges": []},
+        [
+            {"op": "mode", "mode": "diagram"},
+            {"op": "add", "id": "a", "type": "page", "text": short},
+            {"op": "add", "id": "b", "type": "page", "text": long},
+            {"op": "add", "id": "n", "type": "step", "text": "A step"},
+            {"op": "add", "id": "m", "type": "step", "text": "Another"},
+            {"op": "arrange", "rows": [["a", "b"]]},
+            {"op": "arrange", "rows": [["n", "m"]], "place": "below a"},
+        ],
+    )
+    by = _nodes(doc)
+    assert by["a"]["height"] == by["b"]["height"] and by["a"]["y"] == by["b"]["y"]
+    # Nodes keep their own sizes.
+    assert by["n"]["height"] == by["m"]["height"] == D.node_size("step", "A step")[1]

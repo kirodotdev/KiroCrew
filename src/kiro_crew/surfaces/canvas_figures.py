@@ -109,6 +109,50 @@ def crosses(a: Box, b: Box, box: Box) -> bool:
     return False
 
 
+#: A sideways flow longer than this many steps folds into rows of this many.
+STEPS_PER_ROW = 4
+#: Room between folded rows, for the line that drops from one row to the next.
+FOLD_GAP = 64.0
+
+
+def fold(placed: dict[str, Box], per_row: int = STEPS_PER_ROW) -> dict[str, int]:
+    """Fold a long left-to-right flow into rows of *per_row* steps, read left to right.
+
+    The steps are the flow's columns. Each later row starts again at the left, under
+    the one before, so a chain of eight reads as two rows of four instead of one strip.
+    Changes *placed* in place and returns each block's row (empty when it fits in one).
+    """
+    lefts = sorted({round(b[0]) for b in placed.values()})
+    if len(lefts) <= per_row:
+        return {}
+    col = {i: lefts.index(round(b[0])) for i, b in placed.items()}
+    slot_w = [0.0] * per_row
+    for i, b in placed.items():
+        slot_w[col[i] % per_row] = max(slot_w[col[i] % per_row], b[2])
+    gap = max(
+        min(placed[i][0] for i in placed if col[i] == k + 1)
+        - max(placed[i][0] + placed[i][2] for i in placed if col[i] == k)
+        for k in range(len(lefts) - 1)
+    )
+    slot_x, x = [], 0.0
+    for w in slot_w:
+        slot_x.append(x)
+        x += w + gap
+    rows = (len(lefts) + per_row - 1) // per_row
+    row_of = {i: col[i] // per_row for i in placed}
+    top, at = [], 0.0
+    for r in range(rows):
+        members = [placed[i] for i in placed if row_of[i] == r]
+        y0 = min(b[1] for b in members)
+        top.append((at, y0))
+        at += max(b[1] + b[3] for b in members) - y0 + FOLD_GAP
+    for i, (bx, by, bw, bh) in list(placed.items()):
+        j = col[i] % per_row
+        start, y0 = top[row_of[i]]
+        placed[i] = (slot_x[j] + (slot_w[j] - bw) / 2, start + by - y0, bw, bh)
+    return row_of
+
+
 def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
     """A flowchart: its nodes laid out along their lines, subgraphs as frames."""
     flow = canvas_mermaid.parse(source, frozenset(canvas_diagram.NODE_TYPES))
@@ -143,9 +187,13 @@ def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
         for ln in flow.lines
         if ln.text
     }
+    starts = {sid(n.id) for n in flow.nodes.values() if n.type == "start"}
     placed = canvas_layered.layout(
-        blocks, tops, lines, flow.direction, float(canvas_diagram.NODE_GAP), label_w
+        blocks, tops, lines, flow.direction, float(canvas_diagram.NODE_GAP), label_w, starts
     )
+    # A long chain read left to right folds into rows of a few steps, as a hand-drawn
+    # figure would; a flow with subgraphs keeps its frames' own layout.
+    row_of = fold(placed) if flow.direction == "LR" and not flow.groups else {}
     bx = min(r[0] for r in placed.values())
     by = min(r[1] for r in placed.values())
     bw = max(r[0] + r[2] for r in placed.values()) - bx
@@ -155,10 +203,20 @@ def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
     # left for them there.
     sideways = flow.direction in ("LR", "RL")
     rel = {i: r for i, r in placed.items() if blocks[i].kind == "node"}
+    # A line between two folded rows leaves the bottom of one row for the top of the
+    # next (or the top for the bottom, going back up); it never takes a detour.
+    between = {
+        k: (row_of[sid(ln.source)], row_of[sid(ln.target)])
+        for k, ln in enumerate(flow.lines)
+        if sid(ln.source) in row_of
+        and sid(ln.target) in row_of
+        and row_of[sid(ln.source)] != row_of[sid(ln.target)]
+    }
     detour = {
         k
         for k, ln in enumerate(flow.lines)
-        if sid(ln.source) in rel
+        if k not in between
+        and sid(ln.source) in rel
         and sid(ln.target) in rel
         and any(
             crosses(rel[sid(ln.source)], rel[sid(ln.target)], box)
@@ -220,6 +278,15 @@ def _flowchart(source: str, sid: Callable[[str], str]) -> Drawing:
                 "from": sid(ln.source),
                 "to": sid(ln.target),
                 **(around if k in detour else {}),
+                **(
+                    (
+                        {"from_side": "bottom", "to_side": "top"}
+                        if between[k][0] < between[k][1]
+                        else {"from_side": "top", "to_side": "bottom"}
+                    )
+                    if k in between
+                    else {}
+                ),
                 **({"dash": True} if ln.dashed else {}),
                 **({"label": ln.text[:120]} if ln.text else {}),
             }

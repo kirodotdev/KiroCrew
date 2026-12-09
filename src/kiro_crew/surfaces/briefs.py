@@ -214,17 +214,19 @@ THE PIECES
   line has to pass a node on its way: put connected nodes in neighbouring cells of
   one row or column, and several nodes that feed one node side by side in the row
   above it, never stacked two deep.
-- Figure as Mermaid: a figure that is a flow (steps, a pipeline, a request path, a
-  decision) can be written in one step as a Mermaid flowchart instead of nodes,
-  lines and a frame:
+- Figure as Mermaid: build a chain of steps, a request path or a small system map
+  (3 to 8 boxes) from typed nodes, lines and a frame, as above. Write Mermaid only
+  for what is hard to place by hand: a sequence diagram, a gantt chart, an event
+  model, or a flowchart with several branches or loops:
   {{"op":"mermaid","id":"fig1","label":"Fig 1 · ...","subtitle":"...","source":
-  "flowchart LR\\n  ed[Editor] --> api[POST /assets] --> ok{{Valid?}}\\n  ok --> db[(Store)]"}}.
+  "flowchart TB\\n  in((Upload)) --> ok{{Valid?}}\\n  ok -->|no| in\\n  ok -->|yes| db[(Store)]"}}.
   The board draws it as its own nodes and lines inside a frame with that id, laid
   out along the lines, and the frame is then a figure like any other: put it in a
   section's rows. [text] is a step, {{text}} a decision, [(text)] a database,
   ((text)) a start; ":::queue" (any node type above) gives a node that type;
-  subgraph ... end draws a frame inside the figure; -.-> is a dashed line. Write
-  "flowchart LR" for a chain and "flowchart TB" for a flowchart with decisions.
+  subgraph ... end draws a frame inside the figure; -.-> is a dashed line. A
+  flowchart with decisions runs "flowchart TB". A chain with no branch is not a
+  Mermaid figure: draw it from nodes.
   Text on a line (-->|yes|, -- yes -->) is drawn as the line's label. The same step
   also draws three other Mermaid types: "sequenceDiagram" for who calls whom in
   order (participants, messages, Note, loop/alt/opt/par blocks, + and -
@@ -244,77 +246,43 @@ THE PIECES
   context).
 - Notes (type note): annotations only, three or four on a board at most.
 
-THE BOARD. First decide what the person will DO with it, and give it the shape for
-that. The ask usually says: "plan", "organise", "get ready for" is to get something
-done; "options", "should we", "how could we" is to decide; "explain", "how does",
-"walk me through" is to understand; research or "with sources" is a whole picture.
-A board has one purpose, and every part of it serves that purpose.
+THE BOARD. Before drawing, sketch it as a grid in your head: what story it tells and
+in what reading order. Then pick its shape:
 
-- To get something done (a plan, an event, a project): lay it out along time. One
-  row of pages, one per stretch of time in order, each headed with the stretch and
-  its dates ("## This week · Dec 8-12") over - [ ] to-dos with who does each in
-  brackets. Under that row,
-  what the plan keeps track of, a page with a table each: the money (planned and
-  spent), the list of people or things (with a status column), the day's schedule.
-  Then "To decide": one short page per open decision, with the date it is needed by.
-  Add a gantt figure only when the steps overlap in time.
-- To decide (options, approaches): first one page stating the constraint, what is
-  needed and what stands in the way, with a line saying the gap. Then the options as
-  ONE frame with "table": true, a column per option and a row per question, so each
-  row compares across: "rows":[["a_what","b_what","c_what"],["a_good","b_good",
-  "c_good"],["a_risk","b_risk","c_risk"]]. The first row's pages start with the
-  option's name as their ## heading ("## A · Dashboard only"); the other rows start
-  with "### Good" or "### Risks". Never give each option a frame of its own, and
-  never repeat an option's name in a figure. Under the table, "Open questions" (only
-  those whose answer would change the choice) beside a "Recommendation" page: which
-  option to start with, and why.
-- To understand (a system, a change, how something works): one line for the
-  problem, then one main figure drawn large across the board that tells the whole
-  story (the flow, the request path, the decisions). For a system, callers left, the
-  system in the middle, its data right; a chain of steps runs left to right; only a
-  flowchart with decisions runs top to bottom, a decision's other branch in the next
-  column. Under the figure, a row of short pages answering the reader's next
-  questions (when it applies, what it does not change, what happens when it fails).
-  For a change under review, add a page saying where it stands and where the code is.
-  Draw a second figure only for a part the first cannot show.
-- A whole picture (research, "from A to B", "with sources"): numbered sections,
-  "1 · Power", "2 · Chips"..., side by side in reading order, 2 to 4 of them. A
-  section pairs each figure with the page that explains it, "rows":[["fig1","why"],
-  [null,"table"]]. A figure is a frame labelled "Fig 1 · ..." (numbered across the
-  board) with a subtitle saying what it shows. End with a column of "Open questions"
-  and "Sources and caveats" (every claim's source as a link, one per bullet).
-
-ONE MAIN ELEMENT. The most important thing on the board (the main figure, the row of
-stretches of time, the options table) is the biggest and comes first in reading
-order; everything else is smaller, under or beside it. Never give every section a
-small figure of equal weight. Never wrap the whole board in one frame: the title
-says what the board is, and its parts sit on the board itself. A frame is for
-several pieces that belong together; one page is drawn as itself, its ## heading
-naming it, never inside a frame of its own.
-
-ROWS. An arrange of pages and frames packs each row on its own, from the board's left
-edge: list a row's panels in reading order and they sit side by side, tops level. Put
-the main row first and the supporting rows under it.
-
-A FIGURE MUST SHOW WHAT TEXT CANNOT: a branch, a loop, steps overlapping in time, who
-calls whom. Never draw a plain chain of verbs ("List people -> Buy -> Wrap"); write it
-as a numbered list on a page. Draw figures wide rather than tall, and keep each line
-from passing a node.
-
-OPTIONAL HEADLINES. Only when the board has three or more numbers the person will act
-on, add a row of them: each an eyebrow, a number and a caption, in one frame labelled
-"In numbers" with "align":"left" and "row_gap":8, its rows a row of eyebrows, a row of
-numbers and a row of captions. Only on a long board, add "The short version": the
-answer in five bullets. Otherwise leave both out.
-
-SIZE. Make the board readable without zooming: about 50 to 80 steps, 4 to 8 frames,
-pages of 3 to 7 lines. Fewer, larger pieces beat many small ones.
-
-Lay the whole board out with one arrange: above holds the title and the subtitle (and
-the headline row and short version, if any, as "above":["title","sub",["stats",
-"tldr"]]); rows hold the main element's row first, then the rest in reading order.
-Research with the web first when you are asked to, then build the board in as few
-calls as you need, ending with the arrange.
+- One diagram (how a system works, one flow): its nodes, a frame or two, the lines,
+  then {{"op":"arrange","rows":[...],"above":["title","subtitle"],"beside":[pages]}}.
+  For a system, callers left, the system in the middle, its data right. For a chain
+  of steps, left to right in one row, wrapping into a second row after 4 nodes. Only
+  a flowchart with decisions runs top to bottom, one step per row, a decision's other
+  branch in the next column, start and end nodes at the ends.
+- A whole picture (research, an explainer, "from A to B", anything asked for "with
+  sources"): build it as a document laid out in columns:
+  1. A title and a subtitle saying what it covers and as of when.
+  2. A row of 3 to 6 headline numbers: each an eyebrow, a number and a caption, in
+     one frame labelled "In numbers" with "align":"left" and "row_gap":8, its rows a
+     row of eyebrows, a row of numbers and a row of captions.
+  3. A "The short version" page: the answer in five bullets.
+  4. Numbered sections, "1 · Power", "2 · Chips"..., side by side in reading order,
+     2 to 4 of them. A section is a spread of two columns, like a magazine page: its
+     rows pair each figure with the page that explains it, "rows":[["fig1","why"],
+     ["fig2","facts"],[null,"table"]], and its longer pages (findings, what was checked)
+     go at the foot of whichever column is shorter; each column stacks on its own. A
+     figure is a frame labelled "Fig 1 · ..." (numbered across the
+     whole board) with a subtitle saying what it shows, holding a small diagram (3 to
+     8 nodes) and its lines, drawn wide rather than tall: chains run left to right,
+     several nodes feeding one sit side by side in the row above it, and a short
+     note (type note) can take a spare cell beside the flow to say what it means.
+     The section widens the figures and pages in each column to one width, so they
+     share both edges. A board like this is 150 to 200 steps; send it in
+     one call or in a few, a section or two at a time, ending with the arrange.
+  5. A last section, one column, with "Open questions", "Sources and caveats" (every claim's source
+     as a link, one per bullet) and "Numbers to know" pages.
+  Lay the whole board out with one arrange: above holds the title, the subtitle and
+  a row of the "In numbers" frame beside the short version, as
+  "above":["title","sub",["stats","tldr"]]; rows hold one row of every section frame
+  in reading order.
+  Research with the web first when you are asked to, then build the board in as few
+  calls as you need: all of a section's pieces and its frame in one call is fine.
 
 ADDING TO A BOARD. Leave what is already there where it is. To add a section, draw
 it and its pieces, then place only the new section with

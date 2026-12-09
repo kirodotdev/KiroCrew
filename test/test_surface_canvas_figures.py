@@ -185,3 +185,43 @@ def test_redrawing_a_sequence_takes_its_free_lines_with_it() -> None:
     )
     assert len(_free(out)) < count
     assert [ln.get("label") for ln in _free(out) if ln.get("label")] == ["one"]
+
+
+def test_a_long_chain_folds_into_rows_of_four_read_left_to_right() -> None:
+    doc = _figure(
+        "flowchart LR\n a[One] --> b[Two] --> c[Three] --> d[Four] --> e[Five] --> f[Six]"
+    )
+    by = _nodes(doc)
+    row1 = [by[f"f-{k}"] for k in "abcd"]
+    row2 = [by[f"f-{k}"] for k in "ef"]
+    # Four steps across, then the next row starts again at the left, under the first.
+    assert len({n["y"] for n in row1}) == 1 and len({n["y"] for n in row2}) == 1
+    assert [n["x"] for n in row1] == sorted(n["x"] for n in row1)
+    assert row2[0]["x"] == row1[0]["x"] and row2[1]["x"] == row1[1]["x"]
+    assert row2[0]["y"] > row1[0]["y"] + row1[0]["height"]
+    # The line from the end of one row to the start of the next goes down between them.
+    drop = next(e for e in doc["edges"] if (e["fromNode"], e["toNode"]) == ("f-d", "f-e"))
+    assert (drop.get("fromSide"), drop.get("toSide")) == ("bottom", "top")
+
+
+def test_a_chain_of_four_stays_one_row() -> None:
+    doc = _figure("flowchart LR\n a[One] --> b[Two] --> c[Three] --> d[Four]")
+    by = _nodes(doc)
+    assert len({by[f"f-{k}"]["y"] for k in "abcd"}) == 1
+
+
+def test_a_loop_reads_from_its_start_node() -> None:
+    doc = _figure(
+        "flowchart LR\n user((Person)) --> keys[Mouse and keys] --> tools[Tools]\n"
+        " tools --> store[(Shapes list)] --> view[Draw on screen]\n"
+        " cam[Pan and zoom] --> view\n view --> user"
+    )
+    by = _nodes(doc)
+
+    # The start node is in the first column (beside the other source, Pan and zoom),
+    # ahead of everything the loop leads to.
+    def centre(i: str) -> float:
+        return by[i]["x"] + by[i]["width"] / 2
+
+    assert abs(centre("f-user") - centre("f-cam")) <= 1
+    assert centre("f-user") < centre("f-keys") < centre("f-tools") < centre("f-store")

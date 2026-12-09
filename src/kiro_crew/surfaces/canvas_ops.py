@@ -1133,6 +1133,8 @@ def apply(
                     f"{both[0]!r} is inside frame {f!r}: give the frame a cell or its "
                     "contents, not both",
                 )
+        # A row of pages is a row of cards: they share the row's tallest height.
+        even_rows(index, step.get("rows") or [])
         boxes = {i: _box(n) for i, n in items.items()}
         try:
             # Only a section whose title is drawn above it needs room for that tab.

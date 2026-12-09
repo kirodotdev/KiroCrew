@@ -143,7 +143,9 @@ def test_mermaid_is_only_in_diagram_mode_and_errors_name_the_problem() -> None:
 
 def test_the_diagram_brief_offers_mermaid_figures() -> None:
     text = briefs.brief_for("canvas", "s", "diagram")
-    assert '"op":"mermaid"' in text and "flowchart LR" in text
+    assert '"op":"mermaid"' in text and "flowchart TB" in text
+    # A plain chain is drawn from nodes: the brief never shows one as Mermaid.
+    assert "flowchart LR" not in text and "draw it from nodes" in text
 
 
 def test_sending_a_figure_again_redraws_it_in_place() -> None:

@@ -95,6 +95,8 @@ class _Board:
         self.edges = edges
         #: The width of each line's label, by its two ends, so the gap it sits in fits it.
         self.label_w = label_w or {}
+        #: Blocks the flow starts from (a flowchart's start nodes).
+        self.first: set[str] = set()
 
     def descendants(self, fid: str) -> list[str]:
         out: list[str] = []
@@ -233,7 +235,10 @@ class _Board:
         indeg0 = [0] * n
         for _f, t in edges:
             indeg0[t] += 1
-        for s in sorted(range(n), key=lambda i: (indeg0[i], i)):
+        # A block marked as where the flow starts is searched first, so a loop is cut
+        # on the line back into it rather than wherever the search happened to begin.
+        starts = {k for k, i in enumerate(ids) if i in self.first}
+        for s in sorted(range(n), key=lambda i: (i not in starts, indeg0[i], i)):
             if state[s] == 0:
                 dfs(s)
 
@@ -414,14 +419,16 @@ def layout(
     direction: str | None = None,
     spacing: float = 40.0,
     label_w: dict[tuple[str, str], float] | None = None,
+    first: set[str] | None = None,
 ) -> dict[str, Rect]:
     """Where each of *ids* (and everything their frames hold) goes, and its size.
 
     *blocks* holds every shape named and nested; *label_w* the width of each line's
-    label by its ends. The drawing stays anchored at its old top-left corner, on the
-    grid.
+    label by its ends; *first* the blocks the flow starts from. The drawing stays
+    anchored at its old top-left corner, on the grid.
     """
     board = _Board(blocks, edges, label_w)
+    board.first = set(first or ())
     board.equal_columns()
     child_of = {c for i in ids for c in board.descendants(i) if blocks[i].kind == "frame"}
     linked = {k for e in edges for k in e}

@@ -147,7 +147,9 @@ def schemas() -> list[dict[str, Any]]:
                             '{"op":"arrange","rows":[["web","core"]],"above":["title"]} '
                             "(beside and below also take ids); connect takes dash true; "
                             '{"op":"mode","mode":"diagram"} or "whiteboard"; in diagram mode '
-                            '{"op":"mermaid","id":"fig1","label":...,"source":"flowchart LR ..."} draws a figure. '
+                            '{"op":"mermaid","id":"fig1","label":...,"source":"sequenceDiagram ..."} '
+                            "draws a sequence, gantt, event model or branching flowchart; draw a "
+                            "chain or a small system from nodes instead. "
                             "Colours: black, dark, red, orange, yellow, "
                             "green, teal, blue, violet, magenta, white, silver, smoke, rose, peach, "
                             "cream, mint, ice, sky, lavender, blush."
