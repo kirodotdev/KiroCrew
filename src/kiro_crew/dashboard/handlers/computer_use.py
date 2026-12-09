@@ -41,16 +41,15 @@ milliseconds.
 None of it may run on the event loop.
 
 Two DIFFERENT pools, and the split matters: the config reads/writes use the default
-executor (short, bounded filesystem work), while the dispatch uses
-``executors.subprocess_executor`` — the bounded pool reserved for calls that can
-block on a wedged external resource, which is exactly a hung target application
-parking a worker for the driver's whole messaging timeout. See
+executor (short, bounded filesystem work), while the dispatch uses computer use's own
+bounded pool, because a hung target application holds a worker until it answers. See
 :func:`_dispatch_off_loop`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 from pathlib import Path
@@ -61,6 +60,7 @@ from aiohttp import web
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import enable_state
 from kiro_crew.computer_use import overlay as cursor_overlay
+from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.screencast import (
     COMPUTER_USE_FRAME_EVENT,
     build_frame_payload,
@@ -90,7 +90,6 @@ from kiro_crew.config.loader import (
     read_endorsed_config_text,
 )
 from kiro_crew.edition_locks import LOCKED_BY_POLICY
-from kiro_crew.executors import subprocess_executor
 
 logger = logging.getLogger(__name__)
 
@@ -210,23 +209,26 @@ async def _off_loop(fn):
     return await asyncio.get_running_loop().run_in_executor(None, fn)
 
 
-async def _dispatch_off_loop(fn):
-    """Run the blocking computer-use dispatch on the bounded subprocess pool.
+async def _dispatch_off_loop(fn, refuse):
+    """Run the blocking computer-use dispatch on computer use's own bounded pool.
 
-    Deliberately NOT :func:`_off_loop`. A dispatch performs accessibility
-    round-trips into ANOTHER process, and a hung target application parks the
-    worker for the driver's whole ``AX_MESSAGING_TIMEOUT_SECS`` — a call that can
-    block on a wedged external resource, which is precisely what
-    ``executors.subprocess_executor`` exists to contain. On the default pool a
-    handful of wedged desktop calls would starve every other
-    ``run_in_executor(None, …)`` user in the gateway *and* the event loop's own
-    ``getaddrinfo``, turning one unresponsive app into a gateway-wide stall.
+    Deliberately NOT :func:`_off_loop`. A dispatch calls into ANOTHER process, and
+    a hung target application holds the worker until it answers. On the default
+    pool a few wedged desktop calls would starve every other
+    ``run_in_executor(None, ...)`` user in the gateway and the event loop's own
+    ``getaddrinfo``. On ``executors.subprocess_executor`` they would starve the
+    gateway's teardown: the last chat save, the audit and log flushes before exit,
+    and every process kill on Windows. See
+    :mod:`kiro_crew.computer_use.dispatch_pool`.
 
     Matches ``computer_use.tools.dispatch``, which offloads onto the same pool for
     the same reason; this handler cannot simply call that coroutine because it
-    would then pay two executor hops per request.
+    would then pay two executor hops per request. Both go through
+    :func:`~kiro_crew.computer_use.dispatch_pool.run_dispatch`, so a call that has
+    not started when the gateway begins to stop answers ``refuse()`` instead, and the
+    stop waits only for the calls already running.
     """
-    return await asyncio.get_running_loop().run_in_executor(subprocess_executor(), fn)
+    return await run_dispatch(fn, refuse)
 
 
 # ── Permission probe (out-of-process, ADVISORY) ──
@@ -999,7 +1001,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # computer-use service and (on macOS) the native driver, and this handler
     # module is imported by the handlers package at gateway boot. Keeping the boot
     # path free of that graph matters for a feature that is off by default.
-    from kiro_crew.computer_use.tools import dispatch_tool
+    from kiro_crew.computer_use.tools import dispatch_tool, refuse_while_stopping
 
     # AUTHORIZATION, before anything else is parsed: only the loopback machine
     # caller that presented the local secret may dispatch. ``internal_auth`` is
@@ -1089,8 +1091,11 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
                 approval_recorded=False,
             )
 
+    refuse = functools.partial(
+        refuse_while_stopping, tool, session_key=resolved_session, agent=resolved_agent
+    )
     try:
-        text = await _dispatch_off_loop(_run)
+        text = await _dispatch_off_loop(_run, refuse)
     except Exception as exc:
         # The dispatcher is contracted never to raise, so reaching here is a bug —
         # but it must not become a 5xx the shim cannot relay, and the reason must
