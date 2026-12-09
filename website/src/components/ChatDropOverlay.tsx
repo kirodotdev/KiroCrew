@@ -25,6 +25,9 @@ const BOB_CYCLE_SECONDS = 2.8
  */
 export function useChatFileDrop(
   onDrop: (dataTransfer: DataTransfer) => void,
+  /** A host that draws no overlay passes false: an Escape that cancels a
+   *  drag the user cannot see would only look like a lost key press. */
+  { cancelOnEscape = true }: { cancelOnEscape?: boolean } = {},
 ): { active: boolean; dropTargetProps: DropTargetProps } {
   const [active, setActive] = useState(false)
   const depthRef = useRef(0)
@@ -38,7 +41,7 @@ export function useChatFileDrop(
 
   // Escape cancels the current drag through the page-wide Escape stack
   // (#25202), so one press drops the overlay and nothing under it.
-  useEscapeLayer(active, () => {
+  useEscapeLayer(active && cancelOnEscape, () => {
     suppressedRef.current = true
     setActive(false)
     return 'take'
@@ -51,13 +54,23 @@ export function useChatFileDrop(
     // matching dragleave events. Defer cleanup until React has dispatched any
     // pane-level drop handler registered through its delegated event system.
     const onWindowDrop = () => window.setTimeout(reset, 0)
+    // An element removed from under the drag takes its dragleave with it, so
+    // the depth stays above zero after the drag ends. The browser sends no
+    // pointer events while a drag is in progress, so a pointer move with no
+    // button held means the drag is over.
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.buttons !== 0) return
+      if (depthRef.current > 0 || suppressedRef.current) reset()
+    }
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('dragend', onDragEnd, true)
     window.addEventListener('drop', onWindowDrop)
+    window.addEventListener('pointermove', onPointerMove, true)
     return () => {
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('dragend', onDragEnd, true)
       window.removeEventListener('drop', onWindowDrop)
+      window.removeEventListener('pointermove', onPointerMove, true)
     }
   }, [reset])
 

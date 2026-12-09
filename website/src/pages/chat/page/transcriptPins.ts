@@ -33,6 +33,14 @@ export function drawnSuccessorIdx(messages: ChatMessage[], idx: number): number 
   return at >= 0 ? at : idx
 }
 
+/** Where the message a jump names sits in `messages`: by `mid` when the jump has one,
+ *  else by `ts`. A mid in hand never falls through to ts, which takes a same-tick twin. */
+function indexOfMessage(messages: ChatMessage[], ts: string, mid?: string): number {
+  return mid
+    ? messages.findIndex(m => (m.meta as Record<string, unknown> | undefined)?.mid === mid)
+    : messages.findIndex(m => m.ts === ts)
+}
+
 /**
  * Where a jump-to-message came from, because the three entry points owe the
  * reader different copy when the target cannot be found.
@@ -97,6 +105,8 @@ interface TranscriptPinsOptions {
   rowsTrailList: boolean
   /** Merge text into this chat's composer after anything already typed; never sends. */
   insertIntoComposer: (text: string) => void
+  /** Set while the pinned card's jump is pending: the transcript's scroll events then leave an in-flight older page alone. */
+  cardJumpWalkingRef?: MutableRefObject<boolean>
 }
 
 /**
@@ -109,7 +119,7 @@ interface TranscriptPinsOptions {
 export function useTranscriptPins({
   embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
   isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-  renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer,
+  renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer, cardJumpWalkingRef,
 }: TranscriptPinsOptions) {
   // Who may edit which row, for the Cmd/Ctrl+Up target below.
   const editViewer = useEditRuleViewer()
@@ -189,9 +199,7 @@ export function useTranscriptPins({
     const messages = messagesRef.current
     // Mid-based resolution when a mid is known; ts ONLY for legacy pins that carry none.
     // Falling through to ts with a mid in hand takes a same-tick twin, which is the wrong row.
-    let msgIdx = mid
-      ? messages.findIndex(m => (m.meta as Record<string, unknown> | undefined)?.mid === mid)
-      : messages.findIndex(m => m.ts === messageTs)
+    let msgIdx = indexOfMessage(messages, messageTs, mid)
     if (msgIdx < 0) return false
     msgIdx = drawnSuccessorIdx(messages, msgIdx)
     // By the message, not its index: this list leads the rows on screen while
@@ -291,6 +299,12 @@ export function useTranscriptPins({
   const handlePutPinInComposer = useCallback((messageTs: string, mid?: string): boolean => (
     handleJumpToPinnedMessage(messageTs, mid, { origin: 'pin', fill: true })
   ), [handleJumpToPinnedMessage])
+  const cardJumpPending = !!pendingPinnedJump?.landUnderCard
+  useEffect(() => {
+    if (!cardJumpWalkingRef) return
+    cardJumpWalkingRef.current = cardJumpPending
+    return () => { cardJumpWalkingRef.current = false }
+  }, [cardJumpPending, cardJumpWalkingRef])
   useEffect(() => {
     if (!pendingPinnedJump) return
     if (pendingPinnedJump.slotKey !== activeSlot) {
@@ -322,8 +336,9 @@ export function useTranscriptPins({
     // with it, has no rows yet. Nothing is decided until the rows catch up,
     // which runs this effect again (`rowsTrailList`). Read as gone here, a
     // message on the oldest page would be reported unavailable one commit
-    // before its row draws.
-    if (rowsTrailList) return
+    // before its row draws. The card's jump to a message that is not loaded yet
+    // decides nothing from the rows: it needs the next older page either way.
+    if (rowsTrailList && (!pendingPinnedJump.landUnderCard || indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0)) return
     // The cursor still describes the chat we left; wait for the switch to settle
     // rather than read its has-more as this chat's.
     if (!cursorIsForActiveSlot) return
@@ -431,11 +446,17 @@ export function useTranscriptPins({
   const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
     ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
     : null)
-  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  // While the pinned card's jump waits for older messages and their rows, it
+  // says so; the line goes with the pending jump.
+  const pinStatus = pinNotice
+    ?? (pendingPinnedJump?.landUnderCard ? i18nT('pages.chatPage.loading_earlier_messages') : null)
+    ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)
     clearChatPinsError()
+    // Dismissing the loading line ends the card's jump; other jumps stay pending.
+    setPendingPinnedJump(jump => (jump?.landUnderCard ? null : jump))
   }, [clearChatPinsError])
   // Only the answer times out. A failure stays until the user dismisses it or
   // hands it to the agent — an error that vanishes after eight seconds is the

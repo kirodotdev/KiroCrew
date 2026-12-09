@@ -80,6 +80,7 @@ from kiro_crew.dashboard.state import (
     note_crew_log_class,
     row_mid,
 )
+from kiro_crew.dashboard.tab_marks import CHANNEL_MARK_READERS, seed_tab_marks
 from kiro_crew.dashboard.transcript_binding import (
     agent_holders,
     bind_transcript,
@@ -95,6 +96,7 @@ from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
 from kiro_crew.messaging.upload_gate import live_dashboard_slot
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_directive import default_row_cls
 from kiro_crew.shared_crew.attribution import Principal, stamp_principal_author
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -681,8 +683,7 @@ def surface_channel_session(
         bump_revision = getattr(slot, "bump_tags_revision", None)
         if callable(bump_revision):
             bump_revision()
-    if meta.get("pinned"):
-        slot.pinned = True
+    seed_tab_marks(state, slot, meta, readers=CHANNEL_MARK_READERS)
 
     # Same shape as restore_recent_sessions: window the tail, count the rest as
     # the frozen prefix a save never rewrites, and redact assistant content at
@@ -732,14 +733,13 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     slot._disk_older_durable_count = durable_row_count(islice(messages, older_cut))
     for msg in messages[-_RESTORE_WINDOW:]:
         role = msg.get("role", "assistant")
-        cls = msg.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
         content = msg.get("content", "")
         if role != "user":
             content = _redact_assistant(content)
         slot.append(
             role,
             content,
-            cls,
+            msg.get("cls") or default_row_cls(role),
             ts=msg.get("ts", ""),
             broadcast=False,
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
@@ -837,14 +837,13 @@ def refresh_channel_window(slot: "_ChatSlot", messages: list[dict[str, Any]], mt
         return 0
     for msg in fresh:
         role = msg.get("role", "assistant")
-        cls = msg.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
         content = msg.get("content", "")
         if role != "user":
             content = _redact_assistant(content)
         slot.append(
             role,
             content,
-            cls,
+            msg.get("cls") or default_row_cls(role),
             ts=msg.get("ts", ""),
             # These lines came from the channel, not from this dashboard's
             # composer, so nothing has rendered them optimistically -- ask for

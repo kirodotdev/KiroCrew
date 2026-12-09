@@ -141,7 +141,7 @@ _FRONTEND_FOREIGN = re.compile(
 # worse than an unclassified file: the reduced run passes explicit paths, so a
 # root that is never walked never runs at all (it does not fall back to
 # "keep running" the way an unclassifiable file does).
-_BACKEND_ROOTS = ("test", "transfer", "src/kiro_crew/apps/builtins")
+_BACKEND_ROOTS = ("test", "transfer", "src/kiro_crew/apps/builtins", "src/kiro_crew/crew_image")
 _BACKEND_GLOBS = ("test_*.py",)
 
 # Frontend spec roots. MUST cover every root in vitest's `test.include`

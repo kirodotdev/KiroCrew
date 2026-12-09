@@ -1605,6 +1605,7 @@ async def reject(
     grant minted for the call, log and audit it as the guard's, and reject it.
     Returns ``False``, what ``approve_tool`` returns for a refusal."""
     from kiro_crew import mediated_request_capability, permission_floor
+    from kiro_crew.deny_notice import host_reject_kwargs
 
     mediated_request_capability.invalidate_for_gate_event(session_key, event)
     logger.warning(
@@ -1613,7 +1614,9 @@ async def reject(
         permission_floor.loggable_reason(reason),
     )
     await asyncio.to_thread(audit_refusal, event, reason, request_id=request_id)
-    await transport.reject_tool(request_id)
+    await transport.reject_tool(
+        request_id, **host_reject_kwargs(event, reason, cause=cause_for(reason))
+    )
     return False
 
 

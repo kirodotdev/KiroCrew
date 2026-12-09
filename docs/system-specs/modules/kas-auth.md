@@ -927,10 +927,10 @@ The remote crew uses exactly these verbs: `kirocrew cloud login|logout` and the
 launch wizard run their sign-in scripts on the instance over SSM, and every script
 asks the box's own `kirocrew kas route` which program to drive
 ([cloud.md](cloud.md) § `login_vault.py`). The local machine never reads the remote
-config and never holds the remote credential. The aws_control crew container has no
+config and never holds the remote credential. The crew container has no
 sign-in surface of its own -- its identity arrives from Secrets Manager into the
 vault -- and on the bundle route it skips kiro-cli's store seed and requires the
-engine instead ([aws-control.md](aws-control.md)).
+engine instead ([cloud.md, "The crew container runtime"](cloud.md#the-crew-container-runtime)).
 
 ## What a sign-in change does to running work
 

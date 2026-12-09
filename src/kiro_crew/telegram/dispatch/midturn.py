@@ -21,6 +21,7 @@ from kiro_crew.messaging import privacy_mode
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.queue_drain import drain_when_free
 from kiro_crew.messaging.queue_receipt import STEER_ACK_EMOJI as _STEER_ACK_EMOJI
+from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.telegram.client import audit_reply_parent, frame_reply_context_for_message
 from kiro_crew.telegram.dispatch import origin as _origin
 
@@ -111,11 +112,15 @@ async def _handle_busy(
             own_turn = channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
         # Only the owner's message steers: the running turn may hold the owner's
         # auto-approve grants, which no one else's text may ride. Anyone else's
-        # message queues and runs as its sender's own turn.
+        # message queues and runs as its sender's own turn. A compaction (this
+        # dispatcher's /compact or Crew's automatic one) runs a prompt that answers
+        # nothing, so a message steered into it is never answered: it queues instead.
         can_steer = (
             live
             and own_turn
             and self._is_owner(int(msg.user_id))
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and bool(getattr(provider, "supports_steer", False))
             and steer is not None
         )

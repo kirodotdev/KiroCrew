@@ -1,7 +1,7 @@
 /** The two lists the Artifacts page shows beside its saved library: the
  *  unsaved documents from the user's chats (`SessionDocsGallery`) and a
  *  publish provider's remote artifacts (`RemoteBrowseSection`). */
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useInfiniteQuery, keepPreviousData } from '@tanstack/react-query'
 import { Loader2, ChevronRight, ChevronDown, ChevronUp, FileText } from 'lucide-react'
@@ -45,7 +45,7 @@ export function SessionDocsGallery({ docs, pending, onMaterialize, materializing
   // Persisted: a user who never intends to save these docs can put the section
   // away for good; the header stays as a one-click way back.
   const [collapsed, setCollapsed] = useState(
-    () => localStorage.getItem(SESSION_DOCS_COLLAPSE_KEY) === '1',
+    () => safeGetItem(SESSION_DOCS_COLLAPSE_KEY) === '1',
   )
   const listRef = useRef<HTMLDivElement>(null)
   const toggleCollapsed = () => {

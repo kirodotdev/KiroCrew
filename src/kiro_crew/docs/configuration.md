@@ -1006,7 +1006,7 @@ edited on Settings → Browser and applies without a restart.
 | `browser.run.max_minutes` | The most minutes one chat's browser run lasts, counted from its first step; past it the next step is not run and the agent is told why. Time between turns counts, as the step count does. Taking over the browser or starting a new chat starts the clock again. `0` sets no limit | `0` |
 | `browser.credentials.enabled` | Start Kiro's own Chromium signed in to the sites your edition's sign-in provider serves. Unset follows the edition's default; with no provider it does nothing. Your own Chrome is never changed | unset |
 | `browser.credentials.domains` | The sites the sign-in cookies the provider sets when the browser starts may be set for (`example.com` covers its subdomains); only a site both listed here and served by the provider gets them. With a provider that can start a sign-in at a site's own address, it does not limit the sign-in for one site: a site a page in the agent's browser moves to or calls can still be signed in for itself, and the list only decides whether that site's own sign-in redirect is used. With any other provider a site off the list is not signed in. Empty follows the provider's default | `[]` |
-| `dashboard.browser_local_origins` | The loopback origins the side panel's Preview tab may open, each `host:port` with host `localhost`, `127.0.0.1` or `[::1]` (`localhost:5173` for a Vite dev server). The tab is for previewing your own dev server; the agent never drives it, and an outside URL is answered with "Open this in your Chrome, or ask Kiro". The same list is the only way the agent's `browser` tool may open a loopback address, so listing an origin also opens it to the agent's browser (which may be your own Chrome). Empty keeps every address refused. Entries in any other shape are dropped | `[]` |
+| `dashboard.browser_local_origins` | The local origins the side panel's Preview tab may open, each `host:port` with host `localhost`, `127.0.0.1` or `[::1]` (`localhost:5173` for a Vite dev server). The tab is for previewing your own dev server; the agent never drives it, and an outside URL is answered with "Open this in your Chrome, or ask Kiro". The same list is the only way the agent's `browser` tool may open a loopback address, so listing an origin also opens it to the agent's browser (which may be your own Chrome). For the agent's browser only, an entry may also be a dev host name that answers loopback, such as `myapp.test:80`, `app.lvh.me:3000` or `kubernetes.docker.internal:6443` (exact name and port, no wildcards). Empty keeps every address refused. Entries in any other shape are dropped | `[]` |
 
 ### Skills
 
@@ -1723,6 +1723,7 @@ rules so they cannot be opted out of at all.
 | `~/.kiro/crew/hooks.json` | Script hooks |
 | `~/.kiro/crew/lessons.jsonl` | Learned corrections |
 | `~/.kiro/crew/notifications.jsonl` | Notification history |
+| `~/.kiro/crew/notification_dnd.json` | Do not disturb for the whole install (Settings → Notifications): when a timed one ends, or that it stays on until turned off |
 | `~/.kiro/crew/models/` | Embedding model, downloaded in the background at startup |
 | `~/.kiro/crew/history/` | Chat history (JSONL) |
 | `~/.kiro/crew/workspace/memory/` | Memory files (default store) |

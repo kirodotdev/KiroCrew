@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
-from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+from kiro_crew.agent_sdk.kas_engine import (
+    discards_mcp_oauth,
+    oauth_version_features,
+    sends_mcp_client_secret,
+)
 from kiro_crew.agent_sdk.kas_telemetry_notice import notice_gets_row
 from kiro_crew.agent_sdk.spec_hooks import (
     _MAX_SPEC_HOOKS,
@@ -300,6 +304,8 @@ async def _prepare_spec_hooks(
                 # takes the secret through `setClientSecret`.
                 withholds_oauth_secret=on_kas,
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(client),
+                # A block that keeps only an `oauth.mode` reaches an engine whose version takes it.
+                oauth_features=oauth_version_features(client) if on_kas else frozenset(),
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
@@ -1228,8 +1234,11 @@ async def _fire(
                 # A policy refused the hook, so it never ran: a gate with no
                 # verdict, which blocks, a spec hook's as much as a Hooks-page
                 # hook's. Log the refusal itself, so it does not read like a hook
-                # that asked to block.
-                injected.append(f"BLOCKED:{r.hook_name}:{r.failure_detail}")
+                # that asked to block. A PreToolUse marker names the gateway (``system``):
+                # the policy is the cause, so the notice names the rule and keeps its
+                # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
+                who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
+                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,

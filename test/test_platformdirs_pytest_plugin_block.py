@@ -59,7 +59,8 @@ class TestTheBlockIsConfigured:
 class TestTheBlockCostsNothing:
     def test_no_test_asks_for_the_isolated_fixture(self) -> None:
         """Blocking the plugin is only safe while the fixture is unused."""
-        roots = [_REPO / "test", _REPO / "src" / "kiro_crew" / "apps" / "builtins"]
+        src = _REPO / "src" / "kiro_crew"
+        roots = [_REPO / "test", src / "apps" / "builtins", src / "crew_image"]
         users = [
             path
             for root in roots

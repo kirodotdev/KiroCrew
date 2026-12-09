@@ -388,6 +388,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_abandoned_load_barriers_of_closed_loops,
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
     _isolate_advertised_models_listener,
@@ -399,8 +400,10 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
     _reset_live_requested_auto_clients,
+    _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+    _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
@@ -409,6 +412,7 @@ from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_third_party_agent_tools,
 )
+from conftest_resets_app_present import _reset_app_present  # noqa: E402,F401
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
@@ -536,6 +540,7 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401

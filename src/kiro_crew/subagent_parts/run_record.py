@@ -866,6 +866,13 @@ class SubagentInfo:
     # delivery the parent acknowledged writes the ``delivered`` tombstone with
     # ``leaked_process`` so the next start ends the process without a notice.
     _leaked_process: bool = False
+    # Set by the run's teardown whenever its kill reported a failure or had not
+    # decided at its bound, whatever the outcome. ``_late_kill`` is the kill
+    # task the bound stopped waiting for, which runs on. Recovery and a
+    # continuation read both (:meth:`process_stop_unconfirmed`), so neither
+    # starts the conversation again beside a process that may still run it.
+    _kill_unconfirmed: bool = False
+    _late_kill: Any = None
     # The run's final ACP ``stop_reason`` and its ``classify_stop_reason``
     # class (a ``STOP_CLASS_*`` value), recorded by ``_run_inner`` on the
     # completion that ended the run
@@ -908,6 +915,21 @@ class SubagentInfo:
         return self.tool_count == 0 and self.turns == 0
 
     @property
+    def process_stop_unconfirmed(self) -> bool:
+        """May this run's own process still be running after its teardown's kill?
+
+        True when the kill reported a failure, or stopped at its bound and has not
+        since ended every process (still running, cancelled, raised, or reported a
+        failure itself).
+        """
+        if not self._kill_unconfirmed:
+            return False
+        kill = self._late_kill
+        if kill is None or not kill.done() or kill.cancelled() or kill.exception() is not None:
+            return True
+        return kill.result()[0] is not None
+
+    @property
     def crew_tools_withheld_note(self) -> str:
         """The note on this run's result when its session had no Crew tools, else ``""``."""
         reason = self.crew_tools_withheld
@@ -945,6 +967,23 @@ class SubagentInfo:
         return (
             not is_unpinned_pick(self.requested_model) and not (self.resolved_model or "").strip()
         )
+
+    @property
+    def served_model_downgrade(self) -> str:
+        """``model <served> (asked for <requested>)`` when they are different models, else ``""``.
+
+        Decided by :func:`kiro_crew.model_registry.is_model_downgrade`, the rule the
+        dashboard card's downgrade chip uses. The ids are NOT redacted here: the
+        requested one comes from the caller, so each egress that shows this text
+        (``subagent_report`` and ``run_views``) redacts it, as it does the served id.
+        """
+        from kiro_crew.model_registry import is_model_downgrade
+
+        requested = self.requested_model or self.model or ""
+        served = self.resolved_model or ""
+        if not is_model_downgrade(requested, served):
+            return ""
+        return f"model {served.strip()} (asked for {requested.strip()})"
 
     @property
     def ending(self) -> SubagentEnding:

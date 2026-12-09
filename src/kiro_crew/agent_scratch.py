@@ -1356,10 +1356,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
         return False
     if not _is_plain_dir(holding) or os.path.lexists(target):
         logger.warning(
-            "agent-scratch: keeping %s in place: %s and %s cannot receive it",
-            child,
-            why,
-            target,
+            "agent-scratch: keeping %s in place: %s and %s cannot receive it", child, why, target
         )
         return False
     try:
@@ -1376,7 +1373,9 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
     expires = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now + QUARANTINE_TTL_SECONDS))
     logger.info(
         "agent-scratch: moved %s to %s instead of deleting it, because %s; it is "
-        "deleted after %s, so move it out of the quarantine before then to keep it",
+        "deleted after %s, so move it out of the quarantine before then to keep it; "
+        "for each linked git worktree in it, or of a repository in it, run "
+        "`git -C <repository> worktree repair <worktree>` with their current paths",
         child.name,
         target,
         why,

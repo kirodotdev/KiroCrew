@@ -40,8 +40,10 @@ A manual rename always wins. Two guards enforce that, because they cover
 different windows: the in-process one (:data:`TITLE_KIND_MANUAL` recorded on the
 claim) catches a rename that lands while the naming turn is streaming, and the
 persisted one — the record must still carry NO title of its own — catches a
-rename made before a gateway restart, when the LRU is empty and the claim would
-otherwise be taken again.
+rename made in another process, which the LRU never saw. A record that already
+carries a name when the turn is pinned (after a gateway restart, the LRU is empty
+and the claim is taken again) spends no turn at all: the pin says so, and the
+turn returns before the model.
 
 What a second channel must supply
 ---------------------------------
@@ -76,6 +78,7 @@ from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.label_guard import (
     NAMING_PROMPT_OPENING,
     TITLE_MAX_WORDS,
+    TITLE_WRAP_CHARS,
     ends_like_sentence,
     is_verdict_reply,
     looks_like_prose,
@@ -290,8 +293,9 @@ def clean_title(raw: str) -> str:
 
     Keeps the first line only (leading whitespace and blank lines dropped
     first, so a reply that opens with a blank line still keeps its title),
-    trims quoting, trailing punctuation and a carriage return, drops
-    angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
+    trims quoting, trailing punctuation and a carriage return (the ASCII,
+    curly and CJK forms the dashboard title trims, so a zh/ja reply's 「」 and
+    。 come off), drops angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
     HTML, and a title is rendered as-is on both), then redacts and caps. Returns
     ``""`` for an empty reply or the SKIP verdict, which the caller treats as
     "not nameable yet" rather than as a failure.
@@ -304,7 +308,7 @@ def clean_title(raw: str) -> str:
     passed, so a refusal stored here renames a conversation other people see.
     """
     first_line = raw.lstrip().split("\n")[0]
-    title = first_line.strip("\"'. \t\r")
+    title = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""
@@ -363,8 +367,8 @@ RECORD_ABSENT = "absent"
 RECORD_UNKNOWN = "unknown"
 
 
-async def _read_record_state(conv_log: Any, session_key: str) -> tuple[str, str]:
-    """Return the record's state, and its creation stamp when it has one.
+async def _read_record_state(conv_log: Any, session_key: str) -> tuple[str, str, bool]:
+    """Return the record's state, its creation stamp, and whether it carries a title.
 
     One read, answering completely, because every way of collapsing these three
     states into a single value has produced a defect: an absent record reading as
@@ -381,24 +385,27 @@ async def _read_record_state(conv_log: Any, session_key: str) -> tuple[str, str]
         meta, readable = await asyncio.to_thread(conv_log.get_metadata_status, session_key)
     except Exception:
         logger.debug("auto-title: could not read the record for %s", session_key, exc_info=True)
-        return RECORD_UNKNOWN, ""
+        return RECORD_UNKNOWN, "", False
     if not readable:
-        return RECORD_UNKNOWN, ""
+        return RECORD_UNKNOWN, "", False
     if not meta:
-        return RECORD_ABSENT, ""
-    return RECORD_PRESENT, _record_identity(meta)
+        return RECORD_ABSENT, "", False
+    return RECORD_PRESENT, _record_identity(meta), not _record_is_untitled(meta)
 
 
 class RecordPin(NamedTuple):
     """What the record WAS when a naming turn was authorised.
 
-    The two halves travel together because either alone is misleading: a stamp
-    without its state cannot say whether there was a record, and a state without
-    its stamp cannot tell the record apart from a replacement.
+    The state and the stamp travel together because either alone is misleading:
+    a stamp without its state cannot say whether there was a record, and a state
+    without its stamp cannot tell the record apart from a replacement. ``titled``
+    is the write guard's own test, read at the same moment, so a record somebody
+    already named is refused before the turn rather than after it.
     """
 
     state: str
     identity: str
+    titled: bool = False
 
 
 async def pin_record(conv_log: Any, session_key: str) -> RecordPin:
@@ -426,8 +433,7 @@ async def pin_record(conv_log: Any, session_key: str) -> RecordPin:
     """
     if conv_log is None:
         return RecordPin(RECORD_UNKNOWN, "")
-    state, identity = await _read_record_state(conv_log, session_key)
-    return RecordPin(state, identity)
+    return RecordPin(*await _read_record_state(conv_log, session_key))
 
 
 def _untitled_and_still_ours(state: str, identity: str) -> Callable[[dict], bool]:
@@ -495,7 +501,7 @@ async def _key_no_longer_names_our_record(
     """
     if state != RECORD_PRESENT:
         return True
-    now_state, now_identity = await _read_record_state(conv_log, session_key)
+    now_state, now_identity, _ = await _read_record_state(conv_log, session_key)
     if now_state == RECORD_UNKNOWN:
         return False
     return now_state == RECORD_ABSENT or now_identity != identity
@@ -574,7 +580,7 @@ async def maybe_auto_title(
         # event-loop scheduling tick between the claim and the pin, and that tick
         # is enough for a deletion plus a re-message on the same thread to pin the
         # replacement -- see ``pin_record``.
-        state, identity = pin
+        state, identity, titled = pin
         if conv_log is not None and state != RECORD_PRESENT:
             # Decided BEFORE the model turn, because the verdict is already known:
             # a record that was not there to pin cannot be written no matter what
@@ -589,6 +595,12 @@ async def maybe_auto_title(
             # could not be read would bill a fresh naming turn on every following
             # exchange for as long as it stays damaged.
             logger.debug("auto-title: %s has no record to pin (%s)", session_key, state)
+            return ""
+        if titled:
+            # Decided before the turn for the same reason: the write guard refuses
+            # a record that already carries a name, so the title would be thrown
+            # away. The claim is kept, as that refusal keeps it.
+            logger.debug("auto-title: %s already carries a title", session_key)
             return ""
 
         prompt = build_title_prompt(

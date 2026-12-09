@@ -618,7 +618,7 @@ export default function TasksCapacityCard() {
       value: (
         <span
           className={degradeText ? 'font-body' : undefined}
-          style={{ color: 'var(--warn)' }}
+          style={{ color: 'var(--warn-text)' }}
           data-testid="tasks-capacity-degrade"
           translate={degradeText ? undefined : 'no'}
         >

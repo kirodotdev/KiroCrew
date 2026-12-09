@@ -1139,6 +1139,12 @@ class TerminalCoordinator(ManagerComponent):
                     "recording and reporting it before the cancellation goes through",
                     agent_id,
                 )
+            if kill_failed is not None:
+                # Marked whichever record branch below runs, the delivered one
+                # included: a continuation reads it (``process_stop_unconfirmed``)
+                # and must not start the conversation beside a process this kill
+                # may have left running.
+                info._kill_unconfirmed = True
 
             task = self._manager._tasks.pop(agent_id, None)
             if task and not task.done():
@@ -1655,7 +1661,25 @@ class TerminalCoordinator(ManagerComponent):
             # Build failure message the LLM will see on next turn
             task_preview = clip_preview(_redact(info.task or ""), 100)
             result_hint = ""
-            if info.result_path:
+            if info.memory_mode != "persistent":
+                # An incognito or temporary run writes no result.txt, so a path
+                # would lead nowhere: a finished answer travels in the notice,
+                # bounded by the completion keep it was already cut to. Finished
+                # means what ``_compose_subagent_completion`` reads as finished,
+                # including a whole answer a stop got to first (``_answer_finished``).
+                if (
+                    info.result
+                    and not info.partial
+                    and (
+                        info.outcome == "completed" or info._answer_finished or info._ending_claimed
+                    )
+                ):
+                    from kiro_crew.context_management import kept_answer
+
+                    result_hint = "\nThis run keeps no result file; its answer:\n" + kept_answer(
+                        _redact(info.result), truncated=info.result_truncated
+                    )
+            elif info.result_path:
                 try:
                     size = os.path.getsize(info.result_path)
                     size_str = f"{size:,} bytes"

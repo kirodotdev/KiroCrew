@@ -16,13 +16,14 @@ import { SearchInput } from '../../components/ui'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { compareBySort, fmtRelativeTime } from '../chat/sessionOrder'
-import { fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { agentOrDefaultLabel } from '../../utils/agentLabel'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { includesFolded } from '../../utils/fuzzyMatch'
 import { historyRowIdentity } from './rowIdentity'
 import { DisclosureChevron, dateSegment } from './chrome'
+import { HISTORY_SEARCH_SCOPE_CHIP_ID, SearchScopeChip, historySearchPlaceholder, noSessionsMatchText, searchScanNoteText } from './searchScope'
 import type { SidebarScope } from './scope'
 
 /** The splitter, the footer and the pane, as the sidebar root draws them. */
@@ -30,7 +31,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
   const { clearClosedSessionsWithConfirm, collapsedHistoryGroups, connected, defaultAgent,
     deleteHistorySessionWithConfirm, dispatch, folderSortMode, allFolders, history, historyDragging,
     historyFilter, historyHasMore, historyHeight, historyOpen, historyResize, historySearchFailed, historySearchResults,
-    historySearchScan, openHistoryPane, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
+    historySearchScan, openHistoryPane, searchScope, selectInstance, setCollapsedHistoryGroups, setHistoryFilter, setHistoryOpen, sortKey: listSortKey,
     tintAgents } = shell
   // Older sessions have no place in the manual order (it orders the open ones),
   // and none is running, so under Manual and "In progress, then newest" this pane
@@ -106,7 +107,9 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
             when open — never a Right/Down glyph swap, never a counter-rotation
             when closed. */}
         <span className="flex items-center gap-3 shrink-0">
-          {historyOpen && history.length > 0 && (
+          {/* Delete all removes every closed session, so it is withdrawn while a folder
+              scope shows only some of them. */}
+          {historyOpen && history.length > 0 && !searchScope.folder && (
             <button
               className="px-2 py-0.5 rounded-md border border-border bg-transparent text-muted text-[12px] cursor-pointer hover:text-danger hover:border-danger transition-all"
               onClick={async e => { e.stopPropagation(); await clearClosedSessionsWithConfirm() }}
@@ -128,10 +131,14 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
           >
             <div className="px-2 pb-1">
               <div className="relative">
-                <SearchInput className="w-full" placeholder={i18nT('pages.chatSidebar.search_older_sessions')} value={historyFilter} onChange={e => setHistoryFilter(e.target.value)} />
+                <SearchInput className="w-full" placeholder={historySearchPlaceholder(searchScope)} value={historyFilter} onChange={e => setHistoryFilter(e.target.value)}
+                  aria-describedby={searchScope.folder ? HISTORY_SEARCH_SCOPE_CHIP_ID : undefined} />
                 {historyFilter && (
                   <button type="button" className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text cursor-pointer bg-transparent border-none p-0 leading-none transition-colors" onClick={() => setHistoryFilter('')} aria-label={i18nT('pages.chatSidebar.clear_search')}><X size={13} /></button>
                 )}
+              </div>
+              <div className="pt-1">
+                <SearchScopeChip scope={searchScope} id={HISTORY_SEARCH_SCOPE_CHIP_ID} testId="history-search-scope-chip" />
               </div>
               {/* A failed content search drops its rows (they answered an older
                   query), so the list below falls back to title matches. This
@@ -158,15 +165,19 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
              *  scrollability cue, so the bar itself is redundant here. */}
             <div className="overflow-y-auto scrollbar-none p-2 scroll-shadow" style={{ height: `${historyHeight}px`, scrollbarWidth: 'none' }}>
               {(() => {
-                const historyLocalMatch = (s: { title?: string; key: string }) =>
-                  ((s.title || '') + s.key).toLowerCase().includes(historyFilter.toLowerCase())
+                // A folder scope keeps the closed rows filed in its subtree, as the
+                // scoped backend search does.
+                const scopeIds = searchScope.ids
+                const historyLocalMatch = (s: { title?: string; key: string; folder_id?: string }) =>
+                  (!scopeIds || (s.folder_id != null && scopeIds.has(s.folder_id)))
+                  && (!historyFilter.trim() || includesFolded((s.title || '') + s.key, historyFilter))
                 // Additive rather than a boolean OR: here the backend result IS the
                 // source list, so filtering `history` instead would drop backend-only hits.
                 // Remote crew sessions are NOT merged here: they are the peer's
                 // LIVE slots and join the live sessions list above. Merging them into
                 // history as well would render each remote row twice.
                 const filteredHistory = (() => {
-                  if (!historyFilter) return history
+                  if (!historyFilter) return scopeIds ? history.filter(historyLocalMatch) : history
                   if (historyFilter.trim().length >= SEARCH_MIN_CHARS && historySearchResults) {
                     const seen = new Set(historySearchResults.map(s => s.key))
                     return [...historySearchResults,
@@ -205,8 +216,8 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                 if (sortedHistory.length === 0) {
                   return (
                     <div className="px-3 py-4 text-[12px] text-muted text-center">
-                      {historyFilter
-                        ? i18nT('pages.chatSidebar.no_sessions_match')
+                      {historyFilter || searchScope.folder
+                        ? noSessionsMatchText(searchScope)
                         : i18nT('pages.chatSidebar.no_older_sessions')}
                     </div>
                   )
@@ -380,12 +391,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
                   "search active" test the list uses. */}
               {historySearchScan && historySearchResults && historyFilter.trim().length >= SEARCH_MIN_CHARS && (
                 <div role="status" className="px-3 pt-2 pb-1 text-[11px] text-muted text-center" data-testid="history-search-scan-note">
-                  {i18nT(historySearchScan.local
-                    ? 'pages.chatSidebar.search_scan_cut_short_local'
-                    : 'pages.chatSidebar.search_scan_cut_short', {
-                    searched: fmtNumber(historySearchScan.searched),
-                    total: fmtNumber(historySearchScan.total),
-                  })}
+                  {searchScanNoteText(searchScope, historySearchScan)}
                 </div>
               )}
               {/* Load-more uses onMouseDown+preventDefault to trigger without stealing

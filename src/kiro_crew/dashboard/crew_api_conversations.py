@@ -19,7 +19,9 @@ What these routes serve:
   started one. Any other conversation reads as an id nobody has. A Shared Crew
   teammate and an internal caller get ``403 owner_only`` before a record is read.
 * ``POST /v1/conversations``: a conversation with no turn in it. ``items`` must be
-  empty. ``Idempotency-Key`` is read (``crew_api_idempotency``).
+  empty. ``Idempotency-Key`` is read (``crew_api_idempotency``). An app whose grant
+  already keeps :data:`GRANT_EMPTY_CONVERSATIONS_MAX` conversations with no turn in
+  them is ``403 conversation_limit_reached``.
 * ``GET /v1/conversations/{conversation_id}``: the conversation, with ``crew.status``
   ``running`` while a turn runs in it. An id that names no conversation, an id of
   another shape and a conversation whose retention is over are one ``404 not_found``.
@@ -117,6 +119,10 @@ DELETE_OPERATION: Final = "crew_api.conversations.delete"
 #: holds 16 metadata pairs and one 37-character id for each turn that was kept. The
 #: turns that completed fit one prompt together; a write past this size is refused.
 MAX_FILE_BYTES: Final = 8 * 1024 * 1024
+#: The most conversations with no turn in them that ``POST /v1/conversations`` lets an
+#: app's grant keep at once. A turn is not refused by it, and the machine owner has no
+#: such limit.
+GRANT_EMPTY_CONVERSATIONS_MAX: Final = 1000
 #: The contract's limits for ``metadata`` ("as in OpenAI").
 METADATA_MAX_PAIRS: Final = 16
 METADATA_KEY_MAX: Final = 64
@@ -618,16 +624,19 @@ def missing(request: web.Request) -> web.Response:
     )
 
 
-async def audit(request: web.Request, operation: str, resources: str) -> None:
+async def audit(request: web.Request, operation: str, resources: str, error: str = "") -> None:
+    """One audit row: ``denied`` with *error*, else ``allowed``. Never the content."""
     caller = str(request.get("user") or "unknown")
+    refusal: dict[str, Any] = {"error": error} if error else {}
 
     def write() -> None:
         sel().log_api_access(
             caller=caller,
             operation=operation,
-            outcome="allowed",
+            outcome="denied" if error else "allowed",
             source="crew_api",
             resources=resources,
+            **refusal,
         )
 
     try:
@@ -656,15 +665,40 @@ async def _create(request: web.Request) -> web.StreamResponse:
     return await idempotency.run_once(request, body, lambda: _created(request, metadata))
 
 
+def _create_within_limit(
+    store: ConversationStore, metadata: dict[str, Any], caller: Caller
+) -> dict[str, Any] | None:
+    """A new conversation of *caller*; ``None``, with nothing written, when *caller* is a
+    grant that already keeps :data:`GRANT_EMPTY_CONVERSATIONS_MAX` with no turn in them.
+
+    Counted before the write and not under one lock, which every caller's turns share:
+    requests that run at the same time can each take the last place.
+    """
+    if caller.grant is not None:
+        empty = sum(1 for record in store.listed(caller) if not record["turns"])
+        if empty >= GRANT_EMPTY_CONVERSATIONS_MAX:
+            return None
+    return store.create(metadata, caller)
+
+
 async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
-    # shortcut: nothing limits how many conversations one caller keeps; give a grant a
-    # limit when apps other than the owner's own are served.
     try:
-        record = await asyncio.to_thread(store.create, metadata, caller_of(request))
+        record = await asyncio.to_thread(_create_within_limit, store, metadata, caller_of(request))
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not recorded: %s", type(exc).__name__)
         return unavailable(request)
+    if record is None:
+        # 403 and not 429, as ``comment_limit_reached``: only a turn in one or a delete
+        # makes room, so waiting does not help, and SDKs retry 429 by themselves.
+        await audit(request, CREATE_OPERATION, "status=403", "conversation_limit_reached")
+        return contract_error(
+            403,
+            "conversation_limit_reached",
+            f"this app keeps {GRANT_EMPTY_CONVERSATIONS_MAX} conversations with no turn in "
+            "them, the most it can; run a turn in one or delete one",
+            request_id_for(request),
+        )
     await audit(request, CREATE_OPERATION, f"conversation={record['id']}")
     return web.json_response(served(record, False))
 
