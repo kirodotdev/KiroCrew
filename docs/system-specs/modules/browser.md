@@ -1389,7 +1389,9 @@ Preview tab switches to **Agent browser** (`components/PreviewTabBody.tsx`), the
 chat card folds to one line ("Live/Replaying · host · Showing in side panel" and
 Bring back to chat), and the stage (`pages/chat/BrowserLiveStage.tsx`) shows the
 picture big; on a phone, or a page with no side panel, it is a full-screen sheet
-(`BrowserLiveSheet.tsx`). The sheet loads in its own chunk the first time the
+(`BrowserLiveSheet.tsx`), whose header row clears the macOS desktop window's
+traffic lights (`overlayTrafficLightInsetPx` in `lib/electron.ts`). The sheet
+loads in its own chunk the first time the
 stage opens as one, as the Preview tab's stage does; while it loads nothing shows
 under the folded card, and a chunk that will not load shows the stage's failure
 notice there with Try Again. A Bot's page also hands its Preview tab the Bot's own
