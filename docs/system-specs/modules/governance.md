@@ -136,8 +136,15 @@ can reorder strictness or redefine matching):
   A pattern whose first segment is a wildcard (`/**`, `/*`) can also meet a
   local UNC path (`\\host\share\...`), since either separator matches.
   `ScopedRuleset.from_dict` logs one WARNING for each such entry when the
-  policy loads ("Filesystem + egress at the host gate" below). POSIX is
-  unchanged.
+  policy loads ("Filesystem + egress at the host gate" below). A Windows
+  gateway may also run with no `HOME`, since Windows keeps the home in
+  `USERPROFILE`: a **deny** pattern that starts with `$HOME` or `${HOME}` then
+  reads `USERPROFILE`, the twin `env.windows_twin_fills` names
+  (`_match_denied_path`). Only that leading name is respelled, never the
+  environment, the item or the rest of the pattern (a later `$HOME` or a `$$`
+  escape reads as written), and a set `HOME`, even an empty one, still wins. An
+  allow pattern keeps the literal, which meets no local path, so it refuses.
+  POSIX is unchanged.
 
   **Path matcher — lexical-only contract.** The `path` matcher does **not**
   resolve symlinks (no `realpath`): a symlink lexically inside an allow-prefix
@@ -3473,8 +3480,12 @@ an allow-mode `commands` allowlist is a deny-by-default gate enforced solely by
 Because `security_policy.json` is on the `_SENSITIVE_HOME_DIRS` keystone (the
 agent cannot write it — `assert_governance_paths_protected`), a pin is
 un-opt-out-able by construction. NOTE: the governance `command` matcher is
-case-sensitive `fnmatchcase` while the security union matches case-insensitively;
-a pin is an independent ceiling that *covers the same command*, not literally the
+case-sensitive `fnmatchcase` while the security union matches case-insensitively.
+For the pin-only ADA print row, deny-mode command matching resolves the persisted
+pattern to its built-in id and uses the same argv predicate as the security gate.
+This preserves profile-scoped pins without changing other patterns or allow-mode
+matching; unpinned profiles still permit the command.
+A pin is an independent ceiling that *covers the same command*, not literally the
 same rule string. Double coverage (gate + security union) is intended and
 harmless — both only deny. New public surface (reflected in `__all__`):
 `COMMANDS_SCOPE`, `resolve_pinned_commands`; purely additive — no new

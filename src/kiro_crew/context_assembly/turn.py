@@ -19,9 +19,10 @@ New per-turn blocks belong here.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import budget as _budgets
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import sections as _sections
@@ -34,12 +35,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
-
-def _load_memo():
-    """The config memo module, imported at call time (owners import no package module)."""
-    from kiro_crew.config import load_memo
-
-    return load_memo
+_LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
+_STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
+_REINJECTED_END = "\n[END REINJECTED]\n\n"
 
 
 def post_compaction_parts(
@@ -90,7 +88,10 @@ def post_compaction_parts(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
 
-    parts: list[str] = []
+    # The blocks session start counts against the model-safe ceiling are added as
+    # protected, so :func:`store_admission.refit_lessons` holds them to it the same way.
+    blocks = _budgets.ContextParts()
+    parts = blocks.parts
     _essentials = essentials
     if session_key:
         builder._forget_shown_lessons(session_key)
@@ -119,12 +120,16 @@ def post_compaction_parts(
         _rules = ctx._critical_rules_for(session_key, runtime_source)
         _held = context_provider.native_context_documents if context_provider is not None else {}
         if not _session_head.holds(_held, _session_head.RULES_KEY, _rules):
-            parts.append(_rules)
+            blocks.append_required(_rules)
+        else:
+            blocks.charge_held(_rules)
     # The tool-name rule went with the session start too, and the contract just
     # restored names the tools bare again. Minimal turns carried it as well.
     _tool_names_part = _tool_names.tool_names_block(provider_type)
     if _tool_names_part:
-        parts.append(_tool_names_part)
+        blocks.append_required(_tool_names_part)
+    from kiro_crew.config import load_memo
+
     # The reply-style block is session-start context too, and unlike
     # the skills index its loss is invisible: the model simply drifts
     # back to default-length prose. Re-read the CURRENT setting so a
@@ -132,9 +137,7 @@ def post_compaction_parts(
     # (config enum, no user text), so no payload scrub is needed.
     _prefs = (
         _sections._build_response_preferences_section(
-            _load_memo().memoized(
-                "context.compaction_response_preferences", ctx.KiroCrewConfig.load, lambda c: c
-            ),
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             soul_voice=soul_voice,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
@@ -154,8 +157,8 @@ def post_compaction_parts(
         ctx._config_scoped_groups(context_groups), _inclusion.CONTEXT_GROUP_MEMORY
     ):
         memory = builder.get_memory_for(workspace, memory_store)
-        parts.append(ctx._neutralize_structural_markers(memory.activity_index()))
-        parts.append(
+        blocks.append_required(ctx._neutralize_structural_markers(memory.activity_index()))
+        blocks.append_required(
             "[Memory tools] Call memory_recall with specific keywords for prior facts and tasks.\n"
         )
     _inject, _globs = ctx._skills_injection_plan(
@@ -166,7 +169,7 @@ def post_compaction_parts(
         session_key=session_key,
     )
     if _inject:
-        lazy_skills = _load_memo().memoized(
+        lazy_skills = load_memo.memoized(
             "context.compaction_lazy_skills",
             ctx.KiroCrewConfig.load,
             lambda config: bool(getattr(config.skills, "lazy_load", False)),
@@ -186,7 +189,7 @@ def post_compaction_parts(
             # registry, so a body carrying a forged `[END REINJECTED]` +
             # `[CURRENT USER REQUEST …]` pair would otherwise break out
             # of this block and read as an authoritative user request.
-            parts.append(
+            blocks.append_required(
                 "[REINJECTED AFTER COMPACTION — skills index for discovery]\n"
                 + ctx._neutralize_structural_markers(skills_ctx)
                 + "\n[END REINJECTED]\n\n"
@@ -194,23 +197,23 @@ def post_compaction_parts(
     # Preferences and lessons are session-start context too: the user's standing
     # rules and corrections went with the compaction, and nothing else brings
     # them back (the per-message block only adds new matches, and is off by default).
-    parts.extend(
-        lessons_parts(
-            builder,
-            session_key=session_key,
-            project=project,
-            private_owner=private_owner,
-            blocks_reads=blocks_reads,
-            context_groups=context_groups,
-            workspace=workspace,
-            memory_store=memory_store,
-            model_window=model_window,
-            essentials=_essentials,
-            query_text=query_text,
-        )
+    lessons_renderer, lessons_index = resend_lessons(
+        builder,
+        blocks,
+        session_key=session_key,
+        project=project,
+        private_owner=private_owner,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        workspace=workspace,
+        memory_store=memory_store,
+        model_window=model_window,
+        essentials=_essentials,
+        query_text=query_text,
     )
     if _prefs:
         parts.append("[REINJECTED AFTER COMPACTION — response preferences]\n" + _prefs)
+    _steering_start = len(parts)
     parts.extend(
         steering_parts(
             agent=agent,
@@ -225,11 +228,25 @@ def post_compaction_parts(
             steering_off=steering_off,
         )
     )
+    # Session start counts the steering resources, not the folder steering.
+    blocks.protected.update(
+        index
+        for index in range(_steering_start, len(parts))
+        if parts[index].startswith(_STEERING_RESOURCES_FRAME)
+    )
+    _store_admission.refit_lessons(
+        blocks,
+        essentials=_essentials,
+        caps=ctx._resolve_caps(model_window),
+        renderer=lessons_renderer,
+        part_index=lessons_index,
+    )
     return parts
 
 
-def lessons_parts(
+def resend_lessons(
     builder: ContextBuilder,
+    blocks: _budgets.ContextParts,
     *,
     session_key: str | None,
     project: str | None,
@@ -241,16 +258,20 @@ def lessons_parts(
     model_window: int | None,
     essentials: str,
     query_text: str,
-) -> list[str]:
+) -> tuple[Callable[[int], str] | None, int | None]:
     """The owner's preferences and learned lessons a turn re-sends when session start may be gone.
 
     Same store, gates and budgets as session start, ranked against *query_text*:
     the whole preferences document and the ``pref.*`` rows under their startup
-    allowance, then the lessons block.
+    allowance, then the lessons block, each added to *blocks* as protected.
+    Returns the lessons block's ``(renderer, part index)``, as
+    :func:`store_admission.session_lessons_part` does, for
+    :func:`store_admission.refit_lessons`; no renderer on a provider route, whose
+    rules session start does not re-render either.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
-    parts: list[str] = []
     _essentials = essentials
     # The session's pinned memory goes first and whole (spec: memory-skills-hooks,
     # Pinned memory). It is not part of the rule budget, so the ranked block below
@@ -259,7 +280,7 @@ def lessons_parts(
         session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
     )
     if _reminders:
-        parts.append(_reminders)
+        blocks.append_required(_reminders)
     _prefs_ctx = _store_admission.compaction_preferences_block(
         builder,
         private=private_owner,
@@ -275,30 +296,34 @@ def lessons_parts(
     if _prefs_ctx:
         # The preferences document and its rows are user- and agent-written:
         # scrub the payload, keep the trusted wrapper outside it.
-        parts.append(
+        blocks.append_required(
             "[REINJECTED AFTER COMPACTION — owner preferences]\n"
             + ctx._neutralize_structural_markers(_prefs_ctx)
             + "\n[END REINJECTED]\n\n"
         )
-    _lessons_ctx = _store_admission.compaction_lessons_block(
-        builder,
-        private=private_owner,
-        blocks_reads=blocks_reads,
-        context_groups=context_groups,
-        workspace=workspace,
-        memory_store=memory_store,
-        project=project,
-        model_window=model_window,
-        essentials=_essentials,
-        query_text=query_text,
-        session_key=session_key,
-        reserved=len(_reminders),
-        # A lesson the pinned block just sent whole is not ranked again: no second
-        # copy, and its budget goes to the next lesson.
-        exclude_keys=_pinned_keys,
-    )
-    if _lessons_ctx:
-        per_turn = _load_memo().memoized(
+
+    def _render(hard_cap: int | None) -> str:
+        _lessons_ctx = _store_admission.compaction_lessons_block(
+            builder,
+            private=private_owner,
+            blocks_reads=blocks_reads,
+            context_groups=context_groups,
+            workspace=workspace,
+            memory_store=memory_store,
+            project=project,
+            model_window=model_window,
+            essentials=_essentials,
+            query_text=query_text,
+            session_key=session_key,
+            reserved=len(_reminders),
+            # A lesson the pinned block just sent whole is not ranked again: no second
+            # copy, and its budget goes to the next lesson.
+            exclude_keys=_pinned_keys,
+            hard_cap=hard_cap,
+        )
+        if not _lessons_ctx:
+            return ""
+        per_turn = load_memo.memoized(
             "context.lessons_per_turn",
             ctx.KiroCrewConfig.load,
             lambda config: config.memory.inject_lessons_per_turn,
@@ -310,12 +335,71 @@ def lessons_parts(
             )
         # Lesson text is user- and agent-written: scrub the payload, keep the
         # trusted wrapper outside it.
-        parts.append(
-            "[REINJECTED AFTER COMPACTION — learned corrections]\n"
-            + ctx._neutralize_structural_markers(_lessons_ctx)
-            + "\n[END REINJECTED]\n\n"
-        )
-    return parts
+        return _LESSONS_FRAME + ctx._neutralize_structural_markers(_lessons_ctx) + _REINJECTED_END
+
+    _lessons_part = _render(None)
+    if not _lessons_part:
+        return None, None
+    lessons_index = len(blocks.parts)
+    blocks.append_required(_lessons_part)
+    from kiro_crew.memory_provider import chokepoints as _memory_provider
+
+    if _memory_provider.session_route(memory_store, session_key).replaces:
+        return None, lessons_index
+    _frame = len(_LESSONS_FRAME) + len(_REINJECTED_END)
+    return (lambda room: _render(max(1, room - _frame))), lessons_index
+
+
+def lessons_parts(
+    builder: ContextBuilder,
+    *,
+    session_key: str | None,
+    project: str | None,
+    private_owner: bool,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    workspace: str | None,
+    memory_store: str | None,
+    model_window: int | None,
+    essentials: str,
+    query_text: str,
+    held: str,
+) -> list[str]:
+    """:func:`resend_lessons`' blocks held to the model-safe ceiling beside the caller's own text.
+
+    *held* is the protected text the caller's own message carries beside these
+    blocks, the essentials included. It is charged against the ceiling first, and
+    the lessons block is re-rendered to the room that is left, as for the turn
+    after a compaction.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    blocks = _budgets.ContextParts()
+    blocks.charge_held(held)
+    # *held* carries the essentials already (the minimal session context ends with them),
+    # so the refit counts them once, through *held*.
+    renderer, index = resend_lessons(
+        builder,
+        blocks,
+        session_key=session_key,
+        project=project,
+        private_owner=private_owner,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        workspace=workspace,
+        memory_store=memory_store,
+        model_window=model_window,
+        essentials=essentials,
+        query_text=query_text,
+    )
+    _store_admission.refit_lessons(
+        blocks,
+        essentials="",
+        caps=ctx._resolve_caps(model_window),
+        renderer=renderer,
+        part_index=index,
+    )
+    return blocks.parts
 
 
 def pinned_memory_part(
@@ -386,11 +470,11 @@ def _reminders_send(
         return "", frozenset()
     kinds: frozenset[str] = frozenset()
     if not blocks_reads:
+        from kiro_crew.config import load_memo
+
         groups = ctx._config_scoped_groups(
             context_groups,
-            _load_memo().memoized(
-                "context.pinned_reminders_config", ctx.KiroCrewConfig.load, lambda c: c
-            ),
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
         )
         if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_LESSONS):
             kinds |= pinned_memory.LESSON_KINDS
@@ -518,7 +602,7 @@ def steering_parts(
     )
     if _steering_ctx:
         parts.append(
-            "[REINJECTED AFTER COMPACTION — steering resources]\n"
+            _STEERING_RESOURCES_FRAME
             + ctx._neutralize_structural_markers(_steering_ctx)
             + "\n[END REINJECTED]\n\n"
         )
@@ -1028,8 +1112,10 @@ def interactive_guidance(
         # interactive surface.
         if ctx.has_dashboard_surface(session_key or "") and ctx._agent_includes_crew_context(agent):
             if not minimal_context:
-                current_config = ctx.live.snapshot() or _load_memo().memoized(
-                    "context.interactive_guidance_config", ctx.KiroCrewConfig.load, lambda c: c
+                from kiro_crew.config import load_memo
+
+                current_config = ctx.live.snapshot() or load_memo.memoized(
+                    "context.config", ctx.KiroCrewConfig.load, lambda c: c
                 )
                 if current_config.dashboard.dynamic_dashboard_cards:
                     _interactive_guidance.append(

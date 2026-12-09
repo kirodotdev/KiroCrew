@@ -357,6 +357,7 @@ async def _execute_single_task(
             extract_lesson_fn=self._extract_lesson,
             session_key=session_key,
             require_verification=self._require_verification,
+            stopping=self._stopping,
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:
@@ -381,8 +382,13 @@ async def _execute_single_task(
                 await handle.fail_async(task.error or "step failed")
     # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
     # a denied approval) and Resume runs it again under the same agent id, so it
-    # gets no ``agent_finished``, like a step a pause or a restart cut.
-    cut = not success and task.status == TaskStatus.PENDING
+    # gets no ``agent_finished``, like a step a pause or a restart cut. So does a
+    # step that failed once the gateway began to stop: the run stays ``running``
+    # and the restart runs every step that did not pass again under the same agent
+    # id (``begin_shutdown``), so that run, not this one, decides its outcome.
+    cut = not success and (
+        task.status == TaskStatus.PENDING or (run.status == "running" and self._stopping())
+    )
     if service is not None and run.workflow_run_id and not cut:
         try:
             await service.step(

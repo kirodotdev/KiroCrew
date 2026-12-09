@@ -166,6 +166,8 @@ class _ChatTurn:
     _live_context_reading: "tuple[int, int] | None"
     _live_context_at: "float"
     _crew_log_actor: "str"
+    # No person started this turn: positively known automation (``turn_entry``).
+    _turn_is_automation: "bool"
     _crew_log_error: "str"
     _crew_log_sid: "str"
     _crew_log_step: "int"
@@ -324,7 +326,7 @@ class _ChatTurn:
     _prompt_segments: "tuple[Any, ...]"
     _spec_hooks: "list[Any]"
     _spec_hooks_cwd: "str | None"
-    _spec_hooks_unreadable: "bool"
+    _spec_hooks_unreadable: "bool | str"
     _stall_command: "str"
     _stall_evidence: "str"
     _stall_status: "StructuredStatus | None"

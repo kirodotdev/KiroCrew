@@ -36,7 +36,8 @@ fact produces every asymmetry below:
   ``policy.check_app`` on app A and click app B. A pid cannot serve as the key:
   ``ApplicationFrameHost.exe`` was measured fronting two unrelated applications at
   once. A drag confines BOTH endpoints, since the release is where a drop lands.
-* **The keyboard verbs take focus and SAY SO.** A model told only "typed 12
+* **The keyboard verbs take focus and REPORT it** (``DriverResult.took_focus``), and
+  the service adds the one sentence that says so. A model told only "typed 12
   characters" would not know the operator's caret moved; the operator is the one who
   finds out. And a focus failure REFUSES rather than typing anyway — the policy
   check cleared the element the model ADDRESSED, so keystrokes delivered to a focus
@@ -71,6 +72,7 @@ confinement is in :mod:`apps_windows`, and the blank-frame gate is in
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Callable
 
 from kiro_crew.computer_use import (
@@ -82,7 +84,9 @@ from kiro_crew.computer_use import (
     snapshot_windows,
     windows_ffi,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend, run_launch
+from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.backend import run_guarded as _guarded
+from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -109,7 +113,6 @@ from kiro_crew.computer_use.types import (
     AppRef,
     BackendStatus,
     ClickRequest,
-    ComputerUseError,
     DragRequest,
     DriverResult,
     ElementRec,
@@ -228,10 +231,6 @@ _ERR_TEXT_SHORT = (
     "field may hold a partial value"
 )
 
-#: The focus warning every keyboard verb carries. The operator's caret really did
-#: move, and a model told only "typed 5 characters" would not know that.
-_FOCUS_NOTE = " (keyboard focus moved to it — Windows has no per-process key route)"
-
 #: Named actions ``computer_perform_action`` accepts, mapped to the pattern each uses.
 #: Defined in :mod:`types` because ``snapshot_windows`` publishes the same names in
 #: ``ElementRec.actions`` and this module already imports it, so one shared spelling
@@ -242,32 +241,6 @@ ACTION_SELECT = WINDOWS_ACTION_SELECT
 ACTION_EXPAND = WINDOWS_ACTION_EXPAND
 ACTION_COLLAPSE = WINDOWS_ACTION_COLLAPSE
 SUPPORTED_ACTIONS: tuple[str, ...] = WINDOWS_SUPPORTED_ACTIONS
-
-
-def _guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
-    """Run *run*, converting every failure into ``DriverResult(ok=False, ...)``.
-
-    The ABC's contract is that no exception crosses the seam: the gateway
-    dispatches driver calls on a pooled worker thread, and an exception escaping
-    into it takes the tool call down rather than returning a result the model can
-    reason about.
-
-    A ``ComputerUseError`` message is written for a model, so it passes through
-    verbatim (WITHOUT the ``Error: `` prefix — the dispatch layer adds that exactly
-    once). Anything else is logged with a traceback and reported generically: an
-    unexpected exception's ``str`` can carry internal paths.
-
-    A ctypes access violation is of course NOT catchable here. That is what
-    :mod:`windows_ffi`'s single vtable table and its ``argtypes`` discipline exist
-    to prevent; this function handles the failures that are representable.
-    """
-    try:
-        return run()
-    except ComputerUseError as exc:
-        return DriverResult(ok=False, text=str(exc))
-    except Exception as exc:
-        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
-        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
 
 
 class WindowsBackend(ComputerUseBackend):
@@ -380,12 +353,20 @@ class WindowsBackend(ComputerUseBackend):
 
     # ── input ──
 
-    def _addressed(self, app: AppRef, rec: ElementRec, *, for_write: bool = False) -> Any:
+    def _addressed(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        budget: "SnapshotRequest | None",
+        *,
+        for_write: bool = False,
+    ) -> Any:
         """The element-resolution context manager, with this driver's walk budget.
 
         Wrapped so every verb resolves an index the SAME way — the numbering only
         means something relative to the walk that produced it, so a verb using a
-        different budget would address a different control.
+        different budget would address a different control. *budget* is the walk the
+        model's snapshot used (see :meth:`_action_budget` for what is taken from it).
 
         ``for_write`` asks for the LIVE secure re-read (see
         ``snapshot_windows.addressed``). Every verb that writes text or moves
@@ -393,21 +374,32 @@ class WindowsBackend(ComputerUseBackend):
         those neither read nor set a value and refusing them on a masked field would
         block ordinary interaction with a login form.
         """
-        return snapshot_windows.addressed(app, rec, self._action_budget(), for_write=for_write)
+        return snapshot_windows.addressed(
+            app, rec, self._action_budget(budget), for_write=for_write
+        )
 
     @staticmethod
-    def _action_budget() -> SnapshotRequest:
-        """The walk budget an action's element lookup uses.
+    def _action_budget(budget: "SnapshotRequest | None" = None) -> SnapshotRequest:
+        """The walk budget an action's element lookup uses, given the model's *budget*.
 
-        The ceiling rather than a small default, because a model may legitimately
-        address an element the full tree exposes: a narrower budget here would
-        renumber the tree and refuse index 900 as "not present" while the model was
-        looking right at it. ``want_image`` is off — a lookup never captures pixels.
+        The node and depth caps are the ceiling rather than the model's, because a
+        model may legitimately address an element the full tree exposes: a narrower
+        budget here would renumber the tree and refuse index 900 as "not present"
+        while the model was looking right at it. This walk is breadth-first, so a
+        wider budget only appends nodes after every index a narrower one assigns, and
+        the ceiling numbers index N as the model saw it. ``want_image`` is off, since
+        a lookup never captures pixels.
+
+        The text limit is the model's. The lookup compares the name it reads with
+        ``rec.title``, which the model's walk clipped at that limit, so a name clipped
+        at any other length differs from the title of every control whose name is
+        longer than the shorter of the two, and the press is refused as "element
+        gone". With no *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
             max_depth=MAX_TREE_DEPTH_LIMIT,
-            text_limit=DEFAULT_TEXT_LIMIT,
+            text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
 
@@ -418,6 +410,7 @@ class WindowsBackend(ComputerUseBackend):
         verb: str,
         run: "Callable[[Any], int | None]",
         *,
+        budget: "SnapshotRequest | None",
         won: "list[str] | None" = None,
     ) -> DriverResult:
         """Resolve *rec*, apply *run* to the live element, and report the HRESULT.
@@ -435,7 +428,7 @@ class WindowsBackend(ComputerUseBackend):
         """
 
         def guarded() -> DriverResult:
-            with self._addressed(app, rec) as element:
+            with self._addressed(app, rec, budget) as element:
                 if element is None:
                     return DriverResult(
                         ok=False,
@@ -472,6 +465,8 @@ class WindowsBackend(ComputerUseBackend):
         app: AppRef,
         rec: "ElementRec | None",
         req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
         """Press an element through UIA, or move the real cursor for ``global``.
 
@@ -508,7 +503,7 @@ class WindowsBackend(ComputerUseBackend):
                             app=app.bundle_id or app.name,
                         ),
                     )
-                return self._press_element(app, rec)
+                return self._press_element(app, rec, budget)
             if req.method == CLICK_METHOD_AUTO or (
                 req.requested_method == CLICK_METHOD_AUTO and req.method == CLICK_METHOD_APP_POST
             ):
@@ -529,7 +524,9 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("click", run)
 
-    def _press_element(self, app: AppRef, rec: ElementRec) -> DriverResult:
+    def _press_element(
+        self, app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None"
+    ) -> DriverResult:
         """The pattern ladder: Invoke, then Toggle / Select, then the legacy default.
 
         No pointer and no focus at any rung — the provider performs the action inside
@@ -572,7 +569,7 @@ class WindowsBackend(ComputerUseBackend):
                     return hr
             return None
 
-        return self._element_action(app, rec, "pressed", ladder, won=won)
+        return self._element_action(app, rec, "pressed", ladder, budget=budget, won=won)
 
     def _click_global(self, app: AppRef, req: ClickRequest) -> DriverResult:
         """THE pointer-moving path: warp the operator's real cursor and click.
@@ -608,7 +605,7 @@ class WindowsBackend(ComputerUseBackend):
                 ok=True,
                 text=(
                     f"{req.button}-clicked ({int(x)}, {int(y)}) in "
-                    f"{app.bundle_id or app.name} {req.count}x — the real cursor moved"
+                    f"{app.bundle_id or app.name} {req.count}x"
                 ),
                 app=app,
             )
@@ -666,16 +663,18 @@ class WindowsBackend(ComputerUseBackend):
                 ok=True,
                 text=(
                     f"dragged from ({int(req.start[0])}, {int(req.start[1])}) to "
-                    f"({int(req.end[0])}, {int(req.end[1])}){shape} — the real cursor "
-                    "moved"
+                    f"({int(req.end[0])}, {int(req.end[1])}){shape}"
                 ),
                 app=app,
             )
 
         return _guarded("drag", run)
 
-    def _focus(self, app: AppRef, rec: ElementRec) -> "str | None":
-        """Move keyboard focus to *rec*. Returns a refusal string, or ``None``.
+    def _focus(
+        self, app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None"
+    ) -> "tuple[str | None, bool | None]":
+        """Move keyboard focus to *rec*. Returns a refusal string or ``None``, and the
+        ``took_focus`` that outcome reports.
 
         **Refusing on a focus failure is a security requirement, not robustness.**
         ``policy.check_input_target`` cleared the element the model ADDRESSED — that
@@ -684,17 +683,25 @@ class WindowsBackend(ComputerUseBackend):
         can be the password field the check just refused to write into. Typing blind
         past a failed aim is the one case where "best effort" defeats the
         secure-field floor.
+
+        The flag is ``True`` once focus is held, ``False`` for a refusal before the
+        request or one the provider failed, and ``None`` for a request it accepted on
+        an element that does not hold focus afterwards. That focus may have gone to a
+        child or a dialog of the app, and Windows keyboard focus is the operator's, so
+        the refusal says it may have moved rather than nothing.
         """
         # for_write: focus is what makes the following keystrokes land here, so a
         # field that masks its value must refuse the focus rather than the typing.
-        with self._addressed(app, rec, for_write=True) as element:
+        with self._addressed(app, rec, budget, for_write=True) as element:
             if element is None:
-                return _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
+                gone = _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
+                return gone, False
             hr = windows_ffi.set_element_focus(element)
             if hr != windows_ffi.S_OK:
-                return _ERR_FOCUS_FAILED.format(
+                failed = _ERR_FOCUS_FAILED.format(
                     index=rec.index, app=app.bundle_id or app.name, hr=hr & 0xFFFFFFFF
                 )
+                return failed, False
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
             # may redirect it (a container handing focus to a child, a dialog pulling it
             # back) and still answer success — measured on a real window whose focus
@@ -705,28 +712,36 @@ class WindowsBackend(ComputerUseBackend):
             # focus, so an unverified aim delivers the keystrokes to a control the
             # policy check never saw — which can be the password field it just refused.
             if not windows_ffi.element_has_focus(element):
-                return _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
-        return None
+                unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
+                return unheld, None
+        return None, True
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Type *text* as Unicode key events, taking keyboard focus.
 
-        The result SAYS the focus moved. A model told only "typed 12 characters"
-        would not know the operator's caret is now somewhere else, and the operator
-        is the one who finds out.
+        The result REPORTS the focus take (``took_focus``). A model told only "typed
+        12 characters" would not know the operator's caret is now somewhere else,
+        and the operator is the one who finds out.
 
         Unicode events rather than a per-character VK lookup: layout-independent, and
         able to emit characters no single US keystroke reaches. A VK table would type
         the wrong character on a non-US layout, silently.
         """
+        focused: "bool | None" = False
 
         def run() -> DriverResult:
-            note = ""
+            nonlocal focused
             if rec is not None:
-                refusal = self._focus(app, rec)
+                refusal, focused = self._focus(app, rec, budget)
                 if refusal:
                     return DriverResult(ok=False, text=refusal)
-                note = _FOCUS_NOTE
             with windows_ffi.dpi_awareness_scope():
                 sent = windows_ffi.send_text(text)
             target = "the focused element" if rec is None else f"element {rec.index}"
@@ -738,12 +753,24 @@ class WindowsBackend(ComputerUseBackend):
                     ok=False, text=_ERR_TEXT_SHORT.format(sent=sent, total=len(text))
                 )
             return DriverResult(
-                ok=True, text=f"typed {len(text)} character(s) into {target}{note}", app=app
+                ok=True, text=f"typed {len(text)} character(s) into {target}", app=app
             )
 
-        return _guarded("type_text", run)
+        result = _guarded("type_text", run)
+        # Reported on a refusal too: one that came after the focus write (a short
+        # accept, a failed send) left the operator's caret there as surely as a
+        # success, and the service says so on both. A focus request accepted on an
+        # element that does not hold focus reports ``None`` (see ``_focus``).
+        return replace(result, took_focus=focused)
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Send one key chord, taking keyboard focus.
 
         The spec is re-parsed through ``keymap.parse_spec`` rather than trusted: the
@@ -751,22 +778,32 @@ class WindowsBackend(ComputerUseBackend):
         the CLI harness and from tests, and a keystroke is the one thing that must
         never be synthesized from an unvalidated string.
         """
+        focused: "bool | None" = False
 
         def run() -> DriverResult:
+            nonlocal focused
             spec = keymap.parse_spec(key)
-            note = ""
             if rec is not None:
-                refusal = self._focus(app, rec)
+                refusal, focused = self._focus(app, rec, budget)
                 if refusal:
                     return DriverResult(ok=False, text=refusal)
-                note = _FOCUS_NOTE
             with windows_ffi.dpi_awareness_scope():
                 windows_ffi.send_key_chord(spec.key, sorted(spec.modifiers))
-            return DriverResult(ok=True, text=f"sent {key}{note}", app=app)
+            return DriverResult(ok=True, text=f"sent {key}", app=app)
 
-        return _guarded("press_key", run)
+        result = _guarded("press_key", run)
+        # On a refusal too, as in ``type_text``: a chord refused after the focus write
+        # (one holding ``fn``, which has no virtual-key code) still moved the caret.
+        return replace(result, took_focus=focused)
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Write a field through ``ValuePattern`` — no focus, no pointer.
 
         THE preferred way to enter text on Windows, and the reason it is preferred is
@@ -778,7 +815,7 @@ class WindowsBackend(ComputerUseBackend):
         def run() -> DriverResult:
             # for_write: a live secure re-read, because this is the verb that writes
             # a value and the field may have started masking since the model saw it.
-            with self._addressed(app, rec, for_write=True) as element:
+            with self._addressed(app, rec, budget, for_write=True) as element:
                 if element is None:
                     return DriverResult(
                         ok=False,
@@ -813,7 +850,15 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("set_value", run)
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Scroll an element through ``ScrollPattern`` — no pointer.
 
         A page per unit, via ``LargeIncrement``/``LargeDecrement``, because that is
@@ -834,7 +879,7 @@ class WindowsBackend(ComputerUseBackend):
                 )
             horizontal, vertical = axis
             steps = max(1, int(abs(pages)))
-            with self._addressed(app, rec) as element:
+            with self._addressed(app, rec, budget) as element:
                 if element is None:
                     return DriverResult(
                         ok=False,
@@ -870,7 +915,14 @@ class WindowsBackend(ComputerUseBackend):
 
         return _guarded("scroll", run)
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         """Perform one NAMED action from :data:`SUPPORTED_ACTIONS`.
 
         A closed vocabulary, deliberately. The obvious implementation — pass the
@@ -894,17 +946,22 @@ class WindowsBackend(ComputerUseBackend):
                     ),
                 )
             if wanted == ACTION_PRESS:
-                return self._press_element(app, rec)
+                return self._press_element(app, rec, budget)
             if wanted == ACTION_TOGGLE:
-                return self._element_action(app, rec, "toggled", windows_ffi.toggle_element)
+                return self._element_action(
+                    app, rec, "toggled", windows_ffi.toggle_element, budget=budget
+                )
             if wanted == ACTION_SELECT:
-                return self._element_action(app, rec, "selected", windows_ffi.select_element)
+                return self._element_action(
+                    app, rec, "selected", windows_ffi.select_element, budget=budget
+                )
             expand = wanted == ACTION_EXPAND
             return self._element_action(
                 app,
                 rec,
                 "expanded" if expand else "collapsed",
                 lambda element: windows_ffi.expand_element(element, expand=expand),
+                budget=budget,
             )
 
         return _guarded("perform_action", run)

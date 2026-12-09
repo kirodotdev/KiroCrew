@@ -114,13 +114,11 @@ export function SlackCodeSection({ data, draft, saved, onChange, onFlip, savedSw
     || (!!installRead && NO_UPDATE_STEPS.has(installRead.status)))
 
   return (
-    <SettingsSection title={i18nT('pages.settings.slackPanel.slackCode.section')}>
+    <SettingsSection title={i18nT('pages.settings.slackPanel.slackCode.section')} hint={i18nT('pages.settings.slackPanel.slackCode.intro')}>
       <SettingsCard index={2}>
         {/* Framed, unlike the page's other borderless cards: it is the one
             section whose switches change the Slack app itself. */}
         <div className="rounded-lg border border-border p-4" data-testid="slack-code-section">
-          <p className="text-[12px] text-muted m-0 mb-2">{i18nT('pages.settings.slackPanel.slackCode.intro')}</p>
-
           {/* ── Switches, one row each, in registry order. The Agent sessions
               row (#21422) is the first, above Code channels. ── */}
           <div className="flex flex-col gap-4" data-testid="slack-code-switches">

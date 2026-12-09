@@ -430,6 +430,7 @@ class TestEveryCallerPassesThePin:
         root = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         missing: list[str] = []
         unchecked: list[str] = []
+        no_required_pick: list[str] = []
         calls = 0
         for path in root.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
@@ -445,6 +446,15 @@ class TestEveryCallerPassesThePin:
                     continue
                 calls += 1
                 crew = [kw.value for kw in node.keywords if kw.arg == "crew_backend"]
+                # The second pre-gate value (H3): every caller names it, ``None`` or
+                # the provider factory's own ``required_pick`` parameter, never a
+                # pick built at the call.
+                required = [kw.value for kw in node.keywords if kw.arg == "required_pick"]
+                if not required or not (
+                    (isinstance(required[0], ast.Constant) and required[0].value is None)
+                    or (isinstance(required[0], ast.Name) and required[0].id == "required_pick")
+                ):
+                    no_required_pick.append(f"{path.relative_to(root)}:{node.lineno}")
                 if not crew:
                     missing.append(f"{path.relative_to(root)}:{node.lineno}")
                 elif not _is_pre_gate_checked(crew[0]):
@@ -475,6 +485,7 @@ class TestEveryCallerPassesThePin:
                     ), where
         assert calls >= 9, "the scan found too few callers to be looking at the source"
         assert missing == []
+        assert no_required_pick == []
         # H17: the pin reaches the gate only as the pre-gate check's own result,
         # evaluated in the call's arguments, so an unstartable pin has already
         # refused and nothing stale or unchecked can arrive.

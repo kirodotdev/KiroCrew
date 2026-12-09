@@ -76,6 +76,38 @@ def wide_window(_floor_monkeypatch) -> None:
     )
 
 
+#: A window no runner stall outlasts: the test releases the trailing pass itself.
+_HELD_WINDOW_S = 600.0
+
+
+@pytest.fixture
+def held_window(_floor_monkeypatch) -> None:
+    """A window held open until the test releases its trailing pass.
+
+    The window opens when the leading pass ends, and the first caller's handler runs
+    on synchronously before the others reach the pass, so a stall there on a loaded
+    runner can outlast any window that is waited out and split the rest into a third
+    pass. Held, the window decides nothing; the test runs the pass once every caller
+    it counts has joined (:func:`_release_trailing_pass`).
+    """
+    for name in ("PASS_WINDOW_MIN_S", "PASS_WINDOW_MAX_S"):
+        _floor_monkeypatch.setattr(
+            slot_list_pass, name, _HELD_WINDOW_S  # flake-ok: held, the test ends it itself
+        )
+
+
+def _trailing_waiters(state) -> int:
+    """How many callers wait for a trailing pass of *state*."""
+    by_audience = slot_list_pass._PASSES.get(state, {})
+    return sum(len(passes.waiters or []) for passes in by_audience.values())
+
+
+def _release_trailing_pass(state) -> None:
+    """Run the held trailing pass now, as its timer would once the window ended."""
+    (audience,) = slot_list_pass._PASSES[state]
+    slot_list_pass._take_trailing(state, audience)
+
+
 def _keys(response) -> list[str]:
     return [row["key"] for row in json.loads(response.text)]
 
@@ -130,7 +162,7 @@ def tabs(_floor_monkeypatch, wide_window) -> SimpleNamespace:
     ``registered`` is the registry ``register_ws`` and ``unregister_ws`` keep, which a
     broadcast reads.
     ``passes`` counts the ``serialize_slots`` passes, and each pass runs
-    ``during_pass`` before it returns its list.
+    ``during_pass`` before it returns its list. ``state`` is the state double.
     """
     from kiro_crew.dashboard import ws as dashboard_ws
     from kiro_crew.dashboard.handlers import source_providers
@@ -175,19 +207,24 @@ def tabs(_floor_monkeypatch, wide_window) -> SimpleNamespace:
     _floor_monkeypatch.setattr(dashboard_ws, "LagTolerantWebSocketResponse", _open)
     _floor_monkeypatch.setattr(source_providers, "ensure_gitlab_hosts_loaded", _no_allowlist)
     tabs.connect = lambda: asyncio.ensure_future(dashboard_ws.api_ws(_Request()))
+    tabs.state = state
     return tabs
 
 
 class TestSlotListGets:
     @pytest.mark.asyncio
     async def test_eight_concurrent_gets_take_two_passes(
-        self, state, passes, owner_get, wide_window
+        self, state, passes, owner_get, held_window
     ) -> None:
         from kiro_crew.dashboard.chat_handlers import api_chat_slots
 
-        responses = await await_until(
-            asyncio.gather(*(api_chat_slots(_slots_get(state)) for _ in range(8)))
+        gets = asyncio.gather(*(api_chat_slots(_slots_get(state)) for _ in range(8)))
+        await async_wait_until(
+            lambda: _trailing_waiters(state) == 7,
+            describe=lambda: f"{_trailing_waiters(state)} joined, {len(passes)} passes",
         )
+        _release_trailing_pass(state)
+        responses = await await_until(gets)
 
         # The first takes its list at once; the other seven share the trailing pass.
         assert passes == [{"include_check_status": True, "dashboard_user": True}] * 2
@@ -210,8 +247,14 @@ class TestSlotListGets:
 
 class TestConnects:
     @pytest.mark.asyncio
-    async def test_eight_concurrent_connects_take_two_passes(self, tabs) -> None:
-        await await_until(asyncio.gather(*(tabs.connect() for _ in range(8))))
+    async def test_eight_concurrent_connects_take_two_passes(self, tabs, held_window) -> None:
+        connects = asyncio.gather(*(tabs.connect() for _ in range(8)))
+        await async_wait_until(
+            lambda: _trailing_waiters(tabs.state) == 7,
+            describe=lambda: f"{_trailing_waiters(tabs.state)} joined, {tabs.passes} passes",
+        )
+        _release_trailing_pass(tabs.state)
+        await await_until(connects)
 
         # The first takes its list at once; the other seven share the trailing pass.
         # Each socket's first frame is the snapshot of the list it was given.

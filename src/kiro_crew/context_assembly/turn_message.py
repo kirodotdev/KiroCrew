@@ -46,13 +46,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.context")
 
 
-def _load_memo():
-    """The config memo module, imported at call time (owners import no package module)."""
-    from kiro_crew.config import load_memo
-
-    return load_memo
-
-
 #: The built-in skill that drives the ``computer_*`` tools. A turn cannot use it
 #: while the session's Computer Use reading is off (no ``kirocrew-computer``
 #: server was mounted), so the trigger path neither matches nor offers it then.
@@ -673,6 +666,21 @@ def build_message(
                     # dropped; start it again from the block re-sent here.
                     if session_key:
                         self._forget_shown_lessons(session_key)
+                    _steering = _turn.steering_parts(
+                        agent=agent,
+                        project=project,
+                        context_groups=context_groups,
+                        model_window=model_window,
+                        steering_dirs=steering_dirs,
+                        essentials=_essentials,
+                        provider_type=provider_type,
+                        context_provider=context_provider,
+                        native_launch_sources=native_launch_sources,
+                        steering_off=steering_off,
+                    )
+                    # The ceiling counts what this message carries beside the lessons: the
+                    # rules, the minimal session context (the essentials included), the
+                    # member section and the steering resources, not the folder steering.
                     parts.extend(
                         _turn.lessons_parts(
                             self,
@@ -690,22 +698,17 @@ def build_message(
                                 if hook_result.action == ctx.HOOK_MODIFY
                                 else text[user_text_range[0] : user_text_range[1]]
                             ),
+                            held=_resume_rules
+                            + session_ctx
+                            + _resume_member
+                            + "".join(
+                                part
+                                for part in _steering
+                                if part.startswith(_turn._STEERING_RESOURCES_FRAME)
+                            ),
                         )
                     )
-                    parts.extend(
-                        _turn.steering_parts(
-                            agent=agent,
-                            project=project,
-                            context_groups=context_groups,
-                            model_window=model_window,
-                            steering_dirs=steering_dirs,
-                            essentials=_essentials,
-                            provider_type=provider_type,
-                            context_provider=context_provider,
-                            native_launch_sources=native_launch_sources,
-                            steering_off=steering_off,
-                        )
-                    )
+                    parts.extend(_steering)
             elif minimal_context:
                 parts.append(session_ctx)
             else:
@@ -769,10 +772,10 @@ def build_message(
         if not reinject_on_resume and ctx._response_preferences_apply(
             session_key or "", runtime_source
         ):
+            from kiro_crew.config import load_memo
+
             _prefs = ctx._build_response_preferences_section(
-                _load_memo().memoized(
-                    "context.turn_response_preferences", ctx.KiroCrewConfig.load, lambda c: c
-                ),
+                load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
                 soul_voice=_soul_voice(),
             )
             if _prefs:
@@ -817,10 +820,10 @@ def build_message(
         and not needs_reinjection
         and ctx._response_preferences_apply(session_key or "", runtime_source)
     ):
+        from kiro_crew.config import load_memo
+
         _lang = _sections.reply_language_refresh(
-            _load_memo().memoized(
-                "context.turn_reply_language", ctx.KiroCrewConfig.load, lambda c: c
-            )
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
         )
         if _lang:
             parts.append(_lang)

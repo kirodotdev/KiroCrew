@@ -1670,11 +1670,10 @@ class OrphanStallMonitor(ManagerComponent):
         )
 
     def _idle_since_activity(self, info: SubagentInfo, now: float, mono_now: float | None) -> float:
-        """Seconds since *info*'s last activity: on the monotonic clock when the
-        run carries its monotonic start stamp and *mono_now* is given."""
-        if mono_now is not None and info._exec_started_mono is not None:
-            return mono_now - info._last_activity_mono
-        return now - info.last_activity
+        """Seconds since *info*'s last activity, as :func:`idle_since_activity`."""
+        from kiro_crew.subagent import idle_since_activity
+
+        return idle_since_activity(info, now, mono_now)
 
     def _startup_elapsed(self, info: SubagentInfo, now: float, mono_now: float) -> float:
         """Seconds since *info* began executing, on the clock its watchdogs read."""
@@ -1793,6 +1792,19 @@ class OrphanStallMonitor(ManagerComponent):
             return VERDICT_UNKNOWN, "superseded mid-consult"
         return verdict
 
+    def _waits_on_moving_children(self, agent_id: str, info: SubagentInfo) -> bool:
+        """True while *info* blocks in its own ``spawn_sub_agents`` (the trusted
+        tool name ``taskq_child_registered`` reads) and a child it started runs
+        unflagged."""
+        tool = info._inflight_tool
+        if tool is None or not str(tool.tool_name or "").endswith("spawn_sub_agents"):
+            return False
+        key = info.conversation_key or f"subagent:{agent_id}"
+        return any(
+            c.parent_session_key == key and not c.done and not c.stalled
+            for c in list(self._manager._agents.values())
+        )
+
     async def _maybe_flag_stall_impl(self, agent_id: str, info: SubagentInfo, now: float) -> None:
         """Idle-stall detection for a running subagent (surface-only).
 
@@ -1827,7 +1839,14 @@ class OrphanStallMonitor(ManagerComponent):
         # Its prompt-start hooks are running: Crew's wait, not the runtime's.
         if info._awaiting_approval or info._prompt_hooks_running:
             return
-        idle = now - info.last_activity
+        # Blocked in its own wave: its children stream on their own sessions, so
+        # its silence is their work. Once none moves, idle time decides afresh.
+        if self._waits_on_moving_children(agent_id, info):
+            info._stall_suspect_at = 0.0
+            return
+        # Monotonic when the run carries its stamps, like every other reaper age:
+        # a host sleep moves the wall clock, not the silence of a run.
+        idle = self._idle_since_activity(info, now, time.monotonic())
         if not info.stalled and idle > self._manager._stall_idle_secs:
             verdict, evidence = await self._manager._stall_verdict(info)
             # The wait contract bounds itself at seconds + slack and cannot land

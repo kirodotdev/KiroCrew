@@ -239,7 +239,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             # channel -- a model emitting one as a JSON number -- must fall
             # through to schema validation, not raise ``AttributeError`` from a
             # pre-validation ``.strip()`` below.)
-            caller_channel = _caller_channel_id() or os.environ.get("KIROCREW_CHANNEL_ID") or None
+            caller_channel = _session_channel_id() or None
             resolved_channel = (channel_arg or "").strip() or None
             if caller_channel and resolved_channel == caller_channel:
                 thread = _caller_thread_id()
@@ -309,10 +309,23 @@ def _caller_channel_id() -> str:
     delivery channel to nothing. The caller block carries ``channelId`` alongside
     the session key -- same envelope, same trust, already stripped-and-reinjected
     by gatewayd -- so it is the source that stays correct when pooled. The env var
-    remains the fallback for a non-gateway launch.
+    fallback for a non-gateway launch lives in :func:`_session_channel_id`.
     """
     ctx = current_caller()
     return ctx.channel_id if ctx is not None else ""
+
+
+def _session_channel_id() -> str:
+    """The calling session's channel: the caller block's when the gateway sent one, else the env.
+
+    Only gatewayd injects a caller block, so a call that carries one reached a backend
+    that may be shared, whose ``KIROCREW_CHANNEL_ID`` (inherited from gatewayd's own
+    environment) names no caller. A block with no channel therefore means no channel.
+    """
+    ctx = current_caller()
+    if ctx is not None:
+        return ctx.channel_id
+    return os.environ.get("KIROCREW_CHANNEL_ID") or ""
 
 
 def _default_cron_channel() -> str | None:
@@ -321,7 +334,7 @@ def _default_cron_channel() -> str | None:
     ``channel`` holds a Slack channel id, and another transport's id (``wecom:<userid>``)
     can never pass that field's check. A job without a channel is routed by its origin.
     """
-    channel = _caller_channel_id() or os.environ.get("KIROCREW_CHANNEL_ID") or ""
+    channel = _session_channel_id()
     if len(channel) <= CHANNEL_MAX_LEN and CHANNEL_ID_RE.fullmatch(channel):
         return channel
     return None
@@ -833,6 +846,14 @@ def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
 def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     """Execute a cron tool (post-validation)."""
     svc = _on_first_use("CronService")(base_dir=config_dir())
+    # A corrupt store loads as an EMPTY list, which the tools below would answer
+    # as "No cron jobs." or "job not found". cron_add refuses it itself, after its
+    # channel-agent containment and capability gate, so it keeps that order.
+    if name != "cron_add":
+        try:
+            svc.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return f"Error: {exc}"
 
     if name == "cron_list":
         verbose = bool(args.get("verbose", False))

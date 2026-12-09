@@ -1,4 +1,4 @@
-"""Delete a cron run's KAS session record once nothing in Kiro Crew can load it.
+"""Delete a KAS session's engine record once nothing in Kiro Crew can load it.
 
 KAS keeps a record of every session in its own store, and indexes them all in one
 file it reads whole. A session whose memory mode is ``persistent`` ends with a
@@ -8,7 +8,7 @@ good, and an index that only grows ends with an engine that cannot read it.
 
 The rule this module holds: a KAS record lives as long as Kiro Crew's own transcript
 of that chat or run, and ends once nothing in Kiro Crew can load it.
-Two cron paths call in here:
+Three paths call in here:
 
 - **A stateless cron run.** :func:`note_stateless_run_session` registers the run's
   session when the run claims it, as a ``released_sessions`` entry owned by the run
@@ -23,6 +23,13 @@ Two cron paths call in here:
   new session and nothing can load the one the reset ended.
   :func:`reset_cron_session` schedules its delete as soon as the reset answers that
   it ended the session.
+- **A session that never ran.** A chat slot starts its session before the first
+  message (eager spawn), so many sessions end without one. Every session-manager
+  teardown verb ends its provider through :func:`shutdown_retiring_unused`, and
+  ``close_all`` marks before its flush and retires after its shutdowns: when the
+  handle never sent a prompt or a KAS command and was not loaded with turns
+  (``AcpSessionHandle.holds_engine_state``), the session map is told not to resume
+  the id (durably, first), and after a confirmed shutdown the record is deleted.
 
 Every delete goes through ``released_sessions``, whose sweep sends
 ``_kiro/session/delete`` on the background runtime. An id is taken only from the
@@ -173,3 +180,77 @@ async def reset_cron_session(sessions: Any, session_key: str, **reset_kwargs: An
     if reset and ended:
         await asyncio.to_thread(retire_ended_cron_session, sessions, ended)
     return reset
+
+
+def never_prompted_session(provider: Any) -> str:
+    """The KAS session id *provider* owns when its engine holds nothing, else ``""``.
+
+    Read BEFORE the provider shuts down. True only for a provider on KAS that owns
+    its runtime and whose live handle never sent a prompt or a KAS command and was
+    not loaded with replayed turns (``AcpSessionHandle.holds_engine_state``). A
+    shared-runtime session already ends with the engine delete. Anything that
+    cannot be read counts as holding state, so its record is kept.
+    """
+    if getattr(provider, "is_kas_backend", False) is not True:  # harness-ok: KAS record store
+        return ""
+    inner = getattr(provider, "_client", None)
+    if getattr(inner, "_owns_runtime", False) is not True:
+        return ""
+    handle = getattr(inner, "_handle", None)
+    if handle is None or getattr(handle, "holds_engine_state", True) is not False:
+        return ""
+    sid = getattr(handle, "session_id", "")
+    return sid if isinstance(sid, str) else ""
+
+
+async def mark_never_prompted(session_map: Any, key: str, sid: str) -> None:
+    """Make the live session map refuse to resume *sid* on *key*, durably.
+
+    The map names a session from its start, so a later resume would ``session/load``
+    the deleted id, and KAS answers that with a new empty record. The existing
+    unlanded marker (``SessionMap.mark_sid_unlanded``, written only over the sid the
+    entry holds) makes the next start a fresh one with Kiro Crew's replay, which is
+    where a resume of an empty session ends today. Flushed before it returns, so
+    the marker is on disk before any delete is scheduled.
+    """
+    session_map.mark_sid_unlanded(key, sid)
+    await session_map.aflush()
+
+
+def retire_never_prompted(provider: Any, sid: str) -> bool:
+    """After *provider*'s shutdown: schedule *sid*'s record delete if it still holds nothing.
+
+    Only on a confirmed shutdown (``_kas_shutdown_unconfirmed`` unset): a process a
+    failed kill left alive could still take a prompt. The handle's flag is read
+    again, after the kill. Blocking file I/O. Returns whether an entry was written.
+    """
+    if not sid or getattr(provider, "_kas_shutdown_unconfirmed", True) is not False:
+        return False
+    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    if getattr(handle, "holds_engine_state", True) is not False:
+        return False
+    if getattr(handle, "session_id", "") != sid:
+        return False
+    return _schedule(sid, delay_secs=0.0)
+
+
+async def shutdown_retiring_unused(session_map: Any, key: str, provider: Any) -> None:
+    """``provider.shutdown()``, deleting the engine record of a session that never ran.
+
+    The teardown path every session-manager verb takes. The marker is written and
+    flushed before the shutdown; the delete is scheduled only after a confirmed one.
+    A failure in either step keeps the record and never fails the teardown.
+    """
+    sid = never_prompted_session(provider)
+    if sid:
+        try:
+            await mark_never_prompted(session_map, key, sid)
+        except Exception:
+            logger.warning("could not mark %s as never run; keeping its record", key, exc_info=True)
+            sid = ""
+    await provider.shutdown()
+    if sid:
+        try:
+            await asyncio.to_thread(retire_never_prompted, provider, sid)
+        except Exception:
+            logger.warning("could not schedule the delete of KAS record %s", sid, exc_info=True)

@@ -239,7 +239,7 @@ def build_denied_commands_snapshot() -> dict:
     # carry source="edition" so a consumer can tell them apart, and they are
     # never pinned or floor-enforced: a governance pin resolves a pattern to a
     # rule id against the static catalog only, so a pin cannot name one.
-    catalog: list[tuple[dict, bool]] = [(r, False) for r in builtin_denied_rules()]
+    catalog: list[tuple[dict, bool]] = [(r, False) for r in builtin_denied_rules(pinned)]
     catalog += [
         (
             {
@@ -504,7 +504,11 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
 
     # Union the edition-contributed ids: a rule listed in the panel must be
     # toggleable there, or the UI offers a switch the API 404s.
-    known_ids = {r["id"] for r in builtin_denied_rules()} | {r.id for r in edition_denied_rules()}
+    # Resolve profile pins off-loop once, for both visibility and the policy lock.
+    pinned = await _pinned_ids_for_snapshot_async()
+    known_ids = {r["id"] for r in builtin_denied_rules(pinned)} | {
+        r.id for r in edition_denied_rules()
+    }
     if rule_id not in known_ids:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=unknown")
         return web.json_response({"error": "unknown builtin rule"}, status=404)
@@ -526,7 +530,7 @@ async def api_denied_command_builtin_toggle(request: web.Request) -> web.Respons
     # Snapshot-scoped (all-profile union) to match what the UI renders locked:
     # a rule shown pinned must reject a disable with 409, not silently 200.
     # Offloaded — walks the governance profile store (FS) off the event loop.
-    if not enabled and rule_id in await _pinned_ids_for_snapshot_async():
+    if not enabled and rule_id in pinned:
         _audit(request, operation=op, outcome="denied", resources=f"{rule_id}=pinned")
         return web.json_response(
             {"error": "rule is enforced by governance policy and cannot be disabled"},
@@ -1000,8 +1004,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _external_registry_cache_path,
         _git_target_is_unsupported,
         _git_url_host,
+        _grant_repository,
         _is_supported_registry_transport,
-        _normalize_git_target,
         _pinned_registries,
         _same_git_target,
         _strip_git_target_userinfo,

@@ -33,11 +33,18 @@ from test_worktree_create import (
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git(cwd, *args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -94,6 +101,7 @@ def _not_a_worktree_reason(path: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return "" if proc.returncode == 0 else proc.stderr.strip()
 
@@ -608,6 +616,81 @@ def test_a_folder_with_content_is_kept_even_where_a_tree_walk_cannot_pin(
     with pytest.raises(cw.WorktreeRefused, match="add failed"):
         cw.ensure("atlas", ws, repo)
     assert os.listdir(dest) == ["stray.txt"]
+
+
+def _killed_add_leaving_files(wt, real, reason: str):
+    """A ``worktree add`` the timeout killed after it wrote files: the lock stays."""
+
+    def killed(args, cwd, **kw):
+        if args[:2] == ["worktree", "add"]:
+            real(args, cwd, **kw)
+            real(["worktree", "lock", "--reason", reason, args[2]], cwd)
+            raise subprocess.TimeoutExpired(args, 120)
+        return real(args, cwd, **kw)
+
+    return killed
+
+
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand"])
+def test_a_killed_add_that_leaves_files_is_not_reused_where_a_tree_walk_cannot_pin(
+    repo, tmp_path, monkeypatch, reason
+):
+    """Windows: a killed add's folder holds files, so the rmdir fallback keeps it.
+
+    Git's own ``initializing`` lock stays on its registration, and the next turn
+    must not hand that partial tree to the worker. A lock with any other reason is
+    someone's own, and the worktree is used as it is.
+    """
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.path_for(ws, "atlas", repo)
+    real = wt._run_git
+    monkeypatch.setattr(wt, "_run_git", _killed_add_leaving_files(wt, real, reason))
+    with pytest.raises(subprocess.TimeoutExpired):
+        cw.ensure("atlas", ws, repo)
+    assert os.path.isfile(os.path.join(dest, ".git"))
+    monkeypatch.setattr(wt, "_run_git", real)
+    if reason == "initializing":
+        with pytest.raises(cw.WorktreeRefused, match="did not finish"):
+            cw.ensure("atlas", ws, repo)
+    else:
+        assert cw.ensure("atlas", ws, repo).path == dest
+
+
+@pytest.mark.parametrize(
+    "lock, refused", [("initializing", True), (None, False), ("kept by hand", False)]
+)
+def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, refused):
+    """The ``ensure`` half alone, with git's answers stubbed, so it runs on Windows too."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    repo = tmp_path / "shared" / "app"
+    repo.mkdir(parents=True)
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.path_for(ws, "atlas", str(repo))
+    os.makedirs(dest)
+    (Path(dest) / "partial.txt").write_text("git got this far\n", encoding="utf-8")
+    monkeypatch.setattr(cw, "repo_root", lambda _p: str(repo))
+    monkeypatch.setattr(cw, "_works_in_place", lambda _r: False)
+    monkeypatch.setattr(wt, "_worktree_branches", lambda _r: {wt._norm_path(dest): "crew/x"})
+    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d: lock if d == dest else None)
+    monkeypatch.setattr(wt, "_git_toplevel", lambda _p: None)
+    if refused:
+        with pytest.raises(cw.WorktreeRefused, match="did not finish"):
+            cw.ensure("atlas", ws, str(repo))
+    else:
+        assert cw.ensure("atlas", ws, str(repo)).path == dest
+    assert os.listdir(dest) == ["partial.txt"]
+
+
+def test_a_finished_worktree_is_still_returned_unchanged(repo, tmp_path):
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    again = cw.ensure("atlas", ws, repo)
+    assert (again.path, again.branch) == (found.path, found.branch)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and no-follow descriptors")

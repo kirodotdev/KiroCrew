@@ -21,7 +21,9 @@ member DM slot publishes one note on the bus, for the turn's last reply row:
   thread so the banner can tell it is already on screen, and ``group_key`` is the
   slot key so a run of messages from one crewmate stacks;
 - ``publisher_session`` is the slot, so a muted thread's note is delivered
-  silenced, as every other note that session publishes is.
+  silenced, as every other note that session publishes is;
+- ``dnd_exempt`` is set for a reply whose last ``[OPTIONS: ...]`` marker offers
+  choices, so Do Not Disturb does not hold a crewmate asking the user to choose.
 
 The note is published at turn end (:func:`post_turn_reply`, called by the chat
 runner once the turn has landed), not per appended row, for two reasons:
@@ -89,6 +91,8 @@ def _resolve(slot_key: str) -> tuple[dict[str, str], str] | None:
 
 
 def _publish(state: Any, slot_key: str, text: str, member: dict[str, str], title: str) -> None:
+    from kiro_crew.dashboard.member_waiting import chip_bar_options
+
     try:
         payload = payload_from_legacy(
             "agent",
@@ -99,6 +103,9 @@ def _publish(state: Any, slot_key: str, text: str, member: dict[str, str], title
             channel=MEMBER_CHANNEL,
             member=member,
             publisher_session=slot_key,
+            # A reply ending in [OPTIONS:] waits on the user to choose (the same
+            # reading "Waiting on you" makes), so Do Not Disturb does not hold it.
+            dnd_exempt=bool(chip_bar_options(text)),
         )
         payload.group_key = slot_key
         state.notification_bus.push(payload)

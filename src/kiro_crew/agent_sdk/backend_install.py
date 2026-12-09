@@ -708,6 +708,22 @@ def probe_backend(backend: str) -> BackendInstallState:
     return state
 
 
+def startable_now(state: BackendInstallState, *, unknown_blocks: bool = False) -> bool:
+    """Whether a :func:`probe_backend` reading lets a run start on its backend now.
+
+    The one rule the spawn endpoint, the run-time failover hop, a run that requires a
+    harness guarantee, the Kiro-on-KAS notice and the prerequisite gate read
+    (``acp_failover_chain.can_start``, ``required_harness``,
+    ``kiro_on_kas_notice.kas_backend_offered`` and ``kiro_prerequisite_service``).
+    Never ``missing``, and never installed after the gateway
+    cached its absence (``restart_required``). An ``unknown`` reading starts, unless
+    *unknown_blocks*: a run that must not land anywhere unproven passes it.
+    """
+    if state.installed == MISSING or state.restart_required:
+        return False
+    return not (unknown_blocks and state.installed != INSTALLED)
+
+
 def probe_backends() -> List[BackendInstallState]:
     """Every known backend, sorted by ``policy_id``.
 
@@ -737,5 +753,6 @@ __all__ = [
     "forget_probe",
     "probe_backend",
     "probe_backends",
+    "startable_now",
     "forget_for_recheck",
 ]

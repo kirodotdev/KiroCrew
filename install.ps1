@@ -28,6 +28,9 @@ param(
     [string]$Size = ""
 )
 
+# The native calls whose exit code this script checks run under "Continue":
+# Windows PowerShell 5.1 turns a stderr line from a native command whose output
+# is redirected into a terminating error under "Stop", and pip warns on stderr.
 $ErrorActionPreference = "Stop"
 
 function Write-Step($n, $total, $msg) { Write-Host ""; Write-Host ("  [{0}/{1}] {2}" -f $n, $total, $msg) -ForegroundColor Cyan }
@@ -100,6 +103,7 @@ Write-Step 1 4 "Python"
 # and the SSM plugin had already been installed. Resolve the interpreter ONCE
 # and use that same command for every later python call.
 function Resolve-Python312 {
+    $ErrorActionPreference = "Continue"
     foreach ($candidate in @("python3.12", "python", "python3")) {
         if (-not (Have $candidate)) { continue }
         & $candidate -c "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)" *> $null
@@ -168,6 +172,7 @@ if (Have "session-manager-plugin") {
 Write-Step 4 4 "KiroCrew client"
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $repoRoot
+$ErrorActionPreference = "Continue"
 try {
     Write-Info "Installing the Kiro Crew client (pip)..."
     & $PyExe -m pip install --upgrade pip *> $null
@@ -192,6 +197,7 @@ try {
         Write-Warn "No memory-index wheel for this host; recall keeps reading every memory"
     }
 } finally {
+    $ErrorActionPreference = "Stop"
     Pop-Location
 }
 

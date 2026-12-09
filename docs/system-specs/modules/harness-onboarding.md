@@ -112,7 +112,7 @@ vocabulary.
 | `ACP_BACKENDS_KIRO_SLASH_COMMANDS` | Receives `_kiro.dev/commands/execute`: Crew may send the verb, and nothing wider. kiro-cli only. KAS refuses the verb with -32603 (`test/fixtures/acp_frames/kas/commands-refused-live.jsonl`), so it is out although it is kiro-family. |
 | `ACP_BACKENDS_KIRO_FAMILY` | kiro-cli and KAS, the two harnesses Crew spawns through `kiro-cli`. Not a capability: the set the readers that mean "kiro-cli or KAS" stand on (the card's crew-tools and model-switch lines, the effort live path, the gate in front of the `cli.json` overlay writers), so none of them borrows a capability set that holds the same members today. The overlay's effort and Tool Search keys use the narrower sets below. |
 | `ACP_BACKENDS_NATIVE_TODOS` | The harness interprets `/todos` as its own task-list prompt command (`SessionCapabilities.supports_native_todos`), so the dashboard forwards it and lists it in `GET /api/slash-commands`. Claude only today. A non-member refuses it, because a kiro-family or unknown harness would receive the text as an ordinary prompt. Separate from `ACP_BACKENDS_KIRO_SLASH_COMMANDS`, which names an RPC rather than this command. |
-| `ACP_BACKENDS_PLAN_CHECKLIST` | `AcpClient` reads the ACP `plan` update as the agent's checklist (`EVENT_TODO_UPDATE`, `acp/plan_checklist.py`) for the task progress bar, read-only (`SessionCapabilities.keeps_own_checklist`). The claude launch sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` by default. Claude only. |
+| `ACP_BACKENDS_PLAN_CHECKLIST` | `AcpClient` reads the ACP `plan` update as the agent's checklist (`EVENT_TODO_UPDATE`, `acp/plan_checklist.py`) for the task progress bar, read-only (`SessionCapabilities.keeps_own_checklist`). The claude launch sets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` by default; the codex launch sets `tools.update_plan.enabled` in `CODEX_CONFIG` (`CODEX_PLAN_TOOL_CONFIG`), since Codex offers no `update_plan` tool without it. Claude and codex. |
 | `ACP_BACKENDS_HARNESS_NOTICES` | `AcpClient` declares `clientCapabilities.session.notices` and reads `notice` and mode-changing `current_mode_update` as notice rows (`acp/harness_notices.py`); a `notice` between prompts starts an agent-started turn. Declaration and reader are one set: a declared client gets no text copy. Claude only; goose and copilot stay out (their `current_mode_update` is a routing tripwire), as do kiro-cli and KAS (their modes are agents). |
 | `ACP_BACKENDS_RAW_SDK_TASKS` | The session asks for raw SDK task and retry messages (`_meta.claudeCode.emitRawSDKMessages`), read off `_claude/sdkMessage` (`acp/raw_sdk_tasks.py`): Workflow agents become Subagents cards, a background shell or Monitor task's end a notice row, a turn's first API retry a warning row. X set (`claude/raw-sdk-tasks-live.jsonl`). Claude only. |
 | `ACP_BACKENDS_READ_PATH_ARG` | The read tool names its file in `file_path`, so `AcpClient` marks a `read`-kind `tool_call` (`acp/read_path_arg.py`, `AcpEvent.read_path_arg`) and the tool row previews an image. Claude only. |
@@ -195,10 +195,14 @@ old control an unselectable harness had no chip at all, which meant the harnesse
 an operator most needed to read about were the ones the page had least room for.
 
 The row that is in use and a harness this build never offers carry no Use button.
-Neither does the Kiro CLI row while new sessions run on KAS and a Kiro CLI setting
-would run on KAS too on this computer (`kiro_cli_runs_on_kas` on
-`GET /api/acp-backends`, whatever is saved). Use there changes nothing new sessions
-run, so the detail says in one line that Kiro CLI runs on Kiro Agent.
+Kiro CLI gets no row of its own while Kiro Agent can be picked and a Kiro CLI pick
+would run on KAS on this computer (`kiro_cli_runs_on_kas` on
+`GET /api/acp-backends`): the Kiro Agent row's **Engine** control already runs it
+on kiro-cli (the a-kiro-cli-choice-runs-on-kas entry in `docs/decisions/`). The
+Kiro CLI row comes back when it is the loaded `agent.acp_backend`; when Kiro Agent
+is not offered (the schema enum or the probe's `selectable: false`), where Kiro CLI
+is the floor; and when a Kiro CLI pick keeps the v2 launch (a kiro-cli without v3,
+the bundle route). `harnessList.test.ts` pins the cases.
 
 That projection is why this stage costs a new harness nothing beyond the decisions
 it already owes. A harness that joins `ACP_BACKENDS_KNOWN` and decides every set

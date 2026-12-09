@@ -406,6 +406,7 @@ from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
+from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,

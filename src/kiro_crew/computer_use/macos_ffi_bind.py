@@ -430,7 +430,10 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 
 # Symbols that are bound if present and simply absent otherwise. Same
 # ``argtypes``-mandatory discipline; the only difference is that a missing symbol
-# is not a failure.
+# is not a failure. A private-but-stable lookup lives only here: its row, and the
+# accessor its caller reads the bound function through (:func:`ax_get_window_function`).
+# ``test_computer_use_skylight.py`` pins each private symbol, and each name here that
+# holds one, to this file.
 #
 # ``_AXUIElementGetWindow`` is the only way to learn which CoreGraphics window an
 # ``AXUIElement`` corresponds to, and correlating the two is a correctness
@@ -443,8 +446,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 # and every accessibility client uses it); it is optional here so a future macOS
 # that removes it degrades to the title/AXMain fallback in ``snapshot_macos``
 # rather than breaking the feature.
+_SYM_AX_GET_WINDOW = "_AXUIElementGetWindow"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
-    (LIB_AX, "_AXUIElementGetWindow", c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
 )
 
 
@@ -607,6 +611,16 @@ def _frameworks() -> Libs:
 def frameworks() -> Libs:
     """Public accessor for the bound framework bundle (see :func:`_frameworks`)."""
     return _frameworks()
+
+
+def ax_get_window_function() -> Any:
+    """``_AXUIElementGetWindow`` as the bind pass declared it, or ``None`` without it.
+
+    Read here, beside its optional row, so the private symbol's name and its ABI stay
+    in this one file. ``None`` is the documented fallback: a macOS that drops the
+    symbol makes the caller match windows by title and ``AXMain`` instead.
+    """
+    return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
 
 
 def type_ids() -> TypeIds:

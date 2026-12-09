@@ -187,7 +187,14 @@ export interface SkillBudgetResponse {
   index_budget_chars?: number
   index_listed?: number | null
   index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {

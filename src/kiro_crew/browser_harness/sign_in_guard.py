@@ -140,9 +140,13 @@ REASON_TEXT = {
         "signed in after the most re-opens one navigate makes, "
         "so the page was not opened again; open it yourself"
     ),
+    "rate_cap": "this page asked to sign in more often than allowed; the browser signs in by itself",
 }
 #: The reason of a new host that signed only after ``sign_in.REOPENS_MAX`` re-opens.
 REOPEN_CAP = "reopen_cap"
+#: The reason of the row a tab's sign-in step or page-request cap writes when it stops
+#: the provider answering (``sign_in_guard_hop.HOPS_MAX``, ``FETCHES_MAX``).
+RATE_CAP = "rate_cap"
 
 #: After the signer was asked for a host in a browser context by one tab's op, signed
 #: or not, that host's bounces in the same op go on to the sign-in host for this long
@@ -349,8 +353,14 @@ class SignInGuard:
     _chain: dict[str, list[str]] = field(default_factory=dict)
     #: Tab -> when its sign-in steps were asked for, within :data:`RETRY_WINDOW_S`.
     _hop_times: dict[str, list[float]] = field(default_factory=dict)
-    #: Tab -> when its page's own requests were answered, within :data:`RETRY_WINDOW_S`.
+    #: Tab -> when its page's own requests were answered on the page it shows, within
+    #: :data:`RETRY_WINDOW_S`; a page that lands starts it again.
     _fetch_times: dict[str, list[float]] = field(default_factory=dict)
+    #: Tab -> when its page's own requests were answered on any page, within
+    #: :data:`RETRY_WINDOW_S`; a landing never starts it again.
+    _fetch_window: dict[str, list[float]] = field(default_factory=dict)
+    #: (tab, ``via``, host) -> when that cap last wrote its :data:`RATE_CAP` row.
+    _capped_at: dict[tuple[str, str, str], float] = field(default_factory=dict)
 
     # ── the relay's hooks ──
 
@@ -635,6 +645,7 @@ class SignInGuard:
             self._redirected.pop(target_id, None)
             self._hopped.pop(target_id, None)
             self._chain.pop(target_id, None)
+            self._fetch_times.pop(target_id, None)
             return
         location = _header(event, "location")
         to = _join(url, location) if location and status in _REDIRECT_STATUSES else ""
@@ -1426,6 +1437,7 @@ __all__ = [
     "OUTCOME_SIGNED_IN",
     "PAGE_REQUEST_METHOD",
     "PROVIDER_REASONS",
+    "RATE_CAP",
     "REASON_TEXT",
     "SIGN_METHOD",
     "SignInGuard",

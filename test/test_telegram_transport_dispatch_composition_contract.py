@@ -469,7 +469,8 @@ BASE_MEMBERS = {
         "function",
         "(self, session_key: 'str', user_text: 'str', reply_text: 'str', is_new: 'bool', "
         "agent: 'str | None' = None, mirror_mids: 'tuple[str, str] | None' = None, "
-        "auto_title_pending: 'bool' = False) -> 'None'",
+        "auto_title_pending: 'bool' = False, "
+        "extra_row: 'tuple[str, str, str, str | None] | None' = None) -> 'None'",
     ),
     "_prune_pickers": (
         "staticmethod",

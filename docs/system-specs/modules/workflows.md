@@ -757,7 +757,10 @@ fenced ` ```json ` block, and JSON wrapped in prose. Prose recovery delegates to
 the shared `llm_helpers._extract_json_of_type` scanner (stdlib `raw_decode` over
 successive `{` / `[` offsets), so a stray brace or bracket in the prose does not
 corrupt recovery, and a prose-wrapped array still yields the outer array, not an
-inner object. `coerce_and_validate` derives a prefer predicate from the schema's
+inner object. When the text up to the first later fence is not JSON, a fenced
+reply whose fence body opens with one JSON value followed only by the closing
+fence parses to that value, so a string field holding its own code block is not
+cut. `coerce_and_validate` derives a prefer predicate from the schema's
 container `type`, so an object schema selects the object even when stray prose
 parses as an array first (and vice versa); two *different* candidates of the
 preferred shape refuse the guess and count as a parse failure, feeding the retry
@@ -784,7 +787,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall clock per run | `runner.DEFAULT_RUN_TIMEOUT_SECS` | 3600s | `run_failed` with `where="ceiling"`; `error` starts with `run exceeded <N>s` and names the still-running agent call(s) and the silence, e.g. `run exceeded <N>s; agent aN "<label>" still running, no event for <M>s` (or `run exceeded <N>s; no agent call in flight, no event for <M>s`); the `RunResult.error` is `"timeout"` and `RunResult.terminal_error` (forwarded to the registry snapshot) holds that enriched text |
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
-| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops the step; prevents an infinite tool loop from prompt injection |
+| Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
 | Token budget | `budget_total` per run | caller-set, `None` = unbounded | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
@@ -1579,7 +1582,9 @@ Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
 saved-definition provenance in every compact and full snapshot. `paused` is an
 active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
-sequence number and reopens the same identity when TaskRunner resumes it. Reopening a
+sequence number and reopens the same identity when TaskRunner resumes it. One that
+ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
+same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
 still has one terminal event at the end of a contiguous journal. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
@@ -1681,13 +1686,16 @@ never spawns `kiro-cli` in tests. Two production adapters:
   step's result. The step still resolves to `None`, so the script runs on, but the
   runner ends a run that holds one `run_failed` with `where="interrupted"`, never
   `run_finished`. A turn the engine ended itself (`max_turn_requests`, `max_tokens`,
-  `refusal`, any other `error:` reason or an unknown one: the failed classes of
-  `classify_stop_reason`, as a cron run reads them) raises a plain `RuntimeError`
+  `refusal`, any other `error:` reason, the tool-stall watchdog's `error: tool stall`
+  included, or an unknown one: every class of `classify_stop_reason` but
+  `succeeded` and `cancelled`) raises a plain `RuntimeError`
   naming the stop, so that step resolves to `None` with its stop on the
   `agent_finished` error and the run is not marked interrupted; `end_turn` and an
   absent reason keep their text. Every executor path (cold, pooled worker, unpooled
-  overflow) writes the turn's usage row before either raise, so a cut-off turn's
-  spend is still recorded. Otherwise the output passes
+  overflow) writes the turn's usage row (`step_usage_row`) before either raise, and
+  when the turn itself raises an `Exception` (a prompt the backend never finished, the
+  pool's per-task bound), so a cut-off turn's spend is still recorded; a run cancel
+  writes none. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -1983,7 +1991,11 @@ value. From the same read
 the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
 and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
 which the line holds as the tab's own, so its first save does not write the chat
-unpinned, untagged and uncoloured; its agent namespace
+unpinned, untagged and uncoloured. It takes the line's project directory too, and
+the person's pick beside it (`transcript_binding.seed_project_line`, the codec's own
+project reader, so a live tab on the same chat keeps its newer directory), so the
+tab runs in the chat's repository and its first save keeps the directory on the
+line; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
 for a member's name, else `template`). Only the delivery that creates
 the fallback slot titles and files it: a re-fire into an existing one leaves its
@@ -2080,7 +2092,9 @@ under `redaction_switch.always_scan()`, whatever the owner's redaction setting: 
 started from the chat turn streams inside its seam, and a teammate reads the
 transcript. A tool's output is not kept.
 Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
-retry, a dependency re-run). Memory only, in one table keyed by (run id, call id): a
+retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
+ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
+end of the rejected one. Memory only, in one table keyed by (run id, call id): a
 transcript joins at its first entry, so a call still queued for a slot holds no room;
 the table keeps `MAX_STEPS` (100) across all runs, each to its latest
 `MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
@@ -2156,7 +2170,9 @@ runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` wit
 conditional expression, a comprehension, `ctx.parallel` over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
 literal (the title is read positionally or as `title=`, as the runner accepts both), and
-a call into a helper the script defines each contribute exactly one `unknown` node
+a call into a helper the script defines (inside `workflow(ctx)`, or at module level
+and either handed the context or reading the injected global `ctx`, directly or
+through another such helper) each contribute exactly one `unknown` node
 naming the construct, and every node found inside such a region is `certain: false`.
 `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound the output and set `truncated`.
 

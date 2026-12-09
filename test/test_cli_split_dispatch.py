@@ -184,6 +184,7 @@ _STATUS_HANDLERS = [
     (("perf", "sample"), None, "perf_cmd", set()),
     (("bench", "list"), None, "bench_cmd", set()),
     (("desktop", "metrics"), None, "desktop_cmd", set()),
+    (("security", "report"), "kiro_crew.cli_security_report", "security_report_cmd", set()),
     (("snapshot",), "kiro_crew.snapshot", "snapshot_main", {"parsed"}),
     (("restore",), "kiro_crew.snapshot", "restore_main", {"parsed"}),
 ]
@@ -298,6 +299,17 @@ def test_doctor_runs_even_when_the_platform_cannot_compose(
         ((), {"platform_boot_error": failure, "bundle": True, "reconcile_memory": False})
     ]
     assert "repair_legacy_member_stores" not in booted
+
+
+@pytest.mark.parametrize(
+    ("action", "repaired"), [("report", False), ("verify", True)], ids=["report", "verify"]
+)
+def test_only_security_report_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, action: str, repaired: bool
+) -> None:
+    monkeypatch.setattr("kiro_crew.cli_commands._security", lambda args: None)
+    _run(monkeypatch, "security", action)
+    assert ("repair_legacy_member_stores" in booted) is repaired
 
 
 def test_an_unexpected_boot_error_does_not_stop_a_standalone_command(

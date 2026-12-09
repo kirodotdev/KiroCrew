@@ -1,4 +1,4 @@
-"""Tests for the xdist host worker budget in ``test/conftest.py``.
+"""Tests for the xdist host worker budget in ``xdist_budget.py``.
 
 The budget exists because two worktrees each running ``pytest -n auto`` on the
 same 10-core host took 10 workers *each*, swapped the machine to a load average

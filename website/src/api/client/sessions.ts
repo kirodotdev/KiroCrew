@@ -35,6 +35,8 @@ export interface MessageSearchHit {
   ts?: string
   mid?: string
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
 }
 
 export interface MessageSearchResult {

@@ -24,7 +24,8 @@ The manager fields this module uses. Writes: ``_completion_keep``,
 ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
-``_teardown_run_session``, ``_write_tombstone``, ``arm_report_in_flight``.
+``_teardown_run_session``, ``_tombstone_landed``, ``_write_tombstone``,
+``_write_tombstone_off_loop``, ``arm_report_in_flight``.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import asyncio
     import time
+    from typing import Any
 
     from ..subagent import (
         _ON_DONE_TIMEOUT,
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
         _timeout_context,
         acp_error_is_session_not_found,
         append_fallback_story,
+        clear_leaked_process,
         failure_name,
         has_dashboard_surface,
         is_runtime_death,
@@ -58,6 +61,7 @@ if TYPE_CHECKING:
         logger,
         process_survived_async,
         read_tombstone,
+        read_worktree_note,
         refresh_live_process_tree,
         sel,
         teardown_capture,
@@ -223,6 +227,44 @@ async def _teardown_run_session_impl(
             kill = asyncio.ensure_future(_decide_kill())
             self._manager._report_tasks.add(kill)
             kill.add_done_callback(self._manager._report_tasks.discard)
+
+            def _record_late_kill(finished: asyncio.Future[tuple[str | None, bool]]) -> None:
+                """Record how a kill that outlived its bound ended.
+
+                The bound recorded the kill as not confirmed, on the audit and as a
+                leaked process. A second audit row carries the real outcome, and a
+                kill that ended every process drops the leak flag: in memory for a
+                report that has not written its tombstone yet, and on the tombstone
+                off the loop, so the folder is pruned on its TTL rather than kept
+                until the next start. A failed kill keeps the flag for the next start.
+                """
+                if finished.cancelled():
+                    return
+                exc = finished.exception()
+                late_failed = failure_name(exc) if exc is not None else finished.result()[0]
+                try:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        source="subagent",
+                        tool_name="run_finally_force_kill",
+                        outcome="sigkill" if late_failed is None else "failed",
+                        error=late_failed or "",
+                        metadata={"subagent_id": info.id, "late": True},
+                    )
+                except Exception:
+                    logger.exception("Subagent %s: SEL audit failed", info.id)
+                if late_failed is not None:
+                    return
+                logger.info("Subagent %s: the kill ended its process after its bound", info.id)
+                info._leaked_process = False
+                # shortcut: a delivery tombstone whose write is already running in a
+                # worker thread can land after this clear and keep the flag; the next
+                # start then finds the process gone and drops it. Upgrade to a
+                # per-run tombstone lock if that window shows up in practice.
+                clear = asyncio.ensure_future(asyncio.to_thread(clear_leaked_process, info.id))
+                self._manager._report_tasks.add(clear)
+                clear.add_done_callback(self._manager._report_tasks.discard)
+
             try:
                 kill_failed, fallback_ran = await asyncio.wait_for(
                     asyncio.shield(kill), timeout=_TEARDOWN_KILL_TIMEOUT
@@ -233,6 +275,7 @@ async def _teardown_run_session_impl(
                     info.id,
                     _TEARDOWN_KILL_TIMEOUT,
                 )
+                kill.add_done_callback(_record_late_kill)
                 fallback_ran = True
                 kill_failed = (
                     f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
@@ -262,6 +305,9 @@ async def _teardown_run_session_impl(
                         info.id,
                         kill_failed,
                     )
+                # The run's own arm waited for its tombstone; one that outlasted
+                # that bounded wait is still in flight, and this read follows it.
+                await self._manager._tombstone_landed(info, info._record_writer)
                 tombstone = read_tombstone(info.id)
                 if tombstone is None:
                     info._leaked_process = True
@@ -269,7 +315,7 @@ async def _teardown_run_session_impl(
                     # The run's own arm wrote it already (an error, a
                     # timeout, a cancel): re-written under the same cause so
                     # the record on disk names the failure too.
-                    self._manager._write_tombstone(
+                    await self._manager._write_tombstone_off_loop(
                         info, str(tombstone.get("cause") or "error"), leaked_process=True
                     )
             if fallback_ran:
@@ -309,8 +355,11 @@ async def _teardown_run_session_impl(
 
 def _record_reap_ending_impl(
     self: RunEventCoordinator, info: SubagentInfo, unfinished: str
-) -> None:
+) -> "asyncio.Future[Any] | None":
     """Record the ending of a run whose reap got there first.
+
+    Answers the tombstone write ``_write_tombstone`` queued, for the caller to
+    wait on (``_tombstone_landed``); None when nothing was queued.
 
     Setting ``done`` here wins the first-arrival record over the reaper's
     own synthesis (guard 1 in ``_force_reap``), so the whole record --
@@ -326,8 +375,9 @@ def _record_reap_ending_impl(
         if not info.error:
             info.error = f"{info._stop_origin or 'the reaper'} — {unfinished}"
             info._deadline_ending = True
-    if not info.result and info.streaming_text:
-        info.result = info.streaming_text
+    from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+    keep_streamed_partial(info, self._manager)
     info.done = True
     # Terminal done flip on the reap-ending path: arm with it. The reap's
     # report is spawned separately and reaches the consumer only after its
@@ -336,7 +386,7 @@ def _record_reap_ending_impl(
     self._manager.arm_report_in_flight(info)
     if not neutral:
         Stats().inc_subagent_failed()
-    self._manager._write_tombstone(info, info._reap_reason or "reaped")
+    return self._manager._write_tombstone(info, info._reap_reason or "reaped")
 
 
 def _leave_for_next_start_impl(
@@ -459,12 +509,15 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # reap's ending, recorded and reported as for the runtime
             # death below. Only a complete event finished the answer.
             reap_owns_report = True
-            self._record_reap_ending_impl(
+            await self._manager._tombstone_landed(
                 info,
-                (
-                    "the run was stopped as it finished its answer"
-                    if info._answer_finished
-                    else "the runtime was torn down before the run finished"
+                self._record_reap_ending_impl(
+                    info,
+                    (
+                        "the run was stopped as it finished its answer"
+                        if info._answer_finished
+                        else "the runtime was torn down before the run finished"
+                    ),
                 ),
             )
     except asyncio.TimeoutError:
@@ -476,6 +529,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         if not info.reaped and not info.done:
             info.error = f"Timed out after {info.timeout_secs // 60} minutes [{_timeout_context(info, turn_limit=self._manager._effective_turn_limit(info))}]"
             info._deadline_ending = True
+            from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+            keep_streamed_partial(info, self._manager)
             info.done = True
             # Armed HERE, synchronously with the flip -- not left to the
             # report task spawned later. Between this flip and that task's
@@ -487,7 +543,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             # as an idempotent no-op.
             self._manager.arm_report_in_flight(info)
             Stats().inc_subagent_failed()
-            self._manager._write_tombstone(info, "timeout")
+            await self._manager._write_tombstone_off_loop(info, "timeout")
         if info._ending_claimed:
             logger.info("Subagent %s completed before its deadline ended the run", info.id)
         else:
@@ -556,11 +612,12 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                     info.error = "cancelled"
                 # Preserve whatever streamed before the cancel as a partial
                 # result (delivered with the failure).
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 Stats().inc_subagent_failed()
                 if not self._leave_for_next_start_impl(info):
-                    self._manager._write_tombstone(info, "cancelled")
+                    await self._manager._write_tombstone_off_loop(info, "cancelled")
         if info._ending_claimed:
             logger.info("Subagent %s completed before a cancel ended the run", info.id)
         else:
@@ -606,8 +663,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="context_overflow")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._context_overflow_retry_used:
                     info.error = f"Dedicated-session recovery also overflowed: {detail}"
@@ -636,7 +694,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 # (the failure-path window).
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
-                self._manager._write_tombstone(info, "error")
+                await self._manager._write_tombstone_off_loop(info, "error")
                 logger.warning("Subagent %s context overflow: %s", info.id, exc)
         elif acp_error_is_session_not_found(exc) and not info._reap_started:
             # A live backend holds no session under this run's id. The
@@ -662,8 +720,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="session_not_found")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._session_not_found_retry_used:
                     info.error = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
@@ -676,7 +735,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 # (the failure-path window).
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
-                self._manager._write_tombstone(info, "error")
+                await self._manager._write_tombstone_off_loop(info, "error")
                 logger.warning("Subagent %s lost its session: %s", info.id, exc)
         elif (
             hop_verdict := runtime_hop_verdict(
@@ -714,8 +773,11 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             reap_owns_report = True
             origin = info._stop_origin or "the reaper"
             if not info.done:
-                self._record_reap_ending_impl(
-                    info, "the runtime was torn down before the run finished"
+                await self._manager._tombstone_landed(
+                    info,
+                    self._record_reap_ending_impl(
+                        info, "the runtime was torn down before the run finished"
+                    ),
                 )
             # One attributable line, at the level the action deserves: a
             # user's own stop is routine; a parent end or a deadline reap
@@ -741,7 +803,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 self._manager.arm_report_in_flight(info)
                 Stats().inc_subagent_failed()
                 if not self._leave_for_next_start_impl(info):
-                    self._manager._write_tombstone(info, "error")
+                    await self._manager._write_tombstone_off_loop(info, "error")
             if info._ending_claimed:
                 logger.error("Subagent %s completed, then its run raised", info.id, exc_info=exc)
             else:
@@ -751,21 +813,12 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # report exists, so the parent reads a bounded file. Bounded, and it
         # never raises, so it cannot keep the report below from spawning.
         await self._cap_unclaimed_result_impl(info)
-        if info.worktree is not None and not info._recovering:
-            # The completion event names an isolated run's worktree and its
-            # commits, read off the loop now. Bounded, and it never raises, so
-            # the report below is still spawned.
-            from kiro_crew.subagent_worktree import completion_note
-
-            try:
-                info.worktree_note = await asyncio.wait_for(
-                    asyncio.to_thread(completion_note, info.id, info.worktree), 30
-                )
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-                logger.debug("worktree note for %s not read", info.id, exc_info=True)
-                info.worktree_note = (
-                    f"Note: Agent `{info.id}` worked in its own git worktree {info.worktree.path}."
-                )
+        # The completion event names an isolated run's worktree and its commits.
+        # A cancellation here is swallowed, so the report below is still spawned.
+        try:
+            await read_worktree_note(info)
+        except asyncio.CancelledError:
+            pass
         # Guard 3 of 3 — the terminal REPORT, owned by the finalize claim.
         # Taken (and the report task SPAWNED) before the teardown awaits
         # below, so a cancellation landing anywhere in teardown cannot

@@ -6,7 +6,7 @@ WakaTime announced that on 1 November 2026 an API key becomes write-only. A key 
 
 Kiro Crew's WakaTime integration has two callers, and each builds its own `WakaTimeClient`:
 
-- The gateway's read path. `wakatime/service.py` `build_client()` builds the client the dashboard handlers use: `fetch_stats` behind `GET /api/wakatime/stats` (the Overview tab's stats panel and language bars in `WakaTimeTab.tsx`) and `fetch_summaries` behind `GET /api/wakatime/export` (the billable-hours export). Those go dark on 1 November unless read auth moves to OAuth.
+- The gateway's read path. `wakatime/service.py` `build_client()` builds the client the dashboard handlers use: `fetch_stats` behind `GET /api/wakatime/stats` (the stats panel and language bars of the WakaTime drill-in on Settings > Usage, `WakaTimeTab.tsx`) and `fetch_summaries` behind `GET /api/wakatime/export` (the billable-hours export). Those go dark on 1 November unless read auth moves to OAuth.
 - The heartbeat sender. `wakatime/heartbeats.py` builds its own key-only client for `send_heartbeats` (`POST /users/current/heartbeats.bulk`), which is a write and keeps working on the key.
 
 The client's other read verbs, `verify` (`GET /users/current`) and `get_durations` (`GET /users/current/durations`), have no product caller today.

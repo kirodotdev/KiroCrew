@@ -713,6 +713,15 @@ def test_find_setting_finds_the_repeated_failures_note_on_the_failures_tab():
     assert entry["route"].startswith("/settings/memory?focus=failures&")
 
 
+def test_find_setting_finds_the_strands_model_on_the_agent_harness_tab():
+    rows = cards.find_settings("strands model")
+    assert rows and rows[0]["setting_id"] == "agent.model-strands"
+    assert rows[0]["tab"] == "agent"
+    entry = next(e for e in cards.settings_registry() if e["id"] == "agent.model-strands")
+    assert entry["configKey"] == "agent.strands_model"
+    assert entry["route"] == "/settings/agent?highlight=key%3Aagent.strands_model"
+
+
 def test_find_setting_keeps_tip_text_apart_from_row_text(monkeypatch):
     """A row's tip prose comes back as `hint`, never inside `description`, so
     the agent quotes only what the row shows as on-row text."""

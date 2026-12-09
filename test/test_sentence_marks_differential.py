@@ -290,10 +290,22 @@ def _case_table_texts() -> list[str]:
     return texts
 
 
+#: Checks that end a sentence at a line break with no mark before it, where ``main``
+#: did not; ``test_sentence_marks_cases.py`` pins that, so here their corpus holds a
+#: space in place of each line break and the comparison stays about the marks.
+_LINE_BREAK_ENDS_A_SENTENCE = frozenset({"stt loop collapse", "stt filter", "memory title clause"})
+
+
 def _main_known_only(text: str, known: str) -> str:
     """*text* with every mark the check did not know on main put back as ``.``."""
     new = set(SPACED_SENTENCE_ENDS + SPACELESS_SENTENCE_ENDS) - set(known)
     return "".join("." if char in new else char for char in text)
+
+
+def _without_line_breaks(check: str, texts: list[str]) -> list[str]:
+    if check not in _LINE_BREAK_ENDS_A_SENTENCE:
+        return texts
+    return [text.replace("\n", " ") for text in texts]
 
 
 @pytest.mark.parametrize("check", CHECKS)
@@ -302,6 +314,7 @@ def test_the_marks_main_knew_answer_as_on_main(check: str) -> None:
     rng = random.Random(f"main-knew:{check}")
     texts = [_main_known_only(text, known) for text in _case_table_texts()]
     texts += [_random_text(rng, known, placeholder=False) for _ in range(3000)]
+    texts = _without_line_breaks(check, texts)
     differences = [text for text in texts if here(text) != on_main(text)]
     assert differences == []
 
@@ -320,6 +333,7 @@ def test_a_spaced_mark_answers_as_main_did_for_its_latin_counterpart(
     marks = known.replace(latin, "")
     corpus = [_random_text(rng, marks, placeholder=True, banned=latin) for _ in range(1500)]
     corpus += [_main_known_only(text, known).replace(latin, MARK) for text in _case_table_texts()]
+    corpus = _without_line_breaks(check, corpus)
     differences = []
     for text in corpus:
         expected = on_main(text.replace(MARK, latin))

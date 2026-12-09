@@ -26,9 +26,11 @@ import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
 import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
+import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** After a reconnect, re-read the owner's credential-redaction switch and purge
  *  this document's file bodies when that could matter (the
@@ -44,6 +46,7 @@ import type { FrameData } from './frames'
 let redactionSwitchUnreadable = false
 /** Test seam: forget a latched refusal. */
 export function __resetRedactionHealForTests(): void { redactionSwitchUnreadable = false }
+registerModuleStateReset(__resetRedactionHealForTests)
 
 export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promise<void> {
   // A document the owner gate refused once (a Slack allow-listed non-owner's
@@ -222,6 +225,7 @@ export function __resetTurnEndCronRefreshForTests(): void {
   turnEndOthersPending = false
   turnEndOthersNotify = undefined
 }
+registerModuleStateReset(__resetTurnEndCronRefreshForTests)
 
 /** Re-read the cron caches once the window ends. Later frames inside the
  *  window join the pending refresh rather than restart it, so a steady stream
@@ -388,6 +392,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
   queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
+  // A Do Not Disturb change made while the socket was down has no frame replay.
+  queryClient.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY })
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /

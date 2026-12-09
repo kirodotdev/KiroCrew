@@ -153,6 +153,17 @@ def _pre_tool_block_reason(pre_hook_results: Any) -> str:
 #: could not be read. A deny hook that was never loaded gave no verdict, and a
 #: PreToolUse gate with no verdict blocks, as it does for an uninitialized store.
 _SPEC_HOOKS_UNREADABLE_BLOCK = "BLOCKED:system:the agent spec's hooks could not be read"
+#: The same block when a folder's turned-on ``.kiro/hooks`` files cannot be read;
+#: :func:`_project_hook_files_unreadable_block` names the file and the reason.
+_PROJECT_HOOK_FILES_UNREADABLE_BLOCK = (
+    "BLOCKED:system:the project's .kiro/hooks files could not be read"
+)
+
+
+def _project_hook_files_unreadable_block(path: str = "", reason: str = "") -> str:
+    from kiro_crew.tool_permission import project_hook_files_unreadable
+
+    return "BLOCKED:system:" + project_hook_files_unreadable(path, reason)
 
 
 #: The session-start notice for spec keys this backend never receives; sub-agent,
@@ -191,22 +202,6 @@ def _spec_withheld_hooks_notice(agent: str, *, user_hooks_run: bool) -> str:
     if user_hooks_run:
         return f"{lead} The hooks in your user-level spec for agent {agent} still run."
     return f"{lead} To run a hook you trust, add it to your user-level spec for agent {agent}."
-
-
-def _project_hook_files_notice() -> str:
-    """The session-start notice for standalone ``<project>/.kiro/hooks/*.json`` files.
-
-    These do not run in a dashboard session: a project hook is a command from a
-    checkout, and Crew cannot read this backend's workspace-trust verdict. Your
-    own ``~/.kiro/hooks/*.json`` files do run. Said so they are never withheld
-    silently.
-    """
-    return (
-        "Note: This project has hook files in .kiro/hooks that do not run in this "
-        "session: Crew cannot read this backend's workspace-trust decision, so it "
-        "does not run commands from a project checkout. Your own ~/.kiro/hooks "
-        "files still run."
-    )
 
 
 #: Deny classes a credential-vending MCP server can actually resolve. Only these
@@ -736,7 +731,6 @@ async def _pre_tool_hooks_refused(
 
 async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTINUE] | None:
     """Decide a permission request the turn can answer itself: hooks, trust reads, grants and auto-approve."""
-    _deferred_cut_text = turn._deferred_cut_text
     _native_tracker = turn._native_tracker
     _refusal_notices = turn._refusal_notices
     _refusal_reasons = turn._refusal_reasons
@@ -811,8 +805,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # made.
     _open_construct = open_construct_at_end(turn.assistant_text)
     if turn.assistant_text and _open_construct:
-        _deferred_cut_text = turn.assistant_text
-        turn._deferred_cut_text = _deferred_cut_text
+        turn._deferred_cut_text = turn.assistant_text
         logger.debug(
             "segment cut deferred on %s — %s still open",
             slot.key,

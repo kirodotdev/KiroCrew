@@ -23,6 +23,7 @@ from kiro_crew import (
 from kiro_crew.cli_server_update import _untracked_collisions
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git(cwd, *args):
@@ -38,6 +39,7 @@ def _git(cwd, *args):
             "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@t",
         },
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -54,7 +56,12 @@ class TestUntrackedCollision:
         _git(repo, "add", ".")
         _git(repo, "commit", "-q", "-m", "two")
         target = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, check=True, **UTF8_TEXT
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            check=True,
+            **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git(repo, "checkout", "-q", "main")
         (tmp_path / "added.txt").write_text("mine, not committed")
@@ -76,7 +83,12 @@ class TestUntrackedCollision:
         _git(repo, "checkout", "-q", "HEAD~1")
         (tmp_path / "scratch.txt").write_text("unrelated")
         target = subprocess.run(
-            ["git", "rev-parse", "main"], cwd=repo, capture_output=True, check=True, **UTF8_TEXT
+            ["git", "rev-parse", "main"],
+            cwd=repo,
+            capture_output=True,
+            check=True,
+            **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
         assert _untracked_collisions(repo, target, dict(os.environ)) == []
@@ -98,7 +110,12 @@ class TestUntrackedCollisionShapes:
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "two")
         target = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, check=True, **UTF8_TEXT
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            check=True,
+            **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git(repo, "checkout", "-q", "main")
         return repo, target
@@ -155,7 +172,12 @@ class TestUntrackedCollisionReplacements:
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "two")
         target = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, check=True, **UTF8_TEXT
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            check=True,
+            **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         _git(repo, "checkout", "-q", "main")
         return repo, target

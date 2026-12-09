@@ -122,6 +122,31 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', what: 'str', writer: \"'asyncio.Future[Any]'\") -> 'None'",
         "run_records",
     ),
+    "_write_tombstone_off_loop_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> 'None'",
+        "run_records",
+    ),
+    "_tombstone_landed_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
+        "run_records",
+    ),
+    "_write_record_in_order_impl": (
+        "coroutine",
+        "(self, infos: \"'Iterable[SubagentInfo]'\", write: \"'Callable[..., Any]'\", /, *args: 'Any', **fields: 'Any') -> 'Any'",
+        "run_records",
+    ),
+    "_await_record_writer_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
+    "_await_spawn_record_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
     "_cap_unclaimed_result_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'None'",
@@ -152,7 +177,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_record_reap_ending_impl": (
         "function",
-        "(self, info: 'SubagentInfo', unfinished: 'str') -> 'None'",
+        "(self, info: 'SubagentInfo', unfinished: 'str') -> \"'asyncio.Future[Any] | None'\"",
         "run_lifecycle",
     ),
     "_leave_for_next_start_impl": (
@@ -351,6 +376,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_stop_error_text_impl": (
         "function",
         "(self, info: 'SubagentInfo', stop: 'Any', event: 'Any') -> 'str'",
+        "run_yields",
+    ),
+    "_shared_reap_echo": (
+        "function",
+        "(self, info: 'SubagentInfo', stop: 'Any') -> 'bool'",
         "run_yields",
     ),
     "_should_use_session_sharing_impl": (
