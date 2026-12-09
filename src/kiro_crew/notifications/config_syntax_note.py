@@ -36,6 +36,7 @@ import logging
 import sys
 from typing import Any
 
+from kiro_crew.config import live
 from kiro_crew.config.syntax_report import ConfigSyntaxError, find_config_syntax_errors
 from kiro_crew.notifications.bus import NotificationPayload
 
@@ -125,6 +126,38 @@ async def publish(state: Any) -> bool:
         return await _ring(state, title=_title(errors), body=note_body(errors))
     except NoteNotSaved as e:
         logger.warning("config syntax note: %s", e)
+        return False
+
+
+async def ring_for_refused_save(state: Any) -> bool:
+    """A save was just refused because config.json does not parse: keep its note.
+
+    The refusal's notice links this note, and the start report rings it only once.
+    A person who dismissed it, or a store that pruned it, would otherwise follow
+    that link to nothing. So the refused save rings it again when the bell holds no
+    note in its slot; a stored one, whatever it says, is left alone. The running
+    watcher's reporter picks the words, since it knows whether earlier settings are
+    in force or the process booted on the torn file; with no reporter wired the
+    start report's note rings. Nothing is printed: the terminal already had the
+    start report. Never raises: the refusal answers the same whether the bell took
+    the note or not. True when a note was pushed.
+    """
+    if state is None:
+        return False
+    try:
+        # Any note in the slot stays: the live watcher's note ("your last edit is
+        # not applied") is the true one while earlier settings are in force, and
+        # this one would replace it with "running on defaults".
+        if _stored(state):
+            return False
+        if await live.watch().report_tear_again():
+            return bool(_stored(state))
+        errors = await asyncio.to_thread(find_config_syntax_errors)
+        if not errors:
+            return False
+        return await _ring(state, title=_title(errors), body=note_body(errors))
+    except Exception:  # noqa: BLE001 -- best effort; the refusal is the answer
+        logger.warning("config syntax note: not rung for a refused save", exc_info=True)
         return False
 
 

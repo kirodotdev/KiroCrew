@@ -10,7 +10,7 @@ import { useQuery, useMutation, type QueryClient } from '@tanstack/react-query'
 import type { DashboardConfig } from '../chat/ChatSettings'
 import { api } from '../../api/client'
 import type { AgentResolvedModel } from '../../api/client/agents'
-import { apiErrorCode } from '../../api/apiError'
+import { apiErrorCode, saveFailureText } from '../../api/apiError'
 import { setConfigPathValue, type useOptimisticConfigPaths } from './useOptimisticConfigPaths'
 import { sameAsBackgroundEffortLabels, sameAsBackgroundModelLabels } from './backgroundFollowerLabels'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
@@ -52,7 +52,7 @@ export function chatPanelConfigOpts(
       path: () => path,
       displayValue: v => v,
       applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, path, v),
-      onFailure: err => setPathSaveError(path, withOverlayReason(errMsg(err), err)),
+      onFailure: err => setPathSaveError(path, saveFailureText(err, withOverlayReason(errMsg(err), err))),
       onSupersede: clearOwnPathError,
     })
 }
@@ -194,10 +194,10 @@ export function useChatPanelModelDefaults({
         model_picker_hidden_models: update.next,
         model_picker_configured: true,
       }),
-      onFailure: () => {
+      onFailure: (err: unknown) => {
         setPathSaveError(
           'dashboard.model_picker_hidden_models',
-          i18nT('pages.settings.chatPanel.failed_to_save_selectable_models'),
+          saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_selectable_models')),
         )
       },
       onSupersede: clearOwnPathError,

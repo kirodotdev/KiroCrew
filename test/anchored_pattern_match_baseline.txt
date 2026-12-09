@@ -56,7 +56,6 @@
  1 context_assembly/output_contract.py
  1 cron_service/run_residue.py
  1 cron_service/schedule.py
- 1 dashboard/agent_admin/capabilities.py
  1 dashboard/chat_api/slot_settings.py
  1 dashboard/chat_auto_tag.py
  1 dashboard/chat_nav.py
@@ -69,7 +68,6 @@
  1 dashboard/handlers/connections.py
  1 dashboard/handlers/core.py
  2 dashboard/handlers/discover.py
- 1 dashboard/handlers/mcp_config_files.py
  1 dashboard/handlers/remote_dispatch_routes.py
  3 dashboard/handlers/updates_check.py
  2 dashboard/handlers/updates_verdict.py

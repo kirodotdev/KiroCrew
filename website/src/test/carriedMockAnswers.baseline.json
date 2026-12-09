@@ -1664,8 +1664,7 @@
       "api.restartGateway"
     ],
     "src/test/RemoteCrewPanel.layout.test.tsx": [
-      "api.cloudLaunchSignin",
-      "api.relayViewerCrews"
+      "api.cloudLaunchSignin"
     ],
     "src/test/RemoteCrewPanel.offline.test.tsx": [
       "api.connectInstance",
@@ -2053,9 +2052,6 @@
     "src/test/canvasNavigation.test.tsx": [
       "api.artifact",
       "api.createChatSlot",
-      "api.updateArtifact"
-    ],
-    "src/test/canvasReadonlyChange.test.tsx": [
       "api.updateArtifact"
     ],
     "src/test/chatHeaderStopDot.test.tsx": [

@@ -1092,7 +1092,7 @@ runs on a darwin-sensitive path, on the `ci:macos` label, on a 1-in-50 SHA sampl
 `*.py`/`*.sh` line uses a Linux-only primitive such as `/proc/` or GNU `stat -c`; the path, sample and
 content switches are refused while the lane already holds `LANE_MAX_LIVE_RUNS` live runs of the hosted
 macOS pool (the ceiling moves with the shard count, so the value lives in the workflow), the
-label never is) and the static side of
+label never is, and a `darwin_uncapped` path such as `.github/scripts/*.sh` queues instead) and the static side of
 this table. A shard passing is still not
 evidence that a gateway starts: files listed in
 `test/windows-collect-ignore.txt` are excluded on Windows, with further node ids in

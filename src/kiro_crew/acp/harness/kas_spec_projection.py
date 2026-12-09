@@ -465,6 +465,105 @@ def withdrawn_worker_stubs(
     )
 
 
+def withheld_servers(
+    agent: str,
+    spec: dict[str, Any],
+    dropped: dict[str, str],
+    withdrawn: frozenset[str],
+    custom_agents: list[dict[str, Any]],
+    registry_files: set[str],
+    registry_mode: bool,
+) -> tuple[tuple[str, str], ...]:
+    """``(server, reason code)`` for each server of *spec* this KAS start does not deliver.
+
+    *dropped* is the projection's own drops (``_project_mcp_servers``'
+    *dropped_out*); *withdrawn* adds the worker stubs the later spec read withdrew
+    (:func:`withdrawn_worker_stubs`), under the projection's code when both name
+    one, and not at all for an entry *spec* mutes, which the report already names
+    switched off, or marks registry-governed, which outside registry mode is a
+    drop for the marker, not a policy. A name another route still delivers is
+    dropped:
+
+    * the agent's own block in *custom_agents* (a registry pointer included);
+    * an ``mcp.json`` server KAS starts itself. In registry mode that is only a
+      marked, switched-on entry (*registry_files*): the host drops an unmarked one
+      under a registry, the same filter ``_project_mcp_servers`` describes. A file
+      server the agent does not load (``kas_settings_mcp.excluded_whole``) delivers
+      nothing.
+
+    A refused url stays: its entry is still in the block, and KAS refuses it. The
+    session-level array is checked when the report records these
+    (``McpSessionReport.withheld``), because the start edits it after this.
+    """
+    from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY, excluded_whole
+    from kiro_crew.acp.mcp_session_report import (
+        WITHHELD_INSECURE_URL,
+        WITHHELD_STUB_WITHDRAWN,
+    )
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted, mcp_entry_is_registry_governed
+
+    servers = spec.get("mcpServers")
+    servers = servers if isinstance(servers, dict) else {}
+    codes = dict(dropped)
+    for name in sorted(withdrawn):
+        entry = servers.get(name)
+        if not (
+            isinstance(entry, dict)
+            and (mcp_entry_is_muted(entry) or mcp_entry_is_registry_governed(entry))
+        ):
+            codes.setdefault(name, WITHHELD_STUB_WITHDRAWN)
+    own = next((a for a in custom_agents if isinstance(a, dict) and a.get("id") == agent), {})
+    block = own.get("mcpServers")
+    stamp = own.get(CREW_SETTINGS_MCP_KEY)
+    files = stamp.get("fileServers") if isinstance(stamp, dict) else None
+    from_files = set(registry_files)
+    if not registry_mode and isinstance(files, dict):
+        from_files |= set(files)
+    delivered = set(block) if isinstance(block, dict) else set()
+    delivered |= from_files - excluded_whole(own)
+    return tuple(
+        (name, code)
+        for name, code in codes.items()
+        if code == WITHHELD_INSECURE_URL or name not in delivered
+    )
+
+
+def spec_withheld(agent: str, spec: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """:func:`withheld_servers` for a KAS session of *agent* on *spec* that has not started.
+
+    What a session will not get is decided from its spec before it starts, so a
+    surface that names it (a crewmate's hand-off line, ``find_capabilities``,
+    ``request_capabilities``: ``mate_capability_catalog.spec_unusable``) reads it
+    here and does not wait for a live session's report. Built from the spec's own
+    block only (``kas_agents_mcp_servers.spec_withheld_codes``).
+
+    shortcut: a refused url, a registry drop and a withdrawn worker stub depend on
+    the route a start takes, so a live session's report
+    (``McpSessionReport.withheld``) names those. Upgrade by sharing the start's
+    header bridge and ``stamp_settings_mcp`` reads when a surface needs them before
+    a start. Blocking (reads the MCP config scopes).
+    """
+    from kiro_crew.acp import kas_agents as kas_agents_mod
+    from kiro_crew.acp.kas_agents_mcp_servers import spec_withheld_codes
+
+    codes = spec_withheld_codes(spec)
+    servers = spec.get("mcpServers")
+    block = {
+        name: entry
+        for name, entry in (servers.items() if isinstance(servers, dict) else ())
+        if name not in codes
+    }
+    return withheld_servers(
+        agent,
+        spec,
+        codes,
+        frozenset(),
+        [{"id": agent, "mcpServers": block}],
+        set(),
+        kas_agents_mod._registry_governed(),
+    )
+
+
 def muted_stubs(spec: dict[str, Any], stub_names: frozenset[str]) -> frozenset[str]:
     """The names in *stub_names* whose ``mcpServers`` entry in *spec* is muted.
 

@@ -1330,12 +1330,24 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
 `RemoteCrewPanel` (`website/src/pages/settings/`) draws three sections and one
 modal:
 
-- **My Crews** — every crew this gateway added or launched, and a launch still
-  creating its machine. The header carries the count, Refresh and **+ Add Crew**.
+- **My Crews** — every crew this gateway added or launched, a launch still
+  creating its machine, and the person's own relay Crews: the relay list's
+  `PERSONAL` entries (their own machines hosting on their sign-in), drawn after
+  the other rows as `SharedCrewsCards`' rows with the **Private** tag
+  (`usePersonalRelayCrews`, `PersonalRelayCrewRows`). Those show while the
+  other rows are loading or failed to load, and hide while the relay list is
+  hidden. The
+  header carries the count of all of them, Refresh (which also re-reads the relay
+  list) and **+ Add Crew**; the "no crews" text shows only when none of them is
+  there and the relay list has answered, not while it is unread or its read
+  failed.
 - **Shared with me** — the Shared Crews this person can open over the relay
   (`SharedCrewsCards`, the list behind the header switcher's Remote Crews
-  group, in the desktop app and a browser alike); hidden while the relay viewer
-  is off.
+  group, in the desktop app and a browser alike), every entry but the
+  `PERSONAL` ones, with the admin note; hidden while the relay viewer is off.
+  Where the page has no **My Crews** section (management off, owner or not),
+  `SharedCrewsCards` draws the `PERSONAL` entries itself in a **My Crews**
+  section above it, only when there is one.
 - **Settings** — **Auto-connect crews** and the default destination crew.
   The personal **Remote Control** card (Turn off) sits below it, at the foot
   of the page: Settings > Advanced is not routed, so it cannot move there.
@@ -1706,7 +1718,8 @@ token mint, `restart_remote`, the diagnostics probes — therefore goes through
 `PATH` only, and the child gets `deploy.engine.tool_spawn_env`, the env the
 SSM transport's `aws` child is built from. That helper APPENDS the well-known install dirs
 (`/opt/homebrew/bin`, `/usr/local/bin`; on Windows the plugin installer's
-`%ProgramFiles%\Amazon\SessionManagerPlugin\bin`, which a gateway started before the
+`%ProgramFiles%\Amazon\SessionManagerPlugin\bin` and the CLI v2 installer's
+`%ProgramFiles%\Amazon\AWSCLIV2`, which a gateway started before the
 install never has on its `PATH`) and withholds them for a bare head, so
 the inherited `PATH` keeps first claim on every name and an `ssh` found only in
 those dirs is never exec'd. Before building that env, each spawn re-runs the

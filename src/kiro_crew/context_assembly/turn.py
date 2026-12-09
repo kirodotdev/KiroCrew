@@ -363,10 +363,22 @@ def lessons_parts(
     model_window: int | None,
     essentials: str,
     query_text: str,
+    held: str,
 ) -> list[str]:
-    """:func:`resend_lessons`' blocks on their own, for a turn that holds no other protected block."""
+    """:func:`resend_lessons`' blocks held to the model-safe ceiling beside the caller's own text.
+
+    *held* is the protected text the caller's own message carries beside these
+    blocks, the essentials included. It is charged against the ceiling first, and
+    the lessons block is re-rendered to the room that is left, as for the turn
+    after a compaction.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
     blocks = _budgets.ContextParts()
-    resend_lessons(
+    blocks.charge_held(held)
+    # *held* carries the essentials already (the minimal session context ends with them),
+    # so the refit counts them once, through *held*.
+    renderer, index = resend_lessons(
         builder,
         blocks,
         session_key=session_key,
@@ -379,6 +391,13 @@ def lessons_parts(
         model_window=model_window,
         essentials=essentials,
         query_text=query_text,
+    )
+    _store_admission.refit_lessons(
+        blocks,
+        essentials="",
+        caps=ctx._resolve_caps(model_window),
+        renderer=renderer,
+        part_index=index,
     )
     return blocks.parts
 
