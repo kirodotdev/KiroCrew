@@ -11035,6 +11035,8 @@
         "updated": "Mis à jour",
         "updated_behind": "Mis à jour {{when}} — en retard sur la conversation",
         "where_it_stands": "Où cela en est",
+        "where_you_left_off": "Là où tu en étais : {{recap}}",
+        "where_you_left_off_failed": "Impossible de charger là où tu en étais.",
         "you_asked_for": "Ce que vous avez demandé"
       },
       "fileBrowserRail": {

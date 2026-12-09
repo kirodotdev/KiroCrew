@@ -11035,6 +11035,8 @@
         "updated": "Atualizado",
         "updated_behind": "Atualizado {{when}} — atrasado em relação à conversa",
         "where_it_stands": "Como está",
+        "where_you_left_off": "Onde você parou: {{recap}}",
+        "where_you_left_off_failed": "Não foi possível carregar o ponto onde você parou.",
         "you_asked_for": "O que você pediu"
       },
       "fileBrowserRail": {

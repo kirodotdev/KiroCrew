@@ -10790,6 +10790,8 @@
         "updated": "अपडेट हुआ",
         "updated_behind": "{{when}} अपडेट हुआ — बातचीत से पीछे",
         "where_it_stands": "अब स्थिति क्या है",
+        "where_you_left_off": "जहाँ तुमने छोड़ा था: {{recap}}",
+        "where_you_left_off_failed": "जहाँ तुमने छोड़ा था, वह स्थिति लोड नहीं हो सकी।",
         "you_asked_for": "तुमने क्या कहा था"
       },
       "fileBrowserRail": {

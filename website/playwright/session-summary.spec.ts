@@ -55,6 +55,10 @@ const populated = {
   ],
 }
 
+/** The newest intent's title, matched exactly: the chat's "Where you left off"
+ *  row at the end of the transcript names it inside a longer line. */
+const TITLE = populated.intents[0].title
+
 async function stubSummary(page: Page, body: unknown, status = 200) {
   await page.route(SUMMARY_ROUTE, route =>
     route.fulfill({
@@ -108,7 +112,7 @@ test.describe('Session summary panel', () => {
     await openSummaryTab(page)
 
     // The tab is registered and its body mounted, not just the menu entry.
-    await expect(page.getByText('Session summary panel')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText(TITLE, { exact: true })).toBeVisible({ timeout: 10000 })
     await expect(page.getByText('Where it stands')).toBeVisible()
     // Interpolation resolves against the catalog rather than printing a raw key
     // or dropping the values.
@@ -169,7 +173,7 @@ test.describe('Session summary panel', () => {
       { timeout: 10000 },
     )
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.getByText('Session summary panel')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText(TITLE, { exact: true })).toBeVisible({ timeout: 10000 })
     await expect(page.getByText('You asked for')).toBeHidden()
   })
 
@@ -240,7 +244,7 @@ test.describe('Session summary panel', () => {
     await expect(page.getByText('Could not load the summary')).toBeVisible({ timeout: 10000 })
     failing = false
     await page.getByRole('button', { name: /Try again/i }).click()
-    await expect(page.getByText('Session summary panel')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText(TITLE, { exact: true })).toBeVisible({ timeout: 10000 })
   })
 
   test('serves a stale summary and states it in ONE freshness line', async ({ page }) => {
@@ -248,7 +252,7 @@ test.describe('Session summary panel', () => {
     await openSummaryTab(page)
 
     // Withholding a stale summary reads as broken; marking it reads as true.
-    await expect(page.getByText('Session summary panel')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByText(TITLE, { exact: true })).toBeVisible({ timeout: 10000 })
     // Staleness lives in the FOOTER, folded into the same sentence as the
     // timestamp: two markers at opposite corners make the reader reconcile
     // them, and a marker in the header wraps and pushes the count chip out of

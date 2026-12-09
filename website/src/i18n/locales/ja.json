@@ -10545,6 +10545,8 @@
         "updated": "更新",
         "updated_behind": "{{when}}に更新 — 会話に追いついていません",
         "where_it_stands": "現在の状況",
+        "where_you_left_off": "前回の進捗：{{recap}}",
+        "where_you_left_off_failed": "前回の進捗を読み込めませんでした。",
         "you_asked_for": "依頼した内容"
       },
       "fileBrowserRail": {

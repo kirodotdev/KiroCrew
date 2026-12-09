@@ -10790,6 +10790,8 @@
         "updated": "Aktualisiert",
         "updated_behind": "Aktualisiert {{when}} — hinter dem Gespräch",
         "where_it_stands": "Aktueller Stand",
+        "where_you_left_off": "Wo du aufgehört hast: {{recap}}",
+        "where_you_left_off_failed": "Wo du aufgehört hast, konnte nicht geladen werden.",
         "you_asked_for": "Deine Anfrage"
       },
       "fileBrowserRail": {

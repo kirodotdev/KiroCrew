@@ -60,6 +60,8 @@ vi.mock('./chat/TurnNavigationMinimap', () => ({ default: () => null }))
 vi.mock('./chat/EarlierMessagesBar', () => ({ default: () => null }))
 vi.mock('../components/WelcomeView', () => ({ default: (p: { agentWelcome?: string }) => { seen.welcome = p; return null } }))
 vi.mock('../components/SessionPulseSurveyCard', () => ({ default: () => null }))
+// Reads the chat's rows from the store, which this file renders no Provider for.
+vi.mock('./chat/WhereYouLeftOffRow', () => ({ default: () => null }))
 vi.mock('../components/ChatTranscriptSkeleton', () => ({ ChatTranscriptSkeleton: () => null }))
 vi.mock('../hooks/virtualizer/MeasureFarm', () => ({ MeasureFarm: () => null }))
 vi.mock('../api/client', () => ({ api: {} }))

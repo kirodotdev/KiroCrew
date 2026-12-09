@@ -10790,6 +10790,8 @@
         "updated": "হালনাগাদ",
         "updated_behind": "{{when}} আপডেট হয়েছে — কথোপকথনের চেয়ে পিছিয়ে",
         "where_it_stands": "এখন কী অবস্থা",
+        "where_you_left_off": "যেখানে ছেড়েছিলে: {{recap}}",
+        "where_you_left_off_failed": "যেখানে ছেড়েছিলে তা লোড করা যায়নি।",
         "you_asked_for": "আপনি যা চেয়েছিলেন"
       },
       "fileBrowserRail": {

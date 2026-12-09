@@ -3,7 +3,9 @@
 ## Overview
 
 The session summary is an intent-level description of a chat session, generated
-after a turn completes and rendered in the chat right panel. Its purpose is
+after a turn completes and rendered in the chat right panel; a chat the person
+returns to on a current summary also shows its newest live intent as one row at
+the end of the transcript ([the "Where you left off" row](#the-where-you-left-off-row)). Its purpose is
 narrow: make **re-entering** a session cheap. A person who kicked off work, got
 pulled away, and came back needs three things — why they asked for this, what
 happened, and what to do next — without re-reading the transcript.
@@ -470,6 +472,59 @@ app created, never an unscoped slot; a dashboard user (explicit empty
 foreign slot is indistinguishable from a missing one (anti-enumeration, CWE-204);
 the true reason is recorded via SEL.
 
+## The "Where you left off" row
+
+When a person returns to a chat on the main chat page, the end of its transcript
+shows the summary's newest live intent as one notice row, `Where you left off:
+<title>. <progress>`, with a **Dismiss** link after it
+(`pages/chat/WhereYouLeftOffRow.tsx`). The text is
+`pickRecap` (`types/sessionSummary.ts`), the recap the sidebar's
+needs-me card shows: the intent that is not `dropped` with the highest
+`last_touched_turn`, its title and its `progress` lines.
+
+The row is one more reader of `GET /api/chat/slots/{slot}/summary`, under the
+`['session-summary', slot]` key the panel uses. It adds no generation path, no
+model call and no transcript row, and it never sends the POST. `ChatTranscriptView`
+mounts it once per opened chat (`key={slot}`), after the history has loaded, and
+never in an embedded or popped-out chat or a split pane.
+
+An open is a return when this browser has no record of the chat leaving the
+screen, when the chat left at least 30 minutes ago (`AWAY_MS`, the away time the
+"Since you left" brief uses by default), or when the summary's `generated_at` is
+later than that leave. The row records the leave when it unmounts (a switch to
+another chat or page) and when the page hides, which also covers a reload or a
+closed tab. The gateway's `last_read_ts` cannot stand in for it: it is the newest
+row the person read, not when they were there, so a chat left a moment ago and
+one left a day ago look the same when no row has landed since.
+
+| The row shows only while | Why |
+|---|---|
+| `enabled` is true and an intent that is not `dropped` has text | A chat with no summary shows nothing new |
+| `stale` is false | The row says where the chat stands. A stale summary describes an earlier point, and the panel still shows it with its freshness line |
+| the read this open started has succeeded (`isFetchedAfterMount`, no error) | A summary cached before the chat opened can be stale by now, and a failed read keeps that copy |
+| the open is a return | A reopen soon after leaving repeats what the person has just seen |
+| the person has not dismissed this summary in this chat | **Dismiss** keeps the summary's `generated_at`, and only a later summary shows again |
+| the chat was not busy when it opened (no turn running, no catch-up brief being prepared), has not been busy since, and its newest row is the one it opened on | The person then reads the new part itself. Loading older rows does not count, because it leaves the newest row in place |
+
+When the read this open started fails on an open where the row would show, one
+inline error notice, `Could not load where you left off.`, takes the row's place,
+with the agent hand-off, and never shows cached recap text. The hand-off is safe
+here: the composer's draft is kept per chat, and an in-chat hand-off opens a fresh
+chat without leaving the page. A quick reopen whose read fails shows nothing, and
+so does a failed read when the copy cached before the open says summaries are off,
+the same fail-open read of the flag `SidePanel` makes. When the browser refuses to
+save a dismissal, the row stays and an inline error says so, with no hand-off: the
+browser just refused a storage write, and the composer's draft is kept in that
+same storage.
+
+The leave time and the dismissed summary live in per-chat browser keys
+(`mc-left-off-at:` and `mc-left-off-dismissed:`, `pages/chat/whereYouLeftOff.ts`).
+Each ends in the slot key, so `utils/storageGc.ts` sweeps it with the chat's other
+per-chat entries.
+
+Once the last condition fails, the row is gone for the rest of the visit, and the
+next open reads the summary again.
+
 ## Redaction
 
 The payload is model output derived from transcript text, so anything the user
@@ -571,3 +626,4 @@ addition later; if one is ever added it must be registered inline in
 | `test_session_summary_generate.py` | Gating, caching, failure containment, prompt trap coverage, the UI-language slot |
 | `test_session_summary_api.py` | Status codes, error `code`, stale flag, never-generates |
 | `test_mcp_dashboard_session_summary.py` | The `session_summary` MCP reader |
+| `website/src/pages/chat/WhereYouLeftOffRow.test.tsx` | The "Where you left off" row: its text, the summaries it leaves out, which opens are a return, a failed read, Dismiss, and when it goes |

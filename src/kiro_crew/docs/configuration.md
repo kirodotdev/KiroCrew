@@ -1113,7 +1113,7 @@ On the `kas` backend, a background helper whose agent mounts no tool
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `session_summary.enabled` | Generate intent-level summaries for the chat side panel after turns. This consumes model tokens; unchanged sessions are served from cache | `false` |
+| `session_summary.enabled` | Generate intent-level summaries for the chat side panel after turns. A chat you return to after 30 minutes away, or with a summary written since you left it, also shows its newest goal as one "Where you left off" row at the end of the transcript, read from the stored summary with no extra model call; Dismiss hides it in that chat until a newer summary. This consumes model tokens; unchanged sessions are served from cache | `false` |
 | `session_summary.min_user_turns` | Skip summarization until the session has at least this many user messages (>=1). A one-exchange session has no intent structure worth extracting, and the session title already covers it. | `2` |
 | `session_summary.regenerate_after_turns` | How many completed turns must pass before the summary is rebuilt (>=1). 1 keeps the panel current at the cost of one pass per turn; raise it to trade freshness for tokens. A cached summary whose session has not changed is never rebuilt regardless of this value. | `1` |
 | `session_summary.max_intents` | Safety ceiling on intents stored per session (>=1). Trimming runs before the summary is saved, so whatever exceeds this is dropped from the record rather than hidden -- the panel itself withholds nothing, rendering every intent it receives and collapsing all but the most recently touched one. The ceiling therefore sits high enough that reaching it is unusual rather than routine. | `50` |

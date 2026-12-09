@@ -11280,6 +11280,8 @@
         "updated": "Обновлено",
         "updated_behind": "Обновлено {{when}} — отстаёт от разговора",
         "where_it_stands": "Текущее состояние",
+        "where_you_left_off": "На чём остановился чат: {{recap}}",
+        "where_you_left_off_failed": "Не удалось загрузить, на чём остановился чат.",
         "you_asked_for": "Что вы просили"
       },
       "fileBrowserRail": {

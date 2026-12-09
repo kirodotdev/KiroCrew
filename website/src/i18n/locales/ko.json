@@ -10545,6 +10545,8 @@
         "updated": "업데이트",
         "updated_behind": "{{when}} 업데이트 — 대화보다 뒤처져 있음",
         "where_it_stands": "현재 상황",
+        "where_you_left_off": "지난번 진행 상황: {{recap}}",
+        "where_you_left_off_failed": "지난번 진행 상황을 불러오지 못했습니다.",
         "you_asked_for": "요청한 내용"
       },
       "fileBrowserRail": {

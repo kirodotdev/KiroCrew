@@ -5891,6 +5891,8 @@
         "updated": "Updated",
         "updated_behind": "Updated {{when}} — behind the conversation",
         "where_it_stands": "Where it stands",
+        "where_you_left_off": "Where you left off: {{recap}}",
+        "where_you_left_off_failed": "Could not load where you left off.",
         "you_asked_for": "You asked for"
       },
       "fileBrowserRail": {

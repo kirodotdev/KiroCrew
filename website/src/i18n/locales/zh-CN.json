@@ -10545,6 +10545,8 @@
         "updated": "更新于",
         "updated_behind": "{{when}}更新，落后于当前对话",
         "where_it_stands": "当前进展",
+        "where_you_left_off": "上次的进度：{{recap}}",
+        "where_you_left_off_failed": "无法加载上次的进度。",
         "you_asked_for": "你的要求"
       },
       "fileBrowserRail": {

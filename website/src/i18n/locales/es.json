@@ -11035,6 +11035,8 @@
         "updated": "Actualizado",
         "updated_behind": "Actualizado {{when}} — por detrás de la conversación",
         "where_it_stands": "Cómo va",
+        "where_you_left_off": "Donde lo dejaste: {{recap}}",
+        "where_you_left_off_failed": "No se pudo cargar el punto donde lo dejaste.",
         "you_asked_for": "Lo que pediste"
       },
       "fileBrowserRail": {

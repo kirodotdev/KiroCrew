@@ -1,5 +1,6 @@
 /** The data side of the sidebar's needs-me hover card (`NeedsMeHoverCard`):
- *  which rows earn a card, what each ask says, and the recap line.
+ *  which rows earn a card and what each ask says. Its recap line is
+ *  `pickRecap` (`types/sessionSummary.ts`), which the chat transcript shares.
  *
  *  Pure on purpose. The card reads three sources that already exist -- the
  *  slot row (`pending_approval`, `needs_input`, `has_options`, `last_message`),
@@ -7,7 +8,6 @@
  *  transcript window (`chatSlotDetail`) for the permission and elicitation rows
  *  -- and this module only shapes them, so every rule here has a unit test. */
 import type { ChatMessage, ChatSlot } from '../../types'
-import type { SessionSummary } from '../../types/sessionSummary'
 import type { ElicitationField, ElicitationMeta } from '../chat/ElicitationCard'
 import { offeredReplyOptions } from '../chat/command-center/model'
 
@@ -129,19 +129,3 @@ export function approvalKey(requestId: string, requestMid: string | undefined): 
   return [requestId, requestMid ?? ''].join('\u0000')
 }
 
-/** The recap: the newest live intent's goal and what is true now. Falls back to
- *  the session's last reply line when there is no summary (the feature is off,
- *  or the session is too short), and to nothing when there is neither. */
-export function pickRecap(summary: SessionSummary | undefined, lastMessage: string | undefined): { text: string; fromSummary: boolean } | null {
-  const intents = (summary?.enabled ? summary.intents : []) ?? []
-  const live = [...intents]
-    .filter(i => i.state !== 'dropped')
-    .sort((a, b) => b.last_touched_turn - a.last_touched_turn)[0]
-  if (live) {
-    const progress = (live.progress ?? []).filter(Boolean).join(' ')
-    const text = [live.title, progress].filter(Boolean).join('. ')
-    if (text) return { text, fromSummary: true }
-  }
-  const last = (lastMessage ?? '').trim()
-  return last ? { text: last, fromSummary: false } : null
-}

@@ -35,7 +35,8 @@ vi.mock('../../api/client', async importActual => {
 
 import mermaid from 'mermaid'
 import NeedsMeHoverLayer, { CLOSE_GRACE_MS, FINE_POINTER_QUERY, OPEN_DELAY_MS } from './NeedsMeHoverCard'
-import { collectAsks, pickRecap } from './needsMeCard'
+import { collectAsks } from './needsMeCard'
+import { pickRecap } from '../../types/sessionSummary'
 import { store } from '../../store'
 import { sseSlots } from '../../store/dashboardSlice'
 import { clearQuestionCard, setQuestionCard } from '../../store/chatSlice'
