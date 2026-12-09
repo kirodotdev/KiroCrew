@@ -84,7 +84,7 @@ legacy metadata do not override a canonical execution.
 | `messaging/identity.py` | `publish_turn_identity`: the one writer every turn-running surface calls to publish the `session_pid_<pid>.txt` mapping and the session token, so session-keyed managed MCP tools resolve `X-Session-Key`; fail-safe, off-loop on the maintenance executor. Also `channel_inbound_permitted` / `channel_outbound_permitted`, the `channels` policy checks run on `governance_executor` |
 | `messaging/turn_bracket.py` | `TurnBracket`: one turn's post-compaction re-injection consume (per attempt), landed verdict, backend-compaction evidence (`compacted`: the latest attempt's `TurnDriver.compaction_completed`) and settle (re-arm the flag when it was taken and the turn did not land, or when the backend compacted the session, or when a slim resume's re-sent lessons and steering are still owed (`owe_resume`, recorded per claim: a fresh start pays the debt, and only a landed attempt that was itself the resume or a fresh start clears it), or when the latest claim was a fresh start that did not land and the runtime it claimed is still the live session's (the claim took the session's one-shot first-turn observation, so the next claim is warm and must get the session-start context back through the flag; a reset successor starts fresh on its own; the exits that end a fresh claim before any prompt for want of a prompt -- the memory pool refusing the build, a Stop during `prepare` or the prompt build, nothing left to send -- hand the first turn back through `give_back_first_turn` instead, so the next claim is new again and the context is not also owed through the flag; any other pre-prompt exit, such as a Stop during re-projection or a sender no longer admitted, owes the context through the flag), THEN commit or roll back the skill-body dedup writes and settle the dashboard-tab notices its own build read (`TurnBracket.tab_notices`, the list passed to `build_message`), once, never raising), plus the `turn_bracket` context manager and the helpers it composes (`consume_reinjection`, `stop_reason_landed`, `driver_turn_landed`, `rearm_reinjection`, `rollback_skill_bodies`, re-exported by `messaging/dispatch.py` for their current importers). It never acquires, releases, charges or logs a session. `ChannelTurns` settles through it; an engine not yet on the pipeline adopts it in place, and a change to that settle order is made here |
 | `messaging/display_safety.py` | `strip_ansi` / `canonicalize_display` / `redact_for_display` scan the literal bytes and five display forms (`canonicalize_display` also strips line-leading heading, Discord `-# ` subtext and `> `/`>>> ` blockquote markers, so a key split across a seam is read whole; Discord grades each seam against the message the reader sees above it: an in-place edit against the bubble above the one it rewrites, and a fallback send after an edit that came back `EDIT_GONE` against that same bubble, or after a failed edit against the last text sent): the canonical one-level link grammar shared with Slack, Telegram, WhatsApp and iMessage; Telegram's plain fallback; a depth-unbounded CommonMark balanced close; a lazy first-`)` close; and a link-free reading that leaves every url visible while consuming native links, emphasis and format characters. The extra readings only add redaction and do not widen renderer link syntax. Emitted text settles under every reading or loses display markup outside exact redactor-owned credential tags (`[REDACTED: credential]`, `[REDACTED: encoded credential]`). `joins_to_a_credential`, `severs_a_credential`, and `safe_split_offset` grade one boundary, an n-piece delivery, and candidate cuts; `present` maps pieces to the sink-delivered form and both raw and presented forms are graded because neither dominates; one `severs_a_credential` grade scans each distinct reading once, because equal pieces make equal windows. |
-| `messaging/markup.py` | `strip_thinking_tags` (and `open_thinking_start`, where its partial cut falls in the text) / `flatten_pipe_tables` / `flatten_mermaid_body`: Markdown reductions for a surface that renders none of the source form (a `<thinking>` block, a pipe table needing a monospace grid, a `mermaid` fence needing an image). Emits Markdown, never a channel dialect, so each channel's own inline converter finishes the job. Stdlib-only leaf |
+| `messaging/markup.py` | `strip_thinking_tags` (and `open_thinking_start`, where its partial cut falls in the text, `thinking_block_at`, the end and closed state of the block that opens at an offset, and `thinking_tag_starts`, where each opener and closer starts) / `flatten_pipe_tables` / `flatten_mermaid_body`: Markdown reductions for a surface that renders none of the source form (a `<thinking>` block, a pipe table needing a monospace grid, a `mermaid` fence needing an image). Emits Markdown, never a channel dialect, so each channel's own inline converter finishes the job. Stdlib-only leaf |
 | `messaging/cards/` | The channel card catalog: `spec.py` (the typed card spec, `Fit`, `Issue`, `CardError`), `render.py` (`render`: redaction, mention defuse and Slack's caps, then Block Kit) and `limits.py` (`SLACK_LIMITS`). See [Channel cards](#channel-cards-cards) |
 | `messaging/turn_ceiling.py` | The per-conversation channel turn ceiling (see [Channel turn ceiling](#channel-turn-ceiling-turn_ceilingpy)) |
 | `messaging/turn_places.py` | `TurnPlaces`: the place (room, conversation) and provider of the turn holding each session key, so a mid-turn message from another place is not steered into it (see [Mid-turn routing](#mid-turn-routing-queue-receipts--cancel)) |
@@ -7735,7 +7735,43 @@ separator row is REQUIRED before a run of pipe lines counts as a table, and a
 table with no data rows is passed through verbatim. Tables are reduced per
 non-fenced RUN, so a code sample full of pipes is never rewritten, and the mermaid
 info string is read off the OPENER through the shared fence machine, so a mermaid
-fence nested in a wider block stays content.
+fence nested in a wider block stays content. The `<thinking>` reduction reads code
+as code too (`renderer._thinking_cuts`, which an unprompted group turn's silence
+check and a fold's cut also read): a tag inside a fenced block or an inline-code
+span is shown as written, and only an opener in prose starts a block, which runs
+to its closer, or to the end of the text when none has arrived yet. A backtick
+pair is a code sample only when it quotes just a tag or just one whole block; any
+other pair holding an opener is stray marks around reasoning, and so is a pair
+quoting just an opener whose closer comes later in prose with no opener in prose
+claiming it first. The code map reads the fences the walk reads after each
+removal. A reading that leaves any tag it cannot prove a sample (a fence that
+is a fence in the raw text too, or a pair quoting just a tag or one whole block),
+or that passes `_FENCE_REREADS` fence-changing removals, is dropped for main's
+code-blind strip, which hides every tag. A live frame (and a fold's seal, which reads
+the text as a frame does) never shows what the final pass hides: a pair holding an
+opener whose closer has not arrived, or sits on the line still arriving, owns the
+rest of the frame from its first backtick. So a live bubble stops growing at a
+quoted tag no closer has decided until the turn ends, by design. An opener in a
+fence still open is not held, because the rest of the reply is code in both
+readings. A fold's seal reads fences as delivered, never splits a line between a
+backtick above it and a tag below it, and holds from the line of the first tag
+when the reply reads as main's, because the text below a seal is read on its own.
+While the reading is not final (it keeps a tag as a sample, re-read fences after
+a removal, or fell back to main's), nothing from the line of the first tag (or its
+fence) is sealed, by a fold or by the live bubble filling a message, until the
+turn ends (`renderer.unsettled_from`): a later tag or removal can still make the
+reply read as main's, and a sealed message cannot change. A live frame of a reading
+that is not final likewise shows nothing from the line of the first tag, since a
+later bare closer can still turn a quoted sample into hidden text. The text below
+a seal starts a line of its own, with its first line's indent kept, so a fold
+never cuts a line whose part below the cut opens a fence (by the shared fence
+grammar) where the whole line does not: a mark after other text, or after four
+spaces of which the cut takes one. The whole line goes below instead. A fold reads
+its fences, its seam and the line it holds from on the text as conversion reads it
+(escape codes stripped, pictures hidden, then screened; `turn_renderer._as_read`),
+since an escape code or a hidden picture in front of a mark can open a fence, or
+join a tag, that the raw text does not have; a line found there is mapped back to
+the raw text, or the whole segment is held when a removal changed the line count.
 
 **The renderer is a registered `security_posture` redaction sink, and the screen
 that carries the guarantee runs LAST.** This is the only markup-CONSUMING channel
