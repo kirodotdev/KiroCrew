@@ -1257,3 +1257,70 @@ class TestGenerateEmojiAvoid:
         with patch.object(chat_folders, "run_bg_oneliner", AsyncMock(side_effect=_one)):
             await chat_folders.generate_emoji_for_name(state, "Rocketry")
         assert "different" not in seen[0]
+
+
+class TestKeycapAndNonSymbolEmoji:
+    """A keycap and the dozen emoji whose base is not "symbol, other" are one emoji."""
+
+    SINGLE = (
+        "0\ufe0f\u20e3",
+        "1\ufe0f\u20e3",
+        "9\u20e3",
+        "#\ufe0f\u20e3",
+        "*\u20e3",
+        "\u203c\ufe0f",
+        "\u2049",
+        "\u2139\ufe0f",
+        "\u2194",
+        "\u25fb",
+        "\u25fc",
+        "\u25fd",
+        "\u25fe",
+        "\u2934\ufe0f",
+        "\u2935",
+        "\u3030",
+        "\u303d\ufe0f",
+    )
+    NOT_SINGLE = (
+        "1",
+        "1\ufe0f",
+        "\u20e3",
+        "\ufe0f\u20e3",
+        "1\u20e3\u20e3",
+        "1\ufe0f\u20e32\ufe0f\u20e3",
+        "1\u20e3a",
+        "a\u20e3",
+        "\U0001f600\u200d1\ufe0f\u20e3",
+        "1\u200d\U0001f600",
+        "\u2139\u2139",
+        "info",
+        "12",
+    )
+
+    @pytest.mark.parametrize("icon", SINGLE)
+    def test_one_emoji_is_accepted(self, icon: str) -> None:
+        assert chat_folders._is_single_emoji(icon)
+
+    @pytest.mark.parametrize("icon", NOT_SINGLE)
+    def test_text_and_two_emoji_stay_refused(self, icon: str) -> None:
+        assert not chat_folders._is_single_emoji(icon)
+
+    @pytest.mark.asyncio
+    async def test_a_keycap_icon_patch_is_stored(self) -> None:
+        state = _state(_ChatSlot("chat-1-100"))
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.patch(
+                f"/api/chat/folders/{PERSON}", json={"icon": "1\ufe0f\u20e3"}, headers=HEADERS
+            )
+        assert resp.status == 200
+        folder = _by_id(state, PERSON)
+        assert folder is not None and folder["icon"] == "1\ufe0f\u20e3"
+
+    @pytest.mark.asyncio
+    async def test_the_generator_keeps_a_keycap_reply(self) -> None:
+        state = MagicMock(spec=DashboardState)
+        state.sessions = MagicMock()
+        reply = AsyncMock(return_value=" 1\ufe0f\u20e3\n")
+        with patch.object(chat_folders, "run_bg_oneliner", reply):
+            icon = await chat_folders.generate_emoji_for_name(state, "Phase 1")
+        assert icon == "1\ufe0f\u20e3"

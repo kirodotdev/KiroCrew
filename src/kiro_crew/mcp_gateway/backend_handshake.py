@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 import time
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Mapping, Optional
@@ -32,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_caller import CALLER_CAPABILITY_KEY, INFLIGHT_CAPABILITY_KEY
 from kiro_crew.mcp_gateway import lifecycle_log
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _inject_client_extensions
 from kiro_crew.mcp_gateway.backend_wire import (
     BackendGone,
@@ -44,9 +44,6 @@ from kiro_crew.mcp_gateway.backend_wire import (
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # Default handshake deadline: the shipped value of

@@ -74,6 +74,7 @@ __all__ = [
     "forget_cached_resolution",
     "is_auth_failure_output",
     "is_recoverable_auth_failure",
+    "is_tool_interrupted_marker",
     "kas_engine_gap",
     "kas_engine_start_verdict",
     "kas_engine_unsupported_reason",
@@ -127,6 +128,13 @@ def finish_suspended_spawn(process: object, pid: int, *, label: str) -> bool:
     except AcpError:
         return False
     return True
+
+
+def is_tool_interrupted_marker(chunk: str) -> bool:
+    """Whether *chunk* is the text a backend ends a turn with after interrupting its tool use."""
+    from kiro_crew.acp.client import _is_tool_interrupted_marker as _impl
+
+    return _impl(chunk)
 
 
 def provider_data_text(error: object) -> str:

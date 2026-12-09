@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,13 +29,10 @@ from kiro_crew.sel import sel
 from kiro_crew.subagent import compute_memory_sized_parallel_cap
 from kiro_crew.task_models import Task
 from kiro_crew.task_planner import decompose_yaml
+from kiro_crew.taskrunner_log import logger
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _MAX_PARALLEL_TASKS = (

@@ -68,7 +68,10 @@ AI-bot API; they are not wired up yet.
   organization members** in Settings → Messaging Channels → WeCom) to skip listing each userid.
   This is an explicit opt-in — an empty list never means "everyone" — and it
   works because a WeCom AI bot is only reachable inside your own org tenant.
-  Messages without a userid are still dropped.
+  Members not on the list can chat but get no tools; the owner and
+  `allowed_users` keep theirs. Only the default `kiro-cli` backend and `kas`
+  can run such a turn; on any other `agent.acp_backend` that member is answered
+  "This account cannot answer you on its current setup. Ask its owner." Messages without a userid are still dropped.
 - **Direct messages only — one conversation per userid.** A message sent to the
   bot in a WeCom **group** is refused and recorded in the audit log, even from an
   allowed sender. Your session is keyed to your userid, so answering in a group

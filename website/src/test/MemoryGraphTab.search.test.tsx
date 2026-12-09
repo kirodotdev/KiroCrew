@@ -151,7 +151,9 @@ beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Par
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
-import { CONTROLS_BOX, MIN_CANVAS, SELECT_GIVE_UP_MS, canvasFloor } from '../pages/overview/memoryGraph/graphTabConfig'
+import { CONTROLS_BOX, MIN_CANVAS, SELECT_GIVE_UP_MS, SELECT_HINT_BOX, canvasFloor } from '../pages/overview/memoryGraph/graphTabConfig'
+/** A mouse draws a box only with the select switch on: press it unless it is on already. */
+const armBox = () => { const b = screen.getByRole('button', { name: 'Select an area' }); if (b.getAttribute('aria-pressed') !== 'true') fireEvent.click(b) }
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
@@ -340,7 +342,7 @@ describe('a search lit on the memory graph', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     // The box's own chip, not the search's "found" chip.
@@ -365,7 +367,7 @@ describe('a search lit on the memory graph', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
@@ -429,7 +431,7 @@ describe('a search lit on the memory graph', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
     await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
@@ -455,18 +457,81 @@ describe('the touch select switch', () => {
     onTestFinished(() => { window.matchMedia = was })
   }
 
-  it('is not shown where a mouse draws the box', async () => {
+  it.each([false, true])('says "Drag to select an area" only while the switch is on (touch screen: %s)', async touchy => {
+    {
+      if (touchy) touchScreen()
+      renderTab()
+      await drawn()
+      const hint = () => screen.queryByTestId('memory-graph-select-hint')
+      const toggle = screen.getByRole('button', { name: 'Select an area' })
+      // Off: a drag pans, nothing to say.
+      expect(hint()).toBeNull()
+      expect(toggle.getAttribute('aria-describedby')).toBeNull()
+      // On: the hint, which takes no pointer and describes the switch (no live region).
+      fireEvent.click(toggle)
+      expect(hint()!.textContent).toBe('Drag to select an area')
+      // With a mouse at the bottom left; on a touch screen right above the controls' row (which is 8 px in and
+      // 42 px tall), so no word sits under a button and the line has the canvas's width.
+      expect(hint()!.className.split(' ')).toEqual(expect.arrayContaining(['pointer-events-none', 'absolute',
+        ...(touchy ? ['bottom-[58px]', 'right-2', 'max-w-[calc(100%-16px)]'] : ['bottom-3', 'left-3'])]))
+      if (touchy) expect(hint()!.className).not.toMatch(/\b(bottom-3|left-3)\b/)
+      expect(hint()!.getAttribute('aria-live')).toBeNull()
+      expect(toggle.getAttribute('aria-describedby')).toBe(hint()!.id)
+      // A second press turns it off, and Escape does.
+      fireEvent.click(toggle)
+      expect(hint()).toBeNull()
+      fireEvent.click(toggle)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(hint()).toBeNull()
+      // A box that took a memory turns the switch off, and the hint goes with it.
+      fireEvent.click(toggle)
+      const canvas = screen.getByTestId('memory-graph-canvas')
+      if (touchy) { finger('pointerdown', canvas, 0, 0); finger('pointermove', window, 800, MIN_CANVAS); finger('pointerup', window, 800, MIN_CANVAS) }
+      else {
+        pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+        pointer('pointermove', window, { clientX: 800, clientY: MIN_CANVAS })
+        pointer('pointerup', window, { clientX: 800, clientY: MIN_CANVAS })
+      }
+      expect(toggle.getAttribute('aria-pressed')).toBe('false')
+      expect(hint()).toBeNull()
+    }
+  })
+
+  it('is shown with a mouse too, at the usual size, above Fit in one group, and a mouse drag draws a box only while it is on', async () => {
     renderTab()
     await drawn()
-    // With a mouse the controls keep their size and shape: fit above a vertical zoom group.
+    // With a mouse the controls keep their size: the switch and fit above a vertical zoom group.
     const fit = screen.getByRole('button', { name: 'Fit to view' })
     const zoomIn = screen.getByRole('button', { name: 'Zoom in' })
-    expect(fit.className).not.toContain('h-11')
-    expect(zoomIn.className).not.toContain('h-11')
-    expect(screen.queryByRole('button', { name: 'Select an area' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    for (const b of [fit, zoomIn, toggle]) expect(b.className).not.toContain('h-11')
+    // The switch shares Fit's group, above it, and the group keeps to two buttons.
+    expect(toggle.parentElement).toBe(fit.parentElement)
+    expect(toggle.compareDocumentPosition(fit) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(fit.parentElement!.querySelectorAll('button').length).toBeLessThanOrEqual(2)
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const mouseDrag = () => {
+      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      pointer('pointermove', window, { clientX: 800, clientY: MIN_CANVAS })
+      pointer('pointerup', window, { clientX: 800, clientY: MIN_CANVAS })
+    }
+    // Off: a plain drag pans, and counts nothing.
+    mouseDrag()
+    expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+    // On, drawn pressed: the same drag draws a box, which is counted; it took memories, so the switch goes off.
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    mouseDrag()
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    // A second press and Escape turn it off too.
+    fireEvent.click(toggle); fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
     // The canvas keeps its border's fade with a mouse.
     expect(screen.getByTestId('memory-graph-canvas').style.transition).toBe('')
-    expect(fit.parentElement!.children).toHaveLength(1)
     expect(zoomIn.parentElement).not.toBe(fit.parentElement)
     expect(zoomIn.parentElement).toBe(screen.getByRole('button', { name: 'Zoom out' }).parentElement)
     expect(zoomIn.parentElement!.className.split(' ')).toContain('flex-col')
@@ -605,19 +670,36 @@ describe('the touch select switch', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('gives every control a thumb-sized target on a touch screen', async () => {
+  it('puts the touch controls in one row of two groups of 40 px targets at the lower right, 8 px in', async () => {
     touchScreen()
     renderTab()
     await drawn()
-    const buttons = ['Select an area', 'Fit to view', 'Zoom in', 'Zoom out'].map(name => screen.getByRole('button', { name }))
-    // One column, in this order, and the group is the whole stack: nothing around it takes a touch.
-    const group = buttons[0].parentElement!
-    expect(Array.from(group.children)).toEqual(buttons)
-    const classes = group.className.split(' ')
-    for (const c of ['flex-col', 'gap-0', 'p-0', 'absolute']) expect(classes).toContain(c)
-    expect(classes.some(c => c.startsWith('grid'))).toBe(false)
-    // 44 px a side, touching each other: a tap between two buttons lands on one.
-    for (const button of buttons) expect(button.className).toContain('h-11 w-11')
+    // The row is the controls' own box at the lower right, 8 px in; its groups are read from it.
+    const row = screen.getByRole('button', { name: 'Fit to view' }).parentElement!.parentElement!
+    for (const c of ['absolute', 'bottom-2', 'right-2', 'flex-row', 'gap-2']) expect(row.className.split(' ')).toContain(c)
+    const groups = Array.from(row.children).filter(g => g.querySelector('button'))
+    expect(groups.length).toBeGreaterThan(1)
+    // Each group is a row of at most two buttons (the two-buttons-per-group rule) that touch:
+    // a tap between two buttons of a group lands on one.
+    for (const group of groups) {
+      const classes = group.className.split(' ')
+      for (const c of ['flex-row', 'gap-0', 'p-0']) expect(classes).toContain(c)
+      expect(group.querySelectorAll('button').length).toBeLessThanOrEqual(2)
+    }
+    // 40 px a side with an 18 px glyph, every button in the row.
+    const all = groups.flatMap(g => Array.from(g.querySelectorAll('button')))
+    for (const button of all) {
+      expect(button.className).toContain('h-10 w-10')
+      expect(button.querySelector('svg')!.getAttribute('width')).toBe('18')
+    }
+    // The ruled order and pairs: select and fit together, then zoom out and zoom in together.
+    const at = (name: string) => all.indexOf(screen.getByRole('button', { name }))
+    const order = ['Select an area', 'Fit to view', 'Zoom out', 'Zoom in'].map(at)
+    expect(order.every((i, k) => i >= 0 && (k === 0 || i > order[k - 1]))).toBe(true)
+    const groupOf = (name: string) => groups.find(g => g.contains(screen.getByRole('button', { name })))
+    expect(groupOf('Select an area')).toBe(groupOf('Fit to view'))
+    expect(groupOf('Zoom out')).toBe(groupOf('Zoom in'))
+    expect(groupOf('Fit to view')).not.toBe(groupOf('Zoom out'))
   })
 
   // On a real store the count takes a few tenths of a second. The switch must not wait for it.
@@ -730,7 +812,7 @@ describe('what a box did not select', () => {
     return { top: parseFloat(above.style.height), bottom: parseFloat(below.style.top), left: parseFloat(left.style.width), right: parseFloat(right.style.left), sideTop: parseFloat(left.style.top), sideHeight: parseFloat(right.style.height) }
   }
   // A box that holds the drawn memory `aa`.
-  const dragTo = (canvas: HTMLElement) => { pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 }); pointer('pointermove', window, { clientX: 300, clientY: 300 }) }
+  const dragTo = (canvas: HTMLElement) => { armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 }); pointer('pointermove', window, { clientX: 300, clientY: 300 }) }
   const lift = () => pointer('pointerup', window, { clientX: 300, clientY: 300 })
   const wheel = (canvas: HTMLElement, init: WheelEventInit, ctrl = false) => {
     const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
@@ -775,7 +857,7 @@ describe('what a box did not select', () => {
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
     // A box in the disc between its memories: none is drawn there.
-    pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
     expect(dim()).toBeNull()
@@ -809,7 +891,7 @@ describe('what a box did not select', () => {
     const { canvas, answer } = await secondBox()
     const first = edges()
     // Over the whole canvas, so every drawn memory is inside.
-    pointer('pointerdown', canvas, { button: 0, clientX: 0, clientY: 0 }); pointer('pointermove', window, { clientX: 800, clientY: MIN_CANVAS }); pointer('pointerup', window, { clientX: 800, clientY: MIN_CANVAS })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 0, clientY: 0 }); pointer('pointermove', window, { clientX: 800, clientY: MIN_CANVAS }); pointer('pointerup', window, { clientX: 800, clientY: MIN_CANVAS })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
     noActions()
     expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
@@ -824,7 +906,7 @@ describe('what a box did not select', () => {
   it('dims nothing while a second box over empty canvas is counted, and nothing after it counts 0', async () => {
     const { canvas, answer } = await secondBox()
     // A box in the disc between its memories: none is drawn there.
-    pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
     noActions()
     expect(dim()).toBeNull()
@@ -964,15 +1046,20 @@ describe('the canvas on a short screen', () => {
     expect(CONTROLS_BOX({ width: 400, height: 240 }, true).height).toBeLessThanOrEqual(240)
   })
 
-  it('keeps labels off the touch controls corner: one column of four 44 px buttons and their border, 12 px in', () => {
-    const box = CONTROLS_BOX({ width: 400, height: 240 }, true)
-    const across = 12 + 44 + 2, down = 12 + 4 * 44 + 2
-    expect(box.x).toBeLessThanOrEqual(400 - across)
+  it('keeps labels off the touch controls corner: two groups of two 40 px buttons and their borders, 8 px in and 8 px apart', () => {
+    const box = CONTROLS_BOX({ width: 390, height: 240 }, true)
+    const across = 8 + 2 * (2 * 40 + 2) + 8, down = 8 + 40 + 2
+    expect(box.x).toBeLessThanOrEqual(390 - across)
     expect(box.y).toBeLessThanOrEqual(240 - down)
-    // No wider than the 2x2 block's box was: the column covers no more dots across.
-    expect(box.width).toBeLessThan(12 + 2 * 44 + 2)
-    expect(box.x + box.width).toBeGreaterThanOrEqual(400)
+    // A row, not a column: it covers less than a third of the height a 44 px column did.
+    expect(box.height).toBeLessThan((12 + 4 * 44 + 2) / 3)
+    expect(box.x + box.width).toBeGreaterThanOrEqual(390)
     expect(box.y + box.height).toBeGreaterThanOrEqual(240)
+    // The hint's box on a touch screen sits right above the row's box, never over it.
+    const hint = SELECT_HINT_BOX({ width: 390, height: 240 }, true)
+    expect(hint.y + hint.height).toBeLessThanOrEqual(box.y)
+    expect(hint.y).toBeLessThanOrEqual(240 - 58 - 29)
+    expect(hint.x + hint.width).toBeGreaterThanOrEqual(390 - 8)
   })
 })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { normalizeLocalOrigin, previewAllowsUrl, urlHostPort } from '../utils/localPreviewOrigins'
+import { normalizeListedOrigin, normalizeLocalOrigin, previewAllowsUrl, urlHostPort } from '../utils/localPreviewOrigins'
 
 /**
  * The Preview tab's allowlist rule, shared by Settings and the panel. The IPv6
@@ -43,11 +43,37 @@ describe('normalizeLocalOrigin', () => {
     expect(normalizeLocalOrigin('https://127.0.0.1/')).toBe('127.0.0.1:443')
     expect(normalizeLocalOrigin('http://[::1]/')).toBe('[::1]:80')
   })
+  it('keeps the Preview tab loopback-only: a dev name is not a local origin here', () => {
+    expect(normalizeLocalOrigin('myapp.test:80')).toBeNull()
+  })
   it('refuses what the gateway would drop', () => {
     expect(normalizeLocalOrigin('localhost:0')).toBeNull()
     expect(normalizeLocalOrigin('localhost:70000')).toBeNull()
     expect(normalizeLocalOrigin('http://localhost:5173/path')).toBeNull()
     expect(normalizeLocalOrigin('0.0.0.0:5173')).toBeNull()
+  })
+})
+
+/** The gateway's `BROWSER_LOCAL_ORIGIN_PATTERN` examples (test_config_browser_section.py). */
+describe('normalizeListedOrigin', () => {
+  it('keeps the loopback spellings and an owner-typed dev name with a port', () => {
+    expect(normalizeListedOrigin('localhost:5173')).toBe('localhost:5173')
+    expect(normalizeListedOrigin(' MyApp.Test:80 ')).toBe('myapp.test:80')
+    expect(normalizeListedOrigin('app.lvh.me:3000')).toBe('app.lvh.me:3000')
+    expect(normalizeListedOrigin('kubernetes.docker.internal:6443')).toBe('kubernetes.docker.internal:6443')
+    expect(normalizeListedOrigin('devbox:8080')).toBe('devbox:8080')
+    expect(normalizeListedOrigin('http://myapp.test/')).toBe('myapp.test:80')
+  })
+  it('refuses a name without a port, a wildcard, an IP spelling or *.localhost', () => {
+    for (const bad of ['myapp.test', '*.test:80', 'app.localhost:5173', '127.0.0.2:80', '0x7f000001:80',
+      '0.0.0.0:80', 'myapp.test:0', 'myapp.test:70000', 'my_app.test:80', 'myapp-.test:80',
+      'http://myapp.test/path']) {
+      expect(normalizeListedOrigin(bad), bad).toBeNull()
+    }
+  })
+  it('a listed dev name is never framed by the Preview tab', () => {
+    expect(previewAllowsUrl('http://myapp.test/', ['myapp.test:80'])).toBe(false)
+    expect(previewAllowsUrl('http://localhost:5173/', ['myapp.test:80', 'localhost:5173'])).toBe(true)
   })
 })
 

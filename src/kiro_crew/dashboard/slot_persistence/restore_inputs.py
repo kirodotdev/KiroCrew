@@ -579,6 +579,16 @@ def is_cron_link(link: str) -> bool:
     return link.startswith("cron:")
 
 
+def is_task_review_link(link: str) -> bool:
+    """Whether a tab's own *link* is a ``taskrunner:`` key: a task's review tab, never a channel's.
+
+    The History reopen reads it beside :func:`is_cron_link`. A review tab links the
+    session minted for it, so a reopen finds a link on the line that names no
+    channel's conversation.
+    """
+    return link.startswith("taskrunner:")
+
+
 def _recent_session_slot_name(key: str) -> str | None:
     """Map a ``list_sessions()`` key to its dashboard slot name, or skip it.
 

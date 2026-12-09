@@ -1661,7 +1661,7 @@ same-origin`.
 `browser_harness.ops.OPS`, not a tool namespace. The shim runs two gates before
 anything leaves the process: `capabilities.browse` governance (a denial refuses
 outright; there is no other browser) and the navigate gate (public http(s) only,
-plus the exact loopback `host:port` entries of `dashboard.browser_local_origins`,
+plus the exact `host:port` entries of `dashboard.browser_local_origins`,
 never the gateway's port; applied to `navigate`, to `http_get`'s URL and to the
 URL a new tab opens with). It then posts `{session_key, op, args}` to `POST /api/browser/op` (strict,
 internal-secret only) and renders the gateway's answer. It holds no state.
@@ -2049,14 +2049,17 @@ governed by this row.
 link-local, reserved, alternate- or percent-encoded IP or host name, non-ASCII
 host, parser-differential and non-HTTP forms are refused. A host NAME the gate
 admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
-5 s timeout, answers reused for 30 s) and refused when any address it answers with
-is loopback, unspecified, link-local or one of the few cloud metadata addresses
+5 s timeout, answers reused for 30 s, on its own 4-thread pool with one lookup in
+flight per host, so a hanging resolver never holds the loop's default executor)
+and refused when any address it answers with
+is loopback, unspecified, IPv4 link-local or one of the few cloud metadata addresses
 outside those ranges (AWS and GCP over IPv6, Alibaba Cloud) (`host_vet._answer_is_inward`, which also
 judges the IPv4 inside a `::ffff:0:0/96` or `64:ff9b::/96` answer), before the
 request (`url_blocked`) and on every landing, frame read, `tabs list` and named `js`
 target (`ops.url_passes`). That keeps a page from steering the agent onto this
 computer or the cloud metadata service. Private, CGNAT `100.64.0.0/10`, ULA,
-benchmark `198.18.0.0/15` and NAT64 answers are admitted: a fake-ip TUN proxy
+IPv6 link-local `fe80::/10` (Bonjour and Windows mDNS answer a `.local` name with
+one), benchmark `198.18.0.0/15` and NAT64 answers are admitted: a fake-ip TUN proxy
 (Clash, Surge, sing-box) answers every name from `198.18.0.0/15`, DNS64 answers
 `64:ff9b::/96`, and intranet, VPN and Tailscale names answer private addresses, so
 refusing them refused almost every site on such networks. A literal private IP in
@@ -2075,15 +2078,22 @@ own. **Accepted residual:** a name whose answer changes between that lookup and
 Chrome's own (DNS rebinding) is not seen for a name that resolved here; the
 remote-address check runs only for an unresolved name, because behind a proxy a
 connection's remote address is the proxy's. The one exception is `dashboard.browser_local_origins`, an
-operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
-`[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
+operator-written list of exact local origins: `localhost`, `127.0.0.1` or
+`[::1]`, or a host name the operator typed (a dev name that answers loopback, such
+as `myapp.test`, `app.lvh.me` or `kubernetes.docker.internal`), plus a required
+port, e.g. `localhost:5173` or `myapp.test:80`. A name is dot-separated lowercase
+labels whose last one starts with a letter, so no IP in any spelling and no
+`*.localhost` name; there are no wildcards. The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
 entry byte for byte, after the same refusals and with userinfo refused outright;
+a listed name is not resolved by `host_vet` (`browser_ops.check_listed_host`);
 the gateway's own API port is refused even when listed, and an unreadable gateway
 port refuses every local target. Those two refusals return their own text
 (`url_gate.local_refusal_reason`), which says why and does not suggest listing
 the origin, since listing it cannot help; every other refusal returns the
-generic text that points at the setting. The list is read fresh
+generic text that points at the setting. A listed name on an origin the gateway
+trusts as itself is refused too. The Preview tab frames only the loopback
+entries. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
 key. Link and history landings are checked again before a page read, input or

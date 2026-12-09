@@ -19,13 +19,16 @@ exactly one ``unknown`` node naming the construct, and every node found inside i
 marked ``certain: False``:
 
 * ``if`` / ``for`` / ``while`` / ``async for`` / ``try`` (``except*`` too) /
-  ``match``, a conditional expression, and a comprehension — may not run, or may run a number of times only
+  ``match``, a conditional expression, the part of an ``and`` / ``or`` or a chained
+  comparison the run may skip, an ``assert`` message (each fenced only when it draws
+  something), and a comprehension — may not run, or may run a number of times only
   the run knows.
 * ``ctx.parallel(<not a literal list or tuple>)`` — fan-out width is a runtime value.
 * ``ctx.pipeline(...)`` — width times stage count, both runtime.
 * ``ctx.workflow(...)`` — a nested workflow, whose own body is not read here.
-* ``ctx.phase(<not a literal string>)`` — work certainly happens, under a name only
-  the run knows, so it cannot be paired with a ``phase_started`` event at all.
+* ``ctx.phase(<not a literal string>)``, and a ``ctx.agent(..., phase=...)`` whose value is
+  neither a string literal nor a falsy constant — work certainly happens, under a name
+  only the run knows, so it cannot be paired with a ``phase_started`` event at all.
 * ``<helper>(...)`` where ``helper`` is defined in the script — inside the
   entrypoint, or at module level and either handed the context or reading the
   injected global ``ctx`` (itself or through another such helper) — the validator
@@ -337,6 +340,8 @@ class _Planner:
         self._current: Optional[dict[str, Any]] = None
         self._nodes = 0
         self.truncated = False
+        # Set by ``_visit_maybe`` while the part it walks has drawn nothing yet.
+        self._fence_owed = False
 
     # --- accumulation -------------------------------------------------------
 
@@ -368,6 +373,10 @@ class _Planner:
 
     def _add(self, kind: str, label: str, *, certain: bool, phase: Optional[str] = None) -> None:
         """Append one node, to *phase* when named explicitly, else to the current one."""
+        if self._fence_owed:
+            # The first node a part the run may skip draws: its fence goes in front.
+            self._fence_owed = False
+            self._add("unknown", "if", certain=False)
         if self._nodes >= MAX_PLAN_NODES:
             self.truncated = True
             return
@@ -387,6 +396,26 @@ class _Planner:
         target["nodes"].append({"kind": kind, "label": label, "certain": certain})
         self._nodes += 1
 
+    def _add_agent(self, call: ast.Call, *, certain: bool) -> None:
+        """One ``ctx.agent`` box, filed where the runner files it: ``phase or`` the current.
+
+        A falsy constant (``phase=""``, ``phase=None``) keeps the current phase, as the
+        runner's ``or`` does. Any other value that is not a string literal names a phase
+        only the run knows, so it is fenced like ``ctx.phase(<not a literal>)``. A box
+        that may not run, filed into a named phase, is fenced there too: the enclosing
+        region's own marker sits in the current phase only.
+        """
+        value = next((kw.value for kw in call.keywords if kw.arg == "phase"), None)
+        if isinstance(value, ast.Constant) and not value.value:
+            value = None
+        phase = _literal_str(value)
+        if value is not None and phase is None:
+            self._add("unknown", "phase", certain=False)
+            certain = False
+        elif phase is not None and not certain:
+            self._add("unknown", "phase", certain=False, phase=phase)
+        self._add("agent", _agent_label(call), certain=certain, phase=phase)
+
     # --- statements ---------------------------------------------------------
 
     def visit_body(self, body: list[ast.stmt], *, certain: bool) -> None:
@@ -405,6 +434,9 @@ class _Planner:
                 for inner in _branch_bodies(stmt):
                     self.visit_body(inner, certain=False)
                 return
+        if isinstance(stmt, ast.Assert):
+            self._visit_maybe([stmt.test], [stmt.msg] if stmt.msg else [], certain=certain)
+            return
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             self._visit_with(stmt, certain=certain)
             return
@@ -457,6 +489,24 @@ class _Planner:
                 body_certain = False
         self.visit_body(stmt.body, certain=body_certain)
 
+    def _visit_maybe(self, always: list[ast.expr], maybe: list[ast.expr], *, certain: bool) -> None:
+        """Walk *always*, then *maybe*, which the run may skip, behind one owed fence.
+
+        ``a or b`` / ``a and b`` (``b`` runs only when ``a`` left the answer open),
+        ``x < y < z`` (``z`` only when ``x < y``) and ``assert t, m`` (``m`` only when ``t``
+        fails) are conditional expressions spelled another way, so *maybe* is fenced and
+        uncertain the same way. The fence is owed, not drawn: ``_add`` draws it in front of
+        the first node *maybe* draws, so ``args.get("x") or "default"`` gets none.
+        """
+        for node in always:
+            self._visit_expr(node, certain=certain)
+        owed = self._fence_owed
+        self._fence_owed = True
+        for node in maybe:
+            self._visit_expr(node, certain=False)
+        # Still owed only when an enclosing part owed it and *maybe* drew nothing.
+        self._fence_owed = owed and self._fence_owed
+
     # --- expressions --------------------------------------------------------
 
     def _visit_expr(self, node: ast.AST, *, certain: bool) -> None:
@@ -475,6 +525,14 @@ class _Planner:
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
+        if isinstance(node, ast.BoolOp):
+            self._visit_maybe(node.values[:1], node.values[1:], certain=certain)
+            return
+        if isinstance(node, ast.Compare):
+            self._visit_maybe(
+                [node.left, node.comparators[0]], node.comparators[1:], certain=certain
+            )
+            return
         for node_type, word in _BRANCHING_EXPRS:
             if isinstance(node, node_type):
                 self._add("unknown", word, certain=False)
@@ -490,11 +548,7 @@ class _Planner:
         """Model *call* if it is one this module draws. True when fully consumed."""
         method = _ctx_method(call, self._ctx)
         if method == "agent":
-            phase = None
-            for kw in call.keywords:
-                if kw.arg == "phase":
-                    phase = _literal_str(kw.value)
-            self._add("agent", _agent_label(call), certain=certain, phase=phase)
+            self._add_agent(call, certain=certain)
             return True
         if method == "parallel":
             self._visit_parallel(call, certain=certain)
@@ -544,7 +598,7 @@ class _Planner:
                 inner = _unwrap(inner.body)
             if _ctx_method(inner, self._ctx) == "agent":
                 assert isinstance(inner, ast.Call)  # _ctx_method implies Call
-                self._add("agent", _agent_label(inner), certain=certain)
+                self._add_agent(inner, certain=certain)
             else:
                 # A task that is not literally an agent call — a helper thunk, a
                 # nested parallel, anything. One node, no claim about its contents.

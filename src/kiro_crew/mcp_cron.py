@@ -43,6 +43,7 @@ from kiro_crew.cron_service.schedule import (
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.mcp_caller import current_caller
+from kiro_crew.mcp_core_parts.gateway import session_identity_headers
 from kiro_crew.mcp_core_parts.identity import (
     _resolve_session_key,
     require_strict_session_key,
@@ -846,6 +847,14 @@ def _refuse_tool_auto_approval(tool_name: str, args: dict[str, Any]) -> str:
 def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     """Execute a cron tool (post-validation)."""
     svc = _on_first_use("CronService")(base_dir=config_dir())
+    # A corrupt store loads as an EMPTY list, which the tools below would answer
+    # as "No cron jobs." or "job not found". cron_add refuses it itself, after its
+    # channel-agent containment and capability gate, so it keeps that order.
+    if name != "cron_add":
+        try:
+            svc.raise_if_store_unreadable()
+        except CronStoreUnreadable as exc:
+            return f"Error: {exc}"
 
     if name == "cron_list":
         verbose = bool(args.get("verbose", False))
@@ -877,7 +886,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # already forced verbose on, so the precedence is stated in the description
         # the same way `ids over verbose` already is.
         if bool(args.get("json", False)):
-            return _render_cron_list_json(jobs)
+            return _render_cron_list_json(jobs, session_identity_headers(session_key))
         if verbose:
             return _render_cron_list_full(jobs)
         return _render_cron_list_compact(jobs)
@@ -1419,7 +1428,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # is paired to the instance actually serving and the job runs here.
         port = resolve_serving_port()
         secret_path = config_dir() / ".local_secret"
-        ok, msg = _on_first_use("trigger_cron_job")(jid, port, secret_path)
+        ok, msg = _on_first_use("trigger_cron_job")(
+            jid, port, secret_path, session_identity_headers(_authz_session_key())
+        )
         sel().log_api_access(
             caller="mcp",
             operation="cron.trigger",

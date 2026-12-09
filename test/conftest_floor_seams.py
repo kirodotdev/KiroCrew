@@ -341,6 +341,36 @@ def _pin_own_host_names(_floor_monkeypatch):
 
 
 @floor_guard
+def _pin_host_verdicts_not_self(_floor_monkeypatch):
+    """Answer the ssh floor's DNS-alias verdict for every host name as "not this host".
+
+    A host name in an ssh target position that the textual layers cannot place goes to
+    ``argv_floor._resolved_host_verdict``, which starts a ``kirocrew-host-verdict``
+    worker that runs ``socket.getaddrinfo`` on the name and caches the answer for the
+    process. Shell-vetting tests name made-up hosts (``host``, ``dev-dsk``, and ``s3``
+    when an ``aws s3`` argument is read as a host), so each such test asked the
+    runner's DNS about a name nobody serves, and a later test on the worker read
+    whatever it cached.
+
+    The pin answers what DNS answers for such a name, which resolves nowhere near this
+    machine: not self. A name that is this machine is still caught by the own-host set,
+    which runs first, and a dotless alias by the hosts-file layer. Tests of the verdict
+    layer bind the real function back, captured at import
+    (``_REAL_RESOLVED_HOST_VERDICT`` in ``test/denied_commands_security_helpers.py``),
+    and stub the resolver underneath it; their patch is applied after this one and wins.
+    """
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+
+    def _not_self(_host: str, *, fail_closed: bool = True) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(argv_floor, "_resolved_host_verdict", _not_self)
+
+
+@floor_guard
 def _no_credential_env_residue():
     """Restore the credential env vars a test may have had INJECTED into it.
 

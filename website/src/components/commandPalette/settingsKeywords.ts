@@ -36,9 +36,14 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Agent
   'agent.engine': ['agent engine', 'kas', 'kiro agent engine', 'engine version', 'switch engine'],
+  'agent.kept-ready': ['warm pool', 'pool size', 'pre-started sessions', 'prestarted sessions', 'keep agents ready', 'faster new chat'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
+  'agent.max-concurrent-subagents': ['subagent concurrency', 'parallel subagents', 'how many subagents at once', 'max subagents', 'subagent limit'],
+  'agent.max-turns-per-subagent': ['subagent max turns', 'subagent turn limit', 'turn limit', 'max turns', 'tool call budget', 'subagent stops at 100 turns', 'raise subagent turns'],
   'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
   'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
+  'agent.retire-after': ['warm pool ttl', 'pool ttl', 'pool expiry', 'restart waiting agent'],
+  'agent.uses-bot': ['warm pool agent', 'pool agent', 'pre-started session bot', 'which bot the pool uses'],
 
   // Browser
   'browser.browser-isolation': ['separate browser profile', 'isolated browser', 'sandboxed browser', 'browser profile', 'browser cookies'],
@@ -391,6 +396,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'notifications.notify-me-even-when-kiro-crew-is-closed': ['push notifications', 'notifications when closed', 'background notifications'],
   'notifications.notify-when-a-background-chat-finishes': ['chat done notification', 'tell me when a chat finishes', 'background chat alert'],
   'notifications.only-notify-for-longer-turns': ['skip quick turn alerts', 'notify only for long turns', 'fewer notifications'],
+  'notifications.silence-chats-opened-by-bots-and-scheduled-jobs': ['silence bot workers', 'mute worker sounds', 'no sound from agent-opened chats', 'stop worker notifications'],
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
   'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],

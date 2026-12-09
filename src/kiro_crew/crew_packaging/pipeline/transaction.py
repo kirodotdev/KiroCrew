@@ -489,7 +489,7 @@ def build_bundle(
             #
             # And it protects nothing, because nothing reads it. The container consumes four
             # entries -- manifest.json, agent.json, mcp.json, skills/ (``BUNDLE_ENTRIES``) --
-            # and ``crew/runtime/**`` contains no reference to the plan filename at all. What
+            # and ``crew_image/runtime/**`` contains no reference to the plan filename at all. What
             # ships was decided at build time and is covered by the digest; the plan beside it
             # is a record for the humans, living in that directory for convenience.
             #

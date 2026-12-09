@@ -72,9 +72,10 @@ WORKSTREAMS_TASK_LIMIT: Final[int] = 40
 #: report's bar chart draws. The NEWEST are kept; older hours fall off the front.
 WORKSTREAMS_SERIES_LIMIT: Final[int] = 48
 
-#: Spender slots one fold retains. A board's workers are bound by its conductor, so
-#: this is bounded in practice by the boards x their items; the cap is what keeps a
-#: slot whose units name an unbounded number of sessions from growing the state.
+#: Spender slots one fold retains, one per task the fold can hold. A conductor binds a
+#: new worker for most tasks, so a long-lived board meets more workers than this; a
+#: full map drops its first-stored row no held task is bound to, for a bound newcomer
+#: only (:func:`_workstreams_bill`).
 WORKSTREAMS_SPENDER_LIMIT: Final[int] = WORKSTREAMS_BOARD_LIMIT * WORKSTREAMS_TASK_LIMIT
 
 #: Relayed closer ids remembered so a closer is billed once (:func:`_workstreams_charged`).
@@ -631,8 +632,17 @@ def _workstreams_bill(
     row = state["spend"].get(slot)
     if row is None:
         if len(state["spend"]) >= WORKSTREAMS_SPENDER_LIMIT:
+            # Full: a bound newcomer takes the first-stored row no held task is bound to.
+            # A dropped session bound later counts only its later charges.
+            # Each dropped row and each refused charge adds one to spenders_omitted.
+            bound = _workstreams_bound_tasks(state)
+            unbound = None
+            if slot in bound:
+                unbound = next((key for key in state["spend"] if key not in bound), None)
             state["spenders_omitted"] += 1
-            return
+            if unbound is None:
+                return
+            del state["spend"][unbound]
         row = state["spend"][slot] = {
             "credits": 0.0,
             "reported": 0,
