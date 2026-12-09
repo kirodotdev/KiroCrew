@@ -494,6 +494,11 @@ export interface McpServer {
   /** The provider's OAuth app is saved, but Crew's sign-in is unavailable.
    *  The row links to setup instead of offering a sign-in that cannot work. */
   connectionNeedsCrewSignIn?: boolean
+  /** A Connections card's row that Kiro Crew's own sign-in may hold (the
+   *  `crew_oauth` preview serves the provider for the chat backend). It can mark
+   *  a row the status feed's `crewHeld` does not; the card reads it only until
+   *  that feed answers. */
+  connectionCrewSignIn?: boolean
   /** Set by the gateway only while chats run on KAS, on a row that asked for
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */

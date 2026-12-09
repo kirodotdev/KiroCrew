@@ -92,6 +92,15 @@ export interface ConnectionStatus {
    *  `grantSharedWith` means "could not confirm sole ownership", not "unshared".
    *  Present only when true and the grant is present. */
   grantSharedUnconfirmed?: boolean
+  /** Why the last Connect ended: the mint's `reason`, else `failed` / `expired`.
+   *  Present while the mint table holds that failed or expired row, beside grant
+   *  files a failed check left on disk too. A tab that reloaded during the
+   *  Connect reads it here, since its own wait for the mint is gone. */
+  mintFailure?: string
+  /** True while this provider's mint is `minting` or `waiting`, whatever `status`
+   *  says: over grant files already on disk the row reads `connected` while it
+   *  runs. Present only when true. */
+  mintInFlight?: boolean
 }
 
 /** Where a client-record half came from; `null` means not set anywhere. */

@@ -79,6 +79,10 @@ const SERVICES_SEARCH_KEY = 'kirocrew:connections-services-search'
  *  a grant completed outside the dashboard and keep connected-since fresh. */
 const CONNECTION_STATUS_POLL_MS = 30_000
 
+/** The status map before the feed's first answer: one object, so the effects that
+ *  read it do not re-run on every render while no data has arrived. */
+const NO_STATUS: Record<string, ConnectionStatus> = Object.freeze({})
+
 /**
  * `servicesEnabled` gates the provider gallery. The gallery ships ON, so the
  * dashboard normally passes `true`; the PARAMETER default stays closed so a
@@ -224,7 +228,10 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     const client = oauthClients?.clients?.find(c => c.slug === slug)
     return client && !client.configured ? appManifests?.[slug] : undefined
   }
-  const { data: statusBySlug = {}, isError: statusIsError } = useQuery<Record<string, ConnectionStatus>>({
+  const {
+    data: statusBySlug = NO_STATUS, isError: statusIsError, isLoading: statusLoading, isFetchedAfterMount: statusFetched,
+    isSuccess: statusSucceeded,
+  } = useQuery<Record<string, ConnectionStatus>>({
     queryKey: ['connections-status'],
     queryFn: async () => {
       const { connections } = await api.connectionsStatus()
@@ -239,18 +246,40 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     // navigating back, and a click would replace the live sign-in.
     refetchOnMount: 'always',
   })
+  /** Slugs the first status read after mount found with a mint in flight
+   *  (`awaiting_consent`, or `mintInFlight` beside grant files on disk): mostly a
+   *  Connect this page did not start (a reload or a remount lost the tab's own
+   *  wait). Until the feed stops reporting that mint, their verdict reaches the card only
+   *  through the feed's `mintFailure`, which the wait effect below turns into the
+   *  failure line. A Connect clicked here before that first read lands here too;
+   *  its local wait owns the verdict, so the slug is just dropped. `null` until
+   *  that first read succeeds: a failed read also counts as fetched, and its
+   *  empty data must not stand in for the feed's answer. */
+  const [reloadWaits, setReloadWaits] = useState<Record<string, true> | null>(null)
+  /** The terminal mint rows (`slug:token:state`) a feed re-read was already asked for. */
+  const rereadMintsRef = useRef(new Set<string>())
+  useEffect(() => {
+    if (reloadWaits || !statusFetched || !statusSucceeded) return
+    const next: Record<string, true> = {}
+    for (const [slug, entry] of Object.entries(statusBySlug)) {
+      if (entry.status === 'awaiting_consent' || entry.mintInFlight === true) next[slug] = true
+    }
+    setReloadWaits(next)
+  }, [reloadWaits, statusFetched, statusSucceeded, statusBySlug])
 
   // Minted approval URLs, keyed by slug. Fetched only while a connect is pending:
   // outside that window nothing is minting and the endpoint would answer `idle`.
   // "Pending" has two sources of truth, and both must feed the poll: this tab's
-  // own clicks (locallyWaiting) AND the backend's awaiting_consent verdict --
-  // per-tab state dies on a reload, so without the status-fed half the
-  // refresh-survival waiting card would render with no approval URL and copy
-  // telling the user to start a flow that is already running.
+  // own clicks (locallyWaiting) AND the backend's verdict (`awaiting_consent`, or
+  // `mintInFlight` on a Reconnect over grant files on disk) -- per-tab state dies
+  // on a reload, so without the status-fed half the refresh-survival waiting card
+  // would render with no approval URL and copy telling the user to start a flow
+  // that is already running, and a reloaded Reconnect's end would wait out the
+  // 30s status poll.
   const waitingSlugs = useMemo(() => {
     const slugs = new Set(Object.keys(locallyWaiting))
     for (const [slug, entry] of Object.entries(statusBySlug)) {
-      if (entry.status === 'awaiting_consent') slugs.add(slug)
+      if (entry.status === 'awaiting_consent' || entry.mintInFlight === true) slugs.add(slug)
     }
     return [...slugs].sort()
   }, [locallyWaiting, statusBySlug])
@@ -345,13 +374,56 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       }
       if (outcome.probe) grantedMints.push(provider.slug)
     }
-    if (!cleared.length) return
+    // A Connect this page did not start (`reloadWaits`) ends when the feed stops
+    // reporting it in flight, and its failure line comes from the feed's
+    // `mintFailure`. A Connect this tab started since then owns the slug instead.
+    const reloadSettled: string[] = []
+    let reloadReread = false
+    for (const provider of CONNECTION_PROVIDERS) {
+      if (!reloadWaits?.[provider.slug]) continue
+      const pending = locallyWaiting[provider.slug]
+      const status = statusBySlug[provider.slug]
+      if (!pending && (status?.status === 'awaiting_consent' || status?.mintInFlight === true)) {
+        // The mint poll sees the end first; re-read the feed rather than wait 30s.
+        const mint = mintByServer[provider.slug]
+        const ended = `${provider.slug}:${mint?.token ?? ''}:${mint?.state}`
+        if (
+          (mint?.state === 'granted' || mint?.state === 'failed' || mint?.state === 'expired')
+          && !rereadMintsRef.current.has(ended)
+        ) {
+          rereadMintsRef.current.add(ended)
+          reloadReread = true
+        }
+        continue
+      }
+      reloadSettled.push(provider.slug)
+      if (pending || !status?.mintFailure) continue
+      const banner = oauthByServer[provider.slug]
+      mintFailures.push({
+        slug: provider.slug,
+        name: provider.name,
+        guide: provider.org_admin_guide,
+        reason: status.mintFailure,
+        fence: { sinceTs: banner?.timestamp ?? 0, completedBefore: banner ? !!banner.completed : true },
+      })
+    }
+    if (reloadReread) void queryClient.invalidateQueries({ queryKey: ['connections-status'] })
+    if (reloadSettled.length) {
+      setReloadWaits(current => {
+        const next = { ...current }
+        for (const slug of reloadSettled) delete next[slug]
+        return next
+      })
+    }
+    if (!cleared.length && !reloadSettled.length) return
 
-    setLocallyWaiting(current => {
-      const next = { ...current }
-      for (const slug of cleared) delete next[slug]
-      return next
-    })
+    if (cleared.length) {
+      setLocallyWaiting(current => {
+        const next = { ...current }
+        for (const slug of cleared) delete next[slug]
+        return next
+      })
+    }
     if (grantedMints.length) {
       // The cached status predates consent, so without a fresh read the card
       // keeps showing its pre-consent error after authorization succeeded.
@@ -463,7 +535,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         return next
       })
     }
-  }, [servers, oauthByServer, mintByServer, locallyWaiting, queryClient, t])
+  }, [servers, oauthByServer, mintByServer, locallyWaiting, statusBySlug, reloadWaits, queryClient, t])
 
   // A chat consent that completes after a failed check proves the grant, so the
   // failed-check record goes: the card must not depend on that banner staying
@@ -1062,10 +1134,25 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     || status?.crewSignInNotOwned === true,
                   dismissedTs !== undefined,
                 )
-                return { server, oauth, status, grantPresent, unproven, state }
+                // Until the status feed's first answer the grant is not yet known.
+                // A pre-registered server, or one Kiro Crew's own sign-in may hold
+                // (`connectionCrewSignIn` on its /api/mcp row), can answer the probe
+                // without a grant, so its `ok` is no grant: such a card reads Not
+                // verified with the unknown-grant hedge, never Connected. Once the first
+                // read settles, success or failure, every card folds as on main, so a
+                // later poll of a failing feed does not flip it back.
+                const checking = statusLoading && !statusFetched && state === 'connected' && !oauth?.completed
+                  && (isPreregisteredProvider(provider) || server?.connectionCrewSignIn === true)
+                // While a failed check's fence stands, a probe `ok` is no proof: the
+                // hedged grant above lets `probeIndicatesConnected` read it as
+                // Connected. Only a consent completed after that check proves it.
+                const failedCheckStands = unproven !== undefined && !oauth?.completed
+                  && !completedAfterFailedCheck(banner, unproven)
+                const shown = checking || (state === 'connected' && failedCheckStands) ? 'not-verified' as const : state
+                return { server, oauth, status, grantPresent, unproven, state: shown, checking }
                 }
                 const renderCard = (provider: ConnectionProvider): ReactNode => {
-                const { server, oauth, status, grantPresent, unproven, state } = cardModel(provider)
+                const { server, oauth, status, grantPresent, unproven, state, checking } = cardModel(provider)
                 const cardBusy = busy?.slug === provider.slug ? busy.action : undefined
                 // Named only when a DIFFERENT card owns the running test: this
                 // card's own in-flight test is already covered by `cardBusy`,
@@ -1088,6 +1175,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     // indeterminate stays undefined so the card keeps the hedge.
                     grantPresent={grantPresent}
                     grantUnproven={unproven !== undefined}
+                    grantPending={checking}
                     grantSharedWith={status?.grantSharedWith}
                     grantSharedUnconfirmed={status?.grantSharedUnconfirmed}
                     backendLacksOauth={status?.backendLacksOauth === true}
@@ -1125,9 +1213,11 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                   if (!isGoogleSlug(provider.slug)) return renderCard(provider)
                   // A Google consent in flight or a Google product to reconnect
                   // keeps the entry open, as such a card stays open on its own.
-                  const googleStates = googleProviders.map(provider => cardModel(provider).state)
-                  const googleForcedOpen = googleStates.some(state =>
-                    state === 'waiting-for-approval' || state === 'needs-attention' || state === 'not-verified')
+                  const googleModels = googleProviders.map(cardModel)
+                  const googleStates = googleModels.map(model => model.state)
+                  // A product whose grant is not yet known does not force the entry open.
+                  const googleForcedOpen = googleModels.some(({ state, checking }) => !checking && (
+                    state === 'waiting-for-approval' || state === 'needs-attention' || state === 'not-verified'))
                   const open = expanded.has(GOOGLE_ENTRY_SLUG) || googleForcedOpen
                   // One status for the closed entry: the one that needs the user
                   // first, else Connected when any product is, else the shared

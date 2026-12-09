@@ -188,6 +188,17 @@ class ConnectionStatus(TypedDict, total=False):
     #: Where this provider's sign-in returns (:class:`SignInRedirect`). Present
     #: only for a registry entry with an ``org_admin_guide``.
     signInRedirect: SignInRedirect
+    #: Why the provider's last mint ended: the mint row's ``reason``, else its state
+    #: (``failed`` / ``expired``). Present while the mint table holds a failed or
+    #: expired row that is not an unclaimed premint, whoever started it (a card, a
+    #: chat Connect card, a KAS sign-in), grant files on disk or not: a failed check
+    #: (``mint_grant_unproven``) leaves the disproved files in place. A tab that
+    #: reloaded during the Connect has no wait of its own, so it reads the reason here.
+    mintFailure: str
+    #: True while the provider's mint row is ``minting`` or ``waiting`` and is not an
+    #: unclaimed premint, whatever ``status`` says: over grant files already on disk
+    #: the row reads ``connected`` while that mint runs. Present only when true.
+    mintInFlight: bool
 
 
 def _sign_in_redirects(
@@ -756,11 +767,14 @@ async def collect_connection_statuses(
     #: than folded into it, because the row's state is genuinely ``waiting`` -- what
     #: differs is whose wait it is, and only the classifier needs that distinction.
     unclaimed: set[str] = set()
+    mint_failures: dict[str, str] = {}
     for provider in providers:
         view = pending_mint_for(provider["slug"])
         mint_states[provider["slug"]] = str(view.get("state") or "") if view else ""
         if view and view.get("shared"):
             unclaimed.add(str(provider["slug"]))
+        elif view and view.get("state") in ("failed", "expired"):
+            mint_failures[provider["slug"]] = str(view.get("reason") or view["state"])
 
     kas_chats = await asyncio.to_thread(chat_backend_is_kas)
     # The vault counts toward a verdict only while chats run on KAS, the one
@@ -798,6 +812,10 @@ async def collect_connection_statuses(
         }
         if granted is None:
             entry["grantIndeterminate"] = True
+        if slug in mint_failures:
+            entry["mintFailure"] = mint_failures[slug]
+        if mint_states[slug] in ("minting", "waiting") and slug not in unclaimed:
+            entry["mintInFlight"] = True
         if slug in crew_managed or slug in kas_sign_ins:
             entry["crewHeld"] = True
         if slug in redirects:

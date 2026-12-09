@@ -714,6 +714,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
@@ -903,6 +904,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
@@ -1100,6 +1102,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
         await asyncio.to_thread(_annotate_quarantine, result)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
+        await asyncio.to_thread(_annotate_crew_sign_in_card, result)
         await _annotate_kas_chat_sign_in(result)
         await _annotate_harness_sign_in(result, servers)
         await asyncio.to_thread(_annotate_agent_drops, result)
@@ -1268,6 +1271,36 @@ def _annotate_unconfigured_connection(rows: list[dict]) -> None:
             slug in _crew_sign_in_off_slugs([provider])
         ):
             row["connectionNeedsCrewSignIn"] = True
+
+
+def _annotate_crew_sign_in_card(rows: list[dict]) -> None:
+    """Stamp ``connectionCrewSignIn`` on a card's row that Crew's own sign-in may hold.
+
+    ``crew_oauth.manages``: the ``crew_oauth`` preview is on, Crew's sign-in serves
+    the provider, and chats run on a bridged backend. It leaves out the configured
+    entry's routing test the status feed's ``crewHeld`` adds, so it can mark a row
+    that feed does not. The Connections page reads it only until that feed answers,
+    to keep such a card off Connected on a probe that needs no grant. The row is
+    matched the way the card matches it (slug and registry URL). Every other row
+    carries no key, so a row served from a cache never keeps a stale one.
+    """
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.registry import get_provider
+    from kiro_crew.connections.status import card_url
+
+    managed: dict[str, bool] = {}
+    for row in rows:
+        row.pop("connectionCrewSignIn", None)
+        name, url = row.get("name"), row.get("url")
+        if not isinstance(name, str) or not isinstance(url, str):
+            continue
+        provider = get_provider(name)
+        if provider is None or card_url(url) != card_url(provider["mcp_url"]):
+            continue
+        if name not in managed:
+            managed[name] = crew_oauth.manages(name)
+        if managed[name]:
+            row["connectionCrewSignIn"] = True
 
 
 def _sign_in_rows(rows: list[dict]) -> list[dict]:

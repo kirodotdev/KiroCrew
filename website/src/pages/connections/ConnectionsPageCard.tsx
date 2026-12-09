@@ -98,6 +98,9 @@ interface ConnectionCardProps {
   /** True when a Connect on this page ended `mint_grant_unproven`: grant files
    *  are on disk but failed the check, so the card states that fact. */
   grantUnproven?: boolean
+  /** True while the status feed has not answered and the card shows
+   *  `not-verified` only for that reason: it does not hold the card open. */
+  grantPending?: boolean
   /** Other configured MCP entries backed by the SAME OAuth grant as this
    *  provider, from /api/connections/status. Non-empty only when the grant is
    *  present AND shared. Drives a proactive note so a user learns the connection
@@ -570,6 +573,7 @@ function ConnectionCard({
   connectedSince,
   grantPresent,
   grantUnproven = false,
+  grantPending = false,
   grantSharedWith,
   grantSharedUnconfirmed,
   backendLacksOauth = false,
@@ -981,7 +985,8 @@ function ConnectionCard({
   // A card that needs the user stays open: a consent in flight (Re-open,
   // Cancel), a broken or unproven connection (its error and Reconnect). The
   // Google entry opens for the same states.
-  const forcedOpen = state === 'waiting-for-approval' || state === 'needs-attention' || state === 'not-verified'
+  const forcedOpen = state === 'waiting-for-approval' || state === 'needs-attention'
+    || (state === 'not-verified' && !grantPending)
   const open = expand === undefined || expand.expanded || forcedOpen
   // The name toggles only when toggling changes what the card shows. A forced
   // open card cannot close, and a card with no OAuth app part already shows
