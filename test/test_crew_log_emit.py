@@ -1093,6 +1093,18 @@ def test_every_slot_allocation_site_latches_the_predecessor_first():
         for turn_file in [*sorted(runner.with_name("chat_turn").glob("*.py")), runner]
         if turn_file.name != "__init__.py"
     ).splitlines()
+    claim_defs = [i for i, line in enumerate(lines) if line.startswith("async def _slot_claim(")]
+    assert len(claim_defs) == 1, "_slot_claim moved or was renamed; say what latches its callers"
+    claim_body = []
+    for line in lines[claim_defs[0] + 1 :]:
+        if line and (line[0].isalpha() or line[0] in "#@"):
+            break
+        claim_body.append(line)
+    assert any("latch_crew_log_previous(" in line for line in claim_body), (
+        "_slot_claim does not latch the store its claim supersedes, so every allocation "
+        "that calls it publishes a session id for the slot without the latch"
+    )
+    claim_call = re.compile(r"(?<!def )\b_slot_claim\(")
     allocations = [i for i, line in enumerate(lines) if "get_or_create(" in line]
     assert len(allocations) == 2, (
         "chat_runner now allocates a slot's session at a different number of sites; "
@@ -1101,7 +1113,9 @@ def test_every_slot_allocation_site_latches_the_predecessor_first():
     window = 30
     for index in allocations:
         preceding = lines[max(0, index - window) : index]
-        assert any("latch_crew_log_previous(" in line for line in preceding), (
+        assert any(
+            "latch_crew_log_previous(" in line or claim_call.search(line) for line in preceding
+        ), (
             f"the allocation at line {index + 1} publishes a session id for the slot "
             "without latching the store it supersedes, so that store is left cited "
             "by nobody and a chain walker steps over it"
