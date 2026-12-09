@@ -62,7 +62,7 @@ UNSERVED = "/v1/crew/schedules"
 #: Public route that serves the owner alone, and a path no route answers.
 CREW_API_ROUTES = [
     *OWNER_ROUTES,
-    ("POST", "/v1/responses/resp_0123456789abcdef0123456789abcdef/cancel"),
+    ("GET", "/v1/crew/events"),
     ("POST", UNSERVED),
 ]
 

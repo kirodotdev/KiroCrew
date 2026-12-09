@@ -337,6 +337,10 @@ runtime's stdin write lock, so a request is written at most once. A Stop marks i
 step stopped before its `session/cancel` is queued: every open claim of that step is
 answered `cancelled` (one security log row each) and no allow is written for it
 later, including a request read after the Stop.
+A re-drive sent over the Stop (resume, `retry`, `restart`, `grant`, a reply) ends it
+at its successful answer in frame order: a request read after that answer, the
+resumed turn's first, is presented, one read before it stays withdrawn, an error
+answer ends nothing, and a newer Stop stays.
 
 An ask Kiro Agent ends itself is withdrawn the same way, at one frame: the
 `turn_end` (a `session_info_update` whose `_meta.kiro.kind` is `turn_end`) that

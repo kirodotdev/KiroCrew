@@ -115,10 +115,10 @@ function fakeStore(initial = {}) {
   };
 }
 
-function makeChrome({ store = fakeStore(), log = () => {}, windows = [] } = {}) {
+function makeChrome({ store = fakeStore(), log = () => {}, windows = [], nativeTheme = {} } = {}) {
   const chrome = createWindowChrome({
     BaseWindow: { getAllWindows: () => windows.map((entry) => entry.win) },
-    nativeTheme: {},
+    nativeTheme,
     screen: {},
     store,
     log,
@@ -645,4 +645,92 @@ test("a slow failure does not queue its stale size over a newer pick", async () 
   await settle();
 
   assert.deepEqual(reapplied, [], "the stale 12px was never queued for a retry");
+});
+
+// ── the re-apply after a native theme change ──
+//
+// A theme change makes Chromium rebuild each view's web preferences from the
+// ones the window was built with, and no load follows. A window built before
+// the last pick would drop back to the older size and stay there.
+
+function fakeNativeTheme() {
+  const listeners = [];
+  return {
+    on(event, listener) {
+      if (event === "updated") listeners.push(listener);
+    },
+    emitUpdated: () => listeners.forEach((listener) => listener()),
+    listenerCount: () => listeners.length,
+  };
+}
+
+test("a theme change re-applies the picked size to every dashboard window", async () => {
+  const nativeTheme = fakeNativeTheme();
+  const main = fakeDashboardWindow();
+  const connection = fakeDashboardWindow();
+  const { chrome } = makeChrome({
+    store: fakeStore({ "displayPreferences.fontSize": 20 }),
+    windows: [main, connection],
+    nativeTheme,
+  });
+  assert.equal(nativeTheme.listenerCount(), 1, "one subscription per chrome");
+
+  // Built at Large, then the user picks Medium.
+  chrome.setFontSize(16);
+  await settle();
+  const before = [main.sent().length, connection.sent().length];
+
+  nativeTheme.emitUpdated();
+  await settle();
+
+  const expected = [["sendCommand", "Page.setFontSizes", { fontSizes: { standard: 16, fixed: 16 } }]];
+  assert.deepEqual(main.sent().slice(before[0]), expected);
+  assert.deepEqual(connection.sent().slice(before[1]), expected);
+});
+
+test("the events of one theme change share one apply", async () => {
+  const nativeTheme = fakeNativeTheme();
+  const dashboard = fakeDashboardWindow();
+  makeChrome({ windows: [dashboard], nativeTheme });
+
+  // Electron fires `updated` more than once for a single change.
+  nativeTheme.emitUpdated();
+  nativeTheme.emitUpdated();
+  await settle();
+
+  assert.equal(dashboard.sent().length, 1, "one command, not one per event");
+});
+
+test("an event during an apply queues one more after it, never beside it", async () => {
+  const nativeTheme = fakeNativeTheme();
+  const dashboard = fakeDashboardWindow();
+  makeChrome({ windows: [dashboard], nativeTheme });
+
+  let inFlight = 0;
+  let overlapped = false;
+  let sends = 0;
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  dashboard.retireTo(async () => {
+    sends += 1;
+    inFlight += 1;
+    if (inFlight > 1) overlapped = true;
+    if (sends === 1) await held;
+    inFlight -= 1;
+  });
+
+  nativeTheme.emitUpdated();
+  await settle();
+  assert.equal(sends, 1, "the first apply is in flight");
+
+  // Two more events while it is held.
+  nativeTheme.emitUpdated();
+  nativeTheme.emitUpdated();
+  await settle();
+  assert.equal(sends, 1, "nothing runs beside the held apply");
+
+  release();
+  await settle();
+  assert.equal(sends, 2, "exactly one more apply after it");
+  assert.equal(overlapped, false);
 });

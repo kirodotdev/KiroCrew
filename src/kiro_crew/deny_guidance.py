@@ -67,6 +67,7 @@ from kiro_crew import platform_compat, security
 from kiro_crew.platform import context as platform_context
 from kiro_crew.platform.capability_bound import bind_capability_manager
 from kiro_crew.platform.defaults import DefaultCapabilityManager
+from kiro_crew.security import denied_rules
 from kiro_crew.security import s3_direction as _s3_direction
 from kiro_crew.security.diagnostics import refusal_rule_id
 
@@ -315,8 +316,8 @@ _RULE_CLASSES: dict[str, str] = {
     "credential-exfil-python-botocore-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-access": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-secret": DENY_CLASS_AWS_CREDENTIAL,
-    # Three commands whose output IS a credential: nothing leaves the host, so the
-    # credential-read prose answers them too.
+    # Commands whose output IS a credential: nothing leaves the host, so the
+    # credential-read prose answers them too, including a pin-only rule.
     "credential-exfil-aws-configure-export-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-aws-configure-get-secret": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-ada-credentials-print": DENY_CLASS_AWS_CREDENTIAL,
@@ -404,7 +405,7 @@ def _rule_indexes() -> "tuple[Mapping[str, str], Mapping[str, str], Mapping[str,
         and _rule_note_state is not None
     ):
         return _rule_class_state, _rule_id_state, _rule_note_state
-    rules = list(security.BUILTIN_DENIED_RULES)
+    rules = [*security.BUILTIN_DENIED_RULES, *denied_rules.PIN_ONLY_DENIED_RULES]
     edition_resolved = True
     try:
         rules += security.edition_denied_rules()

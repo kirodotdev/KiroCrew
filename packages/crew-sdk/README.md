@@ -11,7 +11,9 @@ gateway serves today. A planned operation enters the client when the spec marks 
 | `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview, not published) |
 | `typescript/src/generated/` | Types and one function per operation. Generated |
 | `typescript/src/index.ts` | The hand-written part: address, Bearer credential, `Crew-API-Version`, typed errors, streaming |
-| `tools/` | `build_spec.py` (bundles the spec), the pinned generator, `regenerate.sh` |
+| `../kirocrew-client-py/kirocrew_client/` | The Python client (preview, not published) in the `kirocrew-client` package, beside its App Kit client |
+| `../kirocrew-client-py/kirocrew_client/_generated/` | Pydantic models and one function per operation, sync and async. Generated |
+| `tools/` | `build_spec.py` (bundles the spec), the pinned generators, `gen_python_ops.py`, `regenerate.sh` |
 
 ## Use
 
@@ -26,6 +28,19 @@ for await (const event of crew.streamResponse({ model: 'agent', input: 'hello' }
 }
 ```
 
+```python
+from kirocrew_client import Crew, api, stream_response
+
+with Crew("http://127.0.0.1:5476", token=token) as crew:
+    for model in api.list_models(crew).data:
+        print(model.id)
+    for event in stream_response(crew, {"model": "agent", "input": "hello"}):
+        print(event.type)
+```
+
+`AsyncCrew` with `aio` is the asyncio form. A Python function returns the parsed model and
+raises `CrewApiError` on a refusal.
+
 A generated function returns `{ data, error, response }`. `unwrap` gives the data or throws a
 `CrewApiError` with the status, the Crew API error code, the request id and `Retry-After`.
 Streaming sends a request once and never retries it, because a second `POST /v1/responses`
@@ -33,7 +48,7 @@ runs a second turn.
 
 ## Names
 
-Each operation's function name is a verb and a noun, set in `tools/operation_names.json`. The
+Each operation's function name is a verb and a noun (snake case in Python, `list_models`), set in `tools/operation_names.json`. The
 verbs are `list`, `get`, `create`, `update`, `delete`, `decide` (answer a waiting request),
 `revoke`, `cancel` (stop a running turn) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
 which sets a paused or throttled grant's `status` back to `active`). Owner operations put `Owner` before the
@@ -44,9 +59,12 @@ noun. `build_spec.py` refuses a name outside this rule and an operation with no 
 Run the generator and commit what it writes:
 
 ```bash
-packages/crew-sdk/tools/regenerate.sh          # needs Node 20+ and Python 3.10+ with PyYAML
+packages/crew-sdk/tools/regenerate.sh          # needs Node 20+ and Python 3.10+
 packages/crew-sdk/tools/regenerate.sh --check  # what CI runs: exit 1 when the checked-in code differs
 ```
+
+It writes the spec and both clients' generated code. On first use it installs the Python
+generators pinned in `tools/requirements-gen.txt` into `tools/.venv`.
 
 `test/test_crew_sdk_spec.py` (backend suite) and `.github/workflows/crew-sdk.yml` fail when the
 checked-in client is not what the OpenAPI gives. Never edit generated files by hand.
@@ -59,9 +77,14 @@ npm ci && npm test                     # offline: against a fake fetch
 CREW_BASE_URL=http://127.0.0.1:<port> CREW_OWNER_TOKEN=<token> npm run test:live
 ```
 
+```bash
+cd packages/kirocrew-client-py
+python -m pip install -e ".[dev]" && python -m pytest     # live tests read the same two variables
+```
+
 The live tests call a real gateway with the owner's Bearer credential and are skipped without it.
 
 ## Version
 
-`1.0.0-preview.0`. The first two numbers follow the Crew API version; the third is the client's
-own fixes. The package is `private` and is not published.
+`1.0.0-preview.0` (TypeScript) and `1.0.0a0` (Python). The first two numbers follow the Crew API
+version; the third is the client's own fixes. Neither package is published.
