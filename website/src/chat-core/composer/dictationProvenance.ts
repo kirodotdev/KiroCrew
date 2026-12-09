@@ -46,6 +46,7 @@
 import { queryClient } from '../../api/queryClient'
 import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { dictationNoteText } from './dictationNote.prompt'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The line appended to a dictated message. Exactly this text, once, at the end. */
 export const DICTATION_NOTE = dictationNoteText()
@@ -171,3 +172,4 @@ export function _resetDictationProvenance(): void {
   dictated = null
   safeSetSessionItem(DICTATION_STORAGE_KEY, '[]')
 }
+registerModuleStateReset(_resetDictationProvenance)
