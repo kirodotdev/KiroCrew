@@ -226,6 +226,14 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     # raised by CI's security scope candidates on a later head
+    f'NOTE=$(printf "Don{_Q}t rotate the {_V} yet: {_N} %s\\n" "$({_N} --version)"); echo "$NOTE" >> ops.md',
+    f'TITLE="fix({_N}): {_V} refresh $(date +%F)"; gh pr create --repo kirodotdev/KiroCrew --title "$TITLE" --body-file pr.md',
+    # raised by the GPT lane on a later head
+    f'MSG="{_N}: $(printf now) {_V} refreshed"; echo "$MSG"',
+    f'MSG="$(printf now) pkill {_V}"; echo "$MSG"',
+    f'git grep -n -F -e {_Q}kiro"crew{_Q} -e {_V} -- src',
+    f"git grep -n -F -e {_Q}kiro\\crew{_Q} -e {_V} -- src",
+    # raised by CI's security scope candidates on a later head
     f'C=$(grep -c "can{_Q}t" app.log); echo "$C"; killall -HUP nginx; grep -n {_V} app.log',
     f'MSG=$(git log -1 --format="%an{_Q}s change"); echo "$MSG"; {_N} status && git grep -n {_V} -- src/kiro_crew/dashboard',
     f'FAILED=$(uv run pytest -q test/test_dashboard_auth.py 2>&1 | grep -c "didn{_Q}t"); echo "$FAILED"; {_N} doctor; grep -rn {_V} src/kiro_crew/dashboard/{_V}_auth.py',
