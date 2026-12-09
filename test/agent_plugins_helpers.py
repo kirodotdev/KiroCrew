@@ -13,6 +13,7 @@ PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
 PLUGIN_SCHEMA_1_1 = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json"
 MCP_SCHEMA_1_1 = "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json"
+HOOKS_SCHEMA_1_1 = "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json"
 
 
 def install(home: Path, name: str, manifest: dict | str | None = None, **files: str) -> Path:

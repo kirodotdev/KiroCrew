@@ -17,7 +17,7 @@ from typing import Literal
 PluginState = Literal["invalid", "not-a-plugin", "off"]
 
 #: Which part of a plugin an :class:`Issue` is about.
-Component = Literal["plugin", "manifest", "skills", "mcp"]
+Component = Literal["plugin", "manifest", "skills", "mcp", "hooks"]
 
 
 @dataclass(frozen=True)
@@ -101,6 +101,19 @@ class RemoteServer:
 
 
 McpServer = StdioServer | RemoteServer
+
+
+@dataclass(frozen=True)
+class HookHandler:
+    """A valid ``hooks.json`` handler, as written: ``args`` are NOT expanded here."""
+
+    event: str
+    #: Position in its event's list, from 0.
+    index: int
+    command: str
+    args: tuple[str, ...] = ()
+    #: The handler's ``extensions`` (§7.3.1, §8.1), kept unvalidated.
+    extensions: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -147,7 +147,7 @@ def _parse_stdio(name: str, entry: dict, root_real: str, data_dir: str) -> Stdio
     command = entry.get("command")
     if not isinstance(command, str) or not command:
         raise _EntryError("command is missing")
-    _check_command(command, root_real)
+    check_command(command, root_real)
 
     if "args" in entry:
         args = entry["args"]
@@ -184,22 +184,26 @@ def _is_reserved_env(key: str) -> bool:
     return key in RESERVED_ENV
 
 
-def _check_command(command: str, root_real: str) -> None:
-    # §7.2.1: one executable token, either a bare name or a ./ path. A command
-    # is never placeholder-expanded, so ${...} in it is literal text.
+def check_command(command: str, root_real: str, error: type[Exception] = _EntryError) -> None:
+    """Raise *error* unless *command* is one executable token the plugin may run.
+
+    §7.2.1 and §7.3.1 give stdio servers and hook handlers the same rule: a bare
+    name, or a ``./`` path to a file inside the plugin root. A command is never
+    placeholder-expanded, so ``${...}`` in it is literal text.
+    """
     if command.startswith("./"):
         resolved = resolves_within(os.path.join(root_real, command[2:]), root_real)
         if resolved is None:
-            raise _EntryError("command points outside the plugin folder")
+            raise error("command points outside the plugin folder")
         # Checked so the verdict is the same on every platform: a link whose
         # target is spelled for another OS (``C:/...`` read on POSIX) resolves to
         # a missing path inside the root, and could never launch anyway.
         if not os.path.isfile(resolved):
-            raise _EntryError("command is not a file in the plugin folder")
+            raise error("command is not a file in the plugin folder")
         return
     # A colon makes ``C:tool.exe`` a drive-relative path on Windows, not a bare name.
     if any(char in command for char in ("/", "\\", ":")) or command in (".", ".."):
-        raise _EntryError("command must be a bare name or start with ./")
+        raise error("command must be a bare name or start with ./")
 
 
 def _check_cwd(cwd: str, root_real: str, data_dir: str) -> None:

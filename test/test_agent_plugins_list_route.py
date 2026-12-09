@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from agent_plugins_helpers import PLUGIN_SCHEMA_1_1, install, mcp, skill
+from agent_plugins_helpers import HOOKS_SCHEMA_1_1, PLUGIN_SCHEMA_1_1, install, mcp, skill
 
 from kiro_crew.agent_plugins import manifest as manifest_module
 from kiro_crew.agent_plugins import mcp_config as mcp_config_module
@@ -225,6 +225,43 @@ def test_a_10_display_name_is_an_unknown_field_not_listed(powers):
             "component": "manifest",
             "entry": None,
             "message": "unknown field ignored: displayName",
+            "failed": False,
+        }
+    ]
+
+
+def test_a_plugin_with_hooks_is_listed_as_invalid_with_its_reason(powers):
+    hooks = {"$schema": HOOKS_SCHEMA_1_1, "hooks": {"PreToolUse": [{"command": "node"}]}}
+    install(
+        powers,
+        "guard",
+        {"$schema": PLUGIN_SCHEMA_1_1, "name": "guard", "displayName": "Guard"},
+        **{"hooks.json": json.dumps(hooks), "skills__s__SKILL.md": skill("s")},
+    )
+    bad = {"$schema": HOOKS_SCHEMA_1_1, "hooks": {"Nope": [{"command": "node"}]}}
+    install(
+        powers,
+        "typo",
+        {"$schema": PLUGIN_SCHEMA_1_1, "name": "typo"},
+        **{"hooks.json": json.dumps(bad)},
+    )
+    by_name = {p["name"]: p for p in _list(_req())[1]["plugins"]}
+
+    guard = by_name["guard"]
+    reason = "the plugin declares hooks, which Kiro Crew does not run yet"
+    assert (guard["state"], guard["reason"], guard["failed"]) == ("invalid", reason, False)
+    assert guard["skills"] == [] and guard["display_name"] is None
+    assert guard["issues"] == [
+        {"component": "plugin", "entry": None, "message": reason, "failed": False}
+    ]
+
+    typo = by_name["typo"]
+    assert (typo["state"], typo["reason"]) == ("invalid", "hooks.json is not valid")
+    assert typo["issues"] == [
+        {
+            "component": "hooks",
+            "entry": "Nope",
+            "message": "is not an Agent Plugins hook event",
             "failed": False,
         }
     ]

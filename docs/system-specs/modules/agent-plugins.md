@@ -1,7 +1,7 @@
 # Agent Plugins
 
 Owner: `kiro_crew.agent_plugins`. Tests: `test/test_agent_plugins_discovery.py`,
-`test/test_agent_plugins_mcp.py`, and `test/test_agent_plugins_conformance.py`,
+`test/test_agent_plugins_mcp.py`, `test/test_agent_plugins_hooks.py`, and `test/test_agent_plugins_conformance.py`,
 which pins the loader's verdict on the official conformance suite's own fixtures
 (vendored in `test/fixtures/agent_plugins_conformance/`). Design:
 [rfc-agent-plugins-standard.md](../../request-for-change/rfc-agent-plugins-standard.md).
@@ -39,7 +39,7 @@ could not be read also says so in `index_error` (§2).
 
 | State | When |
 |---|---|
-| `invalid` | The folder is missing or cannot be read, or `plugin.json` cannot be read or fails a fatal rule. No component of it is used |
+| `invalid` | The folder is missing or cannot be read, `plugin.json` cannot be read or fails a fatal rule, or `hooks.json` rejects it (§3). No component of it is used |
 | `not-a-plugin` | No `plugin.json`; a `POWER.md`-only power is named as such in `reason` |
 | `off` | A valid plugin. Its skills, servers and per-component issues are filled in |
 
@@ -118,6 +118,33 @@ declare the matching version (§10.1).
 Valid entries are stored as written. Placeholder expansion needs the data
 directory and belongs to the launcher.
 
+- **Hooks (§7.3.1).** Kiro Crew runs no plugin hook, and a hook may be a
+  plugin's own control over its skills and servers, so `hooks.json` never
+  disables only itself: any problem with it rejects the whole plugin. That is
+  stricter than §7.3.2, which skips only the bad file, event or handler, and it
+  is the rule KAS applies to the same tree. A plugin is `invalid` when:
+  - it targets 1.0.0 and anything named `hooks.json` is at its root (1.0.0 has
+    no hooks);
+  - `hooks.json` resolves outside the plugin, is not a regular file, is over
+    256 KiB, is not UTF-8, is not JSON or not an object, has a field other than
+    `$schema` and `hooks`, lacks either, or declares a version other than the
+    manifest's;
+  - a `hooks` member is not one of `SessionStart`, `UserPromptSubmit`,
+    `PreToolUse`, `PostToolUse` and `Stop`, or its value is not a nonempty
+    list;
+  - a handler is not an object, has a field other than `command`, `args` and
+    `extensions`, has a `command` that breaks the stdio server's rule above,
+    `args` that is not a list of strings, or `extensions` that breaks the
+    manifest's 1.1.0 rule;
+  - or every rule holds and at least one handler is declared, with the reason
+    "the plugin declares hooks, which Kiro Crew does not run yet".
+
+  A broken rule gives the reason "hooks.json is not valid" and one `hooks`
+  issue per problem, naming its event when it has one; every problem is listed.
+  A `hooks.json` that cannot be read is a `failed` read named in `reason`. A
+  missing file, or one whose `hooks` is `{}`, declares nothing and the plugin
+  loads. Handlers are read as written; `args` placeholders are not expanded.
+
 ## 4. Converting client-specific plugins
 
 `agent_plugins.convert.convert_plugin(src, dest)` turns a Claude Code, Codex or
@@ -188,7 +215,7 @@ caller uses it yet; the install flow (RFC Phase 4) will. Tests:
 
 Conversion writes only under its staging folder and `dest`. Discovery reads files only: it does not create `data/<name>/`, write any
 index, start a process or add a skill root. Each read is of a regular file and
-size-bounded (`plugin.json` and `mcp.json` 256 KiB, `SKILL.md` 1 MiB,
+size-bounded (`plugin.json`, `mcp.json` and `hooks.json` 256 KiB, `SKILL.md` 1 MiB,
 `installed.json` 1 MiB); an `installed.json` that is a pipe or a device lists nothing.
 
 ## 6. The read-only list, and what is held
