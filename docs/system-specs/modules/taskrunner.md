@@ -717,6 +717,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 - User can resume manually from dashboard
 - Persisted via `runs.json` — status survives restart
 - With a task admission attached, a git-coordinated run is resumed automatically from its checkpoint by the adoption sweep (§ Durable task queue); one without a worktree stays paused for the user
+- A step that fails once the stop began, in a run still `running`, sends no `Error: Task N/M failed` notice and extracts no failure lesson: the restart runs it again. A step of a run the operator was pausing or cancelling, and a step that fails with no stop, still notify and learn
 
 ### Force Approval Gates
 

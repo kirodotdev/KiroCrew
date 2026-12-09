@@ -36,9 +36,14 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Agent
   'agent.engine': ['agent engine', 'kas', 'kiro agent engine', 'engine version', 'switch engine'],
+  'agent.kept-ready': ['warm pool', 'pool size', 'pre-started sessions', 'prestarted sessions', 'keep agents ready', 'faster new chat'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
+  'agent.max-concurrent-subagents': ['subagent concurrency', 'parallel subagents', 'how many subagents at once', 'max subagents', 'subagent limit'],
+  'agent.max-turns-per-subagent': ['subagent max turns', 'subagent turn limit', 'turn limit', 'max turns', 'tool call budget', 'subagent stops at 100 turns', 'raise subagent turns'],
   'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
   'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
+  'agent.retire-after': ['warm pool ttl', 'pool ttl', 'pool expiry', 'restart waiting agent'],
+  'agent.uses-bot': ['warm pool agent', 'pool agent', 'pre-started session bot', 'which bot the pool uses'],
 
   // Browser
   'browser.browser-isolation': ['separate browser profile', 'isolated browser', 'sandboxed browser', 'browser profile', 'browser cookies'],
@@ -385,13 +390,14 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'memory.weekly-note-in-the-bell': ['repeated failures', 'repeated tool failures', 'tool keeps failing', 'failure notice', 'weekly failure note'],
 
   // Notifications
+  'notifications.do-not-disturb': ['do not disturb', 'dnd', 'pause all notifications', 'snooze notifications', 'silence notifications for an hour', 'stop notifications until i turn them off'],
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],
   'notifications.mute-sounds': ['silence all sounds', 'no sounds', 'turn off sounds'],
   'notifications.notify-me-even-when-kiro-crew-is-closed': ['push notifications', 'notifications when closed', 'background notifications'],
   'notifications.notify-when-a-background-chat-finishes': ['chat done notification', 'tell me when a chat finishes', 'background chat alert'],
   'notifications.only-notify-for-longer-turns': ['skip quick turn alerts', 'notify only for long turns', 'fewer notifications'],
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
-  'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'do not disturb', 'night mode for sounds', 'sound schedule'],
+  'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],
   'notifications.sound-category-agent': ['agent message sound', 'proactive message sound'],
   'notifications.sound-category-all': ['default notification sound', 'fallback sound'],

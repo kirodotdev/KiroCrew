@@ -235,6 +235,8 @@
     "discord_community": "Discord 社区",
     "disk_unavailable": "磁盘：不可用",
     "dismiss": "忽略",
+    "do_not_disturb_unknown": "勿扰：读取失败",
+    "do_not_disturb_until": "勿扰至 {{time}}",
     "dsk": "DSK",
     "expand_sidebar": "展开侧边栏",
     "gateway_connected": "网关已连接",
@@ -353,7 +355,9 @@
     "relay_remote_control_off": "此 Crew 的远程访问已关闭",
     "relay_remote_control_off_detail": "Crew 的所有者关闭了远程访问。只有所有者能在 Crew 所在的电脑上重新开启。",
     "relay_remote_control_off_waits": "重新开启后，此页面会自动重新连接。",
-    "terminal_owner_only": "只有 Crew 所有者可以使用终端。"
+    "terminal_owner_only": "只有 Crew 所有者可以使用终端。",
+    "do_not_disturb_manual": "勿扰模式已开启，直到你关闭",
+    "do_not_disturb_until_off_short": "直到关闭"
   },
   "appSdk": {
     "chatSession": {
@@ -17134,6 +17138,13 @@
         "deliver_to": "发送到",
         "deliver_to_group": "将 {{name}} 的通知发送到",
         "desktop_alerts": "桌面通知",
+        "dnd_load_failed": "无法读取勿扰模式，当前状态未知。",
+        "dnd_on_until": "开启至 {{time}}",
+        "dnd_save_failed": "无法更改勿扰模式，请重试。",
+        "dnd_state_unknown": "未知",
+        "do_not_disturb": "勿扰模式",
+        "do_not_disturb_description": "在所有设备上、为此安装的所有人暂缓通知角标、横幅、声音、推送和聊天应用消息。暂缓的通知会留在铃铛的“显示已静音”下。",
+        "do_not_disturb_exceptions": "紧急通知、审批请求，以及向你提问或失败的聊天仍会送达。",
         "no_channels": "暂无通知来源。",
         "notify_when_a_background_chat_finishes": "后台聊天完成时通知",
         "notify_when_a_background_chat_finishes_description": "显示一条系统通知，其中包含已完成聊天的名称；仅在此窗口最小化或被其他应用遮挡时显示。",
@@ -17296,7 +17307,9 @@
         "channel_tip_terminal": "当终端标签页的 shell 以错误退出或被强制终止时。标签页会关闭，因此退出代码保留在这里。",
         "channel_memory": "重复失败",
         "channel_tip_memory": "每周一次，当智能体的某个工具失败反复出现时。仅在你在“记忆”中开启每周提醒后。",
-        "channel_tip_relay": "当你可通过中继打开的共享 Crew 首次出现在列表中时，每个 Crew 一次。"
+        "channel_tip_relay": "当你可通过中继打开的共享 Crew 首次出现在列表中时，每个 Crew 一次。",
+        "dnd_until_off": "直到我关闭",
+        "dnd_on_manual": "开启，直到手动关闭"
       },
       "privacyPanel": {
         "recordMetricsLabel": "记录指标",

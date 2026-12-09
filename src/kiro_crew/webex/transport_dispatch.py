@@ -682,6 +682,8 @@ class WebexDispatcher:
                     # Read per request, not captured here, so a grant taken or
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound.person_email),
                     origin_conversation=self._origin_mirror_link(room_id),
                     bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
@@ -757,6 +759,10 @@ class WebexDispatcher:
         # instead — even under an explicit ``/steer`` — so the files reach the
         # agent one turn later rather than never.
         if inbound.file_urls:
+            mode = "queue"
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if not self._is_owner(inbound.person_email):
             mode = "queue"
         if mode != "queue":
             provider = self.sessions.get_provider(session_key)
