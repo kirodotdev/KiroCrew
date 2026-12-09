@@ -28,7 +28,6 @@ from kiro_crew.dashboard.handlers.chat_steering import (
     api_chat_slot_steering,
     api_chat_slot_steering_switch,
 )
-from kiro_crew.dashboard.handlers.chat_workflow_launch import api_chat_slot_workflow_launch
 from kiro_crew.dashboard.handlers.source_providers import (
     api_app_contributors,
     api_issue_search,
@@ -100,6 +99,13 @@ async def api_chat_slot_work_item_patch(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers import remote_work_item
 
     return await remote_work_item.api_chat_slot_work_item_patch(request)
+
+
+async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
+    """A chat's Use workflows pick, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import chat_workflow_launch
+
+    return await chat_workflow_launch.api_chat_slot_workflow_launch(request)
 
 
 def register(app: web.Application) -> None:
