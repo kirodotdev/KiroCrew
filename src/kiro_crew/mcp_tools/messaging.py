@@ -725,12 +725,12 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     )
     if d.get("error"):
         return f"Error: {d['error']}"
-    # Native channel delivery first: when the caller's session is linked to a
-    # non-Slack conversation with a document-capable transport (a Telegram
-    # chat today), the file belongs THERE — the user who asked for it is
-    # reading that surface, and the dashboard card is the fallback, not the
-    # delivery. The endpoint resolves the destination exclusively from the
-    # caller's session map entry (this tool cannot name a conversation) and
+    # Native channel delivery first: when the caller's session is linked to, or
+    # reads in, a non-Slack conversation with a document-capable transport,
+    # the file belongs THERE — the user who asked for it is reading that
+    # surface, and the dashboard card is the fallback, not the delivery. The
+    # endpoint resolves the destination only from what the gateway holds for
+    # the caller (this tool cannot name a conversation) and
     # answers ``delivered: false`` for every "no destination here" case — in
     # which case the Slack leg below runs exactly as it always has.
     #
