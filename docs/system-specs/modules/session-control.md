@@ -149,6 +149,12 @@ stays the conductor's move. The decision is the message redacted through
 `safe_work_fields`, clipped to `MAX_DECISION_CHARS` with a marker, and recorded
 through the same `decide` pipeline as `work_ledger_record`. The stamp is
 best-effort: a skip or failure never fails a delivered send.
+`session_broadcast` makes the same hand-back for each target: read right before
+that target's delivery and stamped only after it succeeded, so a fleet relay after
+`done` lets each worker's next `done` wake the conductor as a `session_send` does.
+Each waits at most one per-target allowance inside the delivery budget below: a
+read leaves the delivery its whole allowance, and a stamp still writing when its
+wait ends finishes in the background.
 
 `session_broadcast` is not a second delivery path. It resolves an audience and
 then calls `send_to_target` once per target, so every bound above holds per
