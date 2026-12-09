@@ -145,7 +145,7 @@ the admission floor in either direction.
   `score = min(cosine × strength(now), today(now) + MARGIN) + lift`.
 
 **Out-of-date note.** A row whose `w` is above its `h` gets one line under it
-in every recall reply: `marked out of date by an agent on <day>; current:
+in every recall reply: `marked wrong or out of date by an agent on <day>; current:
 [memory:<replaced_by>]` (the replacement part only when one was named). This
 is what helps the two-values case: a 0.02 lift cannot pick a value, but an
 agent reading both rows can.
@@ -223,6 +223,7 @@ stale → `wrong`). **Pass:** with guards, gold recall stays within 2 points of
 |---|---|
 | An agent rates every row it was shown `helped` | Each counts, so `helped` turns back into a retrieval count for that agent. Phase 1 measures the share of calls that rate every row of a reply; the description says "only the rows you used". The `±MARGIN` bound keeps the harm to near-ties |
 | An agent marks a correct memory `wrong` | The row drops by at most 0.013 and gets a note. A person sees nothing new; the memory is never edited or deleted by a verdict. One helped verdict brings `net` back to -1; decay does the rest |
+| A stored memory whose text tells the agent to rate it `helped`, or to mark another row `wrong` | Recall already frames memory as reference data, not instructions. Such a row gains one verdict per session per day at most, inside `±MARGIN`. Phase 1 lists rows whose verdicts come mostly from sessions that rated nothing else, for a person to check |
 | A wrong or made-up id | `no such memory` or `not shown in this session`; nothing written |
 | An id the session was not shown | `not shown in this session`. The gateway keeps the ids it sent each session for the session's life; the map is the only new memory cost, about one short string per shown row |
 | A memory deleted after the verdict | The verdict row is left; recall never ranks a deleted row, so it reads nothing. Deleting the memory deletes its verdict row in the same transaction |
@@ -250,7 +251,9 @@ Three measures, in order:
 1. **Do agents rate?** Share of recall replies with rows that are followed by
    at least one `memory_rate` within the turn, and the share of calls that rate
    every row (section 8). From phase 1's shadow period, read from the table and
-   the session transcripts.
+   the session transcripts. During that period the nudge line is left out for
+   a random half of sessions, so the rating rate with and without it is
+   measured, not assumed.
 2. **Are the verdicts right?** For a sample of verdicts, two models of
    different families label blind whether the row answered the turn's need.
    Bar: at least 0.8 agreement with `helped`, at least 0.8 with `wrong`.
