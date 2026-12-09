@@ -23,7 +23,7 @@ def _counting_json(monkeypatch) -> list[str]:
     real_loads = json.loads
 
     def _loads(text, *args, **kwargs):
-        if sys._getframe(1).f_code.co_name == "_is_stop_event":
+        if sys._getframe(1).f_code.co_name == "_is_stop_event_row":
             parsed.append(text)
         return real_loads(text, *args, **kwargs)
 
