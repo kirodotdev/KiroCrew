@@ -372,18 +372,19 @@ def _memo_key(*, fresh: bool = False) -> _MemoKey | None:
     Never raises: the refresh it keys never does, and an unprovable key costs
     only the scan.
 
-    The key read before a scan is the revision shared with every other holder
-    (:func:`~kiro_crew.agent_discovery.shared_agents_dir_revision`); the one read
+    The key read before a scan is the revision shared with every other holder, or on
+    Windows the latest walk's while the listing still matches it
+    (:func:`~kiro_crew.agent_discovery.recent_agents_dir_revision`); the one read
     after it is *fresh*, so a write during the scan moves it.
     """
     # Deferred: agent_discovery imports the config package.
     from kiro_crew.agent_discovery import (
         _revision_pin,
         fresh_agents_dir_revision,
-        shared_agents_dir_revision,
+        recent_agents_dir_revision,
     )
 
-    revision = fresh_agents_dir_revision if fresh else shared_agents_dir_revision
+    revision = fresh_agents_dir_revision if fresh else recent_agents_dir_revision
     try:
         user_dir, mate_dir = kiro_agents_dir(), mate_agents_dir()
         user = revision(user_dir)
