@@ -6547,6 +6547,7 @@
       "turn_minimap_meta_grouped_windowed": "Turns {{first}}–{{last}} of {{count}} loaded",
       "turn_minimap_meta_position": "Turn {{n}} of {{count}}",
       "turn_minimap_meta_position_windowed": "Turn {{n}} of {{count}} loaded",
+      "next_prompt": "Next prompt",
       "collapse_knowledge_context": "Collapse knowledge context",
       "connection_error": "Connection error",
       "could_not_start_a_new_session": "Could not start a new session",

@@ -11564,6 +11564,7 @@
       "return_to_main_window": "Zum Hauptfenster zurückkehren",
       "return_to_split_view": "Zur geteilten Ansicht zurückkehren",
       "scroll_to_bottom": "Nach unten scrollen",
+      "next_prompt": "Nächster Prompt",
       "send_failed": "Senden fehlgeschlagen",
       "mcp_sign_in_message": "Bei {{name}} anmelden",
       "send_failed_connection": "Senden fehlgeschlagen — prüfe deine Verbindung und versuche es erneut.",

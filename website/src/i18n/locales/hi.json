@@ -11564,6 +11564,7 @@
       "return_to_main_window": "मुख्य विंडो में वापस लाएँ",
       "return_to_split_view": "स्प्लिट व्यू में वापस जाएँ",
       "scroll_to_bottom": "नीचे तक स्क्रॉल करें",
+      "next_prompt": "अगला प्रॉम्प्ट",
       "send_failed": "भेजना विफल",
       "mcp_sign_in_message": "{{name}} में साइन इन करो",
       "send_failed_connection": "भेजा नहीं जा सका — अपना कनेक्शन जांचो और फिर से कोशिश करो।",

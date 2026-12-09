@@ -11822,6 +11822,7 @@
       "return_to_main_window": "Rattacher à la fenêtre principale",
       "return_to_split_view": "Revenir à la vue divisée",
       "scroll_to_bottom": "Aller en bas",
+      "next_prompt": "Prompt suivant",
       "send_failed": "Échec de l’envoi",
       "mcp_sign_in_message": "Se connecter à {{name}}",
       "send_failed_connection": "Envoi impossible — vérifiez votre connexion et réessayez.",

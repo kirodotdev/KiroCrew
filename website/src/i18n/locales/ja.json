@@ -11306,6 +11306,7 @@
       "return_to_main_window": "メインウィンドウに戻す",
       "return_to_split_view": "分割表示に戻す",
       "scroll_to_bottom": "一番下へスクロール",
+      "next_prompt": "次のプロンプト",
       "send_failed": "送信に失敗しました",
       "mcp_sign_in_message": "{{name}} にサインイン",
       "send_failed_connection": "送信できませんでした — 接続を確認してから、もう一度お試しください。",

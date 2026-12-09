@@ -11306,6 +11306,7 @@
       "return_to_main_window": "기본 창으로 되돌리기",
       "return_to_split_view": "분할 보기로 되돌리기",
       "scroll_to_bottom": "맨 아래로 스크롤",
+      "next_prompt": "다음 프롬프트",
       "send_failed": "전송 실패",
       "mcp_sign_in_message": "{{name}}에 로그인",
       "send_failed_connection": "보내지 못했습니다 — 연결 상태를 확인한 뒤 다시 시도하세요.",

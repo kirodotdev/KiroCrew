@@ -12080,6 +12080,7 @@
       "return_to_main_window": "Вернуть в главное окно",
       "return_to_split_view": "Вернуться к разделённому виду",
       "scroll_to_bottom": "Прокрутить вниз",
+      "next_prompt": "Следующий промпт",
       "send_failed": "Не удалось отправить",
       "mcp_sign_in_message": "Войти в {{name}}",
       "send_failed_connection": "Не удалось отправить — проверьте подключение и попробуйте снова.",

@@ -11822,6 +11822,7 @@
       "return_to_main_window": "Torna alla finestra principale",
       "return_to_split_view": "Torna alla vista divisa",
       "scroll_to_bottom": "Scorri in fondo",
+      "next_prompt": "Prompt successivo",
       "send_failed": "Invio non riuscito",
       "mcp_sign_in_message": "Accedi a {{name}}",
       "send_failed_connection": "Invio non riuscito: controlla la connessione e riprova.",

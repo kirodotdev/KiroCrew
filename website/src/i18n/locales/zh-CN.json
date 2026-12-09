@@ -11306,6 +11306,7 @@
       "return_to_main_window": "返回主窗口",
       "return_to_split_view": "返回分屏视图",
       "scroll_to_bottom": "滚动到底部",
+      "next_prompt": "下一个提示词",
       "send_failed": "发送失败",
       "mcp_sign_in_message": "登录 {{name}}",
       "send_failed_connection": "发送失败——请检查网络连接后重试。",
