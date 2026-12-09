@@ -471,7 +471,7 @@ describe('KiroSignInCard', () => {
       expect(note).toBeNull()
       expect(expiry).toBeNull()
     } else {
-      expect(note).toHaveTextContent('This sign-in has no refresh token')
+      expect(note).toHaveTextContent("This sign-in can't renew itself")
       expect(expiry).toHaveTextContent('Access token expires')
     }
   })

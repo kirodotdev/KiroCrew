@@ -505,6 +505,8 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
     return SkillsConfig(
         max_triggered=section.read("max_triggered", _safe_int),
         lazy_load=section.read("lazy_load", _safe_bool),
+        index_budget_chars=section.read("index_budget_chars", _safe_int),
+        project_always_budget_chars=section.read("project_always_budget_chars", _safe_int),
         auto_create_from_sessions=section.read("auto_create_from_sessions", _safe_bool),
         auto_refine_on_deviation=section.read("auto_refine_on_deviation", _safe_bool),
         auto_min_tool_calls=section.read("auto_min_tool_calls", _safe_int),
@@ -675,6 +677,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),

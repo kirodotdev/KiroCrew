@@ -1010,6 +1010,7 @@ export function createTranscriptRenderers(
                 })}
                 // Delivery mechanics stay in Sessions, including old scrollback.
                 hideSteerBadge={!!crewmate || o.hideSteerBadge}
+                steerSlot={o.slot}
                 // The accent fill pairs with the crewmate's gray bubble above
                 // (#17839); a host that hides the steer badge without a
                 // crewmate keeps the neutral surface.

@@ -703,6 +703,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
 
             # Route notifications by sessionId
             session_id = (msg.params or {}).get("sessionId")
+            if session_id is not None and not isinstance(session_id, str):
+                # A list or dict id is unhashable and would crash the reader below.
+                self._note_dropped_frame(session_id, msg.method)
+                continue
             # Read before routing, so a snapshot for a session that is not
             # registered yet (or any more) still says the shared queue moved.
             # Read with getattr: a runtime built without __init__ has none.
@@ -734,12 +738,16 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # for the chat picker as a task, since the vault read must not hold
                 # this loop, under the same cap as the other answer tasks. A session
                 # view, a view without the row, or an engine that does not serve the
-                # picker is dropped here, counted.
+                # picker holds nothing Crew reads, so it is dropped here uncounted:
+                # the engine pushes several at every start, and counting them buried
+                # real routing loss in ``method_class=other``. Only a view the cap
+                # turns away is a counted drop, since its row is then lost.
                 if (
                     not kas_shared_model_picker.serves_shared_picker(self._agent_capabilities)
                     or kas_shared_model_picker.hidden_models_from_state(msg.params) is None
-                    or len(self._answer_tasks) >= self._max_answer_tasks
                 ):
+                    continue
+                if len(self._answer_tasks) >= self._max_answer_tasks:
                     self._note_dropped_frame(_DROP_NO_SESSION, msg.method)
                     continue
                 _picker_task = asyncio.ensure_future(self._follow_shared_model_picker(msg.params))

@@ -498,13 +498,18 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     birth_project = ""
     # Only a fresh unnamed create from the person's own dashboard reads it. Any other
     # create ignores it, as every create did before, and is never probed for it, so no
-    # other caller gets a filesystem oracle.
+    # other caller gets a filesystem oracle. A pane relayed for a capability holder is
+    # not the person's own dashboard: choosing a chat's root is owner administration
+    # the relay withholds (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
     if (
         "project" in body
         and not name
         and not request_app
         and not carried_project
         and is_owner_dashboard_request(request)
+        and not relayed_by_pane(request)
     ):
         birth_project, birth_refusal = await _birth_project(
             request, body.get("project"), backend=_birth_spawn_backend(cfg)
@@ -958,6 +963,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         artifact_slug = body.get("artifact") if isinstance(body, dict) else None
         if isinstance(artifact_slug, str) and ARTIFACT_SLUG_RE.match(artifact_slug):
             slot._artifact = artifact_slug
+        if reopening_persisted_cron:
+            # The closed session's own folder, tags, pin and colour, as a re-minted
+            # cron tab takes them; a folder the request names is applied below.
+            # Seeded after the refile check, so a reopen that names a folder is
+            # judged as a first open of the same name is, and the saved folder is
+            # checked against the store this route gives the slot.
+            from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
+
+            seed_minted_cron_tab(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False

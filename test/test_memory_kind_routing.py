@@ -20,7 +20,7 @@ from member_memory_helpers import declare_v2_store
 
 from kiro_crew import memory_kind_routing as mkr
 from kiro_crew.config.section_builders import _build_memory_config
-from kiro_crew.history import HistoryConsolidator
+from kiro_crew.history import _CONSOLIDATION_MAX_ATTEMPTS, HistoryConsolidator
 from kiro_crew.history_consolidation_span import _PersistenceDisabledMidRun
 from kiro_crew.vector_memory import (
     _AUDITABLE_REJECT_CODES,
@@ -537,16 +537,18 @@ def test_enforce_asks_the_wider_state_rules_and_the_mixed_item_rule() -> None:
 # the label call
 
 
-_CHAT = {"role": "user", "content": "the transcript says CHAT-ONLY-TEXT"}
+# The user turn states the name, so the name rule keeps the answer's user.name.
+_CHAT = {"role": "user", "content": "I am Sam; the transcript says CHAT-ONLY-TEXT"}
 
 
 async def _run_pass(
-    tmp_path, monkeypatch, mode: str, label=None, seen: dict | None = None
+    tmp_path, monkeypatch, mode: str, label=None, seen: dict | None = None, attempts: int = 0
 ) -> tuple[list[str], VectorMemoryStore]:
     """One history pass on a real V1 store; returns every prompt sent, and the store.
 
     The first call answers :func:`_answer`; a later one goes to *label*, which
     defaults to answering each item's own tag. *seen* gets the log and memory mocks.
+    *attempts* is the span's charged count before the pass.
     """
     from consolidation_lease_helpers import lease_aware_log
 
@@ -555,8 +557,8 @@ async def _run_pass(
     _with_mode(monkeypatch, mode)
     log = lease_aware_log()
     log.snapshot_for_consolidation.return_value = ([_CHAT], 1, 0, 0)
-    log.consolidation_retry_state.return_value = (0, 0.0)
-    log.record_consolidation_failure.return_value = (1, 0.0)
+    log.consolidation_retry_state.return_value = (attempts, 0.0)
+    log.record_consolidation_failure.return_value = (attempts + 1, 0.0)
     log.record_consolidation_environment_failure.return_value = (1, 0.0)
     memory = MagicMock()
     memory.read_preferences.return_value = ""
@@ -682,7 +684,12 @@ async def test_a_failed_label_call_under_enforce_writes_nothing_and_is_retried(
     _, off = await _run_pass(tmp_path / "off", monkeypatch, "off")
     seen: dict = {}
     _, enforce = await _run_pass(
-        tmp_path / "enforce", monkeypatch, "enforce", label=label, seen=seen
+        tmp_path / "enforce",
+        monkeypatch,
+        "enforce",
+        label=label,
+        seen=seen,
+        attempts=_CONSOLIDATION_MAX_ATTEMPTS - 2,
     )
     try:
         assert "project.app.ci_status" in _facts(off), "off writes this answer"
@@ -698,6 +705,34 @@ async def test_a_failed_label_call_under_enforce_writes_nothing_and_is_retried(
     finally:
         off.close()
         enforce.close()
+
+
+async def _sorry(prompt: str) -> object:
+    from kiro_crew.history_consolidation_span import _ConsolidationReplyUnusable
+
+    raise _ConsolidationReplyUnusable("the reply carried no JSON object")
+
+
+@pytest.mark.asyncio
+async def test_the_attempt_that_would_abandon_the_span_writes_it_without_the_routed_items(
+    tmp_path, monkeypatch
+) -> None:
+    seen: dict = {}
+    _, store = await _run_pass(
+        tmp_path,
+        monkeypatch,
+        "enforce",
+        label=_sorry,
+        seen=seen,
+        attempts=_CONSOLIDATION_MAX_ATTEMPTS - 1,
+    )
+    try:
+        assert set(_facts(store)) == {"pref.editor", "user.name"}, "no routed item, unlabelled"
+        assert _events(store, "work_state") == []
+        seen["log"].record_consolidation_failure.assert_not_called()
+        seen["log"].mark_consolidated.assert_called_once()
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio

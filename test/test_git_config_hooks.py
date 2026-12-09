@@ -21,10 +21,13 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import git_config_hooks as gch
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git_version() -> tuple[int, int]:
-    out = subprocess.run(["git", "--version"], capture_output=True, check=True).stdout.decode()
+    out = subprocess.run(
+        ["git", "--version"], capture_output=True, check=True, timeout=FALLBACK_TIMEOUT_SECS
+    ).stdout.decode()
     m = re.search(r"(\d+)\.(\d+)", out)
     assert m, out
     return int(m.group(1)), int(m.group(2))
@@ -58,7 +61,9 @@ def _isolated_git_config(tmp_path, _floor_monkeypatch):
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=str(cwd), check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=str(cwd), check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 @pytest.fixture()
@@ -241,6 +246,7 @@ def test_baseline_hooks_path_alone_does_not_stop_a_config_hook(repo: Path, tmp_p
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert marker.exists()
 
@@ -269,6 +275,7 @@ def test_disable_args_stop_the_hook_even_with_an_event_named_hook(
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
@@ -592,6 +599,7 @@ def _nonabsorbed_submodule(parent: Path, name: str = "nonabs") -> Path:
     subprocess.run(
         ["git", "-C", str(sup), "-c", "protocol.file.allow=always", "add", "sub"],
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return sup
 
@@ -647,6 +655,7 @@ def test_absorbed_submodule_hook_blocked_end_to_end(tmp_path: Path) -> None:
         ],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 
@@ -720,6 +729,7 @@ def test_nested_submodule_hook_blocked_end_to_end(tmp_path: Path) -> None:
         ["git", "-C", str(sup), "-c", f"core.hooksPath={os.devnull}", *args, "status"],
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert not marker.exists()
 

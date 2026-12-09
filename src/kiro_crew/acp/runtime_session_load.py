@@ -56,10 +56,12 @@ from kiro_crew.acp.mcp_start_wait import (
     APP_SERVER_WAIT_SECS,
     first_prompt_brief_wait,
     left_to_first_turn,
-    own_app_servers,
     owning_app_for_start,
     person_waits,
     policy_hidden_servers,
+    sent_server_names,
+    sent_server_prefixes,
+    servers_of,
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
@@ -511,6 +513,8 @@ async def load_session(
     payload_snapshot = None
     request_identity = ""
     withheld_notice = ""
+    # The servers the projection withholds (``SessionExtras.withheld_servers``); empty off KAS.
+    withheld: tuple[tuple[str, str], ...] = ()
     # Confidential MCP clients' secrets for ``setClientSecret``; empty off KAS.
     prereg_clients: Any = None
     # The load that parks the session in the host's start agent first, when a
@@ -538,6 +542,7 @@ async def load_session(
         # file, withheld server settings) belongs to the resumed session too.
         withheld_notice = kas_extras.withheld_credentials_notice
         prereg_clients = getattr(kas_extras, "mcp_prereg_clients", None)
+        withheld = getattr(kas_extras, "withheld_servers", ())
         # Same carriage as create_session: a resumed session re-initializes
         # its servers, and the managed ones must win the same-name contest
         # on load exactly as they did on new. User-declared servers go where they
@@ -789,6 +794,8 @@ async def load_session(
         (*(pruned.pruned if pruned is not None else ()), *spec_dropped),
         pruned.omitted if pruned is not None else 0,
     )
+    # Mirrors create_session: what the projection decided not to hand this session.
+    report.record_withheld(withheld)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     queue: asyncio.Queue[JsonRpcMessage | None] = (
@@ -835,6 +842,8 @@ async def load_session(
     handle.stub_session_token = stub_token
     handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
+    # A load that replayed turns restored a conversation the engine holds.
+    handle.holds_engine_state = bool(replayed_turn_frames)
     # The restored history predates this handle's batch guard.
     batch_guard.mark_resumed(handle._batch_window)
     handle.member_dispatch_mounted = member_mounted
@@ -1268,10 +1277,18 @@ async def _wait_managed_mcp(
                 no_report_ceiling=None if expects_report else 0.0,
             )
         # An app agent's own app servers first, whoever is waiting: its prompt is
-        # written around their tools. Bounded, never required (``own_app_servers``).
+        # written around their tools. Bounded, never required (``servers_of``).
         # The agent's own id, not its wire alias: the lookup knows the declared name.
-        owner_app = await asyncio.to_thread(owning_app_for_start, agent)
-        app_own = own_app_servers(params, wire_agent, owner_app)
+        # Only an owner named before a separator in a sent server name can be waited
+        # for, so the lookup's walk ends at the last entry so named; a start whose
+        # names have no such part skips it. The sent names are read once, so the
+        # walk's end and the wait come from the same list.
+        sent = sent_server_names(params, wire_agent)
+        stop_after = sent_server_prefixes(sent)
+        owner_app = (
+            await asyncio.to_thread(owning_app_for_start, agent, stop_after) if stop_after else ""
+        )
+        app_own = servers_of(sent, owner_app)
         if app_own:
             await wait_own_app_servers(handle, app_own, APP_SERVER_WAIT_SECS)
         # Best effort, never required: a slow or dead one must not block the start.

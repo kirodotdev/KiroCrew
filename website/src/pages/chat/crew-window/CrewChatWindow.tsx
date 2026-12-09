@@ -33,6 +33,7 @@ import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../../
 import { busySteerFlag } from '../../../components/chat-input/busySend'
 import ChatMessageList from '../../../app-sdk/ChatMessageList'
 import StatusNotice from '../../../components/StatusNotice'
+import { useChatFileDrop } from '../../../components/ChatDropOverlay'
 import { useQuoteJump } from '../useQuoteJump'
 import { findTranscriptRow } from '../usePinnedPrompt'
 import type { DisplayItem } from '../types'
@@ -180,16 +181,32 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       }, REFETCH_THROTTLE_MS)
     }
     const es = new EventSource(crewPeerUrl(instanceId, 'api/stream'))
-    es.onopen = () => setFeedLost(false)
+    // A feed that opens after a loss (any error, even one before its first open, or this
+    // effect re-run by the Retry button) missed frames nobody replays, so it reads the
+    // peer's slot and page again. A first open with no loss reads nothing extra.
+    let lost = feedGen > 0
+    es.onopen = () => {
+      setFeedLost(false)
+      if (lost) {
+        refreshDashboardReads(queryClient, slotKeyQ)
+        refreshDashboardReads(queryClient, detailKeyQ)
+      }
+    }
     // The proxy answers a down tunnel with JSON, which EventSource refuses
     // for good (CLOSED); a transient drop it retries by itself.
-    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setFeedLost(true) }
+    es.onerror = () => {
+      lost = true
+      if (es.readyState === EventSource.CLOSED) setFeedLost(true)
+    }
     es.addEventListener('slots', (e: MessageEvent) => {
       try {
         const rows = JSON.parse(e.data) as PeerSlot[]
         const row = Array.isArray(rows) ? rows.find(s => s.key === key) : undefined
         if (row) {
           queryClient.setQueryData(slotKeyQ, row)
+          // A slot read in flight (a reopen's catch-up) began before this frame and
+          // would land over it, so the helper owes one more read after that one.
+          if (queryClient.isFetching({ queryKey: slotKeyQ, exact: true }) > 0) refreshDashboardReads(queryClient, slotKeyQ)
           refetch()
         }
       } catch { /* a malformed frame changes nothing */ }
@@ -218,6 +235,12 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const rootRef = useRef<HTMLDivElement>(null)
   const revealCrewComposer = useCallback(() => revealComposerIn(rootRef.current), [])
   const messageQuote = useMessageQuote({ slot: crewWindowSlot(instanceId, key), revealComposer: revealCrewComposer })
+  // A file dropped anywhere on the window, composer included, cannot attach:
+  // an upload would land on this machine, not the crew's. Say so, as the
+  // composer does for a pasted file, instead of swallowing the drop.
+  const [dropRefused, setDropRefused] = useState(false)
+  const refuseDroppedFiles = useCallback(() => setDropRefused(true), [])
+  const { dropTargetProps: fileDrop } = useChatFileDrop(refuseDroppedFiles, { cancelOnEscape: false })
   // The two editors' voice keys, as the Composer below names them, so the
   // dictation record (`dictationProvenance`) follows the box it was spoken into.
   const draftVoiceKey = crewWindowSlot(instanceId, key)
@@ -603,7 +626,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const shownNoticeLines = noticeLines.filter(([shown]) => shown).map(([, line]) => line)
 
   return (
-    <div ref={rootRef} tabIndex={-1} className="flex flex-col h-full min-h-0 outline-none" data-testid="crew-chat-window">
+    <div ref={rootRef} tabIndex={-1} className="flex flex-col h-full min-h-0 outline-none" data-testid="crew-chat-window" {...fileDrop}>
       <div className="flex items-center gap-2 px-4 py-2 border-b border-border">
         <Server size={14} className="text-info shrink-0" aria-hidden="true" />
         <span className="truncate font-semibold min-w-0">{title}</span>
@@ -746,6 +769,11 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
               <StatusNotice testId="crew-window-quote-unavailable" message={quoteJump.notice} onDismiss={quoteJump.dismissNotice} />
             </div>
           )}
+          {dropRefused && (
+            <div className="rounded-lg bg-bg-elevated">
+              <StatusNotice testId="crew-window-drop-refused" message={i18nT('pages.chat.crewWindow.drop_files_refused')} onDismiss={() => setDropRefused(false)} />
+            </div>
+          )}
           {/* No hand-off: same draft. The peer refused an agent or approval-mode change. */}
           {!!agentMode.error && <ErrorNotice title={i18nT('pages.chat.crewWindow.action_failed', { name })} message={agentMode.error} onDismiss={agentMode.clearError} />}
           {shownNoticeLines.length > 0 && (
@@ -830,6 +858,11 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             {...agentMode.chipProps}
             pendingQuote={rewindTs ? null : messageQuote.pendingQuote}
             onRemoveQuote={messageQuote.clearQuote}
+            // The composer stops a drop's bubbling, so it is handed the
+            // window's file-drop handlers, as the local chat pane does.
+            onDrop={fileDrop.onDrop}
+            onDragOver={fileDrop.onDragOver}
+            onDragLeave={fileDrop.onDragLeave}
           />
         </Composer>
         </SlotProvider>

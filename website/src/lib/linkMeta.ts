@@ -15,6 +15,7 @@
  */
 import { useEffect, useState } from 'react'
 import { safeHttpUrl } from './safeUrl'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export interface LinkMeta {
   url: string
@@ -165,6 +166,7 @@ export function __resetLinkMetaForTests(): void {
   failedAt.clear()
   inflight.clear()
 }
+registerModuleStateReset(__resetLinkMetaForTests)
 
 /**
  * `undefined` = still loading / not requested. `null` = known-unavailable.

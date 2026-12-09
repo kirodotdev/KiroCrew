@@ -141,8 +141,9 @@ _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
 _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 
-#: The ``_READ_PATH`` GET's ceiling. ``_get``'s 10s default is sized for a
-#: telemetry read, and this route does real work behind it: it waits on the board
+#: The ceiling of the GETs that wait on the board lock: the ``_READ_PATH`` ledger
+#: read and the ``_BRIEF_PATH`` brief. ``_get``'s 10s default is sized for a
+#: telemetry read, and the ledger read does real work behind it: it waits on the board
 #: lock the Crew board's build also takes, pulls remote items when remote dispatch
 #: is on, and reads every shown item's event tail. The value is the write path's
 #: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
@@ -670,7 +671,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return _accept_eval(args, resp if from_ledger else None)
 
     if name == "work_brief":
-        resp = _get(_BRIEF_PATH, session_key=caller_key)
+        # The brief route reads under the board lock the writes and the ledger read
+        # take, so it waits as long as they do.
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}

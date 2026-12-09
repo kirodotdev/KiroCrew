@@ -804,8 +804,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     of the native tools it keeps (``SessionProjection.builtin_tools``).
 
     A ``spawn_run`` sub-agent (session key ``subagent:<id>``) gets ``strictMcpConfig``
-    too, for the same reason, and so do a Bot's own chat (its conductor agent with a
-    session key) and a conductor's chat, which run only Crew's servers.
+    too, for the same reason, and so does every session on a Bot's conductor agent or a
+    conductor (a Bot's own chat, a conductor's chat), which run only Crew's servers.
 
     A Side Chat session (``side_read_only``) also gets the read-only shape:
     ``tools`` limited to the read built-ins, ``strictMcpConfig``, bypass off,
@@ -943,10 +943,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["strictMcpConfig"] = True
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
-    conductor = getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
-    if conductor and getattr(self, "_session_key", None):
+    if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):
         # A Bot's own chat and a conductor run only Crew's servers, their spec's and
         # the ones mounted for this session, which the wire array already carries.
+        # By agent alone: a warm-pool child of a conductor starts with no session key.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_held_mcp", False):
         # The held ``mcp__<server>`` asks name only the servers Crew sends: a

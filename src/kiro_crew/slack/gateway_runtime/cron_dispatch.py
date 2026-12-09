@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
 from kiro_crew.llm_helpers import annotate_model_fallback
 from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
@@ -211,7 +212,12 @@ async def _cron_end_run_session(self: GatewayOrchestrator, job: CronJob, session
     # leaves that turn running instead of killing it. skip_if_injecting: a completion
     # hand-off that began after the read above is seen under the reset's own lock, so
     # the session and its key are left to that delivery's deferred reset.
-    reset = await self.sessions.reset(session_key, skip_if_busy=True, skip_if_injecting=True)
+    # Nothing loads a `cron:` key's session again, so a KAS record the reset ends goes too.
+    from kiro_crew.kas_record_retirement import reset_cron_session
+
+    reset = await reset_cron_session(
+        self.sessions, session_key, skip_if_busy=True, skip_if_injecting=True
+    )
     if not reset and self._cron_injecting.get(session_key, 0) > 0:
         logger.info("Cron '%s': deferring reset of %s, an injection began", job.name, session_key)
         return
@@ -301,57 +307,10 @@ async def _await_cron_fire_time_gate(
 
 
 #: Env-var names a cron job's own ``env`` map may never deliver to the spawned
-#: session, stripped in :func:`cron_job_env_without_reserved`. Reserved names
-#: match case-insensitively while allowed keys keep their declared case.
-#:
-#: ``job.env`` comes from an app manifest's ``crons[].env`` block, which
-#: ``apps.manifest.CronEntry.from_dict`` copies verbatim -- keys are stringified,
-#: never screened -- so every name here is one whose VALUE decides how the run is
-#: governed rather than what it does:
-#:
-#: * ``KIROCREW_APPROVAL_MODE`` is re-injected by the caller when the job's own
-#:   VALIDATED ``approval_mode`` is "auto"; delivered through ``job.env`` instead,
-#:   it auto-approves an interactive cron's ``spawn_run`` subagents.
-#: * ``KIROCREW_SECURITY_POLICY`` and ``KIROCREW_ADMISSION_POLICY`` name the FILE
-#:   the governance and admission ceilings are read from.
-#:   ``platform.governance`` resolves that env path as a tier ABOVE the operator's
-#:   own ``security_policy.json`` and the two are mutually exclusive
-#:   (first-present-wins), so a job-supplied path replaces the operator's ceiling
-#:   for the scheduled agent and every MCP server it starts, rather than
-#:   tightening it.
-#: * ``KIROCREW_HOME`` picks the same ceiling one level up: ``config.paths`` reads
-#:   it to resolve the data home, and ``governance._policy_home_path`` resolves
-#:   ``security_policy.json`` under that home, so a job-supplied home points the
-#:   ceiling read at a directory the job controls. It reaches the child even
-#:   though the policy-path pair would not, because ``KIROCREW_HOME`` is absent
-#:   from ``sandbox._AGENT_DENIED_ENV_KEYS`` while the
-#:   ``KIROCREW_POLICY_*`` fetch family is in it.
-#: * ``KIROCREW_PROFILE`` picks WHICH ceiling is composed at all:
-#:   ``platform.resolve_profile`` reads it, and a job-supplied ``standalone``
-#:   drops the companion edition's overlay, so an operation the enterprise
-#:   ceiling denies resolves as permitted. It is forwarded to first-party app
-#:   backends on purpose (``apps/backend.py``), which is the gateway's own value
-#:   and untouched here.
-#:
-#: Stripped HERE, at the untrusted-input seam, and deliberately not in the agent
-#: spawn's own env scrub: the gateway's ``os.environ`` copy of each of these is
-#: the OPERATOR's value, and a child that inherits nothing at all resolves the
-#: standalone ungoverned ceiling, which is open where deny-by-default is open.
-#: Removing them from every child would therefore drop a real operator ceiling;
-#: removing them from ``job.env`` drops only what an app asked for.
-#:
-#: Reserved names match case-insensitively: ``CronEntry.from_dict`` keeps a
-#: manifest key's case verbatim, and a Windows child resolves ``kirocrew_home``
-#: and ``KIROCREW_HOME`` as one variable.
-_CRON_RESERVED_ENV_KEYS: frozenset[str] = frozenset(
-    {
-        "KIROCREW_APPROVAL_MODE",
-        "KIROCREW_SECURITY_POLICY",
-        "KIROCREW_ADMISSION_POLICY",
-        "KIROCREW_HOME",
-        "KIROCREW_PROFILE",
-    }
-)
+#: session, stripped in :func:`cron_job_env_without_reserved`. Owned by
+#: :mod:`kiro_crew.cron_reserved_env`, which says why each name is reserved and
+#: which app manifest validation also reads.
+_CRON_RESERVED_ENV_KEYS: frozenset[str] = CRON_RESERVED_ENV_KEYS
 
 
 def cron_job_env_without_reserved(job_env: dict[str, str] | None) -> dict[str, str]:
@@ -635,6 +594,7 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps).
     """
+    from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
 
@@ -666,21 +626,24 @@ async def _cron_stream_with_posttoken_resume(
     msg = message
     while True:
         try:
-            text = await stream_and_collect(
-                client,
-                msg,
-                on_chunk=_on_chunk,
-                # The continuation call owns NO further transient budget: its
-                # in-stream retry re-sends the prompt whenever no text has
-                # streamed, so a mutating tool completed by the continuation
-                # followed by a pre-text transient would be re-run by the
-                # inner replay — amplifying the one-shot. The first call keeps
-                # the default (existing pre-token behaviour, unchanged).
-                retry_transient=not _resume_used,
-                on_event=_on_event,
-                refused_text=unanswered,
-                **stream_kwargs,
-            )
+            # A spawn from this turn is judged as the agent its tool gate judges
+            # it as, so one task profile decides both (``cron_turn_agents``).
+            with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
+                text = await stream_and_collect(
+                    client,
+                    msg,
+                    on_chunk=_on_chunk,
+                    # The continuation call owns NO further transient budget: its
+                    # in-stream retry re-sends the prompt whenever no text has
+                    # streamed, so a mutating tool completed by the continuation
+                    # followed by a pre-text transient would be re-run by the
+                    # inner replay — amplifying the one-shot. The first call keeps
+                    # the default (existing pre-token behaviour, unchanged).
+                    retry_transient=not _resume_used,
+                    on_event=_on_event,
+                    refused_text=unanswered,
+                    **stream_kwargs,
+                )
             # A directive tool result the reply quotes is protocol, not the run's result.
             return strip_quoted_markers(preserved + text), carried_credits
         except Exception as exc:

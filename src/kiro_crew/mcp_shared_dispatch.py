@@ -527,7 +527,7 @@ def _run_stdio_dispatch_loop(
                 error={
                     "code": JSONRPC_INVALID_PARAMS,
                     "message": "Invalid params: tools/call takes an object params "
-                    "with a non-empty string name",
+                    "with a non-empty string name and object arguments",
                 },
             )
 
@@ -555,6 +555,12 @@ def _run_stdio_dispatch_loop(
         if method == "tools/call" and _tool_call_name(params) is None:
             _refuse_tool_call(
                 req_id, _req_caller_key(params), f"name_type={type(params.get('name')).__name__}"
+            )
+            return None
+        arguments = params.get("arguments")
+        if method == "tools/call" and arguments is not None and not isinstance(arguments, dict):
+            _refuse_tool_call(
+                req_id, _req_caller_key(params), f"arguments_type={type(arguments).__name__}"
             )
             return None
         return method, req_id, params

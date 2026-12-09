@@ -91,7 +91,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _removal_actor,
         _resolve_chat_folder_id,
         _resolve_one_shot_at,
+        _resolve_target_session,
         _schema_field,
+        _target_session_refusal,
         _unknown_chat_folder_response,
         _warn_only_bool_flag,
         _with_schedule_warnings,
@@ -146,6 +148,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _HISTORY_PAGE_MAX,
         _ack_job,
         _history_page,
+        _member_own_job_guard,
         _run_target_missing,
         api_cron_ack,
         api_cron_cancel,
@@ -172,6 +175,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.cron_shared import (  # noqa: F401
         _CRON_BUSY_BODY,
         _CRON_BUSY_STATUS,
+        _OWN_SESSION_OPERATIONS,
         _app_caller,
         _audit_app_cron,
         _audit_unavailable_response,
@@ -237,6 +241,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         restore_cron_turn_timeout,
         seed_minted_cron_tab,
         stored_cron_line,
+        take_stored_created_at,
     )
     from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
         cron_item_already_recorded,
@@ -248,6 +253,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         timeout_secs_from_body,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+        RouteGuard,
+        _audit_member_scope_decision,
         _blocks_reads_session,
         _get_active_workspace,
         _get_lessons,
@@ -256,7 +263,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _owner_denial_response,
         _probe_persisted_session,
         _redact_memory_field,
+        dashboard_owner_surface_guard,
         guard_owner_surface_routes,
+        internal_memory_scope,
+        member_request_scope,
+        member_scope_denied_refusal,
         owner_surface_guard,
         read_bounded_json,
         require_owner_dashboard_request,

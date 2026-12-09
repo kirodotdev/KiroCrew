@@ -53,9 +53,13 @@ _SAFE_ENV_KEYS = frozenset(
         # `os.environ` on other platforms is not, and this set is matched literally.
         # `ProgramData` is a path, not a credential: Win32-OpenSSH resolves its
         # system config under `%ProgramData%\ssh` and exits 255 with no output when
-        # the variable is unset, so every ssh:// clone needs it.
+        # the variable is unset, so every ssh:// clone needs it. With `HOME` unset,
+        # Git for Windows takes its home (global config, `~/.ssh`) from `HOMEDRIVE`
+        # plus `HOMEPATH` before `USERPROFILE`, so an owner clone needs both.
         "APPDATA",
         "COMSPEC",
+        "HOMEDRIVE",
+        "HOMEPATH",
         "LOCALAPPDATA",
         "PATHEXT",
         "ProgramData",

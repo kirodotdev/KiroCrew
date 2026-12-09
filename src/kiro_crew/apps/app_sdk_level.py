@@ -381,8 +381,32 @@ add that would grant anything (an approval, or a setting that lets a tool run wi
 prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
 and no context seam.
 
-Level 64 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
+Level 64 adds ``require=`` on ``ctx.spawn.run`` and ``ctx.spawn.can_require``: a run that
+names a harness guarantee (``tools_allowlist``, granted through the manifest's
+``permissions.harnessRequirements``) starts only on a harness that enforces it, is never
+moved to one that does not, and is re-checked at every cold start and continue. A refusal
+starts nothing and raises ``SpawnError`` whose ``code`` is ``unknown_requirement``,
+``requirement_not_enabled``, ``spec_not_bounded`` or ``no_enforcing_harness``. It adds no
+backend SDK name.
+
+Level 65 adds ``thinking`` to the slot-detail read (``GET /api/chat/slots/{slot}``): the
+running turn's reasoning so far, accumulated from its ``chat_thinking`` frames, bounded to a
+background run's ``thinking`` size and always redacted before every reader receives the same
+copy, and present only while the turn runs and has some. ``ChatMessageList`` takes it as
+``liveThinking`` and draws it as a reasoning row in the turn's steps, and ``ChatEmbed`` passes
+it on unless its ``hide`` names ``thinking``. It grants nothing: the read's access check is
+unchanged.
+
+Level 66 adds ``ctx.seams.register(seam, provider)``: an in-process app fills one of the
+registration seams core declares and asks (``seams.DECLARED_SEAMS``) from its own hooks,
+so a provider that runs through the app's context, such as one that asks ``ctx.aws_cli``,
+can serve a core feature. It registers under the context's own app id alone, never over
+another holder (another app, or the app's own wheel copy or adopted tree), and only for
+the load the context was built for: the unload of a disable, an update or an uninstall
+removes it. It adds no permission, route or backend SDK name.
+
+Level 67 adds ``ChatEmbed``'s ``composerControls``, host controls drawn on the left of the
 embed's composer row. The backend gains nothing at that level.
 """
 
-APP_SDK_LEVEL = 64
+APP_SDK_LEVEL = 67

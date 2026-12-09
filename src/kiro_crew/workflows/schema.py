@@ -141,8 +141,16 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
     if not isinstance(text, str):
         raise ValueError("model output is not text")
     stripped = text.strip()
+    fence_body: str | None = None
     # Strip a leading/trailing code fence if present.
     if stripped.startswith("```"):
+        fence_body = stripped[3:]
+        tag, newline, after_tag = fence_body.partition("\n")
+        if newline and (not tag.strip() or tag.strip().isalnum()):
+            fence_body = after_tag
+        elif fence_body.startswith("json"):
+            fence_body = fence_body[4:]
+        fence_body = fence_body.strip()
         parts = stripped.split("```", 2)
         stripped = parts[1] if len(parts) >= 2 else ""
         if stripped.startswith("json"):
@@ -151,10 +159,37 @@ def parse_json(text: str, *, prefer: Callable[[Any], bool] | None = None) -> Any
     try:
         return json.loads(stripped)
     except json.JSONDecodeError:
-        result = _extract_json_of_type(stripped, (dict, list), prefer=prefer)
-        if result is None:
-            raise ValueError("model output is not valid JSON")
-        return result
+        pass
+    if fence_body is not None:
+        # The split above cuts at the FIRST later fence, so a value whose own
+        # strings hold a ``` (a Markdown field with a code block) arrives cut
+        # inside that string. Read the fence body as one value instead.
+        found, value = _value_up_to_closing_fence(fence_body)
+        if found:
+            return value
+    result = _extract_json_of_type(stripped, (dict, list), prefer=prefer)
+    if result is None:
+        raise ValueError("model output is not valid JSON")
+    return result
+
+
+_DECODER = json.JSONDecoder()
+
+
+def _value_up_to_closing_fence(body: str) -> tuple[bool, Any]:
+    """Decode the JSON value that opens *body*, the text after an opening fence.
+
+    Counts only when nothing but the closing fence (and whatever follows it)
+    comes after the value, so a fence holding two values still goes to prose
+    recovery and its ambiguity refusal."""
+    try:
+        value, end = _DECODER.raw_decode(body)
+    except (json.JSONDecodeError, RecursionError):
+        return False, None
+    rest = body[end:].lstrip()
+    if rest and not rest.startswith("```"):
+        return False, None
+    return True, value
 
 
 def _prefer_dict(value: Any) -> bool:

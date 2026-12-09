@@ -415,6 +415,12 @@ compares nothing (why: testing-conventions.md "Determinism contract"); run
 Contract:
 [testing-conventions § Determinism contract](docs/system-specs/common/testing-conventions.md#determinism-contract-read-this-first).
 
+A change that makes production code read a cache still listed in
+`test/process_cache_floor_baseline.txt` adds its per-test reset and deletes that line in
+the same PR: a listed cache has no reset, so a new reader turns one test's entry into the
+next test's answer. Rule:
+[testing-conventions § D11](docs/system-specs/common/testing-conventions.md).
+
 A test that asserts a credential is removed plants one from
 `kiro_crew.testing.synthetic_credentials`, never an `AKIA…` literal: the redactor
 keeps AWS key IDs visible. Rule:
@@ -422,9 +428,8 @@ keeps AWS key IDs visible. Rule:
 
 ## Cross-platform
 
-Route POSIX calls through `platform_compat`: `fcntl`, `termios`, `resource` and
-`pty` do not exist on Windows, and **`os.kill(pid, 0)` TERMINATES the target
-there** — it is not a liveness probe. The full helper-per-call table:
+Route POSIX calls through `platform_compat`. On Windows **`os.kill(pid, 0)`
+TERMINATES the target** — it is not a liveness probe. The full helper-per-call table:
 [platform-compat](docs/system-specs/common/platform-compat.md). Verify process,
 signal, file-lock and metrics changes on macOS + Linux.
 

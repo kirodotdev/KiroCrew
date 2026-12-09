@@ -912,11 +912,6 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
     except ValidationError as e:
         _audit("launch_create", "denied", error=f"invalid subnet: {e}")
         return web.json_response({"error": str(e), "code": "invalid_subnet"}, status=400)
-    from kiro_crew.dashboard.handlers_cloud_instance_types import check_requested_instance_type
-
-    instance_type, refused = await check_requested_instance_type(body, provider_id)
-    if refused is not None:
-        return refused
     provisioner = next((p for p in await _in_executor(_provisioners) if p.id == provider_id), None)
     if (refused := _lane_owner_refusal(request, provider_id, "launch_create")) is not None:
         return refused
@@ -961,6 +956,13 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    # After the POSIX refusal: checking a custom type reads AWS, and a host that
+    # cannot launch must answer posix_host_required without touching AWS.
+    from kiro_crew.dashboard.handlers_cloud_instance_types import check_requested_instance_type
+
+    instance_type, refused = await check_requested_instance_type(body, provider_id)
+    if refused is not None:
+        return refused
     tier = sizes.TIERS_BY_KEY.get(size_key)
     if subnet_id and (instance_type or tier is not None):
         # The same check ec2.deploy runs, here so a subnet the launch would refuse is

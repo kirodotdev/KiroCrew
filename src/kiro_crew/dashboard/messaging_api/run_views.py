@@ -246,6 +246,14 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 if stale_note:
                     disk_data["stale_turn_end"] = stale_note
                 disk_data["error"] = _redact(error) if error else ""
+                # The run a restart's resume carries this work on under.
+                resumed_as = tombstone.get("resumed_as")
+                if (
+                    tombstone.get("recovery_action") == "resumed"
+                    and isinstance(resumed_as, str)
+                    and resumed_as.isalnum()
+                ):
+                    disk_data["resumed_as"] = resumed_as
                 shown_dir = await asyncio.to_thread(agent_dir_for_display, agent_id)
                 disk_data["result_path"] = str(shown_dir / "result.txt")
                 return web.json_response(disk_data)

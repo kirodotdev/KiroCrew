@@ -1171,3 +1171,24 @@ async def test_the_route_answers_a_mode_from_the_sessions_store(env, monkeypatch
         monkeypatch.setattr(chokepoints, "session_route", lambda *_a, route=route: route)
         status, body = await answer(q="alpha release", mode="words")
         assert (status, body["code"]) == (409, "memory_mode_not_supported")
+
+
+@pytest.mark.parametrize(
+    ("sentence", "rest"),
+    [
+        ("डिप्लॉय पूरा हुआ।", "रोलबैक "),
+        ("ریلیز تیار ہے۔", "رول بیک "),
+        ("هل الإصدار جاهز؟", "التراجع "),
+    ],
+    ids=["danda", "urdu-full-stop", "arabic-question-mark"],
+)
+def test_a_long_row_is_cut_at_a_non_latin_sentence_end(sentence: str, rest: str) -> None:
+    # These marks end a sentence before whitespace, as a "." does.
+    text = " ".join([sentence] * 50) + " " + rest * 400
+    cut = tools.cut_text(text, limit=tools.ROW_CHARS)
+    assert cut == " ".join([sentence] * 50) + " … [cut]"
+
+
+def test_a_long_row_is_cut_at_a_half_width_cjk_full_stop() -> None:
+    text = "完了しました｡" * 100 + "回滚" * 400
+    assert tools.cut_text(text) == "完了しました｡" * 100 + " … [cut]"

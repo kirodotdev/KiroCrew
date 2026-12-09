@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES
+from kiro_crew.lesson_tiers import LESSON_APPLIES_VALUES
 
 # ── Constants ──
 

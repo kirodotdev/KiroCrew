@@ -17,6 +17,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type BrowserStageMode = 'live' | 'replay'
 /** Where the big view shows: the side panel (a host), or the full-screen sheet. */
@@ -132,6 +133,7 @@ class BrowserStageStore {
 }
 
 export const browserStageStore = new BrowserStageStore()
+registerModuleStateReset(() => browserStageStore.__resetForTests())
 
 export function registerBrowserStageHost(host: BrowserStageHost): () => void {
   return browserStageStore.registerHost(host)

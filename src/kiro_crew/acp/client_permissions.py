@@ -83,6 +83,7 @@ from kiro_crew.agent_sdk.backends import (
     session_config_drift_issue,
 )
 from kiro_crew.constants import DENY_CAUSE_POLICY
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.deny_waiver import child_calls_marked
 from kiro_crew.trust_patterns import GrantDeadline, GrantEnded, grant_deadline_guard
@@ -350,7 +351,7 @@ async def approve_tool(
             from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 
             await _steer_host_deny(self, gate_event, reason, cause=DENY_CAUSE_POLICY)
-        await self.reject_tool(request_id)
+        await self.reject_tool(request_id, **host_reject_kwargs(gate_event, reason))
         return False
     if withdraw_if is not None and withdraw_if():
         # The floor's thread hop is an await: read again before anything else
@@ -648,7 +649,7 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
         from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 
         await _steer_host_deny(self, event, reason, cause=DENY_CAUSE_POLICY)
-        await self.reject_tool(request_id)
+        await self.reject_tool(request_id, **host_reject_kwargs(event, reason))
         return
 
     params = msg.params or {}

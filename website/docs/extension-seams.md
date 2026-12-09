@@ -37,7 +37,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Readout-capsule segments | `apps/capsuleSegments.tsx` | `registerCapsuleSegment()` to `getCapsuleSegments()` |
 | Overview status cards | `pages/overviewStatCards.tsx` | `registerOverviewStatCards()` to `getOverviewStatCards()` |
 | Feature Preview rows | `pages/settings/featurePreviewRows.ts` | `registerFeaturePreviewRows()` to `getFeaturePreviewRows()` (duplicate id refused through `reportSeamCollision`) |
-| Overview lower panel (single owner) | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
+| Overview lower panel (single owner), shown on Settings > About | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
 | Overview built-in suppression (subtractive) | `pages/overviewBuiltins.ts` | `suppressOverviewBuiltin()` to `isOverviewBuiltinSuppressed()` |
 | Panel-navigation chords | `hooks/useKeyboardShortcuts.ts` | `registerPanelShortcut()`, read by the shortcut handler and `DEFAULT_SHORTCUTS` |
 | Non-app route prefixes | `components/MigrationCheck.tsx` | `registerNonAppPrefix()`, read by `MigrationCheck` |
@@ -533,7 +533,7 @@ actions group clips from the leading edge.
 
 **Overview status cards.** `registerOverviewStatCards([{ id, order?, component }])`
 adds a self-contained `StatCard` (owning its own query and state, like the core
-`TunnelStatus`) to the Settings Overview grid, after the core cards, in ascending
+`TunnelStatus`) to the status grid on Settings > About, after the core cards, in ascending
 `order`. Each receives a `delay` prop for the grid's stagger animation.
 
 **Feature Preview rows.** `registerFeaturePreviewRows([{ id, component }])` adds a
@@ -559,7 +559,8 @@ working-tree diff gets no strip, and with no visible tab the document renders
 exactly as in the stock build.
 
 **Overview lower panel.** `registerOverviewPanel({ id, component })` claims the
-region below the Usage/Memory summary grid, which the stock build leaves empty.
+region below the status tiles on Settings > About (Overview's status moved
+there when the Overview tab was split up), which the stock build leaves empty.
 Unlike every other registry here this slot holds **at most one** entry: the first
 registration owns the region, and a second is a collision (throws in dev/test,
 warns and is ignored in production) rather than appending or replacing. That is

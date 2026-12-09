@@ -123,6 +123,8 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
     _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # The last crews answer logged: left set, a test's first answer would log at DEBUG.
+    _DASH + "handlers.relay_viewer": {"_last_crews_outcome": None},
     # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
     "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
 }

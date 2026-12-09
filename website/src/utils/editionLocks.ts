@@ -16,6 +16,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 
 import { safeGetItem, safeRemoveItem, safeSetItem } from './safeStorage'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** The control ids the dashboard acts on. */
 export const LOCKED_FEATURE_PREVIEWS = 'feature_previews'
@@ -138,6 +139,7 @@ export function __resetLockedControlsForTests(): void {
   previewLockKnown = cachedPreviewLockKnown()
   for (const listener of listeners) listener()
 }
+registerModuleStateReset(__resetLockedControlsForTests)
 
 /** Set whether the Feature Previews lock is known, without touching the cache. Test helper. */
 export function __setFeaturePreviewLockKnownForTests(known: boolean): void {

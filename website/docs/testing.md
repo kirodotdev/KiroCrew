@@ -367,6 +367,31 @@ Object.defineProperty(scroller, 'scrollTop', {
 fireEvent.scroll(scroller)
 ```
 
+**A click is not a render.** A control backed by an external store
+(`useRowDisclosure` and anything else built on `useSyncExternalStore`) subscribes in
+a passive effect. When the row arrived through a poll or a `waitFor`, that effect may
+still be pending as the test clicks: the store takes the value, nothing is listening
+yet, and the DOM catches up only once the subscription runs. A synchronous `getBy*`
+straight after the click reads the old DOM:
+
+```tsx
+// WRONG: the card committed during `waitFor`, so its store subscription can still
+// be pending; under load the toggle's value is stored but not yet rendered.
+fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
+fireEvent.click(screen.getByRole('button', { name: 'alpha' }))
+
+// RIGHT: wait for the element the click is meant to reveal.
+fireEvent.click(screen.getByTestId('skill-load-card-toggle'))
+fireEvent.click(await screen.findByRole('button', { name: 'alpha' }))
+```
+
+The WRONG shape in `ChatEmbed.cardArtifactOpen.test.tsx` passed alone and failed
+70 of 144 runs with 24 copies of the file on 24 workers; the RIGHT one passed 144
+of 144 on the same load. On an 8-core Linux host the WRONG shape failed 61 of 96
+runs and the RIGHT one 0 of 96. `ChatPane.cardArtifactOpen.test.tsx` drives the same
+card and awaits the same way. Rule: after a click, find the element it reveals with `await findBy*`, never
+a synchronous `getBy*`.
+
 **Reproduce before you fix.** Both examples above were confirmed by *forcing* the
 race locally — an `await new Promise(r => setTimeout(r, 400))` before the assertion,
 or a `mockImplementation` that resolves on a timer — which turns a CI-only flake
@@ -474,6 +499,14 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
   `integration/setup.ts` mocks that hook to a no-op for every file; its own spec
   `vi.unmock`s it and sizes each box by hand. A new check of that kind gets the
   same treatment in setup, not a mock per file.
+- **Module state starts fresh in every test.** A module that keeps state at module
+  level (a cache, a queue, a latch) exports a `__reset…ForTests` seam and registers it
+  with `registerModuleStateReset` from `src/lib/moduleStateReset.ts` when it loads.
+  `integration/setup.ts` runs every registered reset before each test, so a test that
+  needs such state sets it up in its own `beforeEach` or body, never in `beforeAll`.
+  `src/lib/moduleStateReset.test.ts` fails when a seam in `src/` is not registered; a
+  seam that undoes what the module sets up at load is listed there instead, and only
+  the tests that need it call it.
 - **No absolute time budget under `--coverage`.** Instrumentation multiplies every
   executed line, so `expect(elapsed).toBeLessThan(N)` measures the instrumentation and
   the host. Assert the work (calls, items, frames) instead.

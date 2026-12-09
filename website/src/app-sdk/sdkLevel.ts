@@ -221,7 +221,15 @@
  * that level.
  * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
  * app's own agents; a page gains nothing at that level.
- * Level 64 adds `ChatEmbed`'s `composerControls`, host controls drawn on the left of the
+ * Level 64 adds the backend's `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`,
+ * which start a run only on a harness that enforces the guarantees it names; a page
+ * gains nothing at that level.
+ * Level 65 adds `thinking` to the slot-detail read, the running turn's reasoning so far,
+ * which `ChatMessageList` draws as its `liveThinking` and `ChatEmbed` passes on
+ * unless its `hide` names `thinking`.
+ * Level 66 adds the backend's `ctx.seams.register`, which fills a seam core declares from
+ * the app's own context; a page gains nothing at that level.
+ * Level 67 adds `ChatEmbed`'s `composerControls`, host controls drawn on the left of the
  * embed's composer row; the backend gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 64
+export const APP_SDK_LEVEL = 67

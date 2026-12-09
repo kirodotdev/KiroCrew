@@ -89,7 +89,7 @@ from kiro_crew.git_dubious_ownership import (
     GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
     GIT_DUBIOUS_OWNERSHIP_MESSAGE,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
+from kiro_crew.git_worktree_scope import git_path_output, worktree_probe_failure_is_empty_scope
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform import redact_via_context
 from kiro_crew.sandbox import LAUNCHER_EXEC_FAILURE_RE, run_limited, sandboxed_spawn_argv
@@ -137,6 +137,17 @@ def _git_no_repo_code() -> tuple[str, ...]:
     what would otherwise argue for OS-sandbox isolation on this spawn.
     """
     return ("-c", f"core.hooksPath={_HOOKS_SINK}", "-c", "core.fsmonitor=false")
+
+
+def _git_long_paths() -> tuple[str, ...]:
+    """``core.longpaths=true`` on Windows, nothing elsewhere.
+
+    Without it Git for Windows refuses a path past 260 characters ("Filename too
+    long"), so a worktree holding a deep tracked path could be neither made, read
+    nor removed, whatever the user's git config says. The key lifts a length limit,
+    nothing more.
+    """
+    return ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
 
 
 # Bound the derived directory suffix so a long branch name cannot push the
@@ -214,11 +225,12 @@ def _run_git(
     stdout_decoder: Callable[[bytes | str | None], str] = utf8_stdout,
     env: dict[str, str] | None = None,
     scan_git_stderr: bool = False,
+    stdin: bytes | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an argv list (never a shell) inside ``cwd``, OS-sandboxed.
 
     ``env`` is the environment the credential scrub starts from (default
-    ``os.environ``). The hook-config scan runs under it too, because its git can be
+    ``os.environ``). ``stdin`` is written to git's standard input. The hook-config scan runs under it too, because its git can be
     the one whose error the caller reads. A scan that fails reads as exit 128 with
     the scan's one-line error as stderr; ``scan_git_stderr`` asks instead for the
     scan git's own stderr when that git refused the listing, which is how a caller
@@ -263,7 +275,9 @@ def _run_git(
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, spawn_env, cleanup = sandboxed_spawn_argv(
-            ["git", *_git_no_repo_code(), *hook_off, *args], mode=_SANDBOX_MODE, env=env
+            ["git", *_git_no_repo_code(), *_git_long_paths(), *hook_off, *args],
+            mode=_SANDBOX_MODE,
+            env=env,
         )
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in
         raise SandboxUnavailable(str(exc)) from exc
@@ -279,6 +293,7 @@ def _run_git(
             argv,
             cwd=cwd,
             env=spawn_env,
+            input=stdin,
             capture_output=True,
             timeout=_GIT_TIMEOUT,
             check=False,
@@ -382,7 +397,7 @@ def _toplevel_probe(repo: str) -> tuple[str | None, str]:
     """
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
     probe = _run_git(["rev-parse", "--show-toplevel"], repo, env=env, scan_git_stderr=True)
-    top = probe.stdout.strip() if probe.returncode == 0 else ""
+    top = git_path_output(probe.stdout) if probe.returncode == 0 else ""
     if not top:
         return None, probe.stderr or probe.stdout or ""
     return os.path.realpath(top), ""
@@ -456,14 +471,13 @@ def _not_a_repo_refusal(stderr: str) -> tuple[str, str, str]:
 def _git_error(proc: subprocess.CompletedProcess[str]) -> str:
     """Condense git's stderr into a single-line message for the UI."""
     text = (proc.stderr or proc.stdout or "").strip()
-    if not text:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
         return "git failed"
-    # Keep the first meaningful line; git prefixes most failures with "fatal:".
-    for line in text.splitlines():
-        line = line.strip()
-        if line:
-            return line[:300]
-    return "git failed"
+    # git names the cause on its first "error:" or "fatal:" line, which a progress line
+    # such as `worktree add`'s "Preparing worktree (...)" can precede.
+    causes = [line for line in lines if line.startswith(("error:", "fatal:"))]
+    return (causes or lines)[0][:300]
 
 
 def _norm_path(path: str) -> str:
@@ -1277,8 +1291,10 @@ def _allowed_repo_roots(state: object) -> list[str]:
     roots: list[str] = []
     slots = getattr(state, "_slots", None) or {}
     for slot in list(getattr(slots, "values", list)()):
-        project = str(getattr(slot, "project", "") or "").strip()
-        if not project:
+        project = str(getattr(slot, "project", "") or "")
+        # Only blank text is skipped, never trimmed: Windows resolves "   " to the
+        # gateway's working directory, which would then pass as an allowed root.
+        if not project.strip():
             continue
         resolved = os.path.realpath(project)
         if os.path.isdir(resolved) and resolved not in roots:
@@ -1346,8 +1362,9 @@ async def api_worktree_create(request: web.Request) -> web.Response:
     branch = body.get("branch")
     if not isinstance(repo, str) or not isinstance(branch, str):
         return web.json_response({"error": "repo and branch must be strings"}, status=400)
-    repo, branch = repo.strip(), branch.strip()
-    if not repo or not branch:
+    # *repo* is a chat's stored project, kept as sent: a folder name can end in a space.
+    branch = branch.strip()
+    if not repo.strip() or not branch:
         return web.json_response({"error": "repo and branch are required"}, status=400)
     if len(branch) > MAX_FOLLOWUP_BRANCH or not is_valid_followup_branch(branch):
         sel().log_api_access(

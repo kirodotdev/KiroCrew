@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import logging
 import os
+import re
 import stat
 import uuid
 from ctypes import wintypes
@@ -18,6 +20,7 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
 from kiro_crew import platform_compat
+from kiro_crew.git_worktree_scope import git_path_output
 from kiro_crew.sandbox import (
     create_subprocess_limited,
     sandboxed_spawn_argv,
@@ -28,6 +31,27 @@ if TYPE_CHECKING:
     from kiro_crew.taskrunner import Project, Task
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_task_name(task_id: str) -> str:
+    """``task_id`` as one ref- and path-safe component; a rewritten id gets a hash so two never share one."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "-", task_id).replace("..", "-").strip(".")
+    if safe.endswith(".lock"):
+        safe = safe[: -len(".lock")] + "-lock"
+    if safe == task_id:
+        return safe
+    # shortcut: the 200-character cap keeps prefix, hash and git's ``.lock`` under NAME_MAX (255 bytes).
+    return f"{(safe[:200] or 'run')}-{hashlib.sha256(task_id.encode()).hexdigest()[:8]}"
+
+
+def _branch_name(task_id: str) -> str:
+    """The run's branch; a task id from a spec name (``My Spec``) is made a valid ref."""
+    return f"kirocrew/task/{_safe_task_name(task_id)}"
+
+
+def _worktree_dir(repo_root: str, task_id: str) -> str:
+    """The run's worktree directory, named from the same safe component as its branch."""
+    return str(Path(repo_root).parent / ".kirocrew-work" / _safe_task_name(task_id))
 
 
 async def init_workspace(run: Project) -> None:
@@ -45,7 +69,7 @@ async def init_workspace(run: Project) -> None:
       the run via ``git_enabled = False``.
     """
     orig_dir = run.work_dir
-    branch = f"kirocrew/task/{run.task_id}"
+    branch = _branch_name(run.task_id)
     # Git stays disabled until this run's own worktree exists. Both callers
     # treat an exception from here as "continue without git coordination", so
     # a failure anywhere below must leave the run unable to run git in the
@@ -61,8 +85,8 @@ async def init_workspace(run: Project) -> None:
     if base == "HEAD":  # detached: the word "HEAD" would compare the worktree with itself
         base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
     run.base_branch = base
-    repo_root = (await _git(orig_dir, "rev-parse", "--show-toplevel")).strip()
-    wt_dir = str(Path(repo_root).parent / ".kirocrew-work" / run.task_id)
+    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
+    wt_dir = _worktree_dir(repo_root, run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
         # worktree and stopped before the run recorded it. A plain re-add with
@@ -232,7 +256,12 @@ async def get_state_summary(run: Project) -> str:
         return ""
     try:
         log = await _git(
-            run.work_dir, "log", "--oneline", f"{run.base_branch}..HEAD", errors="replace"
+            run.work_dir,
+            "log",
+            "--no-show-signature",
+            "--oneline",
+            f"{run.base_branch}..HEAD",
+            errors="replace",
         )
         stat = await _git(run.work_dir, "diff", "--stat", run.base_branch, errors="replace")
     except Exception:
@@ -309,7 +338,7 @@ async def workspace_is_valid(run: Project) -> bool:
     if not expected:
         return False
     try:
-        toplevel = (await _git(run.work_dir, "rev-parse", "--show-toplevel")).strip()
+        toplevel = git_path_output(await _git(run.work_dir, "rev-parse", "--show-toplevel"))
     except (RuntimeError, OSError):
         # Non-zero exit (not a repo at all) or the directory being gone
         # outright -- both mean there is no worktree here to resume against.
@@ -792,7 +821,7 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
                 run.worktree_path,
                 doomed,
             )
-    wt_dir = run.worktree_path or str(Path(run.repo_root).parent / ".kirocrew-work" / run.task_id)
+    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
     try:
         await _git(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
     except Exception:
@@ -876,8 +905,11 @@ async def _git(work_dir: str, *args: str, errors: str = "strict") -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
     # ``errors`` decodes stdout only. Output that is compared or reused as a path
     # keeps "strict"; a read that only feeds a prompt passes "replace".
+    # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
+    # run's worktree holding a deep tracked path could be neither added nor removed.
+    long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *args], _prepare=sandboxed_spawn_argv
+        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(

@@ -219,6 +219,9 @@ class WaveDigestCoordinator(ManagerComponent):
         self._manager._batch_owner.pop(batch_id, None)
         self._manager._batch_progress_ts.pop(batch_id, None)
         self._manager._reports_in_flight.pop(batch_id, None)
+        held = self._manager._dismissed_held_infos
+        for _id in [i for i, info in held.items() if info.batch_id == batch_id]:
+            held.pop(_id, None)
 
     def record_lost_submission_impl(
         self,
@@ -488,12 +491,18 @@ class WaveDigestCoordinator(ManagerComponent):
         wave whose OLDEST hold is past the deadline."""
         from .. import subagent as _facade
 
+        held = self._manager._dismissed_held_infos
+        for _id, _info in list(held.items()):
+            if _info._digest_held_at <= 0.0 or _id in self._manager._teardown_cancelled_ids:
+                held.pop(_id, None)  # released by its chunk, or skipped below for good
         if _facade.DIGEST_HOLD_SECS <= 0 or self._manager._on_done is None:
             return []  # deadline disabled — count-trigger-only
         oldest: dict[str, float] = {}
         parents: dict[str, str] = {}
         totals: dict[str, int] = {}
-        for info in list(self._manager._agents.values()):
+        # A dismissed card's record left ``_agents`` (operator-mutable), but its
+        # result still waits for a chunk, so its hold still ages here.
+        for info in [*held.values(), *self._manager._agents.values()]:
             _bid = info.batch_id
             if not _bid or info._digest_held_at <= 0.0:
                 continue
@@ -656,9 +665,14 @@ class WaveDigestCoordinator(ManagerComponent):
                     await asyncio.to_thread(write_tombstone, agent_id, **delivery.tombstone)
                 else:
                     # Through the batch settle, so a leaked completed run's
-                    # tombstone keeps ``leaked_process`` the way a digest's does.
-                    await asyncio.to_thread(
-                        settle_delivered_batch, (delivery,), writer=mark_delivered
+                    # tombstone keeps ``leaked_process`` the way a digest's does,
+                    # and behind the run's own record write when it is still live.
+                    run = self._manager._agents.get(agent_id)
+                    await self._manager._write_record_in_order(
+                        () if run is None else (run,),
+                        settle_delivered_batch,
+                        (delivery,),
+                        writer=mark_delivered,
                     )
             except Exception:
                 logger.debug(
@@ -706,8 +720,14 @@ class WaveDigestCoordinator(ManagerComponent):
             # above detached them irrevocably, and a CancelledError (not an
             # ``Exception``) between per-delivery awaits would drop the rest,
             # each replaying on restart as a duplicate completion.
-            await asyncio.to_thread(
-                settle_delivered_batch, tuple(deliveries), writer=mark_delivered
+            # Behind the record write of each member that is still live, so a
+            # member's ending tombstone cannot land over its delivered one.
+            agents = self._manager._agents
+            await self._manager._write_record_in_order(
+                [agents[d.agent_id] for d in deliveries if d.agent_id in agents],
+                settle_delivered_batch,
+                tuple(deliveries),
+                writer=mark_delivered,
             )
         except Exception:
             logger.debug("Failed to settle held subagents %s", deliveries, exc_info=True)

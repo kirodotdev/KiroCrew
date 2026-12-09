@@ -853,7 +853,7 @@ export default function SchedulePage() {
                       <span className="text-[15px] font-semibold text-text-strong leading-snug">{p.title}</span>
                       <span className="text-[13px] leading-[18px] text-muted">{p.description}</span>
                       <span className="flex items-center gap-2 mt-auto">
-                        <span className="text-[12px] text-muted/80 font-medium">{formatCadence(p.prefill)}</span>
+                        <span className="text-[12px] text-muted font-medium">{formatCadence(p.prefill)}</span>
                         {p.writes && (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-warn-text bg-warn-subtle rounded-full px-2 py-0.5" title={i18nT('pages.schedulePage.writes_badge_tooltip')}>
                             <GitPullRequestArrow size={11} aria-hidden="true" />
@@ -1225,12 +1225,12 @@ export default function SchedulePage() {
                     >
                       <span className="block truncate">{fmtIn(j.next_run_ts)}</span>
                       {backoffNote && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn">{backoffNote}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text">{backoffNote}</span>
                       )}
                       {/* A schedule that matches no date (Feb 30) has no next run
                           to show: a short note here, the full sentence on the badge. */}
                       {j.never_runs && (
-                        <span className="block whitespace-normal text-[11px] leading-tight text-warn" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
+                        <span className="block whitespace-normal text-[11px] leading-tight text-warn-text" data-testid="cron-never-runs-note">{i18nT('pages.schedulePage.never_runs_note')}</span>
                       )}
                     </TableCell>
                   )

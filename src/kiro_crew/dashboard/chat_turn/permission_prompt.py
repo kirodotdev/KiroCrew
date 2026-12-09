@@ -36,6 +36,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_no_budget_card,
     format_approval_timeout_card,
 )
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
@@ -1271,11 +1272,19 @@ async def _on_permission_prompt(
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
             forget_turn_requester(slot)
+        # A host auto-decline sends Crew's own reason instead (KAS only): the tool
+        # result then says "not the user" itself. It never becomes _sent_reason, so
+        # nothing above or below treats it as someone's words.
+        _host_reason = (
+            host_reject_kwargs(event, _host_deny_reason, cause=_host_deny_cause).get("reason", "")
+            if _host_deny_cause
+            else ""
+        )
         await _reject_attributed(
             client,
             event.request_id,
             attribution="exempt: interactive user denial",
-            reason=_sent_reason,
+            reason=_sent_reason or _host_reason,
         )
         if _safety_reason:
             _reject_label = tool_row(

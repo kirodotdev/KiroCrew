@@ -98,6 +98,7 @@ def configured_backend_for_session(session_key: str | None, config: Any) -> str:
         config.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(config, session_key) if pick is None else None,
+        required_pick=None,
     )
 
 
@@ -162,6 +163,38 @@ def _inherited_effort(config: KiroCrewConfig, slot: _ChatSlot) -> str:
         return ""
 
 
+def _pin_row_field(slot: _ChatSlot, backend: str, provider: Any = None) -> dict[str, Any]:
+    """``pin_row``: ``{"pin", "row"}``, the list row the slot's own pick is a spelling of.
+
+    Present only when the pick applies to this harness (``pin_applies``, the session
+    factory's scope check) and the wire's fold (``resolve_pin_spelling``) finds a row in
+    the live session's list, else in the list this harness last advertised.
+    """
+    pin = slot.model or ""
+    if not pin.strip() or pin.strip().lower() == "auto":
+        return {}
+    from kiro_crew import model_scope
+    from kiro_crew.agent_sdk.backends import model_registry_namespace
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids, resolve_pin_spelling
+
+    live: list[str] = []
+    getter = getattr(provider, "available_models", None) if provider is not None else None
+    if callable(getter):
+        try:
+            live = advertised_model_ids(getter())
+        except Exception:  # noqa: BLE001 - a read for display; no row is the answer
+            live = []
+    if not model_scope.pin_applies(
+        pin, capabilities_for(backend).model_id_namespace, advertised=live
+    ):
+        return {}
+    row = resolve_pin_spelling(
+        pin, live or model_registry.advertised_models(model_registry_namespace(backend))
+    )
+    return {"pin_row": {"pin": pin, "row": row}} if row else {}
+
+
 async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Response:
     """Report the live ACP session's model and effort selection capabilities.
 
@@ -217,6 +250,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
                 "model_effort_pair_ids": backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
                 **await _own_models_field(backend, config),
                 **_approve_for_me_field(state, slot, backend),
+                **_pin_row_field(slot, backend),
                 **harness_effort(
                     state,
                     backend,
@@ -292,6 +326,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             **({} if auto_mode is None else {"auto_mode": auto_mode}),
             # Present only on a harness that offers approve-for-me.
             **_approve_for_me_field(state, slot, backend),
+            **_pin_row_field(slot, backend, provider),
         }
     )
 

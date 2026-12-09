@@ -6,7 +6,7 @@ created: 2026-11-23
 last-audited: 2026-11-24
 audited-at: 37f635e3e1
 doc-pr: 41802
-implementation-prs: [42762]
+implementation-prs: [42762, 45702]
 tracking-issues: [41479]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: App runs that require tool-allowlist enforcement
 
-- Status: partial — accepted by maintainer bolichen97 on [#41802](https://github.com/kirodotdev/KiroCrew/pull/41802) ([comment 7145454103](https://github.com/kirodotdev/KiroCrew/pull/41802#issuecomment-7145454103), 2026-11-24). Phase 0 (the capture) is on main from [#42762](https://github.com/kirodotdev/KiroCrew/pull/42762): `scripts/capture_tools_allowlist.py`, its runbook [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md) and the `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl` fixtures. Phase 1 (the claims table, the pick order and the `spec_not_bounded` rules, with no reader) is in its own pull request. Phase 2, the app path, is not built.
+- Status: partial — accepted by maintainer bolichen97 on [#41802](https://github.com/kirodotdev/KiroCrew/pull/41802) ([comment 7145454103](https://github.com/kirodotdev/KiroCrew/pull/41802#issuecomment-7145454103), 2026-11-24). Phase 0 (the capture) is on main from [#42762](https://github.com/kirodotdev/KiroCrew/pull/42762): `scripts/capture_tools_allowlist.py`, its runbook [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md) and the `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl` fixtures. Phase 1 (the claims table, the pick order and the `spec_not_bounded` rules, with no reader) is on main from [#45702](https://github.com/kirodotdev/KiroCrew/pull/45702). Phase 2 (the app path and continue: `required_harness.py`, the `harnessRequirements` grant, `ctx.spawn.run(require=...)` and `ctx.spawn.can_require`) is in its own pull request. It ships at `APP_SDK_LEVEL` 64, not 14: main had reached level 63 before it landed.
 - Tracking issue: [#41479](https://github.com/kirodotdev/KiroCrew/issues/41479). A maintainer confirmed the gap there and asked for a design through this process.
 - Related: [#40671](https://github.com/kirodotdev/KiroCrew/pull/40671) (merged 2026-11-22, not in v0.13.1), [#39117](https://github.com/kirodotdev/KiroCrew/issues/39117) (open), [#21910](https://github.com/kirodotdev/KiroCrew/issues/21910) (open), [rfc-subagent-backend-selection.md](rfc-subagent-backend-selection.md), [rfc-app-own-agent-tools-grant.md](rfc-app-own-agent-tools-grant.md), [harness-parity.md](../system-specs/modules/harness-parity.md) (H3, H17).
 
@@ -105,10 +105,10 @@ The property is about tools **offered to the model**, not servers mounted. The m
 
 **The spec is bounded.** The host reads the materialized spec, after `apps/bridges_agents.py` has merged the template and user edits. The check runs twice: before spawn, and again at session start on the same spec object that `to_client_custom_agent` projects, so an edit to the agent file between the two (by the owner, or by another run that can write files) cannot widen a run that passed. It refuses with `spec_not_bounded` when:
 
-- `tools` is `"*"`, holds `"*"`, or holds a blanket built-in grant such as `@builtin`;
+- `tools` is `"*"`, or holds a row Crew cannot list: a pattern (`*`, `?` or `[` in any position, `@builtin/...`, `@server/...` and tag forms included), a blanket built-in grant such as `@builtin`, or a tag that names neither one built-in (`@builtin/<name>`) nor a server the spec's own `mcpServers` declares (`@mcp`, `@powers`, or a tag the code cannot expand, refused closed). Only literal names pass. Rule id `tools_wildcard`;
 - `tools` is absent or not a list (KAS would offer nothing: safe, but useless);
 - `includeMcpJson` is not exactly `false` (the app template must set it, item 6), or `includePowers` is `true` (a user edit can set it);
-- `tools` grants a sub-agent tool (`use_subagent`, or its per-harness names from `CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL` and `expand_kiro_cli_tool_names`);
+- `tools` grants a sub-agent tool (`use_subagent`, or its per-harness names from `CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL` and `expand_kiro_cli_tool_names`), the engine's `subagent` and `@subagent` tags, one agent's own `subagent/<name>` tag or `subagent_<name>` id (a pattern row is the first rule's); or `toolsSettings` lists agents to start (a non-empty `availableAgents` under any spelling of the sub-agent key), which `kas_subagent_targets.project_subagent_targets` registers as helpers (all rule `grants_subagent`);
 - `tools` grants a tool-search tool (`tool_search`), until Phase 0 shows it finds nothing outside the bound (open question 1).
 
 **The sent entry is bounded too, not only the spec.** Some tools are added after the spec is projected, so no spec rule can see them. Today that is `invoke_sub_agent`, which `native_batch` mounts under the `kas_subagents` preview (item 13). A `require` run never gets such a tool, and this does not rest on `engine_subagents_on` staying false for sub-agent runs:
@@ -316,7 +316,7 @@ Not captured: main at `37f635e3e1`. There #40671 trims the built-ins (item 9); t
 
 ### Phase 0 capture
 
-Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
+Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 and 2026-12-07 on KAS 0.66.157 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
 
 ## Open questions
 

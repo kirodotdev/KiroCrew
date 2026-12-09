@@ -16,13 +16,11 @@ import { signInLapsed } from './developer/kiroSignInState'
 import type { RootState } from '../store'
 import { Card, CardTitle, StatCard, Btn } from '../components/ui'
 import { TunnelStatus } from '../components/TunnelStatus'
-import { TailnetMobileCard } from '../components/TailnetMobileCard'
 import ErrorBoundary from '../components/ErrorBoundary'
 import ErrorNotice from '../components/ErrorNotice'
 import { useGuardedLeave } from '../components/NavigationLeaveGuard'
 import { getOverviewStatCards } from './overviewStatCards'
 import { getOverviewPanel } from './overviewPanel'
-import { isOverviewBuiltinSuppressed } from './overviewBuiltins'
 import { UsageTab, WakaTimeTab } from './overview'
 import { useProvider } from '../providers'
 import { providerUsageQuery } from '../api/providerUsageQuery'
@@ -72,11 +70,11 @@ function DrillIn({ title, onBack, children, hideTitle = false }: { title: string
     <div>
       <Btn
         onClick={() => leave(onBack)}
-        aria-label={i18nT('pages.overviewPage.back_to_overview')}
+        aria-label={i18nT('settings.tabs.usage.label')}
         className="flex items-center gap-1.5 text-[13px] font-medium text-accent bg-transparent border-none cursor-pointer px-0 py-1 mb-2 hover:underline"
       >
         <ArrowLeft className="lucide-inline" />
-        {i18nT('pages.overviewPage.overview')}
+        {i18nT('settings.tabs.usage.label')}
       </Btn>
       {!hideTitle && <div className="text-xl font-bold tracking-tight text-text-strong mb-3">{title}</div>}
       {children}
@@ -238,7 +236,9 @@ function HealthHero({ connected, status }: { connected: boolean; status: RootSta
   )
 }
 
-export default function OverviewPage() {
+export type OverviewPart = 'status' | 'usage'
+
+export default function OverviewPage({ only }: { only?: OverviewPart } = {}) {
   const status = useAppSelector(s => s.dashboard.status)
   const connected = useAppSelector(s => s.dashboard.connected)
   const [params, setParams] = useSearchParams()
@@ -252,6 +252,8 @@ export default function OverviewPage() {
     return next
   }, { replace: true })
 
+  // Both drill-ins (usage and the WakaTime report) open from the Usage page.
+  if (only === 'status' && view) return null
   if (view === 'usage') {
     return <DrillIn title={i18nT('pages.overviewPage.usage')} onBack={() => setView(null)}><UsageTab /></DrillIn>
   }
@@ -264,11 +266,10 @@ export default function OverviewPage() {
   const overviewPanel = getOverviewPanel()
   const OverviewPanelComp = overviewPanel?.component
 
-  return (
+  // Each part is built once: About shows the status, Remote Crew the phone
+  // card, Usage the two summaries, and the whole page still composes them.
+  const statusPart = (
     <>
-      {/* Health hero. Status only — Overview edits no config, so it hosts no
-          apply/restart action. Restarting sessions to pick up config changes
-          lives with the surfaces that edit it (Capabilities header). */}
       <HealthHero connected={connected} status={status} />
 
       {/* Stat tiles */}
@@ -297,41 +298,32 @@ export default function OverviewPage() {
         })}
       </div>
 
-      {/* Mobile access. Above the summary cards and full width, because it is a
-          guided sequence rather than a metric: it owns the one next action, and
-          in its terminal state it renders a QR the operator scans off the screen.
-          Isolated so a throwing card cannot take the Overview down with it.
-
-          Suppressible downstream: a distribution that disables tailnet outright
-          can remove this surface via `suppressOverviewBuiltin('tailnet-mobile')`
-          rather than patching this file on every sync. Gated OUTSIDE the
-          ErrorBoundary and the spacing wrapper so a suppressed build renders no
-          element at all — leaving the `mb-6` div behind would keep a 24px gap
-          where the card used to be. The core suppresses nothing. */}
-      {!isOverviewBuiltinSuppressed('tailnet-mobile') && (
-        <ErrorBoundary scope="overview-tailnet-mobile" fallback={null}>
+      {/* Extension slot: the single downstream-owned panel, shown under the
+          status on Settings > About. One surface, one owner — a second
+          registration fails loud at the seam rather than negotiating layout
+          here. Absent in the stock build, and isolated so a throwing panel
+          takes only itself down, not the whole page. */}
+      {overviewPanel && OverviewPanelComp ? (
+        <ErrorBoundary scope={`overview-panel:${overviewPanel.id}`} fallback={null}>
           <div className="mb-6">
-            <TailnetMobileCard />
+            <OverviewPanelComp />
           </div>
         </ErrorBoundary>
-      )}
+      ) : null}
+    </>
+  )
+  // Phone access lives on Remote Crew (settings/PhoneAccessSection.tsx).
+  if (only === 'status') return statusPart
+  if (only === 'usage') return <UsageSummaryCard onOpen={() => setView('usage')} />
+
+  return (
+    <>
+      {statusPart}
 
       {/* Deep-surface summary card. The WakaTime report has no card here: its
           `?view=wakatime` drill-in is reached from Settings > Secrets. */}
       <UsageSummaryCard onOpen={() => setView('usage')} />
 
-      {/* Extension slot: the single downstream-owned panel for the region below
-          the summary cards. One surface, one owner — a second registration
-          fails loud at the seam rather than negotiating layout here. Absent in
-          the stock build, and isolated so a throwing panel takes only itself
-          down, not the whole Overview. */}
-      {overviewPanel && OverviewPanelComp ? (
-        <ErrorBoundary scope={`overview-panel:${overviewPanel.id}`} fallback={null}>
-          <div className="mt-6">
-            <OverviewPanelComp />
-          </div>
-        </ErrorBoundary>
-      ) : null}
     </>
   )
 }
