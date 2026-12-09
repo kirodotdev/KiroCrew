@@ -39,6 +39,14 @@ from kiro_crew import _facade_mirror, model_registry
 # literal.
 from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND, resolve_selected_backend
 from kiro_crew.appearance_packs import safe_pack_id as _safe_pack_id
+from kiro_crew.computer_use.types import DEFAULT_ATTACH_SCREENSHOT as _CU_DEFAULT_ATTACH_SCREENSHOT
+from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_DEPTH as _CU_DEFAULT_MAX_TREE_DEPTH
+from kiro_crew.computer_use.types import DEFAULT_MAX_TREE_NODES as _CU_DEFAULT_MAX_TREE_NODES
+from kiro_crew.computer_use.types import (
+    DEFAULT_SCREENSHOT_JPEG_QUALITY as _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
+)
+from kiro_crew.computer_use.types import DEFAULT_SCREENSHOT_MAX_PX as _CU_DEFAULT_SCREENSHOT_MAX_PX
+from kiro_crew.computer_use.types import DEFAULT_TEXT_LIMIT as _CU_DEFAULT_TEXT_LIMIT
 from kiro_crew.config.fields import (  # noqa: F401
     _COLOR_HEX_RE,
     _coerce_int,
@@ -56,12 +64,6 @@ from kiro_crew.config.fields import (  # noqa: F401
 )
 from kiro_crew.config.integration_sections import (  # noqa: F401
     _CONNECT_TIMEOUT_CEILING,
-    _CU_DEFAULT_ATTACH_SCREENSHOT,
-    _CU_DEFAULT_MAX_TREE_DEPTH,
-    _CU_DEFAULT_MAX_TREE_NODES,
-    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-    _CU_DEFAULT_SCREENSHOT_MAX_PX,
-    _CU_DEFAULT_TEXT_LIMIT,
     _DEFAULT_BACKOFF_MAX,
     _DEFAULT_MAX_RECOVERY,
     _DEFAULT_PROBE_FAILS,
@@ -77,7 +79,6 @@ from kiro_crew.config.integration_sections import (  # noqa: F401
     MANAGED_STUB_FOLLOWERS,
     AppSettingsConfig,
     AwsConfig,
-    ComputerUseConfig,
     ExternalRegistryConfig,
     InstancesConfig,
     McpConfig,
@@ -176,6 +177,8 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     MODEL_CONTEXT_TOKENS_MAX,
     MODEL_CONTEXT_TOKENS_MAX_ENTRIES,
     MODEL_CONTEXT_TOKENS_MIN,
+    OPTIMIZER_INSTRUCTIONS_HELP,
+    OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
     ROLE_MODEL_KEYS,
     YOLO_UNTIL_SHUTDOWN,
     _bot_name_char,
@@ -193,6 +196,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     coerce_kas_bundle_url,
     coerce_member_approval_mode,
     coerce_model_context_tokens,
+    coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
@@ -263,6 +267,7 @@ from kiro_crew.config.sections_channels import (  # noqa: F401
     _normalize_threshold_pair,
     _threshold_pct,
 )
+from kiro_crew.config.sections_computer_use import ComputerUseConfig  # noqa: F401
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
     DEFAULT_APPROVAL_MODES,
@@ -288,8 +293,11 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BITBUCKET_CLOUD_HOSTS,
     _BROWSER_LOCAL_HOSTS,
+    _BROWSER_LOCAL_NAME,
+    _BROWSER_LOCAL_NAME_RE,
     _GITHUB_PUBLIC_HOSTS,
     _GITLAB_HOST_NAME_RE,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     _coerce_bitbucket_server_hosts,
@@ -396,6 +404,7 @@ from kiro_crew.config.sections_limits import (  # noqa: F401
     SUBAGENT_AUTO_MAX_CEILING,
     SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
+    TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     TITLE_REFRESH_EVERY_TURNS_MIN,
     TOOL_APPROVAL_TIMEOUT_MAX,
@@ -436,6 +445,7 @@ from kiro_crew.config.sections_shared_crew import (  # noqa: F401
     CREW_CPU_QUOTA_PERCENT,
     CREW_QUEUE_DEPTH,
     MAX_REQUEST_BYTES,
+    NO_CREW_LIMIT,
     PRINCIPAL_CHILD_LIMIT,
     PRINCIPAL_CPU_QUOTA_PERCENT,
     PRINCIPAL_MEMORY_MAX_MB,
@@ -600,6 +610,7 @@ _OWNERS = (
     "kiro_crew.config.sections_telegram",
     "kiro_crew.config.sections_stt",
     "kiro_crew.config.sections_browser",
+    "kiro_crew.config.sections_computer_use",
     "kiro_crew.config.sections_decisions",
     "kiro_crew.config.sections_telemetry",
 )

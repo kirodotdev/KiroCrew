@@ -36,6 +36,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_no_budget_card,
     format_approval_timeout_card,
 )
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
@@ -70,6 +71,7 @@ if TYPE_CHECKING:
         logger,
         pin_human_approval,
         post_linked_approval,
+        read_effective_agent,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
         _reject_invalid_tool,
         _steer_policy_notice,
     )
+    from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
         _deny_override_card_meta,
@@ -364,7 +367,15 @@ async def _on_permission_prompt(
         # Imported here: this body runs on the chat runner module's globals.
         from kiro_crew.dashboard import always_allow_tool
 
-        perm_meta.update(await asyncio.to_thread(always_allow_tool.card_fields, event))
+        # The agent that serves this turn, as the gate reads it for the grant
+        # (``ToolCall.resolved_agent``), never the slot's alias.
+        perm_meta.update(
+            await asyncio.to_thread(
+                always_allow_tool.card_fields,
+                event,
+                resolved_agent=read_effective_agent(client),
+            )
+        )
     if event.takes_rejection_reason and _override_offer is None:
         # The card may ask why: this backend hands a rejection's reason to the
         # model. Not on a deny-rule override card, whose rejection is the rule's
@@ -422,6 +433,19 @@ async def _on_permission_prompt(
             slack_reply_client(
                 state, session_key, slot._slack_channel, turn=turn, notice=APPROVAL_NOTICE
             )
+    # A thread an app linked takes the prompt only while a post of the app's there would
+    # pass. Asked here, BEFORE the card's future exists, as the reconnect wait is. The
+    # answer is for the destination the slot holds when the ask returns, and there is no
+    # await from there to the post below, so the destination asked is the one posted to.
+    _approval_link_withheld = bool(
+        "resolved" not in perm_meta
+        and _override_offer is None
+        and slot._slack_linked
+        and slot._slack_channel
+        and slot._slack_thread_ts
+        and state.slack_client
+        and await slack_approval_withheld(turn, slot)
+    )
     permission_row = slot.append(
         "permission",
         f"{_child_lf_warning}{_safe_title}" if _child_lf_warning else _safe_title,
@@ -478,6 +502,8 @@ async def _on_permission_prompt(
         # would solicit an answer where they are not looking;
         # the dashboard carries the same prompt.
         and not slack_mirror_is_paused(state, session_key)
+        # Nor into a thread an app linked whose rules withhold it (asked above).
+        and not _approval_link_withheld
     ):
         try:
             # A Slack Code channel's own session posts top-level,
@@ -1106,7 +1132,11 @@ async def _on_permission_prompt(
             # running `gh` at all. Same reason the trusted-pattern tier
             # in _on_permission_request tests it.
             if event.is_shell and cmd:
-                await asyncio.to_thread(pin_human_approval, cmd)
+                await asyncio.to_thread(
+                    pin_human_approval,
+                    cmd,
+                    shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+                )
             # The transport floor judges the call again, so it gets the keys the
             # gate was judged with: an override's, or the session's overrides
             # (none for almost every call, which then goes through unchanged).
@@ -1242,11 +1272,19 @@ async def _on_permission_prompt(
             from kiro_crew.slack.turn_requester import forget_turn_requester
 
             forget_turn_requester(slot)
+        # A host auto-decline sends Crew's own reason instead (KAS only): the tool
+        # result then says "not the user" itself. It never becomes _sent_reason, so
+        # nothing above or below treats it as someone's words.
+        _host_reason = (
+            host_reject_kwargs(event, _host_deny_reason, cause=_host_deny_cause).get("reason", "")
+            if _host_deny_cause
+            else ""
+        )
         await _reject_attributed(
             client,
             event.request_id,
             attribution="exempt: interactive user denial",
-            reason=_sent_reason,
+            reason=_sent_reason or _host_reason,
         )
         if _safety_reason:
             _reject_label = tool_row(

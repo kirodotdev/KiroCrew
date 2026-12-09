@@ -1020,7 +1020,11 @@ def test_a_refused_startup_sweep_logs_once_not_once_per_entry(
     with caplog.at_level(logging.DEBUG):
         oof.tighten_data_home(home)
 
-    assert [r.levelno for r in caplog.records if r.levelno >= logging.WARNING] == [logging.WARNING]
+    assert [
+        r.levelno
+        for r in caplog.records
+        if r.name == oof.logger.name and r.levelno >= logging.WARNING
+    ] == [logging.WARNING]
 
 
 def test_without_a_lock_safe_chmod_a_file_is_left_alone(
@@ -1476,4 +1480,6 @@ def test_a_sweep_ended_by_shutdown_logs_no_warning(
         report = oof.tighten_data_home(home, should_stop=lambda: True)
 
     assert report.stopped == oof.SWEEP_STOPPED_FOR_SHUTDOWN
-    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r for r in caplog.records if r.name == oof.logger.name and r.levelno >= logging.WARNING
+    ] == []

@@ -18,6 +18,8 @@ tools, so everything loaded before that answer is paid on every session start. I
 first asks its gateway for both answers, before it loads its configuration or the
 platform (``kiro_crew.mcp_listing_relay``), and relays them. With no such answers
 it builds both itself once the platform has booted (``kiro_crew.mcp_shared_listing``).
+A server that relayed its list boots on the client's first request instead of at
+once, so a session's servers that are never called stay at the size they listed at.
 """
 
 from __future__ import annotations
@@ -54,6 +56,9 @@ EARLY_ANSWERS: dict[str, tuple[str, str]] = {
     "mcp-cron": ("kiro_crew.mcp_cron_tool_list", "SERVER"),
     "mcp-guide": ("kiro_crew.mcp_guide_tool_list", "SERVER"),
     "mcp-mate": ("kiro_crew.mcp_mate_tool_list", "SERVER"),
+    "mcp-work": ("kiro_crew.mcp_work_tool_list", "SERVER"),
+    "mcp-panel": ("kiro_crew.mcp_panel_tool_list", "SERVER"),
+    "mcp-dashboard": ("kiro_crew.mcp_dashboard_tool_list", "SERVER"),
 }
 
 
@@ -211,6 +216,71 @@ def slim_server(argv: list[str]) -> Callable[[], None] | None:
     if root_run_refusal(config_paths.peek_data_home(), argv[0], argv):
         return None
     relayed = _relay_before_boot(argv[0])
+    if relayed is None or not relayed.listed:
+        return _boot(argv, relayed)
+    # The client holds the list: boot when it first asks for something the handlers
+    # serve, not now. A session's servers that are never called stay this small.
+    from kiro_crew.mcp_listing_relay import wait_for_a_request
+    from kiro_crew.platform.tree_liveness import hold_running_tree_lock
+
+    hold_running_tree_lock()  # before the wait: an update must not prune the tree under it
+    if not wait_for_a_request(relayed):
+        return _ended  # the client left before asking for anything
+    try:
+        server = _boot(argv, relayed)
+    except ModuleNotFoundError as exc:
+        if not relayed.missing_module_seen:
+            # The console script heals a missing module and calls this again once
+            # (``_bootstrap._load_healing``): the waiting request stays for that boot.
+            relayed.missing_module_seen = True
+            raise
+        _refuse_waiting_requests(argv[0], relayed, exc)
+        raise
+    except Exception as exc:
+        _refuse_waiting_requests(argv[0], relayed, exc)
+        raise
+    if server is None:
+        # The full CLI runs the server: its loop must still get the request read here.
+        _answer_before_handlers(argv[0], relayed)
+    return server
+
+
+def _ended() -> None:
+    """The server of a client that ended its stream before its first request."""
+
+
+def _refuse_waiting_requests(command: str, relayed: Any, exc: Exception) -> None:
+    """Answer every request *relayed* holds with an error: the boot it waited on failed.
+
+    A server that boots on its first request has already listed its tools, so a boot
+    that fails then (a platform that failed to compose, a handler that cannot import)
+    still ends the process, as at start; the waiting request gets an answer first
+    instead of none. Only a failure no retry follows calls this, so the requests leave
+    ``relayed.pending`` answered once.
+    """
+    from kiro_crew.mcp_shared_wire import respond
+    from kiro_crew.validation_parts import field_engine, wire_envelopes
+
+    kept = []
+    for frame in relayed.pending:
+        try:
+            req_id = wire_envelopes.validate_jsonrpc_request(frame)[1] if frame else None
+        except field_engine.ValidationError as bad:
+            req_id = getattr(bad, "req_id", None)  # the id the loop would answer it under
+        if req_id is None:
+            kept.append(frame)
+            continue
+        respond(
+            req_id,
+            None,
+            error={"code": -32603, "message": f"{command} could not start: {type(exc).__name__}"},
+        )
+    relayed.pending.clear()
+    relayed.pending.extend(kept)
+
+
+def _boot(argv: list[str], relayed: Any) -> Callable[[], None] | None:
+    """The start-up steps after the relay: configuration, platform, early answers, handlers."""
     # The configuration loader, which the relay above must not wait for.
     from kiro_crew.config import config_dir, ensure_data_home
 
@@ -248,9 +318,14 @@ def slim_server(argv: list[str]) -> Callable[[], None] | None:
     except Exception:
         logging.getLogger("kiro_crew").debug("platform boot deferred", exc_info=True)
 
-    _answer_before_handlers(argv[0], relayed)
+    if relayed is None:
+        _answer_before_handlers(argv[0])
     module, func = SLIM_SERVERS[argv[0]]
     server: Callable[[], None] = getattr(importlib.import_module(module), func)
+    if relayed is not None:
+        # The answers are out already; this hands the loop the frames read since. After
+        # the handler import, so an import that fails leaves them where a retry reads them.
+        _answer_before_handlers(argv[0], relayed)
     return server
 
 

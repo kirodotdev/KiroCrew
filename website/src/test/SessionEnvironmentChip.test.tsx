@@ -10,6 +10,7 @@ import SessionEnvironmentChip from '../components/SessionEnvironmentChip'
 import { START_POLL_MS, slotEnvironmentQueryKey, useEnvironmentStartLabel, useSlotRunsHere } from '../components/sessionEnvironmentHooks'
 import { api, type SessionEnvironmentStartStage, type SlotEnvironment } from '../api/client'
 import { ApiError } from '../api/apiError'
+import { newQueryClient } from '../api/queryClient'
 import chatReducer from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
@@ -636,6 +637,112 @@ describe('useEnvironmentStartLabel steps', () => {
     expect(screen.getByText('checking:done')).toBeInTheDocument()
     expect(screen.getByText('connecting:pending')).toBeInTheDocument()
     expect(screen.getByText('starting_agent:pending')).toBeInTheDocument()
+  })
+})
+
+describe('useEnvironmentStartLabel turn-start reads', () => {
+  // One chat as the chat page reads it: the placement read every page mounts
+  // (it has the record cached before the first turn) and the turn indicator's
+  // start label, plus the composer chip's own start label when `chip` is set.
+  function chatPage(slot: string, { placement = true, chip = false } = {}) {
+    const qc = newQueryClient()
+    const page = renderHook(({ slot, running }: { slot: string; running: boolean }) => {
+      useSlotRunsHere(placement ? slot : null)
+      useEnvironmentStartLabel(slot, chip && running)
+      return useEnvironmentStartLabel(slot, running)
+    }, {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+      initialProps: { slot, running: false },
+    })
+    return { qc, ...page }
+  }
+  type Page = ReturnType<typeof chatPage>
+  const settled = (page: Page) => waitFor(() => expect(page.qc.isFetching()).toBe(0))
+  /** What 30 s of age does to a cached record, whatever the hook's staleTime is. */
+  const age = (page: Page) => act(async () => {
+    await page.qc.invalidateQueries({ queryKey: ['slot-environment'], refetchType: 'none' })
+  })
+  const show = (page: Page, slot: string, running: boolean) => act(async () => { page.rerender({ slot, running }) })
+
+  it('reads a stale record once per turn start', async () => {
+    const get = mockEnv(envResponse(null))
+    const page = chatPage('chat-1')
+    await settled(page)
+    const turns = 6
+    const reads: number[] = []
+    for (let i = 0; i < turns; i++) {
+      await age(page)
+      get.mockClear()
+      await show(page, 'chat-1', true)
+      await settled(page)
+      reads.push(get.mock.calls.length)
+      await show(page, 'chat-1', false)
+    }
+    expect(reads).toEqual(Array(turns).fill(1))
+  })
+
+  it.each([
+    ['fresh', 'the turn indicator', false],
+    ['fresh', 'the turn indicator and the composer chip', true],
+    ['stale', 'the turn indicator and the composer chip', true],
+  ])('reads a %s record once when a turn starts with %s on the page', async (record, _readers, chip) => {
+    const get = mockEnv(envResponse(null))
+    const page = chatPage('chat-1', { chip })
+    await settled(page)
+    if (record === 'stale') await age(page)
+    get.mockClear()
+    await show(page, 'chat-1', true)
+    await settled(page)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a chat with no cached record once when its turn starts', async () => {
+    const get = mockEnv(envResponse(null))
+    const page = chatPage('chat-1', { placement: false })
+    await show(page, 'chat-1', true)
+    await settled(page)
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads each chat the page switches to mid-turn once', async () => {
+    const get = mockEnv(envResponse(null))
+    const page = chatPage('chat-1')
+    await settled(page)
+    for (const slot of ['chat-2', 'chat-3']) page.qc.setQueryData(slotEnvironmentQueryKey(slot), envResponse(null))
+    await age(page)
+    get.mockClear()
+    // From an idle chat to one whose turn runs, then on to another running one.
+    await show(page, 'chat-2', true)
+    await settled(page)
+    await show(page, 'chat-3', true)
+    await settled(page)
+    expect(get.mock.calls).toEqual([['chat-2'], ['chat-3']])
+  })
+
+  it('lets a turn that starts while the last read is still in flight share it', async () => {
+    const get = mockEnv(envResponse(null))
+    const page = chatPage('chat-1')
+    await settled(page)
+    let land!: (env: SlotEnvironment) => void
+    get.mockClear().mockReturnValue(new Promise<SlotEnvironment>((resolve) => { land = resolve }))
+    await age(page)
+    await show(page, 'chat-1', true)
+    await show(page, 'chat-1', false)
+    await show(page, 'chat-1', true)
+    expect(get).toHaveBeenCalledTimes(1)
+    await act(async () => { land(envResponse(null)) })
+    await settled(page)
+  })
+
+  it.each([['fresh', false], ['stale', true]])('shows what the turn-start read returns over a %s cached record', async (_age, stale) => {
+    const get = devEnv({ attached: true, starting: null })
+    const page = chatPage('chat-1')
+    await settled(page)
+    if (stale) await age(page)
+    get.mockResolvedValue({ ...envResponse('dev'), attached: false, starting: { stage: 'provisioning', stage_elapsed_s: 4, elapsed_s: 5 } })
+    await show(page, 'chat-1', true)
+    await waitFor(() => expect(page.result.current?.stage).toBe('Starting workspace'))
+    await show(page, 'chat-1', false)
   })
 })
 

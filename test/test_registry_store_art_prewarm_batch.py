@@ -47,9 +47,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.testing.wait import LoopHop, await_until, until_parked
 
-# ---------------------------------------------------------------------------
 # Cancellation settles the copy without recording a partial run
-# ---------------------------------------------------------------------------
 
 
 class TestCopyCancellation:
@@ -283,9 +281,7 @@ class TestScratchDirCancellation:
                     os.rmdir(path)
 
 
-# ---------------------------------------------------------------------------
 # The two call sites
-# ---------------------------------------------------------------------------
 
 
 class TestCallSites:
@@ -486,9 +482,7 @@ class TestCallSites:
             assert rows is rows_by_name[name], "each prewarm gets its own fresh rows"
 
 
-# ---------------------------------------------------------------------------
 # The prewarm batch is bounded in rows, tasks, and retained payload
-# ---------------------------------------------------------------------------
 
 
 class TestPrewarmBatchBounds:
@@ -498,9 +492,7 @@ class TestPrewarmBatchBounds:
     and retains only the slim fields a fetch needs per candidate."""
 
     @pytest.mark.asyncio
-    async def test_an_oversized_index_attempts_at_most_the_cap_and_logs_overflow(
-        self, monkeypatch, caplog
-    ):
+    async def test_an_oversized_index_attempts_at_most_the_cap(self, monkeypatch):
         reg = _pin_registry(monkeypatch, _TRUST_OWNER)
         monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 5)
         attempted: list[str] = []
@@ -517,18 +509,10 @@ class TestPrewarmBatchBounds:
             for i in range(1000)
         ]
 
-        with caplog.at_level("WARNING", logger="kiro_crew.apps.registry"):
-            fetched = await _prewarm_owner_tier_store_assets(reg, rows)
+        fetched = await _prewarm_owner_tier_store_assets(reg, rows)
 
         assert fetched == 5
         assert len(attempted) == 5, "no more than the cap is ever fetched"
-        assert any("more rows than one batch considers" in r.getMessage() for r in caplog.records)
-        # The warning reports the INDEX size and the cap -- not the candidate count
-        # plus overflow, which is neither.
-        assert any("(1000 rows, capped at 5)" in r.getMessage() for r in caplog.records), [
-            r.getMessage() for r in caplog.records
-        ]
-        assert any("the 995 past the cap stay cold" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.asyncio
     async def test_the_task_count_never_exceeds_the_concurrency(self, monkeypatch):
@@ -691,9 +675,7 @@ class TestPrewarmRowFieldCap:
         assert len(calls) == 1
 
 
-# ---------------------------------------------------------------------------
 # One row cannot fill the blob cache with screenshots
-# ---------------------------------------------------------------------------
 
 
 class TestPerRowScreenshotCap:
@@ -768,9 +750,7 @@ class TestPerRowScreenshotCap:
         assert len([d for d in declared if d.startswith("ui/shot-")]) == 30
 
 
-# ---------------------------------------------------------------------------
 # The post-budget cleanup is bounded, and an over-budget cleanup is detached
-# ---------------------------------------------------------------------------
 
 
 class TestBoundedPostBudgetCleanup:
@@ -965,9 +945,7 @@ class TestBoundedPostBudgetCleanup:
         assert reg_mod._PREWARM_CLEANUP_BUDGET >= reg_mod._KILL_GRACE_PERIOD
 
 
-# ---------------------------------------------------------------------------
 # An OUTER cancellation (gateway shutdown) settles the batch, not leaks it
-# ---------------------------------------------------------------------------
 
 
 class TestOuterCancellationSettlesTheBatch:
@@ -1190,9 +1168,7 @@ class TestCancelledBatchLeavesNoUnretrievedException:
         assert await self._handler_reports(_run) == []
 
 
-# ---------------------------------------------------------------------------
 # The row cap bounds preprocessing, not just task creation
-# ---------------------------------------------------------------------------
 
 
 class TestRowCapBoundsPreprocessing:
@@ -1265,9 +1241,7 @@ class TestRowCapBoundsPreprocessing:
         assert len(reads) == 15, "with the cap lifted every row is read"
 
 
-# ---------------------------------------------------------------------------
 # Persist before publish, and the row cap counts rows EXAMINED
-# ---------------------------------------------------------------------------
 
 
 class TestPersistBeforePublish:
@@ -1344,3 +1318,92 @@ class TestTheRowCapCountsExaminedRows:
         ]
         await _prewarm_owner_tier_store_assets(reg, rows)
         assert len(looked) == 6
+
+
+# An index longer than the cap is examined as a moving window
+
+
+class TestThePrewarmWindowMoves:
+    """Each batch of an index longer than ``_PREWARM_MAX_ROWS`` starts where the
+    previous one stopped and wraps, so every row of an unchanged index is examined
+    within ``ceil(rows / cap)`` fresh fetches while one batch still examines at most
+    the cap. With fetches that finish, each examined cold row lands."""
+
+    @staticmethod
+    def _rows(count: int) -> list[dict[str, Any]]:
+        return [
+            _entry(
+                name=f"app-{i}", gitUrl=f"{SIBLING[:-4]}-{i}.git", repo=f"{SIBLING[:-4]}-{i}.git"
+            )
+            for i in range(count)
+        ]
+
+    @staticmethod
+    def _warm_on_fetch(monkeypatch) -> tuple[list[str], list[str]]:
+        """A fetch that lands and makes its row warm, plus a spy on rows examined."""
+        warm: list[str] = []
+        examined: list[str] = []
+        monkeypatch.setattr(reg_mod, "_read_manifest_cache", lambda entry: {"name": entry["name"]})
+
+        def _warm(entry, manifest):
+            examined.append(entry["name"])
+            return entry["name"] in warm
+
+        monkeypatch.setattr(reg_mod, "_store_assets_warm", _warm)
+
+        async def _fetch(entry, registry_name):
+            warm.append(entry["name"])
+            return True
+
+        monkeypatch.setattr(reg_mod, "_fetch_owner_tier_store_assets", _fetch)
+        return warm, examined
+
+    @pytest.mark.asyncio
+    async def test_every_row_of_a_longer_index_is_reached_within_ceil_rows_over_cap(
+        self, monkeypatch
+    ):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 3)
+        warm, examined = self._warm_on_fetch(monkeypatch)
+        rows = self._rows(7)
+
+        for _ in range(3):  # ceil(7 / 3)
+            examined.clear()
+            await _prewarm_owner_tier_store_assets(reg, rows)
+            assert len(examined) <= 3, examined
+
+        assert sorted(warm) == sorted(r["name"] for r in rows), warm
+        assert len(warm) == len(set(warm)), "no row is fetched twice"
+
+    @pytest.mark.asyncio
+    async def test_the_window_wraps_past_the_end_of_the_index(self, monkeypatch):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 3)
+        _warm, examined = self._warm_on_fetch(monkeypatch)
+        rows = self._rows(4)
+
+        seen: list[list[str]] = []
+        for _ in range(3):
+            examined.clear()
+            await _prewarm_owner_tier_store_assets(reg, rows)
+            seen.append(list(examined))
+
+        assert seen == [
+            ["app-0", "app-1", "app-2"],
+            ["app-3", "app-0", "app-1"],
+            ["app-2", "app-3", "app-0"],
+        ]
+
+    @pytest.mark.asyncio
+    async def test_an_index_that_fits_the_cap_keeps_no_position(self, monkeypatch):
+        reg = _pin_registry(monkeypatch, _TRUST_OWNER)
+        monkeypatch.setattr(reg_mod, "_PREWARM_MAX_ROWS", 3)
+        _warm, examined = self._warm_on_fetch(monkeypatch)
+        await _prewarm_owner_tier_store_assets(reg, self._rows(7))
+        assert reg_mod._PREWARM_NEXT_ROW, "a longer index keeps its position"
+
+        examined.clear()
+        await _prewarm_owner_tier_store_assets(reg, self._rows(2))
+
+        assert examined == ["app-0", "app-1"], "a fitting index starts at the top"
+        assert reg_mod._PREWARM_NEXT_ROW == {}

@@ -25,6 +25,15 @@ describe('sidebarSearchHits', () => {
     expect([...hits.snippets]).toEqual([['a', '…the memory store…']])
   })
 
+  it('keeps the spans of a snippet the trim left as it was sent, and none for one it changed', () => {
+    const hits = sidebarSearchHits([
+      { key: 'a', snippet: 'the memory store', marks: [[4, 10]] },
+      { key: 'b', snippet: '  padded memory', marks: [[9, 15]] },
+      { key: 'c', snippet: 'no spans' },
+    ], null)
+    expect([...hits.marks]).toEqual([['a', [[4, 10]]]])
+  })
+
   it('drops a remote row, whose key names a session on another gateway', () => {
     const hits = sidebarSearchHits([{ key: 'a', snippet: 'peer text', instance_id: 'inst-a' }], null)
     expect(hits.ranks.size).toBe(0)
@@ -76,6 +85,14 @@ describe('SearchHitTail', () => {
     expect(queryByTestId('dot')).not.toBeNull()
     expect(container.querySelector('[data-session-search-snippet]')?.textContent).toBe('…the memory store…')
     expect(container.querySelector('[data-session-search-snippet] strong')?.textContent).toBe('memory')
+  })
+
+  it('marks the spans the gateway sent, so two words that match apart are both marked', () => {
+    const text = '…we retry the call because the budget is low…'
+    const marks = new Map([['k', [[4, 9], [31, 37]] as Array<[number, number]>]])
+    const marked = makeSidebarSearchView('retry budget', new Map([['k', text]]), {}, new Map(), marks)
+    const { container } = tail(local('k'), preview, marked)
+    expect([...container.querySelectorAll('[data-session-search-snippet] strong')].map(n => n.textContent)).toEqual(['retry', 'budget'])
   })
 
   it('keeps a state line as the one tail line, drawing no snippet beside it', () => {

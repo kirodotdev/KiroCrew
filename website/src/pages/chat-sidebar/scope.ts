@@ -34,6 +34,7 @@ import type { useResumeAll } from './resumeAll'
 import type { useSidebarReveal } from './reveal'
 import type { SidebarRows } from './rows'
 import type { useSearchMatches } from './search'
+import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
 import type { useSessionSources } from './sessionSources'
@@ -198,6 +199,8 @@ export interface SidebarScope {
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
   setSlotFilter: SetState<string>
+  /** "Search in this folder": the folder the session search keeps to (./searchScope). */
+  searchScope: SearchScope
   historyFilter: string
   setHistoryFilter: SetState<string>
   hasRemoteExecutedRow: boolean
@@ -223,6 +226,8 @@ export interface SidebarScope {
   setFolderCleanupOpen: SetState<boolean>
   /** Opens the folder cleanup on one folder's tree (folder ⋮ → "Close sessions and delete…"). */
   setFolderCleanupRoot: SetState<ChatFolder | null>
+  /** Opens the close-only panel on one folder's tree (folder ⋮ → "Close all sessions"); no folder is deleted. */
+  setFolderCloseAllRoot: SetState<ChatFolder | null>
   setManageTagsOpen: SetState<boolean>
   broadcastOpen: boolean
   setBroadcastOpen: SetState<boolean>

@@ -511,10 +511,14 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     issue_key = f"{ref.owner}-{ref.number}" if ref.owner else f"{ref.repo}-{ref.number}"
     # Preserve the context path prefix from the validated URL (e.g. /jira in
     # https://corp.example/jira/browse/PROJ-123) so Server/DC instances
-    # behind a reverse proxy reach the correct REST endpoint.
+    # behind a reverse proxy reach the correct REST endpoint. Jira Cloud has
+    # no context path: its REST API lives at the site root even when a link
+    # was copied as https://acme.atlassian.net/jira/browse/PROJ-123, where
+    # /jira is a web-app route, so a Cloud prefix is dropped rather than
+    # sent to a URL that answers with the HTML app.
     parsed = urlparse(ref.url)
     browse_idx = parsed.path.find("/browse/")
-    context_path = parsed.path[:browse_idx] if browse_idx > 0 else ""
+    context_path = "" if is_cloud else (parsed.path[:browse_idx] if browse_idx > 0 else "")
     base_url = f"https://{ref.host}{context_path}"
     # `*all` adds every field, custom ones included; `expand=names,schema` maps
     # each field id to the display name the panel shows and to its type.
@@ -600,20 +604,23 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
 
     # Comments
     comment_obj = fields.get("comment") or {}
-    comment_list = projection._as_list(
+    read_comments = projection._as_list(
         comment_obj.get("comments") if isinstance(comment_obj, dict) else []
     )
+    comment_list = read_comments[:_JIRA_MAX_COMMENTS]
     partial_sections: list[str] = []
     total_comments = (
         projection._int_or_zero(comment_obj.get("total"))
         if isinstance(comment_obj, dict)
-        else len(comment_list)
+        else len(read_comments)
     )
-    if total_comments > len(comment_list):
+    # Partial when the issue holds more than the panel keeps: comments the read
+    # left out and comments the cap cuts from the read are the same loss.
+    if max(total_comments, len(read_comments)) > len(comment_list):
         projection._mark_partial(partial_sections, "comments")
 
     comments = []
-    for c in comment_list[:_JIRA_MAX_COMMENTS]:
+    for c in comment_list:
         c_author = projection._as_dict(c.get("author"))
         c_body_raw = c.get("body")
         if isinstance(c_body_raw, dict):

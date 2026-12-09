@@ -15,9 +15,8 @@ Register fields match :meth:`PoolKey.from_register`; hashes use SHA-256
 (stdlib). Bridge phase is NOT wrapped in a timeout (learned correction
 — a single timeout around a long-lived session silently kills healthy
 streams). Import budget: stdlib, ``transport`` and the stdlib-only leaves it
-needs to connect. The stub runs once per session per MCP server, so anything
-else -- pool, config, metrics, the caller and cleanup helpers -- is imported by
-the function that uses it (see :data:`_DEFERRED`), and
+needs to connect. The stub runs once per session per MCP server, so what it may
+load while bridging is bounded (see the import-budget comment below), and
 ``test_mcp_gateway_stub_import_budget.py`` holds the line.
 """
 
@@ -29,13 +28,15 @@ import contextlib
 import importlib as _importlib
 import logging
 import os
+import re
 import signal
 import sys
 import sys as _sys
-from typing import TYPE_CHECKING, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from kiro_crew import _facade_mirror
 from kiro_crew.executors import configure_default_executor, subprocess_executor
+from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags, format_pool_label
 from kiro_crew.mcp_gateway.stub_bridge import (
     StubSession,
@@ -89,11 +90,12 @@ from kiro_crew.mcp_gateway.stub_register import (
 #   Register payload and connects on every start -- so importing them here
 #   rather than inside a function changes when, not whether, and the eager
 #   spelling is the readable one.
-# * ``mcp_gateway.pool``, ``metrics.events`` and ``jsonl_util`` are NOT on that
-#   path, and ``pool`` in particular costs the whole config package (its body
-#   resolves the read-buffer ceiling, which reads config). They are imported by
-#   the function that needs them: a reconnect counter, a fallback record, a
-#   degrade check. ``test_mcp_gateway_stub_import_budget.py`` holds that line.
+# * ``mcp_gateway.pool`` and ``jsonl_util`` are NOT on that path, and ``pool``
+#   in particular costs the whole config package (its body resolves the
+#   read-buffer ceiling, which reads config). They are imported by the function
+#   that needs them: a fallback record, a degrade check. The stub records no
+#   metric: the daemon counts a reconnect, so the stub never builds a recorder.
+#   ``test_mcp_gateway_stub_import_budget.py`` holds that line.
 #
 # The ceiling the stub DOES need comes from the stdlib-only ``read_limits``
 # leaf, and the pool label it logs comes from ``hashing.format_pool_label``, so neither
@@ -114,7 +116,26 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     overlay that spells the flags out directly parses the same way.
     """
     argv = expand_stub_flags(sys.argv[1:] if argv is None else argv)
-    p = argparse.ArgumentParser(
+    args = _flag_parser().parse_args(argv)
+    if args.socket is None:
+        args.socket = (
+            os.environ.get("KIROCREW_MCP_SOCKET")
+            or os.environ.get("MC_MCP_SOCKET")
+            or _default_socket_path()
+        )
+    return args
+
+
+def _flag_parser(
+    parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
+    """The parser of the stub's own flags: the one statement of what each flag means.
+
+    It reads nothing but the argv it is handed, so :func:`read_stub_flags` can ask
+    it about a launch that is not running. ``--socket`` is left ``None`` when
+    absent; :func:`_parse_args` fills it from this process.
+    """
+    p = parser_class(
         prog="kirocrew-mcp-stub",
         description="KiroCrew MCP shim: proxies kiro-cli stdio to the local gateway",
     )
@@ -193,10 +214,7 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
             "gets applied to a shared backend."
         ),
     )
-    p.add_argument(
-        "--socket",
-        default=os.environ.get("KIROCREW_MCP_SOCKET") or os.environ.get("MC_MCP_SOCKET") or _default_socket_path(),
-    )
+    p.add_argument("--socket", default=None)
     p.add_argument("--real-stub", default=None, dest="real_stub")
     # The read ceiling, pre-resolved from config by the rewriter that wrote this
     # overlay. Taking it on argv is what keeps a running stub out of the config
@@ -205,7 +223,49 @@ def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     # ``int``: an unparsable value must degrade to the resolver, and argparse's
     # own int conversion would exit the process instead.
     p.add_argument("--read-limit", default=None, dest="read_limit")
-    return p.parse_args(argv)
+    return p
+
+
+#: An interpreter switch that takes no argument: the only kind of token a stub
+#: launch carries ahead of ``-m`` (``platform_compat.isolated_python_argv``).
+_BARE_INTERPRETER_SWITCH = re.compile(r"-[BEIOPRSbdqsuv]+")
+
+
+class _FlagReader(argparse.ArgumentParser):
+    """:func:`_flag_parser` for an argv that is read, not run: a refused argv raises."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        # No ``-h``: the built-in help action prints and exits, and a read does neither.
+        super().__init__(add_help=False, **kwargs)
+
+    def error(self, message: str) -> NoReturn:
+        raise ValueError(message)
+
+
+def read_stub_flags(args: Any) -> Optional[argparse.Namespace]:
+    """The flags the stub launched by an ``mcpServers`` entry's *args* would run with.
+
+    ``None`` when *args* is not a list of strings, does not run this module
+    (``-m`` :data:`~kiro_crew.mcp_gateway.STUB_MODULE`, behind nothing but
+    interpreter switches that take no argument), carries a flag envelope that
+    cannot be read, or holds flags the stub's parser refuses: such a stub exits
+    before it serves. The tokens after the module are read as the launched
+    process reads them, envelope splice then that same parser, so a flag is seen
+    exactly where a started stub sees it and a flag's value is never taken for a
+    flag. ``socket`` is ``None`` unless the argv names one.
+    """
+    if not isinstance(args, list) or not all(isinstance(token, str) for token in args):
+        return None
+    for i, token in enumerate(args[:-1]):
+        if token == "-m" and args[i + 1] == STUB_MODULE:
+            try:
+                return _flag_parser(_FlagReader).parse_args(expand_stub_flags(args[i + 2 :]))
+            except ValueError:
+                return None
+        if not _BARE_INTERPRETER_SWITCH.fullmatch(token):
+            # A script, ``-c`` or a switch with a value: Python runs that, not ``-m``.
+            return None
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -341,6 +401,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BINARY_HASH_CAP_BYTES,
         _CONFIG_SNAPSHOT_PLACEHOLDER,
         _KIROCREW_MCP_SUBCOMMANDS,
+        _SCRIPT_SUFFIXES,
         _ancestor_pids,
         _binary_version,
         _crew_home,
@@ -470,13 +531,19 @@ def _attested_control_plane(args: argparse.Namespace) -> bool:
     then does a confined session keep the broker path, since gatewayd runs that
     launch by attestation and never in the shared sandbox; run here it would lose
     the authenticated gateway path. A reserved name with any other launch runs per
-    chat like a third-party server. Fails closed. Imported only on this branch.
+    chat like a third-party server. The env judged is the server's declared env,
+    not this stub's inherited one. Fails closed. Imported only on this branch.
     """
     from kiro_crew.mcp_gateway import stub_fallback, stub_register
 
     try:
         return stub_fallback._fallback_target_is_own_control_plane(
-            args, stub_register._resolve_target_args(args), dict(os.environ)
+            args,
+            stub_register._resolve_target_args(args),
+            # gatewayd's launch drops every inherited LD_*/DYLD_*/PYTHON* key
+            # (daemon/launch.py env_target_resolver), the only keys the verdict
+            # reads, so only the declared env can deny it.
+            stub_register._parse_env_file(getattr(args, "env_file", "") or ""),
         )
     except Exception:  # noqa: BLE001 -- not attested: the closed side
         return False

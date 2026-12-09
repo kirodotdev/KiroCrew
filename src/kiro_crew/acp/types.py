@@ -702,12 +702,14 @@ class JsonRpcMessage:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "JsonRpcMessage":
         """Build a JsonRpcMessage from a parsed JSON-RPC frame."""
+        params = data.get("params")
         return cls(
             id=data.get("id"),
             method=data.get("method"),
             result=data.get("result"),
             error=data.get("error"),
-            params=data.get("params"),
+            # ACP params are always an object; every reader calls ``.get`` on them.
+            params=params if isinstance(params, dict) else None,
         )
 
     def is_response_for(self, req_id: int) -> bool:
@@ -921,6 +923,8 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
+    stale_idle_secs: float | None = None
     request_id: str | int = ""
     options: list[dict[str, str]] = field(default_factory=list)
     #: The offered allow ids by kind (``"once"``/``"always"``), as the builder classified them.
@@ -968,6 +972,11 @@ class AcpEvent:
     #: terminal state and has to be recorded as failed rather than left open and
     #: swept up later as an unknown outcome.
     tool_status: str = ""
+    #: ``_meta.kiro.mcpApp`` on a terminal KAS ``tool_call_update``: the MCP App
+    #: the call names, as KAS sent it (:mod:`kiro_crew.acp.kas_mcp_apps`), and the
+    #: update's ``rawInput``, the arguments the view is initialized with.
+    mcp_app: dict | None = None
+    mcp_app_input: dict | None = None
     usage: TurnUsage = field(default_factory=TurnUsage)
     raw_tool_params: dict | None = (
         None  # original tool params before diff conversion (for file-chip snapshots)
@@ -1191,6 +1200,10 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: True when the shell this request's command would run in on Windows is KNOWN
+    #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
+    #: False keeps the name-grant profile refusal.
+    shell_loads_no_profile: bool = False
     # Canonical, NON-model-authored tool identity from adapter-authored
     # ``_meta.kiro`` or ``_meta.goose`` (see ``_dispatch._kiro_tool_name``).
     # ``title`` is LLM-authored prose — for shell tools ``select_tool_title``

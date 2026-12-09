@@ -19,14 +19,19 @@ exactly one ``unknown`` node naming the construct, and every node found inside i
 marked ``certain: False``:
 
 * ``if`` / ``for`` / ``while`` / ``async for`` / ``try`` (``except*`` too) /
-  ``match``, a conditional expression, and a comprehension — may not run, or may run a number of times only
+  ``match``, a conditional expression, the part of an ``and`` / ``or`` or a chained
+  comparison the run may skip, an ``assert`` message (each fenced only when it draws
+  something), and a comprehension — may not run, or may run a number of times only
   the run knows.
 * ``ctx.parallel(<not a literal list or tuple>)`` — fan-out width is a runtime value.
 * ``ctx.pipeline(...)`` — width times stage count, both runtime.
 * ``ctx.workflow(...)`` — a nested workflow, whose own body is not read here.
-* ``ctx.phase(<not a literal string>)`` — work certainly happens, under a name only
-  the run knows, so it cannot be paired with a ``phase_started`` event at all.
-* ``<helper>(...)`` where ``helper`` is defined in the script — the validator
+* ``ctx.phase(<not a literal string>)``, and a ``ctx.agent(..., phase=...)`` whose value is
+  neither a string literal nor a falsy constant — work certainly happens, under a name
+  only the run knows, so it cannot be paired with a ``phase_started`` event at all.
+* ``<helper>(...)`` where ``helper`` is defined in the script — inside the
+  entrypoint, or at module level and either handed the context or reading the
+  injected global ``ctx`` (itself or through another such helper) — the validator
   deliberately does not scan helper bodies for the ``ctx`` surface, and neither does
   this, so the region is reported as unpredictable rather than as empty.
 
@@ -67,10 +72,11 @@ MAX_LABEL_CHARS = 60
 MAX_PHASE_TITLE_CHARS = 120
 
 # The runner's OWN cut for an agent whose label falls back to the prompt: it emits
-# ``label or prompt[:40]``. A preview that reached for MAX_LABEL_CHARS here would draw
-# sixty characters where the run then shows forty, so the planned box would rename
-# itself the moment it lit up. ``test_runner_prompt_label_cut_has_not_moved`` fails if
-# the runner's forty ever changes.
+# ``label or _fallback_label(str(prompt))``, the first forty characters of the redacted
+# prompt. A preview that reached for MAX_LABEL_CHARS here would draw sixty characters
+# where the run then shows forty, so the planned box would rename itself the moment it
+# lit up. ``test_runner_prompt_label_cut_has_not_moved`` fails if the runner's forty
+# ever changes.
 RUNNER_PROMPT_LABEL_CHARS = 40
 
 # Every ``ctx`` method this module draws something for. Read by ``_visit_call``, so it
@@ -138,6 +144,11 @@ _BRANCHING_EXPRS: tuple[tuple[type, str], ...] = (
 # The entrypoint every workflow script must define (enforced by ``validate``).
 _ENTRYPOINT = "workflow"
 
+# The global the runner binds the context to (``context.build_safe_globals``), so a
+# module-level helper reaches it without being handed it. Not imported: this module
+# is a leaf (GATE F1); ``test_workflows_preview_module_helper`` pins the two equal.
+_INJECTED_CTX = "ctx"
+
 # Title of the phase that holds work appearing before the first ``ctx.phase()``. The
 # runner tags those events with an empty phase, so the consumer pairs them by the
 # same empty title.
@@ -177,15 +188,19 @@ def _unwrap(node: ast.AST) -> ast.AST:
 def _agent_label(call: ast.Call) -> str:
     """Best label for an ``agent`` node, mirroring the runner's own choice.
 
-    The runner emits ``label or prompt[:40]``, and each word of that expression matters
-    here. ``or`` means an EMPTY ``label=""`` loses to the prompt exactly as a missing one
-    does. ``prompt`` is positional-or-keyword in the DSL, so both spellings are read.
-    ``[:40]`` is the runner's cut, not MAX_LABEL_CHARS, which bounds a label the runner
-    never cut. Getting any of the three wrong renames the planned box the moment it runs.
+    The runner emits ``label or _fallback_label(str(prompt))``, which cuts the redacted
+    prompt to ``[:40]``, and three parts of that matter here. ``or`` means an EMPTY
+    ``label=""`` loses to the prompt exactly as a missing one does. ``prompt`` is
+    positional-or-keyword in the DSL, so both spellings are read. ``[:40]`` is the
+    runner's cut, not MAX_LABEL_CHARS, which bounds a label the runner never cut.
+    Getting any of the three wrong renames the planned box the moment it runs.
 
-    Redaction still outranks byte-parity: ``_bounded`` scrubs before cutting, so a prompt
-    carrying a credential yields a label the run will not match. That is the intended
-    trade -- the alternative is publishing the fragment.
+    Redaction still outranks byte-parity for an explicit ``label=``: the runner emits it as
+    written, while ``_bounded`` scrubs it before cutting, so a label carrying a credential
+    is drawn differently from the one the run emits. That is the intended trade -- the
+    alternative is publishing the fragment. When the preview and the run both fall back to
+    the same literal prompt, they match, because ``_fallback_label`` also redacts the
+    whole prompt before its cut.
 
     When neither label nor prompt is a literal the node still exists, because the call
     certainly does; it simply has no name to show.
@@ -221,6 +236,62 @@ def _local_function_names(entry: ast.AST) -> set[str]:
     return names
 
 
+def _module_functions(tree: ast.Module) -> dict[str, _FuncDef]:
+    """Module-level ``def`` / ``async def`` helpers other than the entrypoint, by name."""
+    return {
+        stmt.name: stmt
+        for stmt in tree.body
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name != _ENTRYPOINT
+    }
+
+
+def _ctx_reading_helpers(helpers: dict[str, _FuncDef]) -> set[str]:
+    """The module-level helpers that can reach the context without being handed it.
+
+    One whose body names the injected global ``ctx``, or calls another helper that
+    does. A helper that reaches neither can start work only through an argument,
+    which ``_hands_over`` reads at the call site.
+    """
+    reading: set[str] = set()
+    callees: dict[str, set[str]] = {}
+    for name, func in helpers.items():
+        names = {n.id for n in ast.walk(func) if isinstance(n, ast.Name)}
+        if _INJECTED_CTX in names:
+            reading.add(name)
+        callees[name] = names & helpers.keys()
+    grew = True
+    while grew:
+        grew = False
+        for name, called in callees.items():
+            if name not in reading and called & reading:
+                reading.add(name)
+                grew = True
+    return reading
+
+
+def _hands_over(call: ast.Call, name: str) -> bool:
+    """True when *name* itself is an argument of *call*, positional or keyword.
+
+    A direct element of a literal ``*[...]`` / ``**{...}`` counts too. A deeper
+    reference such as ``{"n": ctx.args}`` hands over a value read off the context,
+    not the context.
+    """
+    values: list[ast.AST] = []
+    for arg in call.args:
+        inner = _unwrap(arg)
+        if isinstance(inner, ast.Starred) and isinstance(inner.value, (ast.List, ast.Tuple)):
+            values.extend(inner.value.elts)
+        else:
+            values.append(inner)
+    for kw in call.keywords:
+        if kw.arg is None and isinstance(kw.value, ast.Dict):
+            values.extend(kw.value.values)
+        else:
+            values.append(kw.value)
+    unwrapped = [_unwrap(v) for v in values]
+    return any(isinstance(v, ast.Name) and v.id == name for v in unwrapped)
+
+
 def _find_entrypoint(tree: ast.Module) -> Optional[_FuncDef]:
     """The module-level ``workflow`` function, sync or async, else None."""
     for stmt in tree.body:
@@ -254,13 +325,23 @@ class _Planner:
     — a phase opened inside a ``with`` block stays current after the block ends.
     """
 
-    def __init__(self, ctx_name: str, local_functions: set[str]) -> None:
+    def __init__(
+        self,
+        ctx_name: str,
+        local_functions: set[str],
+        module_functions: set[str],
+        ctx_reading_helpers: set[str],
+    ) -> None:
         self._ctx = ctx_name
         self._locals = local_functions
+        self._module_functions = module_functions
+        self._ctx_readers = ctx_reading_helpers
         self._phases: list[dict[str, Any]] = []
         self._current: Optional[dict[str, Any]] = None
         self._nodes = 0
         self.truncated = False
+        # Set by ``_visit_maybe`` while the part it walks has drawn nothing yet.
+        self._fence_owed = False
 
     # --- accumulation -------------------------------------------------------
 
@@ -292,6 +373,10 @@ class _Planner:
 
     def _add(self, kind: str, label: str, *, certain: bool, phase: Optional[str] = None) -> None:
         """Append one node, to *phase* when named explicitly, else to the current one."""
+        if self._fence_owed:
+            # The first node a part the run may skip draws: its fence goes in front.
+            self._fence_owed = False
+            self._add("unknown", "if", certain=False)
         if self._nodes >= MAX_PLAN_NODES:
             self.truncated = True
             return
@@ -311,6 +396,26 @@ class _Planner:
         target["nodes"].append({"kind": kind, "label": label, "certain": certain})
         self._nodes += 1
 
+    def _add_agent(self, call: ast.Call, *, certain: bool) -> None:
+        """One ``ctx.agent`` box, filed where the runner files it: ``phase or`` the current.
+
+        A falsy constant (``phase=""``, ``phase=None``) keeps the current phase, as the
+        runner's ``or`` does. Any other value that is not a string literal names a phase
+        only the run knows, so it is fenced like ``ctx.phase(<not a literal>)``. A box
+        that may not run, filed into a named phase, is fenced there too: the enclosing
+        region's own marker sits in the current phase only.
+        """
+        value = next((kw.value for kw in call.keywords if kw.arg == "phase"), None)
+        if isinstance(value, ast.Constant) and not value.value:
+            value = None
+        phase = _literal_str(value)
+        if value is not None and phase is None:
+            self._add("unknown", "phase", certain=False)
+            certain = False
+        elif phase is not None and not certain:
+            self._add("unknown", "phase", certain=False, phase=phase)
+        self._add("agent", _agent_label(call), certain=certain, phase=phase)
+
     # --- statements ---------------------------------------------------------
 
     def visit_body(self, body: list[ast.stmt], *, certain: bool) -> None:
@@ -329,6 +434,9 @@ class _Planner:
                 for inner in _branch_bodies(stmt):
                     self.visit_body(inner, certain=False)
                 return
+        if isinstance(stmt, ast.Assert):
+            self._visit_maybe([stmt.test], [stmt.msg] if stmt.msg else [], certain=certain)
+            return
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             self._visit_with(stmt, certain=certain)
             return
@@ -381,6 +489,24 @@ class _Planner:
                 body_certain = False
         self.visit_body(stmt.body, certain=body_certain)
 
+    def _visit_maybe(self, always: list[ast.expr], maybe: list[ast.expr], *, certain: bool) -> None:
+        """Walk *always*, then *maybe*, which the run may skip, behind one owed fence.
+
+        ``a or b`` / ``a and b`` (``b`` runs only when ``a`` left the answer open),
+        ``x < y < z`` (``z`` only when ``x < y``) and ``assert t, m`` (``m`` only when ``t``
+        fails) are conditional expressions spelled another way, so *maybe* is fenced and
+        uncertain the same way. The fence is owed, not drawn: ``_add`` draws it in front of
+        the first node *maybe* draws, so ``args.get("x") or "default"`` gets none.
+        """
+        for node in always:
+            self._visit_expr(node, certain=certain)
+        owed = self._fence_owed
+        self._fence_owed = True
+        for node in maybe:
+            self._visit_expr(node, certain=False)
+        # Still owed only when an enclosing part owed it and *maybe* drew nothing.
+        self._fence_owed = owed and self._fence_owed
+
     # --- expressions --------------------------------------------------------
 
     def _visit_expr(self, node: ast.AST, *, certain: bool) -> None:
@@ -399,6 +525,14 @@ class _Planner:
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
+        if isinstance(node, ast.BoolOp):
+            self._visit_maybe(node.values[:1], node.values[1:], certain=certain)
+            return
+        if isinstance(node, ast.Compare):
+            self._visit_maybe(
+                [node.left, node.comparators[0]], node.comparators[1:], certain=certain
+            )
+            return
         for node_type, word in _BRANCHING_EXPRS:
             if isinstance(node, node_type):
                 self._add("unknown", word, certain=False)
@@ -414,11 +548,7 @@ class _Planner:
         """Model *call* if it is one this module draws. True when fully consumed."""
         method = _ctx_method(call, self._ctx)
         if method == "agent":
-            phase = None
-            for kw in call.keywords:
-                if kw.arg == "phase":
-                    phase = _literal_str(kw.value)
-            self._add("agent", _agent_label(call), certain=certain, phase=phase)
+            self._add_agent(call, certain=certain)
             return True
         if method == "parallel":
             self._visit_parallel(call, certain=certain)
@@ -446,6 +576,14 @@ class _Planner:
         if isinstance(call.func, ast.Name) and call.func.id in self._locals:
             self._add("unknown", "helper", certain=False)
             return False
+        if (
+            isinstance(call.func, ast.Name)
+            and call.func.id in self._module_functions
+            and (call.func.id in self._ctx_readers or _hands_over(call, self._ctx))
+        ):
+            # A module-level helper that can reach the context: its body is not read either.
+            self._add("unknown", "helper", certain=False)
+            return False
         return False
 
     def _visit_parallel(self, call: ast.Call, *, certain: bool) -> None:
@@ -460,7 +598,7 @@ class _Planner:
                 inner = _unwrap(inner.body)
             if _ctx_method(inner, self._ctx) == "agent":
                 assert isinstance(inner, ast.Call)  # _ctx_method implies Call
-                self._add("agent", _agent_label(inner), certain=certain)
+                self._add_agent(inner, certain=certain)
             else:
                 # A task that is not literally an agent call — a helper thunk, a
                 # nested parallel, anything. One node, no claim about its contents.
@@ -507,6 +645,12 @@ def plan_from_source(source: str) -> Optional[dict[str, Any]]:
     params = entry.args.posonlyargs + entry.args.args
     if not params:
         return None
-    planner = _Planner(params[0].arg, _local_function_names(entry))
+    helpers = _module_functions(tree)
+    planner = _Planner(
+        params[0].arg,
+        _local_function_names(entry),
+        set(helpers),
+        _ctx_reading_helpers(helpers),
+    )
     planner.visit_body(entry.body, certain=True)
     return planner.result()

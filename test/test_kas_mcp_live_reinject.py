@@ -50,6 +50,7 @@ def _handle(**overrides: object) -> SimpleNamespace:
         child_fidelity_aware=False,
         delete_delay_secs=0.0,
         keepalive_routed=False,
+        holds_engine_state=False,
         set_model=AsyncMock(),
         # Each handle has its own report, as each session/load does.
         mcp_session_report=MagicMock(return_value=McpSessionReport()),
@@ -190,6 +191,38 @@ class TestTheApply:
         provider.reclaim.assert_called_once_with()  # type: ignore[attr-defined]
 
     @pytest.mark.asyncio
+    async def test_the_outer_provider_says_pending_until_the_reload_is_handed_over(
+        self,
+    ) -> None:
+        """The mark is consumed before the load's first await, while the slot still
+        holds the old session's report; the outer provider keeps saying pending
+        until the apply returns, so that report is not read as the reloaded one."""
+        from kiro_crew.providers.acp import AcpProvider
+
+        runtime = _runtime()
+        loading = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _load(*_args: object, **_kwargs: object) -> SimpleNamespace:
+            loading.set()
+            await release.wait()
+            return runtime.new_handle
+
+        runtime.load_session = _load
+        provider = _provider(runtime)
+        outer = AcpProvider.__new__(AcpProvider)  # no spawn
+        outer._client = provider
+        provider.mark_mcp_config_changed()
+        task = asyncio.create_task(provider.apply_pending_mcp_reinjection())
+        await await_until(loading, what="the parked reload")
+        assert provider._mcp_reinject_pending is False
+        assert outer.mcp_reinject_pending is True
+        release.set()
+        await await_until(task, what="the re-inject apply")
+        assert provider._handle is runtime.new_handle
+        assert outer.mcp_reinject_pending is False
+
+    @pytest.mark.asyncio
     async def test_the_chats_consent_hook_follows_the_reloaded_handle(self) -> None:
         """The evict drops the session's consent hook with its registration, so the
         load installs the chat's hook again, testing the new handle for a turn."""
@@ -266,12 +299,9 @@ class TestTheApply:
         assert load["_meta"]["kiro"]["settings"]["memory"] == {"mode": mode, "reflection": False}
 
     @pytest.mark.asyncio
-    async def test_a_session_that_stated_no_policy_reloads_without_one_after_the_setting_turns_on(
-        self, monkeypatch
-    ) -> None:
-        """A live SID keeps its own policy: turning orchestrator memory on does
-        not make its reload ask for ``disabled`` against the engine's stored record."""
-        from kiro_crew.acp import kas_memory
+    async def test_a_session_that_stated_no_policy_reloads_without_one(self, monkeypatch) -> None:
+        """A live SID keeps its own policy: one that stated none does not make its
+        reload ask for ``disabled`` against the engine's stored record."""
         from kiro_crew.acp.harness import SessionExtras
 
         runtime, _, _ = _make_runtime()
@@ -295,7 +325,6 @@ class TestTheApply:
 
         monkeypatch.setattr(runtime, "_send_and_await", send)
         monkeypatch.setattr(runtime, "_kas_custom_agents", agents)
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
         old = _handle()
         provider = AcpSessionProvider(old, runtime, session_key="dashboard:abc", kas_memory_mode="")
         provider.reclaim = MagicMock()  # type: ignore[method-assign]
@@ -409,6 +438,15 @@ class TestTheApply:
         # The registry /api/session-keepalive reads still holds this provider, so the
         # new handle keeps timing its calls on Kiro Crew's own servers.
         assert runtime.new_handle.keepalive_routed is True
+
+    @pytest.mark.asyncio
+    async def test_what_the_engine_held_before_the_reload_it_still_holds(self) -> None:
+        """A reload of the same session with no replay must not read as never run."""
+        runtime = _runtime()
+        provider = _provider(runtime, _handle(holds_engine_state=True))
+        provider.mark_mcp_config_changed()
+        await provider.apply_pending_mcp_reinjection()
+        assert runtime.new_handle.holds_engine_state is True
 
     @pytest.mark.asyncio
     async def test_an_inherited_model_the_load_re_applied_stands(self) -> None:

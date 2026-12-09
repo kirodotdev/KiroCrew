@@ -32,6 +32,7 @@ import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import { sameCrewView, type CodeChannelCrewView } from './codeChannelCrew'
 import type { AgentInfo, FilterDimension, RevealBlockingFilter, SessionFilterKey, SidebarSourceLink, Slot } from './types'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { includesFolded } from '../../utils/fuzzyMatch'
 
 /** What the chip prints. The serializer decides it; this only covers its absence,
  * which means a bundle newer than the gateway it is talking to.
@@ -66,9 +67,8 @@ export interface LocalRowIndex {
   /** Each unpinned row's position in the order it is drawn in now, whatever the
    *  sort: where a manual drop's insertion line goes. */
   drawnIndex: ReadonlyMap<string, number>
-  /** The chat open in the main pane, or null. Opening a chat marks it read, so the
-   *  Unread chip lets it through while it is open instead of dropping the row the
-   *  person is working in. No other chip changes when a chat is opened. */
+  /** The chat open in the main pane, or null. The `OPEN_CHAT_CHIPS` let it through
+   *  while it is open instead of dropping the row the person is working in. */
   openKey: string | null
 }
 
@@ -78,8 +78,10 @@ export interface SidebarRowFilters {
    *  clears it instead of leaving the row to be re-hidden mid-flight. */
   tags: { resolved: ReadonlySet<string>; raw: ReadonlySet<string> }
   /** The search box. `folderMatches` is the folders (with their subtrees) whose NAME
-   *  the query matched, or null when none did. */
-  search: { text: string; folderMatches: ReadonlySet<string> | null }
+   *  the query matched, or null when none did. `scope` is the folder subtree the
+   *  search is scoped to ("Search in this folder"), or null: while it is set, a row
+   *  outside it never matches, even with an empty box. */
+  search: { text: string; folderMatches: ReadonlySet<string> | null; scope?: ReadonlySet<string> | null }
   /** The status chips. `paused` is the active ones that keep their chip but narrow
    *  nothing. `hidden` is the chips whose eye button is on: their matches are
    *  dropped, paused or not. */
@@ -658,14 +660,15 @@ function makeDimensions(
       // Text search: title and source links, never key/agent once the backend has
       // ranked (rows it excluded) -- a badge id is a card-visible PROPERTY.
       filtersRow: slot => {
-        if (!search.text) return true
+        // A peer row is never in a local folder, so a folder scope never keeps one.
+        const container = folderOf(slot)
+        if (search.scope && !(container && search.scope.has(container))) return false
+        if (!search.text.trim()) return true
         const q = search.text.toLowerCase()
         // The row's own CONTAINER matched by name: the query named the folder, so
-        // everything filed in it is what was asked for. A peer row is never in a
-        // local folder.
-        const container = folderOf(slot)
+        // everything filed in it is what was asked for.
         if (search.folderMatches && container && search.folderMatches.has(container)) return true
-        const titleMatch = (slot.title || '').toLowerCase().includes(q)
+        const titleMatch = includesFolded(slot.title || '', search.text)
         // Both id spellings match by PREFIX, so progressive typing works while an
         // interior run of the digits -- an accident, not an id -- does not.
         const sourceMatch = (slot.source_links ?? []).some(link =>
@@ -677,18 +680,18 @@ function makeDimensions(
           return (key !== null && searchRanks.has(key)) || titleMatch || sourceMatch
         }
         return sourceMatch
-          || ((slot.title || '') + slot.key + (slot.agent || '')).toLowerCase().includes(q)
+          || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), search.text)
       },
-      narrows: () => Boolean(search.text),
+      narrows: () => Boolean(search.text.trim()) || Boolean(search.scope),
       exemptsPinned: false,
       isSearch: true,
-      hides: (slot, excluded) => Boolean(search.text) && excluded(slot),
+      hides: (slot, excluded) => (Boolean(search.text.trim()) || Boolean(search.scope)) && excluded(slot),
       clear: () => clears.search(),
     },
     {
       // Status chips. Active chips OR together: a row passes when any active chip
       // matches it. A pinned row passes unless the Pinned chip is paused (see `statusBypass`),
-      // and the Unread chip passes the open chat (`LocalRowIndex.openKey`).
+      // and the `OPEN_CHAT_CHIPS` pass the open chat (`LocalRowIndex.openKey`).
       // `hides` also asks the chips' predicate, so a row only the search dropped never clears them.
       filtersRow: slot => activeStatus.length === 0 || statusBypass(slot) || activeStatus.some(key => passesChip(key, slot)),
       narrows: () => activeStatus.length > 0,
@@ -803,10 +806,13 @@ function makeIsOpen(openKey: string | null): (slot: Slot) => boolean {
   return slot => openKey !== null && localKeyOf(slot) === openKey
 }
 
-/** A status chip's admission: its own match, plus the open chat under Unread. */
+/** The chips the open chat can stop matching while you are in it: opening it marks
+ *  it read, its turn ends, its last turn leaves the Recent window. Each passes it. */
+export const OPEN_CHAT_CHIPS: ReadonlySet<SessionFilterKey> = new Set(['unread', 'running', 'recent'])
+
+/** A status chip's admission: its own match, plus the open chat under `OPEN_CHAT_CHIPS`. */
 function makePassesChip(matches: StatusMatches, isOpen: (slot: Slot) => boolean): (key: SessionFilterKey, slot: Slot) => boolean {
-  const opensUnread = (key: SessionFilterKey, slot: Slot): boolean => key === 'unread' && isOpen(slot)
-  return (key, slot) => matches[key](slot) || opensUnread(key, slot)
+  return (key, slot) => matches[key](slot) || (OPEN_CHAT_CHIPS.has(key) && isOpen(slot))
 }
 
 /** Paused Pinned while another status chip narrows: pinned rows then follow the chips. */
@@ -953,7 +959,7 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
   const dimensions = reuse(prev?.dimensions, [
     status.active, status.paused, status.hidden, tags.resolved, tags.raw, filters.models.passes, filters.models.active,
     filters.creators.passes, filters.creators.active,
-    search.text, search.folderMatches, searchRanks,
+    search.text, search.folderMatches, search.scope, searchRanks,
     statusMatches.value, isRowStatusHidden.value, folderFilter.hiddenSubtree, folderFilter.pinnedSubtree, slotFolders,
     clears.tags, clears.models, clears.creators, clears.search, clears.status, clears.folder, clears.hides, openKey,
   ], () => makeDimensions(filters, statusMatches.value, isRowStatusHidden.value, searchRanks, folderOf, clears, openKey, pinsFollowStatus))

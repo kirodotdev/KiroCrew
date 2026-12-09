@@ -24,13 +24,14 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
-``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
+``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
 ``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
 ``_unconfirmed_creator``,
 ``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
-``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``forked_from``, ``instance_id``,
-``remote_slot``, ``served_model``.
+``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``fork_direction``,
+``fork_point_mid``, ``fork_point_ts``, ``forked_from``, ``instance_id``,
+``remote_slot``, ``served_model``, ``session_title_notice``.
 Reads only: ``model``.
 
 A function whose first parameter is ``self`` is a ``_ChatSlot`` method: the
@@ -45,6 +46,7 @@ import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.dashboard.live_thinking import LiveThinking
 from kiro_crew.dashboard.transcript_binding import TranscriptBinding
 from kiro_crew.history import MEMORY_MODES
 
@@ -119,6 +121,11 @@ def init_session_fields(self: _ChatSlot) -> None:
     # (``session_create(skills=...)``, ``worker_trigger_skills``); ``None`` = no list.
     # Set at birth, never cleared, and restored with the slot.
     self.trigger_skills = None
+    # The context groups this session's creator left out
+    # (``session_create(include_memory=..., include_lessons=...)``,
+    # ``session_context_scope``); empty = none. Set at birth, never cleared, and
+    # restored with the slot.
+    self.context_withheld = frozenset()
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's
@@ -126,6 +133,11 @@ def init_session_fields(self: _ChatSlot) -> None:
     # name, or the app-authored prompt would run with that spec's tools. Bound to
     # the agent name, so a later switch to another agent leaves it inert.
     self.app_agent_owner = ""
+    # ``{"app", "item_id", "project_dir"}`` while the app whose Sessions New row
+    # created this session waits to hear its first automatic title; ``None``
+    # otherwise. Restored with the slot, never copied by a fork
+    # (``dashboard/app_title_notice.py``).
+    self.session_title_notice = None
     # The agent whose ``welcomeMessage`` this slot has already rendered.
     # The hint is a ONE-SHOT per activation: the switch row emits it and
     # the session start that the switch's own reset produces must not emit
@@ -274,9 +286,15 @@ def init_session_fields(self: _ChatSlot) -> None:
     # payload. The lock queues them instead; each holder re-renders from
     # fresh state, so a queued waiter never serves a stale response.
     self._detail_render_lock = asyncio.Lock()
+    # The running turn's reasoning copies, for audience-specific slot-detail reads.
+    self._live_thinking = LiveThinking()
     # User-turn count at the last successful summary, so the configured
     # regeneration cadence can be honored without re-reading the sidecar.
     self._summary_turn_mark = 0
+    # Transcript content generation the mark was counted under, so a rewind
+    # or Regenerate (which moves it) restarts the count instead of waiting
+    # for the shorter transcript to pass the old mark.
+    self._summary_turn_generation = 0
     # Stop reason of the most recently completed turn. Recorded because a
     # turn that ended on a timeout, cancel or tool stall did not really
     # finish, and deriving anything from it would describe work that was
@@ -363,6 +381,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._telemetry_notice_shown = ""
     self._project_hook_files_notice_shown = ""
     self._session_notice_marks = []
+    self._project_hooks_last_shown = {}
     # Set by api_chat_slot_project; consumed in _run_chat instead of
     # inline because the endpoint can be reached from inside the kiro-cli
     # process group via the set_project MCP tool.
@@ -433,6 +452,13 @@ def init_session_fields(self: _ChatSlot) -> None:
     # The parent transcript's created_at when forked: a chat later created
     # on the parent's key after a permanent delete has another.
     self.forked_from_created_at = ""
+    # Where in the parent the fork was cut: the ``meta.mid`` and ``ts`` of the
+    # parent's last row at or before the cut, and ``"head"`` or ``"tail"``. All
+    # None on a slot that is not a fork, and on a fork made before they were
+    # recorded. A row with no ``mid`` leaves only the timestamp to find it by.
+    self.fork_point_mid = None
+    self.fork_point_ts = None
+    self.fork_direction = None
     self._fork_lock = asyncio.Lock()  # serialises concurrent forks on this slot
     # Serialises explicit model-pick transactions (check → mutate → live
     # switch → rollback) on this slot: picks interleaving at the set_model

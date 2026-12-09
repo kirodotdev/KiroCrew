@@ -11,7 +11,11 @@ successful swap is observable before it is recorded.
 On the ACP provider that seam is `AcpProvider.set_model`, so every fallback swap
 and every primary restore re-applies the slot's reasoning effort to the newly
 selected model (`reapply_live_effort`); an effort re-apply that fails is logged as a
-warning and does not fail the model change.
+warning and does not fail the model change. A cancel (a Stop, a bounded wait) that
+lands after the switch waits up to 30 seconds for that effort write before it goes
+on, and cancels a write still running then. Without the wait, the next restore probe
+would see the session on the primary and clear its record without switching, so
+nothing would write the primary's effort.
 
 A harness that takes its model at launch (`ACP_BACKENDS_MODEL_AT_LAUNCH`, Strands)
 has the same seam: its `set_model` relaunches the process on the candidate and
@@ -144,7 +148,11 @@ and each error surface must receive the same safe text.
   terminal error.
 - `subagent_manager/run_turn.py::_run_inner_impl`'s nested `_stream_with_transient_retry` follows the zero-activity branch,
   uses the shared candidate helper, and applies `annotate_model_fallback` to
-  the completed result. After activity, with its one continue spent, it moves through
+  the completed result and to the whole answer a claimed completed ending
+  rewrites `result.txt` from, the copy `GET /api/spawn/{id}` returns for a done
+  run (`spawn_status`, and the member text `spawn_sub_agents` inlines in place of
+  the completion event); output kept after a generate failure appends the same
+  line to `result.txt` with its warning. After activity, with its one continue spent, it moves through
   `llm_helpers.advance_fallback_after_activity` and the candidate's own continue
   (`_TRANSIENT_CONTINUE_MSG`) takes the in-turn retry with its `subagent_retrying` event
   and SEL record, never the dependency coordinator: the error's scope is the primary's,
@@ -171,7 +179,20 @@ value. A changed generation makes the fallback record stale, so restore cannot
 override an explicit user choice. When automatic provider backfill changes
 `slot.model` without changing the generation, the restore hook reinstates the
 activation snapshot before clearing fallback state. This prevents an automatic
-fallback selection from becoming a persistent user pin.
+fallback selection from becoming a persistent user pin. The first turn that sends
+a prompt after a model-access swap skips the probe (`_model_access_swap_unserved`):
+it is that swap's own replay, and restoring there would send it back to the model
+that just refused the account. A cancelled replay drops the skip, so the next
+genuine turn probes as usual.
+
+A cancel (a Stop, a bounded wait) can reach a swap inside its `set_model` after the
+session has switched, while the provider still awaits its own work (the effort
+re-apply, the settings re-seed). The throttle walk, its dashboard adapter, the
+refusal hop and the model-access swap then still write the record their restore
+reads, when the provider's model string shows the session moved
+(`swap_landed_before_cancel`), and let the cancel go on. A cancel before the switch
+lands writes nothing. `test/test_model_fallback_swap_cancel.py` cancels at each await
+of the swap.
 
 `TestRunChatModelFallback` in `test/test_dashboard_chat.py` and
 `TestSlotProbeWrapsSharedRestoreBody` in `test/test_dashboard_chat_model_pick.py`,
@@ -471,7 +492,8 @@ State follows the engine, through `EngineFallbackTracker` on the handle and on
 - Every usage row bills an engine move to the model the engine ran, through one
   rule, `llm_helpers.engine_attributed_model(pin, provider)`: the dashboard row
   (`dashboard/chat_turn/turn_stats.py`), cron sequential and isolated
-  (`slack/gateway_runtime/cron_turn.py`) and sub-agent rows (`subagent_manager/usage_row.py`). A
+  (`slack/gateway_runtime/cron_turn_sequence.py`, `cron_turn.py`) and sub-agent rows
+  (`subagent_manager/usage_row.py`). A
   turn-scoped hop leaves a pinned `slot.model` on the pin, so the row cannot
   read the pin; Crew's own fallback keeps its separate
   `provider_fallback_active` check.

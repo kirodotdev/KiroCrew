@@ -65,7 +65,9 @@ function guardRemoteBuffers(client: QueryClient) {
   guardedClients.add(client)
   let armed = false
   const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
-  client.getQueryCache().subscribe(() => {
+  client.getQueryCache().subscribe((event) => {
+    // Only a buffers query can arm or disarm the guard.
+    if (event.query.queryKey[0] !== 'remote-file-buffers') return
     const dirty = client.getQueriesData<RemoteBuffers>({ queryKey: ['remote-file-buffers'] })
       .some(([, state]) => Object.values(state?.drafts ?? {}).some(d => d.content !== d.expected))
     if (dirty === armed) return

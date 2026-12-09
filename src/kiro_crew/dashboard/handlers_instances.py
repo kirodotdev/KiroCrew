@@ -1177,6 +1177,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         # Deny decision made above; only the response label changes for a signed
         # pre-owner bootstrap subject (see stale_owner_session_response).
         return _owner_denial_response(request, "federated session search is owner-only")
+    from kiro_crew.search_marks import mark_rows
+
     state: DashboardState = request.app["state"]
     q = sanitize_string(request.query.get("q", "")).strip()[:256]
     if len(q) < SEARCH_MIN_CHARS:
@@ -1286,6 +1288,7 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.handlers.sessions import _mark_open_sessions
 
         _mark_open_sessions(redacted_local, state)
+        mark_rows(redacted_local, q)
         sources.append(redacted_local)
     for iid, result in zip(connected, results[1:]):
         if isinstance(result, BaseException):
@@ -1308,6 +1311,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 c = _clean(row, iid)
                 if c is not None:
                     cleaned.append(c)
+        # Marked here from the cleaned snippet: the peer's own spans are not trusted.
+        mark_rows(cleaned, q)
         sources.append(cleaned)
 
     merged: list[dict] = []
@@ -1486,6 +1491,19 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    except OSError:
+        # The transcript or its rotated archive would not read. Shipping without
+        # the archive would drop the chat's oldest rows, so nothing is sent; the
+        # History view answers the same condition with a retryable 503.
+        logger.warning("send_session: could not read slot=%s", slot.key, exc_info=True)
+        _audit("send_session", "failure", request_id=instance_id, error="transcript unreadable")
+        return web.json_response(
+            {
+                "error": "the session could not be copied consistently right now; please retry",
+                "code": "transfer_snapshot_unstable",
+            },
+            status=503,
+        )
 
     def _recheck_before_post() -> dict | None:
         # Serialising a large session takes long enough for the privacy line to
@@ -1617,6 +1635,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CAP_MAX_ROWS,
         _CAP_MAX_STR,
         _CAP_MAX_VERSION_STR,
+        _NO_ANSWER_CODES,
         _PEER_SLOT_BOOL_FIELDS,
         _PEER_SLOT_PARENT_FIELDS,
         _PEER_SLOT_STR_FIELDS,

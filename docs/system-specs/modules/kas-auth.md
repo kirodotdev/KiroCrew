@@ -221,7 +221,9 @@ fetches the JWT-SVID for the Kiro audience from the SPIFFE Workload API, writes 
 to `KIROCREW_WORKLOAD_IDENTITY_SVID_FILE` and keeps it fresh; Crew reads that file
 for each use and speaks no Workload API itself. `..._AUDIENCE` (the Kiro runtime
 URL) and `..._PROFILE_ARN` are required (`kiro_crew/workload_identity.py`); a
-missing audience is named, since nothing public derives it yet. The
+missing audience is named. Crew does not derive the audience, since the profile
+ARN names no stage and the sidecar needs the same value; the Helm chart derives it
+for both (`deploy/helm/kiro-crew/README.md`, "Kiro stage and Region"). The
 file is opened non-blocking and must be a regular file (a symlink is followed, as a
 mounted secret is one), and the claims are checked (`sub` is `spiffe://`, `aud`
 names the audience, `exp` a finite time before the year 10000 with at least 3
@@ -445,8 +447,14 @@ The company SSO form starts filled in from `GET /api/kas-login`'s `company_sign_
 `agent.kas_sso_region` pair first, then the edition's
 `DashboardContributor.company_sign_in_defaults()` (the public default supplies none).
 The pair travels together, and each value is checked the way a submitted one is, so
-a URL sign-in would refuse fills nothing. The form stays editable, and the URL this
-browser last submitted still comes first (`website/src/utils/companySignIn.ts`).
+a URL sign-in would refuse fills nothing. The form stays editable. The browser
+remembers a company sign-in's pair only once that sign-in's own poll answered
+`authorized`, and that confirmed pair (URL and region both) comes first. A
+remembered pair no sign-in confirmed (one the Remote Crew form wrote on launch)
+fills the form only when the gateway supplies no default. A remembered pair AWS
+refuses is forgotten: on `start_url_or_region_rejected` only when the refused
+region matches too, on `invalid_start_url` / `aws_rejected` whatever the region
+(`website/src/utils/companySignIn.ts`).
 
 An approved IdC token carries no profile ARN, so `_poll_oidc` resolves it with the
 control plane's `ListAvailableProfiles` (`auth/login/control_plane.py`). The Identity
@@ -468,6 +476,62 @@ when every host refused or none lists a profile (`no available Kiro profiles`). 
 that accepts the connection and never answers costs up to the 30 s total of
 `HTTP_TIMEOUT` (`auth/refresh.py`).
 
+A page is rate-limited when its status line says 429, which is read before the body
+(the body of a 429 is never read), or when its error body's `__type` is
+`ThrottlingException`, whatever the status: the control plane has answered that type
+with HTTP 400. No page is asked again. Whether a wait of seconds gets past the
+service's limit is not known, and each further try is one more request to a service
+that is already refusing.
+
+`list_available_profiles` is the one place that names a failed listing rate-limited.
+Once a page was refused as rate-limited and no profile was read, it raises
+`ControlPlaneThrottled` whatever else failed, at a host asked before that page or
+after it: another host's refusal, a malformed answer, a timeout or a connection
+error, at a prod host or the relay viewer's. Of several rate-limited pages, the
+first one's refusal is raised. The poll then ends as `error` with code
+`profile_lookup_throttled` instead of `profile_lookup_failed`. The approved token
+is dropped as on any failed lookup, so another try needs a new approval. The card
+shows its own headline for this code, not "Sign-in failed". Both the card and
+`kirocrew kas login` say that this sign-in did not finish. No header of the refusal is read.
+
+A refused page's log line and exception text carry the HTTP status and the error
+type, and never the body. The type is a bare name taken from `__type` by
+`relay_client.lease.error_type`, which also reads the relay lease's refusals.
+
+`ControlPlaneError` holds the same two as `status` and `kind`. An answer that came
+as a 200 and could not be used as a listing (not JSON, not the listing's shape, a
+page token that repeats, more than the page bound) carries the status alone; a
+failure with no answer, such as a relay viewer host that timed out, carries
+neither. The poll passes them on as `refusal`, on both lookup codes:
+
+```json
+{"status": "error", "code": "profile_lookup_failed", "refusal": {"status": 400, "type": "AccessDeniedException"}}
+```
+
+`type` is left out when the answer named none, and `refusal` when there was no
+answer. Nothing else of Kiro's answer leaves the gateway: not the body, not a
+header, not the token. The card picks its headline from the status: a 4xx is a
+refusal, a 5xx an error of Kiro's own, a 2xx an answer that could not be read, and
+the request limit keeps its own ("Kiro answered: too many requests"). The first
+three share one sentence; the request limit says instead that nothing is wrong with
+the account and to try again later, and its button reads Try again (it starts a new
+sign-in, as Start over does). Under the sentence, inside the same notice, the card shows the status and the type as they came
+(`HTTP 400 · AccessDeniedException`), which is the same in every language. The
+poll answered, so no request failed: the notice's hand-off to the agent is given a
+`system` report with the poll's code, the headline and that line.
+`kirocrew kas login` prints one line with the
+same two, on its rate-limited line too when `refusal` is there. A `profile_lookup_failed` with no `refusal`, or with a status outside
+those three classes, keeps the "Sign-in failed" screen and the CLI's plain text.
+
+One poll of an SSO-OIDC login runs at a time (`_PendingOidcLogin.polling`): while one
+is between the token call and its answer, another poll of the same login answers
+`pending` and calls nothing. The first may already have redeemed the device code and
+be waiting on the lookup, and a second token call would present the spent code, be
+refused, and drop the login under it. For the same reason a login with a poll in
+flight is not dropped as expired, by a poll or by the sweep a new login runs
+(`_poll_in_flight`): the code may have been redeemed just before it expired. A cancel
+or a sign-out still wins.
+
 With one profile the poll stores it and answers `authorized`. With several it stores
 nothing yet: it holds the approved token on the pending login (out of its repr) and
 answers `{"status": "choose_profile", "profiles": [{arn, name, region}],
@@ -476,8 +540,12 @@ carries when it is listed (an unreadable store reads as none), else the first. A
 of a waiting login never polls the redeemed device code again: without `profile_arn`
 it repeats the same answer; with a listed one it stores that profile through the same
 `_persist_and_finish` as any poll, so a cancel, a sign-out in this process (404) or in
-another (`signed_out_during_login`, 409) wins exactly as there; an ARN the login did
-not offer answers `400 unknown_profile`, stores nothing and leaves the login waiting.
+another (`signed_out_during_login`, 409) wins exactly as there. A sign-in that finished
+during the wait, in any process, wins too: the poll that redeemed the code read the
+vault's sign-in generation, and the pick compares it in the same locked compare as the
+sign-out generation; a moved one stores and removes nothing and answers
+`signed_in_during_login` (409). An ARN the login did not offer answers
+`400 unknown_profile`, stores nothing and leaves the login waiting.
 `profile_arn` on a login that is not waiting is ignored. The wait lasts
 `PROFILE_CHOICE_WAIT` (10 minutes) from approval, never past the held token's
 `expires_at`, and replaces the device code's deadline for that login, so the poll's
@@ -487,6 +555,56 @@ shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 `kirocrew kas login` never prompts and polls once more with `selected`, then names the
 profile it used. On an LTS build, picking a profile other than the one a running
 gateway started with is an account change and gets the existing account-changed answer.
+
+**Changing the profile after sign-in.** `POST /api/kas-login/profiles`
+(`begin_profile_choice`) puts a stored IAM Identity Center sign-in back into that same
+wait, with no device code and no browser approval. It lists the profiles with the
+stored sign-in's own access token (renewed first through `ensure_fresh` when it is
+due), by the same `list_available_profiles` call, and answers the `choose_profile` body
+plus a `login_id` and `current` (the profile in use, `""` when it is not one of those
+listed, so the dialog can mark it **In use** and hold **Change profile** until another one is picked). The existing poll with `profile_arn` stores the pick through
+`_persist_and_finish`, and the existing cancel drops it, so there is no second write
+route: an unlisted ARN is `400 unknown_profile`, and a cancel or a sign-out wins as
+above. The save differs from a sign-in's in one way. It writes only the profile ARN,
+onto the token the slot holds at that moment (`TokenStore.set_profile_arn`, under the
+refresh lock), so a refresh that landed during the choice is kept. A profile-only write
+keeps any refresh-rejected marker, because it does not replace the credentials the
+issuer refused. It still moves the
+sign-in marker first, so the identity fingerprint reads the new profile as an account
+change: a chat that is already running has its agent process retired before its next
+turn and started on the new profile, a process still mid-turn gets the new profile ARN
+on its next token callback, and the credit reading goes to the new profile's Region.
+The pick is refused as `{"status": "error", "code": "sign_in_changed"}`, storing
+nothing, when the sign-in marker moved after the profiles were listed (another sign-in,
+or another profile choice, landed first). No choice is offered, as a coded `409`, when
+the stored sign-in is not an Identity Center one, an edition pins its profile, or the
+build is LTS, where the account lock holds the profile the gateway started with
+(`profile_not_changeable`; `GET /api/kas-login`'s `can_change_profile` says so before
+the card offers it); when the sign-in can no longer be renewed (`sign_in_expired`);
+when the lookup is refused, or lists fewer than two profiles while a control plane
+failed or stopped early, since that one may hold the other profile
+(`profile_lookup_failed`); and when no control plane failed and fewer than two profiles
+are listed (`no_other_profile`). A control plane that cannot be reached is the `502`
+a begin gives. The wait lasts `PROFILE_CHOICE_WAIT` and holds no device code.
+The profile change is host owner only. `POST /api/kas-login/profiles` and the poll
+that stores a profile change take the sign-in routes' owner gate (`_require_owner`)
+and then ask for the machine owner (`is_host_owner_dashboard_request`): a Shared Crew
+teammate with owner rights gets an audited `403 owner_only` on both, nothing is listed
+or stored, and `GET /api/kas-login` answers them `can_change_profile: false`, so their
+card offers no control. Signing the Crew in and out is the machine owner's the same
+way, since it decides which account, and so which credit pool and Region, every session
+runs as: `POST /api/kas-login/device` (its `replaces`, which Switch account sends,
+included), `POST /api/kas-login/loopback` and `POST /api/kas-login/logout` take the owner
+gate and then ask for the machine owner (`kas_login._require_machine_owner`), so a
+teammate gets one audited `403 owner_only` ("Only the Crew's owner can sign this Crew in
+to Kiro or out of it.") before anything is started or removed. The status read, the poll
+and the cancel stay on the owner gate. Each listing and each stored pick is audited
+under the caller's own name.
+Settings > Kiro account shows **Change Kiro profile** under the line that names the
+profile's AWS account and Region (`pages/developer/KiroProfileChange.tsx`), with the
+sign-in's own `KasProfileChoice` in a dialog. A stored pick closes open relay Crew
+windows, as Switch account and Sign out do, because the relay viewer calls the control
+plane with the stored profile. `kirocrew kas login` is unchanged.
 
 **Edition sign-in profiles (`crew_client` preview, default off, off on LTS).** While the
 preview is on, `auth/login/endpoints.edition_idc_profiles` asks the edition's
@@ -507,6 +625,50 @@ Portal returns IdP metadata (`issuer_url`, `client_id`, `scopes`, `login_hint`,
 `audience`); run standard authorization-code against the customer's own IdP; refresh at
 the token's own `tokenEndpoint` with `grant_type=refresh_token`. Ensure
 `offline_access` scope for refresh.
+
+The dashboard runs it as the fifth sign-in choice, named "Work account" on the button
+("Work account — sign in with my work email"), the open form's heading, the waiting
+screen and a stored sign-in, with "Signs in directly with your organization's identity
+provider, not through AWS IAM Identity Center" as the helper line under the form
+heading only (the Work account button has no caption under it, like the AWS Builder ID
+and Company SSO buttons),
+through `POST /api/kas-login/loopback {provider: "external_idp"}` with the
+optional portal lookup hints `external_idp_domain` (a work e-mail domain; a whole
+address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL) and
+`region` (the control-plane region the profile is resolved in, default `us-east-1`):
+
+```
+{portal}/signin?state&code_challenge&redirect_uri=http://localhost:<port>
+        &redirect_from=kirocli&signin_methods=external_idp[&external_idp_*]
+-> http://localhost:<port>/signin/callback?login_option=external_idp&state
+        &issuer_url&client_id&scopes[&login_hint][&audience]      (no code)
+-> GET {issuer_url}/.well-known/openid-configuration
+        (issuer must equal issuer_url; HTTPS authorization/token endpoints;
+         issuer, endpoints and start URL use connections.l0_probe's validators)
+-> 302 to authorization_endpoint, its own query kept
+        (fresh PKCE pair, fresh state, scopes + offline_access)
+-> http://localhost:<port>/oauth/callback?code&state
+-> token_endpoint (form, client_id + code_verifier, no client secret)
+-> ListAvailableProfiles with TokenType: EXTERNAL_IDP -> profile ARN
+-> KasToken(identity=external_idp, provider=ExternalIdp, auth_method=external_idp,
+            token_endpoint, scopes (as granted), audience, profile_arn, region)
+```
+
+`portal.wait_for_callback(on_idp_handoff=...)` serves both legs: the first hit must be
+the portal's hand-off with the portal state and no code; after it only the IdP leg's
+state is accepted, and a code before the hand-off fails the login. The hand-off leg
+again with the portal state and no code (the wait screen's "open the sign-in page
+again" replays the first portal URL) gets the same 302 to the already-issued IdP URL,
+with no new discovery, and the login goes on. The endpoints come
+from the issuer's own discovery document, never from the redirect. The stored scope is
+the one the token response granted (the requested one when the response names none);
+the refresh repeats it and the `audience`, and keeps a narrower scope a refresh grants.
+
+Loopback only: an arbitrary external IdP has no device-code grant, so the choice is
+offered only where a loopback sign-in can land (gateway transport `loopback` and a
+dashboard served from a loopback address), the begin answers 409
+`loopback_unavailable` elsewhere, and a timeout or failure ends on the problem screen
+instead of restarting on the device flow. kiro-cli and the IDE have the same limit.
 
 ## Refresh
 
@@ -675,9 +837,11 @@ access token.
   existing credential-redaction floor).
 - The child process running any browser-open MUST bind the callback listener to
   `127.0.0.1` only.
-- `GET /api/kas-login` takes the same owner gate as the sign-in routes beside it and
+- `GET /api/kas-login` takes the same owner gate as the poll, the cancel and
   `GET /api/kas-login/sources` (`dashboard/handlers/kas_login._require_owner`, i.e.
-  `is_owner_dashboard_request`: the owner and Shared Crew teammates with owner rights).
+  `is_owner_dashboard_request`: the owner and Shared Crew teammates with owner rights);
+  the sign-in starts, the sign-out and the profile change also ask for the machine
+  owner (`is_host_owner_dashboard_request`), as the profile change paragraph says.
   Anyone else, an app token included, gets an audited 403 `owner_only` before the
   store or the config is read. A dashboard session signed before the owner was
   configured gets the audited 401 `stale_session_reauth` instead
@@ -749,7 +913,9 @@ credential, inside the same flock; a token refresh does not bump it. The fingerp
 folds the marker in when it is set, so both of its readers (the KAS bundle-route model
 catalog and the pre-turn identity sweep) see every completed sign-in as an account
 change; a same-account re-sign-in therefore turns the catalog cold and retires sessions
-once. A vault no sign-in has marked yet keeps the fingerprint it had. The bump is
+once. A vault no sign-in has marked yet keeps the fingerprint it had. A company
+sign-in waiting for a profile pick reads the marker at approval and saves the pick
+only while it is unchanged (above), so the marker is that wait's fence too. The bump is
 not best-effort: a marker that cannot be written fails the login with
 `token_store_failed` before the credential is saved, since a saved sign-in the
 fingerprint cannot see would keep serving the previous account's state; a save that
@@ -761,10 +927,108 @@ The remote crew uses exactly these verbs: `kirocrew cloud login|logout` and the
 launch wizard run their sign-in scripts on the instance over SSM, and every script
 asks the box's own `kirocrew kas route` which program to drive
 ([cloud.md](cloud.md) § `login_vault.py`). The local machine never reads the remote
-config and never holds the remote credential. The aws_control crew container has no
+config and never holds the remote credential. The crew container has no
 sign-in surface of its own -- its identity arrives from Secrets Manager into the
 vault -- and on the bundle route it skips kiro-cli's store seed and requires the
-engine instead ([aws-control.md](aws-control.md)).
+engine instead ([cloud.md, "The crew container runtime"](cloud.md#the-crew-container-runtime)).
+
+## What a sign-in change does to running work
+
+This is today's behaviour on the KAS harness when Crew owns the credential (the
+bundle route, or a relay spawned Crew-owned), outside KAS machine mode and
+workload identity, which do not read the vault (§ Workload identity in place of a
+sign-in). The vault resolves to one account,
+and every Crew-owned KAS process gets its token from it through the
+`_kiro/auth/getAccessToken` callback, so every new KAS process draws on the one
+account the vault holds; a process already running can still hold the previous
+account's token (below). Nobody is asked before work moves to a new account:
+Switch account opens the sign-in dialog directly, Sign out is a single press
+(`pages/developer/KiroSignInCard.tsx`), and the identity check below recycles
+processes without refusing the send.
+
+**What changes the account.**
+
+- **Switch account** in Settings > Kiro account begins a sign-in that names the
+  slot in use as `replaces` (`hooks/useKasLogin.ts`). Once the new sign-in is
+  approved, `_persist_and_finish` moves the sign-in marker, saves the new token and
+  deletes every other slot, all under the sign-out flock (above). A switch that
+  fails or is abandoned keeps the previous account.
+- **Change Kiro profile** stores only a new profile ARN, and moves the sign-in
+  marker the same way (§ Changing the profile after sign-in).
+- **Sign out** (`POST /api/kas-login/logout`, or `kirocrew kas logout`) deletes
+  every slot. `kirocrew kas login` on a vault that already holds a usable sign-in
+  prints `Already signed in to Kiro Crew` and tells you to log out first, so from
+  a shell a switch is `logout` then `login`. A check that runs between the two
+  (and between a dashboard Sign out and the next sign-in) sees a sign-out, not a
+  switch, and takes the sign-out column below.
+
+**When running work notices.** Storing a new sign-in retires nothing by itself:
+the dashboard's poll handler only audits it and closes relay Crew windows
+(`api_kas_login_poll`). The vault is one component of the gateway's identity
+fingerprint, with the sign-in marker folded in (§ Sign-in generation), so every
+completed sign-in reads as an account change. The check that acts on it runs
+before each dashboard chat turn claims its session (`turn_admission.py`), and
+before every other session acquire, such as a channel turn, a task step, a
+workflow node, a sub-agent completion or an agent cron run
+(`account_identity.install_acquire_identity_check`). A dashboard Sign out also runs
+the sweep at once (`_retire_runtimes_after_sign_out`). `kirocrew kas logout` runs
+in another process, so it leaves the sweep to the gateway's next check (when nothing at all is left signed in, an unattended check sweeps only if its read proves that; otherwise only a dashboard chat turn sweeps). Until a
+check runs, idle processes stay up on the old account and run no turn, with two
+exceptions: Crew's background helper turns (chat titles and other one-shot
+prompts) take the shared background process without running the check
+(`session_background.py`), and the check is best-effort, so a dashboard turn
+whose check raises (`account_identity.py`) and any other acquire whose check
+fails or takes over 30 seconds (`session_parts/claims.py`) goes ahead on the
+process it finds, which can still hold the old account.
+
+**What the sweep does** (`retire_kiro_identity_sessions`; the mechanics are in
+[session.md](session.md) § Live-children deferral):
+
+| Holder | After a switch to another account | After a sign-out |
+|---|---|---|
+| Idle dashboard chat or cron session | Retired. Its native conversation pointer is dropped and its transcript is kept; its next turn starts a new agent on the new account | Retired the same way |
+| Session in the middle of a turn (a reply, a cron run), and a channel member, which holds its lease for the channel's life | Not stopped. It is flagged `retire_on_identity_change` and its native conversation pointer is dropped; it finishes the turn, and its next claim replaces it | The same |
+| Idle parent whose sub-agents are still running or queued | Not retired and its sub-agents are not cancelled. It is flagged, and it is retired at its own next turn, or once no sub-agent work is owed to it | Retired, and its sub-agents are cancelled |
+| A sub-agent's own process | A busy one whose spawn stamp proves the old account keeps running: it is taken out of the slot new sub-agents claim and ended once idle, so a new sub-agent starts on a new process. A busy one with no stamp (a spawn whose identity read failed) stays claimable until a sweep finds it idle | Ended with an idle parent the sweep retires. The sub-agents of a parent that was mid-turn keep running while its turn lasts; the sign-out sweep stays incomplete, so the next check that sweeps after that turn retires the parent and cancels them (an unattended acquire within a minute of a pending sweep can take that sweep's result instead, and the parent's own eviction does not cancel them) |
+| A sub-agent session inside its parent's own engine process | Holds that process while it runs, so retiring the parent does not end it (`hold_shared_session`) | The same, unless its parent is retired with its sub-agents cancelled |
+| A sub-agent a parent starts after the change while the parent is still mid-turn, or a queued sub-agent of a deferred parent | When the parent's own process can host it, it starts inside that process with no account check of its own (`subagent_manager/run_start.py`) and uses the token that process holds, which can still be the old account's; otherwise it usually gets a new process on the new account (see the row above for a busy sub-agent process with no stamp) | The same; a new process finds no sign-in |
+| Warm-pool processes | Discarded | Discarded |
+| Crew's shared background process (helper turns such as chat titles) | When its spawn stamp proves the old account, the first account check of any kind takes it out of the slot and it is ended once idle. One with no stamp is retired by a sweep that finds it idle; until then helper turns, which run no check, can still use it | Retired by a sweep that finds it idle (an empty vault cannot prove a stamp mismatch); until then helper turns can still use it |
+
+**A process that keeps running keeps its token for a while.** The engine caches
+the access token it was last served until that token's own expiry (§ Refresh) and
+never receives a refresh token. When it asks again, the callback reads the vault as
+it is then (`answer_from_vault`). So after a switch, a turn, a sub-agent or a cron
+run that was already running continues on the old account until that cached token
+expires and then asks for, and is served, the new account's token: one run can be
+billed to both. How long that is depends on how much life the cached token had
+left; Crew does not cut it short. What the engine does when the account changes
+in the middle of a conversation has no Crew test, and the turn may fail instead:
+Crew itself drops a retired session's conversation pointer because a conversation
+minted under one account can be refused under another. After a sign-out the
+callback answers `not signed in to Kiro Crew` instead; what the engine does with
+that answer in the middle of a turn has no Crew test either.
+
+**What replaces a retired process after a sign-out** depends on the route. On the
+bundle route a new process still asks the callback and finds nothing, so a KAS
+turn fails with the Kiro sign-in prompt until someone
+signs in again; the failure comes at session start or at its first prompt (`acp/harness/kas.py` `resolve_spawn`, `acp/runtime_session_load.py`, § Refresh; ordinary sends are not gated,
+`dashboard/kiro_readiness.py`).
+Two exceptions: with `agent.kas_api_key_sign_in` on and `KIRO_API_KEY` set, the new
+process signs in with the key, and new work runs on the key's account; and a bundle
+engine in a pod given its host's sign-in socket is answered with the host's sign-in
+(`pod_host_sign_in`). On the relay
+route the spawn reads the vault (`vault_holds_identity_off_loop`), finds it empty
+and spawns cli-owned, so new work runs on kiro-cli's own sign-in when kiro-cli is
+signed in.
+
+**Keeping work on one account today.** There is no per-session account. To keep a
+run on the account it started on, change the sign-in only when no chat is
+replying, no sub-agent, task or workflow is running and no cron job is running, and
+pause cron jobs
+that belong to the old account (`kirocrew cron pause <id>`) before the switch:
+after an account check, every later fire and chat turn, and every sub-agent
+started in a new process, runs on whatever account the vault holds then.
 
 ## Validation status
 
@@ -862,7 +1126,7 @@ engine instead ([aws-control.md](aws-control.md)).
   because that query is otherwise refetched only when a session spawns. The
   authorized sign-in also asks for a fresh credit reading
   (`POST /api/sessions/usage/refresh`) and writes it into the top bar's
-  `['kiro-usage']`, because the GET serves its cached "sign in" marker while it
+  `['kiro-usage']`, because the GET serves only the loading state while it
   refreshes and the bar's next poll is 30 s away; a 409 or refused refresh falls
   back to re-reading the GET. It re-reads the Team Crews list
   (`RELAY_VIEWER_CREWS_KEY`) at once too, which otherwise holds its signed-out
@@ -927,11 +1191,13 @@ engine instead ([aws-control.md](aws-control.md)).
   expired with no refresh token, and a vault that cannot be read, keeps the spawn
   Crew-owned and reports "not signed in"; only an empty vault hands it to
   kiro-cli. Removing the Crew sign-in (`kirocrew kas logout`) is how a user goes
-  back to kiro-cli's.
+  back to kiro-cli's. For a vault that cannot be read, doctor's `crew vault:` line
+  (`auth/bridge.describe_vault_identity`) reads `sign-in vault could not be read ->
+  NOT usable -- sign in again or sign out`, so the cause is not left to a log record.
 - The card says which account sessions run as when kiro-cli is signed in too. It reads
   `GET /api/kas-login/sources` (`dashboard/handlers/kas_login_sources.py`), which sits
   on the dashboard listener behind the same token check as `GET /api/kas-login` and
-  the same owner gate as the sign-in routes (`is_owner_dashboard_request`: the owner
+  the same owner gate as `GET /api/kas-login` (`is_owner_dashboard_request`: the owner
   and Shared Crew teammates with owner rights; anyone else gets an audited 403 `owner_only`,
   or 401 `stale_session_reauth` for a session signed before the owner was configured,
   before any store read or `whoami`), and changes nothing: it reports both stores by presence
@@ -1026,7 +1292,7 @@ engine instead ([aws-control.md](aws-control.md)).
   filter in `website/src/pages/SettingsPage.tsx`). The Kiro Agent row of the
   Agent Harness tab keeps one status line and a link to the tab. The card embeds
   the same views `KasLoginGate` renders (`KasLoginEmbedded`, card chrome instead
-  of the scrim + aside door; in that chrome the four provider choices are
+  of the scrim + aside door; in that chrome the provider choices are
   outlined and sit in a two-column grid, none accent-filled, because the detail's
   own primary button is "Use {{name}}", from
   `components.kiroPrerequisiteGate.use_agent`; in both chromes every provider
@@ -1120,7 +1386,8 @@ engine instead ([aws-control.md](aws-control.md)).
   opens no browser tab for it.
   In both places the choices are Google, GitHub and AWS Builder ID with their
   marks (`assets/google-mark.svg`, `assets/aws-mark.svg`, the shipped GitHub mark),
-  then "or", then company SSO. Its device-code screen (`DeviceCodeCard`, card
+  then "or", then company SSO and, where a loopback sign-in can land, the
+  organization (external IdP) choice after it. Its device-code screen (`DeviceCodeCard`, card
   chrome) is ONE component in both hosts: a heading ("Finish in your browser")
   and a one-line hint, a full-width "Open sign-in page" button, a "Copy link" text
   button under it, the code in a box the same width with no copy control (it is
@@ -1138,13 +1405,24 @@ engine instead ([aws-control.md](aws-control.md)).
   `KiroSignInDialog` while
   `GET /api/kas-bundle` says `chat_needs_sign_in` (the install reply carries it
   too, because the dashboard stores both in one cache entry). The gateway decides it
-  (`dashboard/handlers/kas_bundle._chat_needs_sign_in`): true only for the owner,
+  (`dashboard/handlers/kas_bundle._chat_needs_sign_in`): true only for a caller who
+  passes the owner gate (`is_owner_dashboard_request`, a Shared Crew teammate
+  included, since it is the Crew's state that Overview's health and the tour read too),
   with KAS as `agent.acp_backend`, when `acp/kas_route.bundle_route_lacks_sign_in`
   finds the next spawn on the bundle route and no usable Crew sign-in, never in KAS
   machine mode, whose engine reads the host's token file; false when any of that
   cannot be worked out. A relay that kiro-cli's own login starts never
   gets the prompt, also when a sign-in would move new chats to the built-in
   engine (`sign_in_moves_to_engine`): Settings offers that sign-in.
+  `sign_in_moves_to_engine` is the machine owner's alone
+  (`is_host_owner_dashboard_request`), since it feeds only sign-in offers; a
+  teammate's prompt strip shows `components.kasLogin.crew_owner_only` in place of
+  Sign in.
+  When the same reply says `api_key_ignored` (a `KIRO_API_KEY` is set and the
+  engine is started without it), the strip also shows the line Settings shows
+  (`ApiKeyIgnoredText` in `pages/developer/KiroSignInSources.tsx`): set
+  `agent.kas_api_key_sign_in` to true and restart, since the dialog has no way to
+  enter a key.
   It leaves as soon as the shared status reads authenticated.
 - **First run offers the full-screen sign-in, with a Skip.** On a page load whose
   first resolved `GET /api/kiro-prerequisite` (one the LTS paths do not answer with
@@ -1159,7 +1437,8 @@ engine instead ([aws-control.md](aws-control.md)).
   the gate's own marker write does not drop it, and a returning user is never
   held, signed out or not: the prompt above stays their way in. The hold lets go,
   for the rest of the load, on a stored sign-in, on a sign-in status that cannot
-  be read at all, on Skip, or on a `false` answer; a failed `GET /api/kas-bundle`
+  be read at all, on Skip, on a `false` answer, or once `useViewerIsNotOwner` says
+  the viewer is a Shared Crew teammate, who is never held; a failed `GET /api/kas-bundle`
   holds nothing. The app stays mounted in every pass, its own tree and its local
   overlay container hidden while held (`useFirstRunSignInHeld`), so what the user
   entered before the answer (an unsaved onboarding answer, say) is still there
@@ -1174,7 +1453,8 @@ engine instead ([aws-control.md](aws-control.md)).
   same read says the built-in engine is on (`engine_choice: "engine"` on
   `GET /api/kas-bundle`: the saved `agent.kas_bundle`, else the build's
   preference) and the caller may do setup (`setup_allowed`), the hold shows
-  `FirstRunHarnessSetup` instead of `KasLoginGate`. Its first screen carries the
+  `FirstRunHarnessSetup` instead of `KasLoginGate` (a Shared Crew teammate, who
+  passes `setup_allowed`, is never held there either). Its first screen carries the
   shared `KiroSignInFlow` choices inline; a sign-in that lands there saves the
   built-in harness, then "You're all set" (with a sign-in already stored, one
   "Continue with Kiro" does the same). With Kiro CLI installed and signed in, a
@@ -1310,6 +1590,26 @@ engine instead ([aws-control.md](aws-control.md)).
   it on the status or the sources read, neither read polls it again, the notice
   shows nothing, and the Settings card, the sign-in dialog and the Kiro account popup
   show `components.kasLogin.owner_only` in place of the sign-in choices or an error.
+  A Shared Crew teammate (`useViewerIsNotOwner`) reads the status but is not offered
+  a sign-in: the card and the dialog show `components.kasLogin.crew_owner_only` ("Only
+  the Crew's owner can sign this Crew in to Kiro or out of it.") in place of the
+  choices and of Sign in again, Switch account and Sign out (the account line and
+  `CrewAccountNote` stay), the lapsed notice and the sign-in strip (`KiroSignInStrip`:
+  a failed turn's and the composer prompt's) show it in place of their Sign in, the
+  card's signed-out heading and the strip's sign-in title read
+  `components.kasLogin.crew_signed_out` ("This Crew isn't signed in to Kiro"), the
+  kiro-cli row shows the notice in place of its Kiro Crew sign-in, the lapsed notice,
+  the lapsed card, the unlocks card's lapsed rows, a failed status read's notice and the
+  unreadable Kiro Crew store's hint read
+  `components.kasLogin.crew_ask_owner` ("Ask the Crew's owner to
+  sign this Crew in again.") in place of their "Sign in again" line, the card's
+  kiro-cli, KIRO_API_KEY and signed-out Kiro CLI harness lines end before their
+  sentences about signing in here (`*_teammate` keys), the card drops its
+  no-refresh line, the kiro-cli relay row reads `components.kasLogin.crew_signed_out`
+  in place of the turn's text and shows them no terminal commands, the first-run hold never
+  holds them, the top bar's **Sign in to Kiro** segment and the phone drawer's row
+  do not show (`kiroUsageReadout`), and the popup's link only names the Kiro account
+  page.
   A failed status read is not re-read when another `useKasLoginStatus` reader mounts
   (`retryOnMount: false`): it stays on its error and Check again until the next poll,
   since re-reading on mount, with the card swapping its spinner for the sign-in flow

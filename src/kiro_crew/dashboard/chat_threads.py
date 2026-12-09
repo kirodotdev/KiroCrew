@@ -193,6 +193,7 @@ _SIDECAR_FULL_FALLBACK = (
     "This chat has no room for more thread replies. Start a new chat to keep discussing."
 )
 _GONE_FALLBACK = "This chat is gone, so the reply was not kept."
+_CLOSED_WORKER_FALLBACK = "This chat was closed, so the reply was not answered."
 _PARENT_GONE_FALLBACK = "That message is no longer in this chat, so the reply was not kept."
 _UNANSWERED_FALLBACK = "This reply was stored but not answered: Kiro Crew stopped. Send it again."
 
@@ -1078,6 +1079,13 @@ async def _thread_turn_body(
         log = state.conversation_log
         if log is None:
             _final(_FAILED_FALLBACK, is_error=True)
+            return
+        from kiro_crew.dashboard.crewmate_worktree_scope import settle_worker_project
+
+        # A Bot worker's close cleanup may be removing the folder its project names.
+        if not await settle_worker_project(state, slot):
+            logger.info("Thread turn: Bot worker's chat was closed slot=%s mid=%s", slot.key, mid)
+            _final(_CLOSED_WORKER_FALLBACK, is_error=True)
             return
         project: str | None = slot.project or None
         slot_agent: str | None = slot.agent or None

@@ -116,6 +116,10 @@ _FEATURES = frozenset(
         # First run, one count per finished step (metrics/feature_usage.py):
         # `step` and `action` are tuple-backed enums with `other` as the remainder.
         "kirocrew.onboarding.step",
+        # Feature days (feature_days.py): at most one point per home, per feature,
+        # per local day of use. `feature`, `use`, `age` and `days_28` are closed
+        # lists with `other` as the remainder (feature_days.closed_point_attrs).
+        "kirocrew.feature.used",
     }
 )
 
@@ -206,6 +210,19 @@ PRODUCT_METRICS: "frozenset[str]" = (
     | _CHAT_RUNTIME_SHARE
 )
 
+#: Names held back from EVERY network destination until a privacy sign-off
+#: clears what their points add up to. A PENDING name below only stays out of the
+#: product allowlist, so a destination with no ``allow`` would still send it; a
+#: held name is dropped for each destination ``provider._build_otlp_reader``
+#: builds, whatever its ``allow`` says (none, a preset, or a list that names it),
+#: by ``destination_filter.hold_back``. Only the local sink records it. Lifting a
+#: hold is removing the name here, in the pull request that records the sign-off:
+#: a maintainer's decision on that pull request (and adding it to
+#: PRODUCT_METRICS, if it is to reach product destinations at all).
+#:
+#: Empty today: with nothing held, ``hold_back`` returns each exporter unwrapped.
+HELD_FROM_EXPORT: "frozenset[str]" = frozenset()
+
 # PENDING -- reviewed for export but NOT exportable yet. Each one joins
 # PRODUCT_METRICS in the change that clears its reason, not before.
 #
@@ -229,6 +246,8 @@ PRODUCT_METRICS: "frozenset[str]" = (
 # Held on a missing instrument -- a name here with no instrument would export
 # nothing while reading as if it did:
 #   kirocrew.knowledge.searched
+#
+# Held on a privacy sign-off, from every destination: HELD_FROM_EXPORT above.
 #
 # Held on the kind oracle:
 #   kirocrew.crew.session.tree.roots -- an observable gauge declared outside

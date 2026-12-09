@@ -212,6 +212,20 @@ def _saturates(spellings: Iterable[str]) -> bool:
     return any(_is_short_term(spelling) for spelling in spellings)
 
 
+def spelling_is_bounded(folded_text: str, text: str, found: int) -> bool:
+    """Whether the *text* found at *found* in *folded_text* is not part of a longer number.
+
+    The digit boundary of a ``digit_bounded`` needle (:func:`count_needle`), kept in one
+    place so the search that lists a match and the page that marks it agree. The LEFT
+    guard applies only to a spelling that starts with a digit: for a delimited spelling
+    the character before it says nothing about the number's length, and demanding a
+    non-digit there would refuse the ``#`` spelling inside ``owner/repo2#4411``.
+    """
+    end = found + len(text)
+    before_ok = not text[0].isdigit() or found == 0 or not folded_text[found - 1].isdigit()
+    return before_ok and (end >= len(folded_text) or not folded_text[end].isdigit())
+
+
 def count_needle(needle: SearchNeedle, folded_text: str) -> int:
     """Occurrences of any of *needle*'s spellings in *folded_text*.
 
@@ -236,23 +250,15 @@ def count_needle(needle: SearchNeedle, folded_text: str) -> int:
             continue
         # Non-overlapping scan, matching str.count, skipping a hit that sits
         # inside a longer number (``4411`` in ``1544110293``, ``pull/4411`` in
-        # ``pull/44110``). The LEFT guard applies only to a spelling that starts with
-        # a digit: for a delimited spelling the character before it says nothing
-        # about the number's length, and demanding a non-digit there would refuse
-        # the ``#`` spelling inside ``owner/repo2#4411`` — a repository whose name ends in
-        # a digit, matched against the very reference the query named.
-        left_bounded = text[0].isdigit()
+        # ``pull/44110``): see :func:`spelling_is_bounded`.
         start = 0
         while True:
             found = folded_text.find(text, start)
             if found < 0:
                 break
-            end = found + len(text)
-            before_ok = not left_bounded or found == 0 or not folded_text[found - 1].isdigit()
-            after_ok = end >= len(folded_text) or not folded_text[end].isdigit()
-            if before_ok and after_ok:
+            if spelling_is_bounded(folded_text, text, found):
                 total += 1
-            start = end
+            start = found + len(text)
     return total
 
 
@@ -491,7 +497,7 @@ def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
     token = token.lstrip(_FORGE_LEAD_PUNCT).rstrip(_FORGE_TRAIL_PUNCT)
     if not token:
         return None
-    url = _FORGE_URL_RE.match(token)
+    url = _FORGE_URL_RE.fullmatch(token)
     if url:
         repo_match = _FORGE_URL_REPO_RE.match(token)
         return _ForgeRef(
@@ -499,7 +505,7 @@ def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
             url.group("kind").startswith("merge"),
             repo_match.group("repo") if repo_match else None,
         )
-    sigil = _FORGE_SIGIL_RE.match(token)
+    sigil = _FORGE_SIGIL_RE.fullmatch(token)
     if sigil:
         # The TYPED sigil decides the family, not the word before it: "#" names
         # the shared pull/issue sequence and "!" names GitLab's merge requests,
@@ -510,7 +516,7 @@ def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
             sigil.group("sigil") == "!",
             sigil.group("repo"),
         )
-    glued = _FORGE_WORD_NUM_RE.match(token)
+    glued = _FORGE_WORD_NUM_RE.fullmatch(token)
     if glued:
         return _ForgeRef(
             glued.group("number"),

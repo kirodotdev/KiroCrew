@@ -1279,7 +1279,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             if "__pycache__" in path.parts:
                 continue
             rel_parts = path.relative_to(root).parts
-            # A container image's build context, under ``apps/builtins/<app>/crew/runtime/**``.
+            # A container image's build context, under ``crew_image/runtime/**``.
             # This walk hands each hit to ``importlib.import_module``, and that tree is the
             # one place under ``src/kiro_crew`` that must never be imported from here:
             # ``test_spawn_audit.py::test_container_image_assets_are_not_imported`` forbids
@@ -1291,11 +1291,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             # This does not weaken the discovered-not-listed property the docstring
             # defends. That property is about GATEWAY removal paths, and nothing in an
             # image that runs on Fargate participates in this process's session registry.
-            if (
-                rel_parts[:2] == ("apps", "builtins")
-                and "crew" in rel_parts
-                and "runtime" in rel_parts
-            ):
+            if rel_parts[:2] == ("crew_image", "runtime"):
                 continue
             try:
                 if "_sessions" not in path.read_text(encoding="utf-8"):
@@ -1394,7 +1390,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
         import kiro_crew
 
         root = Path(kiro_crew.__file__).resolve().parent
-        image_root = root / "apps" / "builtins" / "aws_control" / "crew" / "runtime"
+        image_root = root / "crew_image" / "runtime"
         matching = [
             p
             for p in image_root.rglob("*.py")
@@ -1404,7 +1400,7 @@ class TestEveryRegistryRemovalRecordsAnEnd:
             "no file under the image tree mentions the registry, so the skip in "
             "_owning_modules is vacuous -- remove it or re-point it"
         )
-        leaked = [m for m in self._owning_modules() if "crew.runtime" in m]
+        leaked = [m for m in self._owning_modules() if "crew_image.runtime" in m]
         assert not leaked, f"the image tree reached an import-based walk: {leaked}"
 
 

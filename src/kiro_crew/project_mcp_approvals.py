@@ -87,6 +87,10 @@ class RecordFull(Exception):
     """The record holds as many folders, or servers of one file, as it keeps."""
 
 
+class RecordUnreadable(OSError):
+    """The record exists but could not be read, so a writer left it as it is."""
+
+
 @dataclass(frozen=True)
 class ProjectServer:
     """One enabled server of a folder's project MCP file."""
@@ -119,8 +123,8 @@ def store_path(home: str | os.PathLike[str] | None = None) -> Path:
     """``<crew home>/`` :data:`PROJECT_APPROVALS_LEAF`, following ``KIROCREW_HOME``."""
     if home is not None:
         return Path(home) / PROJECT_APPROVALS_LEAF
-    env_home = os.environ.get("KIROCREW_HOME")
-    return (Path(env_home) if env_home else config_dir()) / PROJECT_APPROVALS_LEAF
+    # The resolver `recent_projects.json` is read through, so both name one home.
+    return config_dir() / PROJECT_APPROVALS_LEAF
 
 
 def _digest(value: Any) -> str:
@@ -373,13 +377,26 @@ def hold_files(folder: str, files: Iterable[str], refusal: BaseException) -> Fol
     return FolderCheck(pending, tuple(unreadable))
 
 
-def _read_store(path: Path) -> dict[str, Any] | None:
-    """The record, ``None`` when absent; an unreadable one reads as approving nothing."""
+def _read_store(path: Path, *, strict: bool = False) -> dict[str, Any] | None:
+    """The record, ``None`` when absent; an unreadable one reads as approving nothing.
+
+    With *strict*, the read a write starts from, a read error other than a missing
+    file raises :class:`RecordUnreadable` instead: the empty answer as a write's
+    base would replace every approval on disk. Content that reads but is damaged
+    (not UTF-8, not JSON, another shape) is still replaced.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_bytes_with_retry(path).decode("utf-8")
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError):
+    except OSError as exc:
+        if strict:
+            raise RecordUnreadable(f"{path.name} is unreadable ({type(exc).__name__})") from exc
+        logger.warning("project MCP approvals: record unreadable; approving no project server")
+        return {"version": _VERSION, "folders": {}}
+    except UnicodeDecodeError:
         logger.warning("project MCP approvals: record unreadable; approving no project server")
         return {"version": _VERSION, "folders": {}}
     try:
@@ -454,7 +471,7 @@ def begin_boot_migration() -> Callable[[], None] | None:
     """
     path = store_path()
     with _LOCK:
-        if os.path.exists(path):
+        if os.path.lexists(path):
             return None
     folders = list(dict.fromkeys(_known_folders()))
     _MIGRATION_SETTLED.clear()
@@ -468,13 +485,37 @@ def begin_boot_migration() -> Callable[[], None] | None:
     return scan
 
 
+def seal_without_migration(home: str | os.PathLike[str] | None = None) -> bool:
+    """Write an empty record that needs no first scan, when none exists; whether it did.
+
+    For a restore that installs another install's ``recent_projects.json``: the first
+    scan (:func:`begin_boot_migration`) records the servers of those folders as
+    approved, and nobody approved them on this install. The record is never removed
+    again, even when the restore that wrote it fails.
+    """
+    path = store_path(home)
+    with _LOCK:
+        if os.path.lexists(path):
+            return False
+        _write_store(path, {"version": _VERSION, "folders": {}, "migrated": True})
+    return True
+
+
 def _migrate(path: Path, folders: list[str]) -> None:
     """Record the servers of *folders*. Blocking; never raises."""
     try:
         servers = [s for folder in folders for s in folder_servers(folder)]
         with _LOCK:
             # An approval made during the scan wrote a record first; it is kept.
-            doc = _read_store(path) or {"version": _VERSION, "folders": {}, "migrated": True}
+            doc = _read_store(path, strict=True) or {
+                "version": _VERSION,
+                "folders": {},
+                "migrated": True,
+            }
+            if doc.get("migrated") is True and os.path.lexists(path):
+                # Sealed while the scan ran (`seal_without_migration`): the folders
+                # it read may be another install's, so it records none of them.
+                return
             for server in servers:
                 recorded = doc["folders"].get(server.folder, {}).get(server.file, {})
                 if server.name not in recorded:
@@ -552,7 +593,9 @@ def approve(folder: str, file: str, name: str, expected: str) -> ProjectServer:
 
     Raises :class:`ApprovalStale` when the file holds another launch, so a
     rewrite between the card and the press is not approved. Raises
-    :class:`RecordFull` when the record is at its bounds. Raises ``ValueError``
+    :class:`RecordFull` when the record is at its bounds, and
+    :class:`RecordUnreadable`, writing nothing, when the record exists but cannot
+    be read. Raises ``ValueError``
     for a file that is not a project MCP file. Blocking.
     """
     if file not in PROJECT_MCP_FILES:
@@ -563,7 +606,7 @@ def approve(folder: str, file: str, name: str, expected: str) -> ProjectServer:
         raise ApprovalStale(name)
     path = store_path()
     with _LOCK:
-        doc = _read_store(path) or {"version": _VERSION, "folders": {}}
+        doc = _read_store(path, strict=True) or {"version": _VERSION, "folders": {}}
         recorded = doc.get("folders", {}).get(current.folder, {}).get(file, {})
         names = {s.name for s in servers}
         for recorded_name in list(recorded):

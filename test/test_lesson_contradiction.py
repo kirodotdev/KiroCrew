@@ -347,7 +347,8 @@ class TestResolveAndSupersede:
             old_rule = {"rule": "Use X format", "category": "tool"}
             new_rule = {"rule": "Do NOT use X format", "category": "tool"}
             for key, value in (("lesson.old", old_rule), ("lesson.new", new_rule)):
-                await asyncio.to_thread(vs.set_semantic, key, value, 1.0, "user_explicit")
+                # A person-saved row is never swept, so seed extracted findings.
+                await asyncio.to_thread(vs.set_semantic, key, value, 1.0, "consolidation")
             state = MagicMock()
             session = _FakeBgSession("CONTRADICTORY")
             state.sessions.get_bg_session = AsyncMock(return_value=session)
@@ -379,7 +380,7 @@ class TestResolveAndSupersede:
         try:
             await asyncio.to_thread(
                 vs.set_semantic, "lesson.old", {"rule": "Use X", "category": "tool"},
-                1.0, "user_explicit",
+                1.0, "consolidation",
             )
             # COMPARE-AND-DELETE: the body read at write time rides along, so a row
             # replaced while the verdict ran is not tombstoned by key alone.
@@ -398,6 +399,9 @@ class TestResolveAndSupersede:
             assert await asyncio.to_thread(vs.get_semantic, "lesson.old") is None
         finally:
             await asyncio.to_thread(vs.close)
+
+    # The sweep's dashboard frames and its person-saved re-check live in
+    # test_lesson_sweep_delete.py (file line cap).
 
     async def test_swallows_exceptions(self, caplog):
         """A failed sweep must not propagate — the lesson is already persisted."""
@@ -431,7 +435,7 @@ class TestResolveAndSupersede:
             for key in ("lesson.a", "lesson.b"):
                 await asyncio.to_thread(
                     vs.set_semantic, key, {"rule": key, "category": "tool"},
-                    1.0, "user_explicit",
+                    1.0, "consolidation",
                 )
             real_delete = vs.delete_semantic
 
@@ -477,7 +481,7 @@ class TestResolveAndSupersede:
             key = "lesson.retiered"
             # What the sweep SAW at write time: an ordinary finding.
             snapshot = {"rule": "flush the widget cache", "category": "knowledge"}
-            await asyncio.to_thread(vs.set_semantic, key, snapshot, 1.0, "user_explicit")
+            await asyncio.to_thread(vs.set_semantic, key, snapshot, 1.0, "consolidation")
             seen_body = (await asyncio.to_thread(vs.get_lessons))[0]["value_json"]
 
             # What is under that key by the time the verdict lands: the same rule,
@@ -487,7 +491,7 @@ class TestResolveAndSupersede:
                 key,
                 {"rule": "flush the widget cache", "category": "knowledge", "applies": "always"},
                 1.0,
-                "user_explicit",
+                "consolidation",
             )
 
             with (
@@ -576,10 +580,30 @@ class TestApiLessonsCreateSchedulesSweep:
                     "rule": "r",
                     "similarity": 0.6,
                     "applies": LESSON_APPLIES_ON_TOPIC,
+                    "source": "consolidation",
                 }
             ]
         )
         assert len(tasks) == 1
+
+    @pytest.mark.parametrize("source", ["user_explicit", None, "", 7])
+    async def test_a_finding_a_person_saved_is_never_swept(self, source):
+        """A model verdict may retire an extracted finding, not one a person saved.
+
+        The sweep deletes after ``learn_add`` returned, so its caller never hears
+        of it; a row whose writer is unknown is protected the same way.
+        """
+        candidate = {
+            "key": "lesson.mine",
+            "rule": "r",
+            "similarity": 0.6,
+            "applies": LESSON_APPLIES_ON_TOPIC,
+        }
+        if source is not None:
+            candidate["source"] = source
+        tasks = await self._run([candidate])
+        assert tasks == []
+        self._sweep.assert_not_called()
 
     async def test_no_task_when_no_candidates(self):
         tasks = await self._run([])
@@ -626,6 +650,7 @@ class TestApiLessonsCreateSchedulesSweep:
             "rule": "in repo Y do Z",
             "similarity": 0.6,
             "applies": LESSON_APPLIES_ON_TOPIC,
+            "source": "consolidation",
         }
         tasks = await self._run(
             [standing, finding], submitted_applies=submitted_applies
@@ -918,21 +943,12 @@ class TestSplitStored:
     def _key(self, rule):
         return f"lesson.{_lesson_slug(rule)}"
 
-    def test_bare_rule_same_case(self):
-        assert _split_stored(
-            "Pin the port", "pin the port", self._key("Pin the port")
-        ) == (
-            "Pin the port",
-            False,
-        )
-
-    def test_bare_rule_case_variant(self):
-        assert _split_stored(
-            "PIN THE PORT", "pin the port", self._key("PIN THE PORT")
-        ) == (
-            "PIN THE PORT",
-            False,
-        )
+    @pytest.mark.parametrize(
+        "rule",
+        [pytest.param("Pin the port", id="same_case"), pytest.param("PIN THE PORT", id="case_variant")],
+    )
+    def test_bare_rule(self, rule):
+        assert _split_stored(rule, "pin the port", self._key(rule)) == (rule, False)
 
     def test_rule_with_clause(self):
         rule = "Pin the port"
@@ -1623,13 +1639,15 @@ class TestLessonStorageShape:
             negative = "never Y"
             sep_bytes = len(_LESSON_NEGATIVE_SEP.encode("utf-8"))
             rule = "R" * (_MAX_VALUE_BYTES - sep_bytes - len(negative))
-            assert store.write_lesson(rule, "knowledge", negative).wrote is True
+            # A new lesson is capped at MAX_SHORT_STRING characters; the legacy
+            # import is the writer that reaches the store's byte ceiling.
+            assert store.write_lesson(rule, "knowledge", negative, "migration").wrote is True
             decoded = json.loads(store.get_lessons()[0]["value_json"])
             assert decoded["rule"] == rule
             # Content one byte OVER the cap is still refused: the exemption is
             # for the envelope only, never an extension of the content budget.
             over_rule = "R" * (_MAX_VALUE_BYTES - sep_bytes - len(negative) + 1)
-            assert store.write_lesson(over_rule, "knowledge", negative).wrote is False
+            assert store.write_lesson(over_rule, "knowledge", negative, "migration").wrote is False
         finally:
             store.close()
 
@@ -1844,12 +1862,19 @@ class TestLessonStorageShape:
         finally:
             store.close()
 
-    def test_a_non_string_category_is_clamped(self, tmp_path):
+    @pytest.mark.parametrize(
+        "category, stored",
+        [
+            pytest.param(123, "knowledge", id="a_non_string_category_is_clamped"),
+            pytest.param("preference", "preference", id="a_valid_category_is_preserved"),
+        ],
+    )
+    def test_category(self, tmp_path, category, stored):
         store = self._store(tmp_path)
         try:
-            assert store.write_lesson("Pin the port", 123).wrote is True  # type: ignore[arg-type]
+            assert store.write_lesson("Pin the port", category).wrote is True
             decoded = json.loads(store.get_lessons()[0]["value_json"])
-            assert decoded["category"] == "knowledge"
+            assert decoded["category"] == stored
         finally:
             store.close()
 
@@ -1862,15 +1887,6 @@ class TestLessonStorageShape:
             assert store.write_lesson("Pin the port", {"nested": "obj"}).wrote is True  # type: ignore[arg-type]
             decoded = json.loads(store.get_lessons()[0]["value_json"])
             assert decoded["category"] == "knowledge"
-        finally:
-            store.close()
-
-    def test_a_valid_category_is_preserved(self, tmp_path):
-        store = self._store(tmp_path)
-        try:
-            assert store.write_lesson("Pin the port", "preference").wrote is True
-            decoded = json.loads(store.get_lessons()[0]["value_json"])
-            assert decoded["category"] == "preference"
         finally:
             store.close()
 

@@ -102,6 +102,30 @@ describe('settingsExtract — i18n-aware label resolution', () => {
     })
   })
 
+  it('reads a hint hidden under a condition as its plain (else) key', () => {
+    // Content Width drops its info tip in the phone layout; off the phone the
+    // row keeps it, so palette search and the agent registry keep it too.
+    const { entries } = extractFromSource(
+      `<SettingsButtonGroup
+         label={i18nT('settings.display.language.label')}
+         hint={phoneLayout ? undefined : i18nT('pages.settings.chatPanel.compact_is_the_original_view_comfortable_and_ful')}
+         value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(entries).toHaveLength(1)
+    expect(entries[0].hint).toBe('Compact is the original view. Comfortable and Full use more screen space.')
+  })
+
+  it('still skips a label hidden under a condition', () => {
+    // Only a hint may be absent in one branch: a row always has a label.
+    const { entries, skipped } = extractFromSource(
+      `<SettingsSelect label={flag ? undefined : i18nT('settings.display.language.label')} value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(entries).toHaveLength(0)
+    expect(skipped).toBe(1)
+  })
+
   it('still skips a genuinely dynamic label', () => {
     const { entries, skipped } = extractFromSource(
       `<SettingsSelect label={someVariable} value={x} onChange={f} />`,
@@ -152,5 +176,16 @@ describe('settingsExtract — quote-aware JSX prop parsing', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0].label).toBe('Limit')
     expect(entries[0].description).toBe('values > 100 are capped')
+  })
+
+  it('reads past a JSX comment in a prop whose prose holds an apostrophe or a brace', () => {
+    const { entries, skipped } = extractFromSource(
+      `<SettingsInput label="Model" configKey="agent.model" after={<div>{/* keeps a user's focus } */}<b /></div>} value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(skipped).toBe(0)
+    expect(entries).toHaveLength(1)
+    expect(entries[0].label).toBe('Model')
+    expect(entries[0].configKey).toBe('agent.model')
   })
 })

@@ -1214,9 +1214,6 @@ class TestEveryProcessSpawnSeamIsAccountedFor:
     # Processes that belong to no session tree: nothing spawned them on a
     # session's behalf, so there is no parent directory to share.
     _STANDALONE = {
-        "apps/builtins/code_review_sage/sage_lib/review_pool.py": (
-            "app-owned review workers; no chat session is their parent"
-        ),
         "knowledge/llm_pool.py": "knowledge-indexing helper process; no session parent",
     }
 
@@ -1266,13 +1263,13 @@ class TestEveryProcessSpawnSeamIsAccountedFor:
         from kiro_crew import session_allocation
         from kiro_crew.config import loader_config
         from kiro_crew.providers import acp as acp_provider
-        from kiro_crew.subagent_manager import run_turn as sub_run
+        from kiro_crew.subagent_manager import turn_session
 
         assert '"shared_scratch": shared_scratch' in inspect.getsource(acp_provider.AcpProvider)
         assert 'kwargs["shared_scratch"]' in inspect.getsource(
             session_allocation._collect_parent_runtime_kwargs
         )
-        assert 'extra_kwargs["shared_scratch"]' in inspect.getsource(sub_run)
+        assert 'extra_kwargs["shared_scratch"]' in inspect.getsource(turn_session.start_kwargs)
         assert "shared_scratch=shared_scratch" in inspect.getsource(loader_config)
 
     def test_the_standalone_list_names_only_files_that_still_construct(self) -> None:

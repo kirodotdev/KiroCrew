@@ -4,9 +4,9 @@ Each site here resolves the path itself (``os.path.realpath`` or ``Path.resolve`
 worker and asks the canonical gate about the result, which answers inline off the event
 loop. A stall cooldown over a healthy path's prefix therefore does not read as a
 sensitive match, and a path on the fence is still refused. The recents and favourites
-lists ask it only about a stored entry already in its canonical spelling and keep the
-bounded gate for any other. Every site is run the way the dashboard runs it: on a worker
-thread, or through the HTTP handler that offloads it.
+lists, and worktree create's new copy, ask it only about a path already in its canonical
+spelling and keep the bounded gate for any other. Every site is run the way the dashboard
+runs it: on a worker thread, or through the HTTP handler that offloads it.
 """
 
 from __future__ import annotations
@@ -19,6 +19,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from test_dashboard_worktree_coverage import _make_app as _worktree_app
+from test_project_git_status_log import _git  # noqa: F401
+from test_project_git_status_log import _make_app as _git_app
+from test_project_git_status_log import _repo_template, repo  # noqa: F401
 from test_project_tree import (  # noqa: F401
     _make_app,
     mock_sel,
@@ -28,8 +32,9 @@ from test_project_tree import (  # noqa: F401
 from theme_install_helpers import _make_theme
 
 from conftest import make_dir_link
-from kiro_crew.dashboard import chat_handlers, handlers
+from kiro_crew.dashboard import chat_handlers, git_repo_touches, handlers
 from kiro_crew.dashboard.handlers import themes
+from kiro_crew.dashboard.handlers import worktree as wt
 from kiro_crew.platform.defaults import DefaultPromptSourceProvider
 from kiro_crew.security import paths
 
@@ -216,3 +221,107 @@ class TestProjectLists:
         monkeypatch.setattr(chat_handlers, "is_sensitive_path", lambda p: asked.append(p))
         assert await asyncio.to_thread(chat_handlers._read_favorite_projects) == [proj]
         assert asked == [proj]
+
+
+class TestGitTab:
+    """The Git tab's repository list, the project's branch probe, its status and history."""
+
+    @staticmethod
+    async def _answers(project: Path) -> tuple[list[str], str, int, int]:
+        roots = await asyncio.to_thread(
+            git_repo_touches.resolve_repo_roots, [str(project / "a.txt")]
+        )
+        probe, _base, _info = await asyncio.to_thread(
+            handlers.files._resolve_project_git, str(project)
+        )
+        async with TestClient(TestServer(_git_app(str(project)))) as client:
+            status = await client.get("/api/project/git/status", params={"path": str(project)})
+            log = await client.get("/api/project/git/log", params={"path": str(project)})
+            return roots, probe, status.status, log.status
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_keeps_a_healthy_repository(self, repo, mock_sel):  # noqa: F811
+        _stall(repo)
+        assert await self._answers(repo) == ([os.path.realpath(repo)], "ok", 200, 200)
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_repository_is_still_refused(self, mock_sel):  # noqa: F811
+        fenced = Path(os.path.realpath(_fenced("repo")))
+        _git(fenced, "init", "-q", "-b", "trunk")
+        assert await self._answers(fenced) == ([], "sensitive", 403, 403)
+
+    @staticmethod
+    async def _branch_label(project: Path) -> dict:
+        # A cooldown over the home directory's own key: the bounded gate cannot resolve
+        # its anchors then, so every path it judges reads as sensitive.
+        _stall(project)
+        _stall(Path.home())
+        return (await asyncio.to_thread(handlers.files._resolve_project_git, str(project)))[2]
+
+    @pytest.mark.asyncio
+    async def test_a_home_key_cooldown_keeps_the_branch_label(self, repo, tmp_path):  # noqa: F811
+        # A linked worktree's label takes both reads: its `.git` pointer file, then HEAD.
+        worktree = tmp_path / "wt"
+        _git(repo, "worktree", "add", "-q", "-b", "feat/x", str(worktree))
+        assert (await self._branch_label(repo)).get("branch") == "trunk"
+        assert (await self._branch_label(worktree)).get("branch") == "feat/x"
+
+    @pytest.mark.asyncio
+    async def test_a_head_in_a_fenced_folder_is_still_not_read(self, tmp_path):
+        gitdir = _fenced("gitdir")
+        (gitdir / "HEAD").write_text("ref: refs/heads/trunk\n")
+        project = tmp_path / "linked"
+        project.mkdir()
+        (project / ".git").write_text(f"gitdir: {gitdir}\n")
+        info = await self._branch_label(project)
+        assert info.get("repo") is True and "branch" not in info, info
+
+
+class TestWorktreeCreate:
+    """The follow-up card's separate copy: ``POST /api/worktree/create``."""
+
+    @pytest.fixture(autouse=True)
+    def _plain_git(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(wt, "sel", lambda: MagicMock())
+        _floor_monkeypatch.setattr(
+            wt, "sandboxed_spawn_argv", lambda argv, mode="standard", **kw: (list(argv), {}, None)
+        )
+
+    @staticmethod
+    async def _create(project: Path) -> tuple[int, dict]:
+        async with TestClient(TestServer(_worktree_app(str(project)))) as client:
+            resp = await client.post(
+                "/api/worktree/create", json={"repo": str(project), "branch": "feat/x"}
+            )
+            return resp.status, await resp.json()
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_creates_a_healthy_worktree(self, repo):  # noqa: F811
+        _stall(repo)
+        status, body = await self._create(repo)
+        assert (status, body.get("reused")) == (200, False), body
+        assert os.path.isdir(body["path"])
+
+    @pytest.mark.asyncio
+    async def test_a_fenced_repository_is_still_refused(self):
+        fenced = Path(os.path.realpath(_fenced("repo")))
+        _git(fenced, "init", "-q", "-b", "trunk")
+        assert await self._create(fenced) == (403, {"error": "Access denied"})
+
+    @pytest.mark.asyncio
+    async def test_a_link_at_the_new_copys_name_keeps_the_bounded_gate(
+        self, repo, tmp_path  # noqa: F811
+    ):
+        make_dir_link(tmp_path / "proj-wt-x", Path(os.path.realpath(_fenced("x"))))
+        assert await self._create(repo) == (403, {"error": "Access denied"})
+
+    def test_a_new_copy_whose_realpath_fails_keeps_the_bounded_gate(self, tmp_path, monkeypatch):
+        def _fails(path, *args, **kwargs):
+            raise OSError("the share dropped")
+
+        asked: list[str] = []
+        monkeypatch.setattr(os.path, "realpath", _fails)
+        monkeypatch.setattr(wt, "is_sensitive_path", lambda p: asked.append(p) or True)
+        root = str(tmp_path / "proj")
+        assert wt._create_worktree_sync(root, "feat/x") == ({"error": "Access denied"}, 403)
+        assert asked == [root + "-wt-x"]

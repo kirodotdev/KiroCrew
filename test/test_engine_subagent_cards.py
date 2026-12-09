@@ -349,7 +349,9 @@ def test_a_tool_frame_lists_a_call_once_and_renames_it_in_place() -> None:
         "tool_count": 2,
         "is_update": True,
     }
-    assert info["last_tool"] == "Print one"
+    # Renaming an older call leaves the newest call the card's last one.
+    assert info["last_tool"] == "List a directory"
+    assert info["last_tool_call_id"] == "c2"
 
 
 def test_the_remembered_calls_are_bounded_and_the_count_is_not() -> None:
@@ -621,6 +623,51 @@ def test_a_replayed_card_keeps_the_engine_mark_running_and_finished() -> None:
     # The gateway start rides on the replayed done frame (``state_parts.slot_directory``).
     assert done["frame_extras"]["started"] == running["started"]
     assert done["done"] is True
+
+
+@pytest.mark.parametrize("calls", [1, 5, 30])
+def test_a_replayed_running_card_keeps_its_tool_count_and_newest_call(calls: int) -> None:
+    """A reconnect mid-run sends what a managed run's snapshot sends: the count the
+    page's age test reads and the id a later rename of the newest call matches."""
+    state, slot = _state(), _slot()
+    state._slots = {slot.key: slot}
+    _sync(state, slot, _roster(_dispatch("in_progress")), engine=True)
+    [info] = slot._native_subagent_tracker.values()
+    for n in range(calls):
+        assert cards.child_tool_frame(info, f"call-{n}", f"step {n}") is not None
+    [running] = DashboardState.native_subagent_snapshots(state)
+    assert running["frame_extras"]["tool_count"] == calls
+    assert running["frame_extras"]["last_tool_call_id"] == f"call-{calls - 1}"
+    assert running["last_tool"] == f"step {calls - 1}"
+
+    # A finished card's replay is a done frame, which carries neither.
+    _sync(state, slot, _roster(_dispatch("completed", rawOutput="one")), engine=True)
+    [done] = DashboardState.native_subagent_snapshots(state)
+    assert "tool_count" not in done["frame_extras"]
+    assert "last_tool_call_id" not in done["frame_extras"]
+
+
+def test_a_replay_after_an_older_call_is_renamed_still_names_the_newest_call() -> None:
+    """c1, c2, then c1 renamed to c2's title: the replay names c2 and counts 2, so
+    the page does not list c1 a second time."""
+    state, slot = _state(), _slot()
+    state._slots = {slot.key: slot}
+    _sync(state, slot, _roster(_dispatch("in_progress")), engine=True)
+    [info] = slot._native_subagent_tracker.values()
+    assert cards.child_tool_frame(info, "c1", "ls") is not None
+    assert cards.child_tool_frame(info, "c2", "echo ok") is not None
+    renamed = cards.child_tool_frame(info, "c1", "echo ok")
+    assert renamed is not None and renamed.get("is_update") is True
+    [running] = DashboardState.native_subagent_snapshots(state)
+    assert running["frame_extras"]["tool_count"] == 2
+    assert running["frame_extras"]["last_tool_call_id"] == "c2"
+    assert running["last_tool"] == "echo ok"
+
+    # A rename of the newest call moves the replayed title with it.
+    assert cards.child_tool_frame(info, "c2", "echo done") is not None
+    [running] = DashboardState.native_subagent_snapshots(state)
+    assert running["frame_extras"]["last_tool_call_id"] == "c2"
+    assert running["last_tool"] == "echo done"
 
 
 def test_a_replayed_card_outside_an_engine_turn_carries_no_mark() -> None:

@@ -1,7 +1,8 @@
 """The built-in denied-command catalog, its linear matcher and the evaluator seam.
 
-The catalog is the configurable tier: every row is DEFAULT-ON, user-disableable
+The default catalog is configurable: its rows are DEFAULT-ON, user-disableable
 from the security settings surface, and force-pinnable by a governance policy.
+Separate pin-only compatibility rows are enforced and displayed only when pinned.
 That makes it the opposite of the keystone in ``paths`` -- a row here can be
 turned off, so nothing that must always hold may live here alone.
 
@@ -43,7 +44,7 @@ import re
 import sys as _sys
 from typing import TYPE_CHECKING
 
-from .denied_rules_catalog import BUILTIN_DENIED_RULES, DeniedCommandRule
+from .denied_rules_catalog import BUILTIN_DENIED_RULES, PIN_ONLY_DENIED_RULES, DeniedCommandRule
 from .denied_rules_tables import (  # noqa: F401
     _GIT_PUBLISH_FLOOR_BY_ID,
     _GIT_PUBLISH_FLOOR_NOTES,
@@ -94,6 +95,11 @@ _LEGACY_RULE_ID_BY_PATTERN: dict[str, str] = {
     # against an older catalog pins; the row itself is anchored to the command
     # token (``_NETCAT_EXEC_PATTERN``) and stays force-pinnable under that pin.
     "nc -e.*": "reverse-shell-nc",
+    # Prior spellings of the three ``pipe-to-shell`` rows, without the ``\b`` after the
+    # shell's name; a policy written against an older catalog pins them.
+    "curl .* \\| bash": "pipe-to-shell-curl-bash",
+    "curl .* \\| sh": "pipe-to-shell-curl-sh",
+    "wget .* \\| bash": "pipe-to-shell-wget-bash",
     # Prior spellings of the two interpreter-payload rows, with ``(?:\w+\.)?`` before
     # their call names; a policy written against an older catalog pins them.
     (
@@ -202,6 +208,22 @@ def pinned_builtin_command_ids() -> set[str]:
         return set()
 
 
+def unloadable_profile_pin_ids() -> set[str]:
+    """Every pin-only row id while a governance profile could not be loaded.
+
+    Such a profile may pin those rows, and a lost bind leaves no surface to
+    enforce them, so they are refused everywhere until it loads. Empty otherwise;
+    an error fails closed.
+    """
+    try:
+        from kiro_crew.platform.governance_profiles import profile_load_failed
+
+        failed = profile_load_failed()
+    except Exception:
+        failed = True
+    return {rule.id for rule in PIN_ONLY_DENIED_RULES} if failed else set()
+
+
 def pinned_builtin_command_ids_for_snapshot() -> set[str]:
     """Built-in rule ids pinned by the ceiling OR by ANY loaded profile.
 
@@ -233,7 +255,7 @@ def pinned_builtin_command_ids_for_snapshot() -> set[str]:
         ids |= _resolved_pin_ids(all_profile_pinned_commands(), "profile-pin")
     except Exception:
         pass
-    return ids
+    return ids | unloadable_profile_pin_ids()
 
 
 class EffectiveDenied(list[str]):
@@ -266,11 +288,12 @@ def compute_effective_denied(
        governance_pins``.  A governance pin re-adds a rule even when the user
        individually disabled it OR set disable-all — tightest-wins: an
        enterprise pin cannot be opted out.
-    2. Append every entry of ``user_added`` verbatim (the user's own regexes).
-    3. De-duplicate preserving first-seen order.
+    2. Include pin-only compatibility rows only when their ids are in governance_pins.
+    3. Append every entry of ``user_added`` verbatim (the user's own regexes).
+    4. De-duplicate preserving first-seen order.
 
     The result is an :class:`EffectiveDenied` recording which entries came only
-    from step 1, so a caller that passes it on passes their provenance too.
+    from steps 1 and 2, so a caller that passes it on passes their provenance too.
 
     No I/O, no config reads, no globals mutated — callers (the hooks gate) own
     where ``disabled_ids`` / ``disable_all`` / ``user_added`` / ``governance_pins``
@@ -282,9 +305,28 @@ def compute_effective_denied(
     for rule in rules:
         if (not disable_all and rule.id not in disabled) or rule.id in pins:
             shipped.append(rule.pattern)
+    shipped.extend(rule.pattern for rule in PIN_ONLY_DENIED_RULES if rule.id in pins)
     authored = list(user_added)
     own = set(authored)
     return EffectiveDenied(dict.fromkeys(shipped + authored), (p for p in shipped if p not in own))
+
+
+def default_effective_denied() -> list[str]:
+    """The set for a caller with none: default-on rows plus rows the ceiling pins.
+
+    A pin-only row is enforced only when pinned, so this default must add the
+    active ceiling's pins (an in-memory read), and every pin-only row while a
+    profile could not be loaded (``unloadable_profile_pin_ids``, which re-stats the
+    profiles dir only off the event loop). If the ceiling's pins cannot be resolved, the
+    default-on set is kept: a pin failure never drops a default rule.
+    """
+    try:
+        pins = pinned_builtin_command_ids()
+    except Exception:
+        pins = set()
+    return compute_effective_denied(
+        BUILTIN_DENIED_RULES, (), False, (), pins | unloadable_profile_pin_ids()
+    )
 
 
 def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | None":
@@ -306,12 +348,15 @@ def enabled_rule_ids(denied_regexes: "list[str] | None") -> "frozenset[str] | No
     return frozenset(rid for rid in ids if rid is not None)
 
 
-def builtin_denied_rules() -> list[dict]:
-    """Return the built-in rule catalog as plain dicts for API serialization.
+def builtin_denied_rules(governance_pins: "Iterable[str]" = ()) -> list[dict]:
+    """Serialize default rows plus compatibility rows named by explicit pin ids.
 
-    Each entry has exactly ``{id, pattern, category, description}``.  Handlers
-    consume this so they never need to import the ``DeniedCommandRule`` dataclass.
+    Each entry has exactly ``{id, pattern, category, description}``. This is
+    pure: callers resolve ceiling/profile pins off the event loop and pass them
+    explicitly. Without pins, only default-on rows are returned.
     """
+    pins = set(governance_pins)
+    visible = [*BUILTIN_DENIED_RULES, *(r for r in PIN_ONLY_DENIED_RULES if r.id in pins)]
     return [
         {
             "id": r.id,
@@ -319,7 +364,7 @@ def builtin_denied_rules() -> list[dict]:
             "category": r.category,
             "description": r.description,
         }
-        for r in BUILTIN_DENIED_RULES
+        for r in visible
     ]
 
 

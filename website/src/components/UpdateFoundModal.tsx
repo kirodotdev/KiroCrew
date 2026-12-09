@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -24,7 +24,12 @@ import { foldStableStamp } from '../utils/displayVersion'
 import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { useUpdateReminders } from '../hooks/useUpdateReminders'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
+import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
+import { saveFailureText } from '../api/apiError'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -289,11 +294,19 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // update only when a policy provider governs the install; an attached
   // gateway it does not bundle (adopted or remote) keeps the popup.
   // Mandatory updates still enforce their non-dismissible prompt.
+  // "Remind me about updates" turned off (Settings > About) keeps a voluntary
+  // popup shut. It waits for that read like it waits for the record, so it
+  // never opens on the default for a person who turned reminders off; a read
+  // that fails leaves reminders on. Read only once a candidate exists, like
+  // the record, so the browser-idle path still costs nothing.
+  const reminders = useUpdateReminders({ enabled: !!candidate })
   const onAboutPage = useLocation().pathname.replace(/\/+$/, '') === '/settings/about'
   const aboutShowsCandidate = candidate?.source === 'desktop' || !getUpdateApi() || gwPolicyManaged
   const open = !!candidate && !held && (required || !onAboutPage || !aboutShowsCandidate)
     && (required || (
       !handedOff
+      && reminders.settled
+      && reminders.on
       && recordLoaded
       && !sessionDismissed
       && shouldNudge(candidate.version, record, Date.now() / 1000)
@@ -455,8 +468,8 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // closing optimistically would silently discard a failed write and produce
   // exactly that re-nag, with the user believing they answered.
   // Synchronous in-flight latch. `persist.isPending` only updates on the
-  // NEXT render, so a handler whose closure predates the click (the window
-  // Escape listener) still reads false while a PATCH is in flight — letting
+  // NEXT render, so a handler run before that render (an Escape pressed right
+  // after the click) still reads false while a PATCH is in flight — letting
   // Escape overwrite a pending skip with a snooze. A ref is immune to stale
   // closures: it is set before mutate() returns and read at call time.
   const persistInFlight = useRef(false)
@@ -473,22 +486,26 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
     persistInFlight.current = true
     persist.mutate(rec, {
       onSuccess: () => setDismissedVersion(rec.version),
-      onError: () => setPersistError(i18nT('components.updateFoundModal.could_not_save_choice')),
+      onError: (err: unknown) => setPersistError(saveFailureText(err, i18nT('components.updateFoundModal.could_not_save_choice'))),
       onSettled: () => { persistInFlight.current = false },
     })
   }
   const dismiss = () => { if (candidate && !required) verdict(snoozeRecord(candidate.version, Date.now() / 1000)) }
   const skip = () => { if (candidate && !required) verdict(skipRecord(candidate.version)) }
 
-  // A layout effect, so Escape is armed in the commit that shows the modal: a
-  // passive effect can run a task later and miss a press made in between.
-  useLayoutEffect(() => {
-    if (!open || required) return
-    const handler = (e: KeyboardEvent) => { if (e.key === 'Escape') dismiss() }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, required, candidate?.version, restarting])
+  // Escape snoozes through the page-wide Escape stack (#25202): the modal
+  // opens over whatever was open, so one Escape closes only it. The layer is
+  // armed in the commit that shows the modal (useEscapeLayer registers in a
+  // layout effect), so a press made the moment it appears is not missed. A
+  // required update has no layer, as it had no listener. A press from inside
+  // another dialog in front (one that portals above this prompt) is that
+  // dialog's.
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useEscapeLayer(open && !required, e => {
+    if (escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    dismiss()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
 
   // Surface a background apply failure in the same slot a synchronous
   // rejection uses, and drop the restarting latch so the buttons come back:
@@ -589,6 +606,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
       onClick={e => { if (e.target === e.currentTarget && !required) dismiss() }}
     >
       <UpdateFoundDialog
+        dialogRef={dialogRef}
         label={required
           ? i18nT('components.updateFoundModal.update_required')
           : i18nT('components.updateFoundModal.update_available')}
@@ -618,7 +636,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
           )}
         </div>
 
-        <div className="px-4 py-3 text-sm text-text">
+        <div className="px-4 py-3 text-sm text-text min-h-0 overflow-y-auto" data-testid="update-found-body">
           {/* No body sentence where the one button names the version (the in-app
               Update): the title and that button say it all. */}
           {!(candidate.source === 'gateway' && candidate.affordance === 'arm') && (
@@ -654,9 +672,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             // gateway notes come straight from CHANGELOG.md — headers, bold,
             // nested lists — and a real release runs dozens of lines, so a
             // plain pre-wrap paragraph would print raw markdown syntax.
-            <div className="mt-2 p-3 bg-bg rounded-lg border border-border max-h-56 overflow-y-auto text-[13px] text-muted">
+            <ReleaseNotesBox testId="update-found-notes" className="mt-2 max-h-[60vh] text-[13px] text-muted">
               <MarkdownRenderer content={notes} />
-            </div>
+            </ReleaseNotesBox>
           )}
           {candidate.source === 'desktop' && (preferenceUnread ? (
             <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.aboutPanel.auto_download_unreadable')}
@@ -818,14 +836,14 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   )
 }
 
-// Escape stays on this modal's own window listener, which a required update
+// Escape is this modal's layer on the Escape stack, which a required update
 // never arms, so the trap is wired with Escape off and a stable no-op in its place.
 const NO_ESCAPE = () => {}
 
 /**
  * Keep keystrokes inside the dialog away from the page's global shortcuts, as
  * `Modal` does: one of those would open a second overlay whose own trap then
- * fights this one for focus. Escape is left to travel to the window listener.
+ * fights this one for focus. Escape is left alone; the Escape stack answers it.
  */
 function isolateKeys(e: ReactKeyboardEvent) {
   if (e.key !== 'Escape') e.stopPropagation()
@@ -835,22 +853,21 @@ function isolateKeys(e: ReactKeyboardEvent) {
  * The "update found" dialog node. Mounted only while the dialog is open, so the
  * focus trap's focus-in and focus-restore run on the dialog's own open and close.
  */
-function UpdateFoundDialog({ label, children }: { label: string; children: ReactNode }) {
+function UpdateFoundDialog({ dialogRef, label, children }: { dialogRef: RefObject<HTMLDivElement>; label: string; children: ReactNode }) {
   // Tab stays inside and focus returns on close.
-  const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
   // Focus lands on the dialog node rather than its first control, so opening
   // it puts no focus ring on a button. Declared after the trap, so it runs
   // after the trap's focus-in and the trap still holds the element to restore.
   useEffect(() => {
     dialogRef.current?.focus()
-  }, [])
+  }, [dialogRef])
   return (
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only stops keystrokes reaching page shortcuts; it performs no action, so there is nothing for a keyboard user to reach
     <div
       ref={dialogRef}
       tabIndex={-1}
-      className="bg-card border border-border rounded-xl shadow-xl w-[460px] max-w-[90vw] flex flex-col overflow-hidden outline-hidden"
+      className={`${RELEASE_DIALOG_FRAME} overflow-hidden outline-hidden`}
       role="dialog"
       aria-modal="true"
       aria-label={label}

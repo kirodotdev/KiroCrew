@@ -21,6 +21,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_OVERSIZE,
@@ -314,6 +315,64 @@ def build_refusal_steer_notice(
     )
 
 
+#: The first words of the reason Crew sends with a rejection it made itself. KAS
+#: puts a one-time Deny's ``_meta.kiro.rejectionReason`` after its own fixed
+#: "The user rejected this tool call:", so the reason has to overrule that prefix
+#: before it says anything else.
+HOST_REJECT_REASON_OPENER = "Not the user:"
+
+
+def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY) -> str:
+    """The reason that rides Crew's OWN rejection of a call, for the tool result itself.
+
+    A fixed sentence naming the cause (the clause the steered notice opens with)
+    plus the first line of *reason* -- the rule line -- redacted again here, since
+    the text reaches the model and the engine's own logs. Kept within
+    :data:`~kiro_crew.rejection_reason.REJECTION_REASON_MAX_CHARS`, which the
+    sender refuses rather than cuts.
+
+    The steered notice is unchanged and still carries the whole reason and the
+    guidance; this only puts "not the user" in the same message as the engine's
+    wrong words, so a model that acts before the notice is folded in still knows.
+    """
+    from kiro_crew.rejection_reason import REJECTION_REASON_MAX_CHARS
+
+    clause, _ = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    head = f"{HOST_REJECT_REASON_OPENER} Kiro Crew refused this call itself; it {clause}."
+    line = next((part.strip() for part in (reason or "").splitlines() if part.strip()), "")
+    line, _ = redact_exfiltration_urls(line)
+    line, _ = redact_credentials(line)
+    if not line:
+        return head[:REJECTION_REASON_MAX_CHARS]
+    label = " Reason: "
+    room = REJECTION_REASON_MAX_CHARS - len(head) - len(label)
+    # shortcut: a rule line longer than the engine's one reason is cut here; the
+    # steered notice sent beside it carries the line whole.
+    if len(line) > room:
+        line = line[: max(room - 1, 0)] + "…"
+    return f"{head}{label}{line}"
+
+
+def host_reject_kwargs(
+    event: Any, reason: str, *, cause: str = DENY_CAUSE_POLICY
+) -> dict[str, str]:
+    """``reject_tool`` keyword arguments for a rejection the HOST made: ``{}`` or ``{"reason": ...}``.
+
+    Only a request that takes a reason gets one: ``AcpEvent.takes_rejection_reason``
+    is True exactly when KAS offered its one-time Deny, the only answer KAS reads
+    a reason on. Every other harness keeps the bare reject (the transports also
+    send the key on KAS alone), and so does any caller whose event is not a real
+    ``AcpEvent`` (``is True``, so a mock's truthy attribute is not taken for it).
+
+    Separate from the person's own typed reason on purpose: a caller passes this
+    straight to ``reject_tool`` and never through the paths that treat a sent
+    reason as someone's words.
+    """
+    if getattr(event, "takes_rejection_reason", False) is not True:
+        return {}
+    return {"reason": host_reject_reason(reason, cause=cause)}
+
+
 async def steer_refusal_notice(
     provider: Any,
     title: str,
@@ -363,6 +422,7 @@ async def steer_notice_into_refused_turn(
     notice: str,
     *,
     bound_secs: float = STEER_NOTICE_BOUND_SECS,
+    origin: str = STEER_ORIGIN_AUTOMATION,
 ) -> bool:
     """Send an already-built *notice* into the turn of a call being refused.
 
@@ -371,7 +431,8 @@ async def steer_notice_into_refused_turn(
     steers the person's typed reply this way. Same ordering contract -- await it
     while the ``session/request_permission`` is still unanswered -- and the same
     capability gate, ``supports_refusal_steer``. The caller owns redaction of
-    whatever it put in *notice*.
+    whatever it put in *notice*. *origin* says who wrote it: Crew's own notice
+    by default, ``STEER_ORIGIN_USER`` for text the person typed.
 
     True only when the provider accepted the write. No capability, an empty
     notice, a steer failure, or the bound expiring is False and swallowed at
@@ -381,7 +442,7 @@ async def steer_notice_into_refused_turn(
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
     try:
-        sent = await asyncio.wait_for(provider.steer(notice), timeout=bound_secs)
+        sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:
         raise
     except Exception:

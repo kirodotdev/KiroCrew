@@ -130,7 +130,7 @@ test('switching memory stores keeps a draft until the owner explicitly discards 
 
   const chooseMember = async () => {
     await picker.click()
-    await page.getByRole('option', { name: `${owner.name} Used only by ${owner.name}`, exact: true }).click()
+    await page.getByRole('option', { name: owner.name, exact: true }).click()
   }
   await chooseMember()
   const guard = page.getByRole('dialog', { name: 'Discard changes', exact: true })
@@ -174,7 +174,7 @@ test('member memory copy, correction and forgetting persist without changing V1 
   await page.screenshot({ path: testInfo.outputPath('member-memory-copy-dialog.png'), fullPage: false, animations: 'disabled' })
   await copy.getByRole('button', { name: 'Copy selected (1)' }).click()
   await expect(copy.getByRole('status')).toContainText('Copied 1.')
-  const copyNotice = 'Copy selected memories here without changing existing or source memories. Each copy records its origin.'
+  const copyNotice = 'Copies are added here. The source and existing memories do not change.'
   await expect(copy.getByText(copyNotice, { exact: true })).toBeVisible()
   await copy.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByText(copyNotice, { exact: true })).toHaveCount(0)
@@ -621,15 +621,15 @@ test('intentional bad memory configuration shows unavailable, mismatch and a rea
   expect(await rows(request, healthy.store)).toEqual([])
 
   for (const [name, message, screenshot] of [
-    [fixture.unavailable_member, 'This member’s configured memory store is unavailable.', 'member-memory-unavailable-binding.png'],
-    [fixture.mismatched_member, 'This member’s configured memory store belongs to another member. It cannot be used here.', 'member-memory-mismatched-binding.png'],
+    [fixture.unavailable_member, 'This bot’s configured memory store is unavailable.', 'member-memory-unavailable-binding.png'],
+    [fixture.mismatched_member, 'This bot’s configured memory store belongs to another bot. It cannot be used here.', 'member-memory-mismatched-binding.png'],
   ]) {
     await page.goto(`/capabilities?tab=crews&crew=${encodeURIComponent(name)}`)
     const editor = page.getByRole('dialog', { name: `Edit bot ${name}`, exact: true })
     await expect(editor).toBeVisible({ timeout: 10000 })
     await editor.getByTestId('next-rail-memory').click()
     const diagnostic = editor.getByTestId('next-memory-status')
-    await expect(diagnostic).toHaveText(`${message} Inspect the cause on the gateway: kirocrew doctor`)
+    await expect(diagnostic).toHaveText(`${message} To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.`)
     await diagnostic.scrollIntoViewIfNeeded()
     await expect(diagnostic).toBeInViewport({ ratio: 1 })
     await expect(editor.getByRole('button', { name: 'Create private memory', exact: true })).toHaveCount(0)

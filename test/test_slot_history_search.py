@@ -3,6 +3,7 @@ history search window, read in bounded pages."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,6 +77,17 @@ def test_hits_come_newest_first_with_their_row_index():
     assert [h["index"] for h in body["hits"]] == [2, 0]
     assert body["hits"][0]["mid"] == "m2"
     assert body["next_before"] is None
+
+
+def test_a_text_hit_names_the_spans_of_its_excerpt_the_query_matched():
+    log = _PagedRows([_row(0, "git push --force to main"), _row(1, "wir mögen die STRASSE nicht")])
+
+    flag = _search(log, query=shs.message_query("--force"))["hits"][0]
+    word = _search(log, query=shs.message_query("strasse"))["hits"][0]
+
+    assert flag.get("marks") == [[9, 16]]
+    assert word.get("marks") == [[14, 21]]
+    assert _search(log)["hits"][0].get("marks") is None
 
 
 def test_search_retries_the_whole_response_when_rotation_lands_between_pages(monkeypatch):
@@ -722,7 +734,9 @@ async def test_row_layout_holds_across_appends_and_changes_with_a_rotation(
     _, appended = await _get(app, path)
     generation = log.rotation_generation(key)
     for i in range(100):
-        log.append(key, "user", f"plum filler {i:03d} with enough text to rotate " * 4)
+        await asyncio.to_thread(
+            log.append, key, "user", f"plum filler {i:03d} with enough text to rotate " * 4
+        )
         if log.rotation_generation(key) != generation:
             break
     assert log.rotation_generation(key) != generation, "fixture must rotate"

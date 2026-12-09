@@ -149,9 +149,9 @@ async def test_a_failed_run_does_not_undo_a_resume_issued_in_the_same_process(tm
 
 @pytest.mark.asyncio
 async def test_a_run_that_lifts_its_own_pause_still_counts_its_failure(tmp_path) -> None:
-    # A Run Now on an auto-paused job whose gate verdict records a success
-    # (lifting the pause) and whose delivery then fails: the pause was lifted
-    # by the run, not from outside it, so the failure is this run's to count.
+    # A Run Now on an auto-paused job that records a success (lifting the
+    # pause) and then fails: the pause was lifted by the run, not from outside
+    # it, so the failure is this run's to count.
     async def succeeded_then_failed(j: CronJob) -> None:
         j.record_success()
         await _failing_run(j)

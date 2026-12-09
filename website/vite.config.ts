@@ -189,10 +189,13 @@ function vendorRuntimePlugin(): Plugin {
  * …) against a third-party CDN (esm.sh) — verified by a network probe against
  * a live pod — which breaks air-gapped dashboards and violates the same
  * no-network rule that `lib/excalidrawScene.ts` documents for the read-only
- * renderer. SketchDialog sets the asset path to `/vendor/excalidraw/`; this
+ * renderer. SketchDialog sets the asset path to `/vendor/ex/`; this
  * plugin makes that path real: build emits every font file from the npm
- * package into `dist/vendor/excalidraw/fonts/**`, and the dev server serves
- * the same files straight from node_modules.
+ * package into `dist/vendor/ex/fonts/**`, and the dev server serves
+ * the same files straight from node_modules. The directory name is short
+ * because a Windows update must move every installed file into %TEMP%:
+ * `packaging/check_windows_path_budget.py` holds the longest font, Nunito's,
+ * to its budget (`vendor/excalidraw/` put it 6 characters over).
  *
  * Deployment-time size choice (issue #8091): the Xiaolai CJK handwriting family
  * is 12.67 MB of the 13.11 MB emitted here (96.6%); everything else combined is
@@ -213,7 +216,7 @@ const PRUNABLE_CJK_FONT_FAMILIES = new Set(['Xiaolai'])
 
 function excalidrawFontsPlugin(): Plugin {
   const FONTS_ROOT = path.resolve(__dirname, 'node_modules/@excalidraw/excalidraw/dist/prod/fonts')
-  const SERVE_PREFIX = '/vendor/excalidraw/fonts/'
+  const SERVE_PREFIX = '/vendor/ex/fonts/'
   // Default OFF: unset ships everything (today's behaviour). Only an explicit
   // opt-in prunes. Evaluated once so the warning fires once per build/serve.
   const pruneCjk = process.env.KIROCREW_PRUNE_SKETCH_CJK_FONT === '1'
@@ -263,7 +266,7 @@ function excalidrawFontsPlugin(): Plugin {
       for (const rel of listFonts()) {
         this.emitFile({
           type: 'asset',
-          fileName: `vendor/excalidraw/fonts/${rel}`,
+          fileName: `vendor/ex/fonts/${rel}`,
           source: readFileSync(path.join(FONTS_ROOT, rel)),
         })
       }
@@ -1203,6 +1206,15 @@ export default defineConfig({
               name: 'vendor-dompurify',
               priority: 30,
               test: /[\\/]node_modules[\\/]dompurify[\\/]/,
+            },
+            {
+              // Routed out for the same reason as dompurify above: the sidebar app
+              // menu (#7883) pushed the App chunk past its ceiling, and the terminal
+              // (`CliPanel`) imports xterm eagerly, so there is no lazy boundary to
+              // defeat. xterm and its addons were most of App's vendor bytes.
+              name: 'vendor-xterm',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]@xterm[\\/]/,
             },
             {
               // The memory graph's WebGL renderer (cosmos.gl, luma.gl and their

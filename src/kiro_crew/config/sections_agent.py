@@ -30,8 +30,10 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_MACHINE_HELP,
     KAS_MACHINE_TOKEN_PATH_DEFAULT,
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
+    OPTIMIZER_INSTRUCTIONS_HELP,
     YOLO_UNTIL_SHUTDOWN,
     coerce_model_context_tokens,
+    coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
@@ -147,6 +149,10 @@ class AgentConfig:
             "runs each spawned sub-agent in its own runtime (about 0.55 GB of "
             "memory each) where it could otherwise share the parent chat's.",
         ),
+    )
+    optimizer_instructions: str = field(
+        default="",
+        metadata=_meta("Optimize prompt instructions", OPTIMIZER_INSTRUCTIONS_HELP),
     )
     model_context_tokens: dict[str, int] = field(
         default_factory=dict,
@@ -434,8 +440,9 @@ class AgentConfig:
             "KAS: company SSO start URL",
             "The IAM Identity Center access portal URL the Company SSO sign-in form "
             "starts filled in with, such as https://your-company.awsapps.com/start. "
-            "The form stays editable, and the URL this browser last submitted still "
-            "comes first. Empty uses the edition's default; the public build has "
+            "The form stays editable, and the URL of this browser's last successful "
+            "company sign-in still comes first. Empty uses the edition's default; "
+            "the public build has "
             "none, so the field starts empty. A URL sign-in would refuse is ignored.",
         ),
     )
@@ -1585,7 +1592,9 @@ class AgentConfig:
             "agent engine (agent.acp_backend unset). Withheld from workers, Bot DM "
             "threads, app-owned and scheduled sessions, Temporary chats, and from "
             "every session once anyone else can reach this Crew, because the "
-            "memories are yours alone. Off by default.",
+            "memories are yours alone. Off by default: no chat on the Kiro agent "
+            "engine reads or writes those memories, whatever the engine's own "
+            "memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
         ),
     )
     session_manager_chain: bool = field(
@@ -1846,8 +1855,9 @@ class AgentConfig:
         default_factory=lambda: list(DEFAULT_CWD_ALLOWED_ROOTS),
         metadata=_meta(
             "SubAgent CWD Allowed Roots",
-            "Directory roots under which spawn_run's cwd parameter is permitted. "
-            "Values support ~ expansion. Empty list disables cwd overrides.",
+            "Directory roots under which spawn_run's cwd parameter is permitted. Values "
+            "support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned "
+            "without a cwd still continues in its own run directory.",
         ),
     )
     max_channels: int = field(
@@ -1893,6 +1903,7 @@ class AgentConfig:
         # feeds coerced input.
         self.role_models = coerce_role_models(self.role_models)
         self.role_efforts = coerce_role_efforts(self.role_efforts)
+        self.optimizer_instructions = coerce_optimizer_instructions(self.optimizer_instructions)
         self.model_context_tokens = coerce_model_context_tokens(self.model_context_tokens)
         # Call-time: bound here, the coercer would be a name this section module
         # serves, and the sections facade re-exports only names its owners define.

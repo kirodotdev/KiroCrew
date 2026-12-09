@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type React from 'react'
-import { BookOpen, Folder, Paperclip } from 'lucide-react'
+import { BookOpen, Folder } from 'lucide-react'
 
+import { FILE_TILE_BOX, FileTileFace } from '../../components/chat-input/AttachmentTile'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import { revealOrOpen, useRevealFailure } from '../../components/FilePathMenu'
@@ -27,7 +28,7 @@ import {
   splitLeadingImageBlock,
 } from '../../utils/fileTokens'
 import { findTokenRanges, recollapsePastes, type PasteBlock } from '../../utils/pasteTokens'
-import { stripKnowledgeEnvelope } from '../../utils/knowledgeEnvelope'
+import { rowKnowledgeEnvelopeMark, stripKnowledgeEnvelope } from '../../utils/knowledgeEnvelope'
 import { shownPath } from '../../utils/pathBasename'
 
 /** Per-message identity key with row-id tie-break. `msgKey` alone is NOT
@@ -178,8 +179,9 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
   const knowledge = meta?.knowledge as { items: number; tokens: number; titles: string[]; content?: { title: string; text: string }[]; envelope?: unknown } | undefined
   // A row sent with knowledge comes back from history as its wire text, which
   // opens with the injected block (#18075). The send recorded that block's
-  // length and hash, so exactly that block comes off; the chip shows it.
-  const typed = knowledge ? stripKnowledgeEnvelope(opts.content, knowledge.envelope) : opts.content
+  // length and hash, so exactly that block comes off; the chip shows it. A send
+  // that waited in the queue carries only the mark, so its block comes off too.
+  const typed = stripKnowledgeEnvelope(opts.content, rowKnowledgeEnvelopeMark(meta))
   let content = restoreUnreferencedImages(typed, meta)
   const pastes = (meta?.pastes as PasteBlock[] | undefined) || []
 
@@ -268,8 +270,9 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
     // Labelled against the whole list, as the segments' chips are, so a card
     // and a chip of one message never read the same.
     const labels = buildFileLabels(orderedFiles)
-    out.push(
-      <div key="msg-cards" className="flex flex-col gap-1.5 mt-1">
+    // Right after the leading images and before the text, as in the tray.
+    out.splice(images ? 1 : 0, 0,
+      <div key="msg-cards" className={CARD_ROW}>
         {unreferenced.map((p, i) => (
           <FileAttachmentCard key={`msg-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
         ))}
@@ -447,19 +450,16 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
   )
 }
 
+/** The row of file cards, drawn above the message text like the composer tray. */
+const CARD_ROW = 'flex flex-wrap gap-2 my-1 first:mt-0 last:mb-0'
+
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
- *  FileMentionChip for why). Styled after the agent-side download card (see
- *  components/FileCard.tsx) but carries no size/mime — a user attachment only
- *  has a path here. */
+ *  FileMentionChip for why). It draws the composer tray's file tile face
+ *  (type glyph, name, type label), so the file looks the same after send. */
 function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string; label: string; onFileOpen?: (path: string) => void }) {
-  const base = 'flex items-center gap-2.5 max-w-full bg-card border border-border rounded-lg px-3 py-2 text-sm no-underline text-text animate-scale-in'
-  const body = (
-    <>
-      <Paperclip size={15} className="shrink-0 text-muted" />
-      <span className="font-medium truncate">{label}</span>
-    </>
-  )
+  const base = `${FILE_TILE_BOX} max-w-full no-underline animate-scale-in`
+  const body = <FileTileFace name={fullPath} label={label} />
   const shown = shownPath(fullPath, label)
   if (!onFileOpen) {
     // The tooltip says WHERE the file opens, because the card looks exactly
@@ -471,7 +471,7 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
     // selection. Pinned by pointerOnlyPath.a11y.test.tsx (#13855).
     const inert = i18nT('pages.chatPage.attached_file_inert', { path: shown })
     return (
-      <span className={base} title={inert}>
+      <span data-sent-attach-card="" className={base} title={inert}>
         <span aria-hidden="true" className="flex items-center gap-2.5 min-w-0">{body}</span>
         <span className="sr-only select-none">{inert}</span>
       </span>
@@ -479,7 +479,8 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
   }
   return (
     <Clickable
-      className={`${base} hover:border-accent transition-colors cursor-pointer`}
+      data-sent-attach-card=""
+      className={`${base} hover:ring-accent transition-colors cursor-pointer focus-ring-accent`}
       title={shown}
       onClick={() => onFileOpen(fullPath)}
       aria-label={i18nT('pages.chatPage.open_file', { path: shown })}
@@ -574,22 +575,25 @@ function renderFileSegment(opts: FileSegmentOpts) {
   ]
 
   const cards = allCardPaths.length ? (
-    <div key={`${keyBase}-cards`} className="flex flex-col gap-1.5 mt-1 first:mt-0">
+    <div key={`${keyBase}-cards`} className={CARD_ROW}>
       {allCardPaths.map((p, i) => (
         <FileAttachmentCard key={`${keyBase}-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
       ))}
     </div>
   ) : null
 
-  // No inline @-mentions of either kind: caption (if any) is plain markdown,
-  // then the cards.
+  // Attachments come first, in the composer tray's place: the leading images,
+  // then the file cards, then the typed text.
+  const imageBlock = images ? <MarkdownRenderer key={`${keyBase}-images`} content={images} softBreaks compactImages /> : null
+
+  // No inline @-mentions of either kind: the text (if any) is plain markdown.
   if (!mentionMap.size && !dirKeys.length) {
-    const caption = display.trim()
-    return <>{caption ? <MarkdownRenderer key={`${keyBase}-cap`} content={caption} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}{cards}</>
+    const text = (cards ? caption : display).trim()
+    const head = cards ? imageBlock : null
+    return <>{head}{cards}{text ? <MarkdownRenderer key={`${keyBase}-cap`} content={text} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}</>
   }
 
   // Inline-mention path: render the split computed above.
-  const imageBlock = images ? <MarkdownRenderer key={`${keyBase}-images`} content={images} softBreaks compactImages /> : null
   const body = (
     <span key={`${keyBase}-body`} data-message-body="" style={{ whiteSpace: 'pre-wrap' }}>
       {parts.map((part, i) => {
@@ -604,5 +608,5 @@ function renderFileSegment(opts: FileSegmentOpts) {
       })}
     </span>
   )
-  return <>{imageBlock}{body}{cards}</>
+  return <>{imageBlock}{cards}{body}</>
 }

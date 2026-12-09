@@ -110,6 +110,10 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   workflows?: string[]
   /** The app declares `permissions.members`: it creates, runs and retires Bots of its own. */
   members?: boolean
+  /** The app declares `permissions.unattended`: its own agents run tasks with nobody watching. */
+  unattended?: boolean
+  /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
+  slack?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -1132,6 +1136,30 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.members_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: its own agents' tasks approved within their limits, never asked. */}
+          {app.unattended && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-unattended">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <ShieldAlert size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.unattended_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.unattended_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: its own messages in the Slack channels the owner set up. */}
+          {app.slack && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-slack">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <MessagesSquare size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.slack_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.slack_desc')}
               </p>
             </div>
           )}

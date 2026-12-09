@@ -48,7 +48,7 @@ import sys as _sys
 import tempfile  # noqa: F401
 import threading
 import uuid
-from collections.abc import Callable, Iterator  # noqa: F401
+from collections.abc import Callable, Generator, Iterator  # noqa: F401
 from contextlib import contextmanager  # noqa: F401
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone  # noqa: F401
@@ -654,6 +654,7 @@ class SecurityEventLog:
     _reader_handle = _sel_reader._reader_handle
     _verify_file = _sel_reader._verify_file
     recent = _sel_reader.recent
+    _iter_window_rows = _sel_reader._iter_window_rows
     _read_sources_newest_first = _sel_reader._read_sources_newest_first
     _segment_is_signed_by_us = _sel_reader._segment_is_signed_by_us
     _iter_lines_backward = _sel_reader._iter_lines_backward
@@ -994,6 +995,7 @@ class SecurityEventLog:
         error: str = "",
         critical: bool = False,
         forwarded: bool | None = None,
+        app: str = "",
     ) -> None:
         """Convenience: log a dashboard/API access event.
 
@@ -1005,6 +1007,9 @@ class SecurityEventLog:
         ``None`` takes the verdict the deny-audit boundary bound for the live request
         (``sel_request_provenance``); outside one no key is written, which means
         "not recorded", never "made directly". ``caller_identity`` stays as passed.
+
+        ``app``, the request's app claim (``request["app"]``), lands as ``metadata["app"]``,
+        redacted and clipped like ``resources``; an empty one writes no key.
 
         ``outcome`` is redacted and clipped like ``resources`` and ``error``,
         even though it reads as a constrained vocabulary. It is not one at this
@@ -1020,6 +1025,9 @@ class SecurityEventLog:
         """
         if forwarded is None:
             forwarded = current_request_forwarded()
+        metadata: dict = {} if forwarded is None else {"forwarded": bool(forwarded)}
+        if app:
+            metadata["app"] = _redact_and_clip(app)
         self.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -1032,7 +1040,7 @@ class SecurityEventLog:
                 outcome=_redact_and_clip(outcome) if outcome else "",
                 resources=_redact_and_clip(resources) if resources else "",
                 error=_redact_and_clip(error) if error else "",
-                metadata={} if forwarded is None else {"forwarded": bool(forwarded)},
+                metadata=metadata,
             ),
             critical=critical,
         )
@@ -1217,6 +1225,9 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
     def recent(self, *args: Any, **kwargs: Any) -> Any:
         self._raise()
 
+    def _iter_window_rows(self, *args: Any, **kwargs: Any) -> Any:
+        self._raise()
+
     def verify_integrity(self, *args: Any, **kwargs: Any) -> Any:
         self._raise()
 
@@ -1234,9 +1245,9 @@ class _UnsignableSecurityEventLog(_UnavailableSecurityEventLog):
     """What :func:`sel` returns when the trust-root key is too short to sign with.
 
     Writes behave as in the parent, so nothing is ever signed with the weak key.
-    ``recent`` still reads the LIVE log, unverified, so the owner can see what was
-    already recorded; rotated segments are left out, because admitting one needs a
-    record that verifies under the key.
+    ``recent`` and the window walk behind it still read the LIVE log, unverified, so the
+    owner can see what was already recorded; rotated segments are left out, because
+    admitting one needs a record that verifies under the key.
     """
 
     def __new__(cls, error: Exception, log_dir: Path | None = None) -> _UnsignableSecurityEventLog:
@@ -1253,6 +1264,11 @@ class _UnsignableSecurityEventLog(_UnavailableSecurityEventLog):
 
     def recent(self, *args: Any, **kwargs: Any) -> list[dict]:
         return SecurityEventLog.recent(self, *args, **kwargs)
+
+    def _iter_window_rows(
+        self, *args: Any, **kwargs: Any
+    ) -> Generator[tuple[dict, int], None, None]:
+        return SecurityEventLog._iter_window_rows(self, *args, **kwargs)
 
     def flush(self, *args: Any, **kwargs: Any) -> None:
         return None  # nothing is ever queued here

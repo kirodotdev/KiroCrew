@@ -380,10 +380,15 @@ visible. The line wraps rather than cutting the host off. It shows only when the
 sign-in is the same before and after the list read, so it never names an account
 that changed during the read. The switcher does not show this line, since its
 group lists remote Crews that are not all reached through that sign-in. Unlike the switcher group, it
-shows every Crew in the list and says so when there are none. Choosing an online
+says so when it has no Crew to list. Your own machines that host on your sign-in
+(**Private**) are not shared with you, so they are rows of the page's **My
+Crews** section, beside the machines you added there, and in its count. When
+the page has no **My Crews** section (Remote Crew management is off), they sit in
+a **My Crews** card of their own above **Shared with me**, shown only when there
+is one. The **Shared with me** card lists the other Crews. Choosing an online
 row opens the Crew as the switcher does. A **Set up a new Shared Crew** card
 under it links to the AWS Management Console, where an admin creates Shared
-Crews. Both cards are hidden while no list is loaded.
+Crews. These cards, and your own relay Crews, are hidden while no list is loaded.
 
 When a list read finds a **Shared** Crew you haven't been told about, the bell says
 "You've been added to <name>", with **Open**, and the switcher's caret and that
@@ -506,9 +511,12 @@ credential instead of your Kiro sign-in. Leave it empty.
 
 ### Hosting this Crew on the relay
 
-A personal Crew hosts on the Kiro relay by default: once it starts, people the relay
-lets open it can reach it, with no `remote-control on`. The first time it connects,
-the log and the bell say so once. To keep it off, run this where the Crew runs; a
+A personal Crew hosts on the Kiro relay by default, with no `remote-control on`:
+once it connects, your own Kiro account can reach it from your other devices, and
+nobody else can. The first time it connects, the log and the bell say once who can
+reach it (only your own Kiro account), what that reaches (your chats and settings)
+and both ways to turn it off. To keep it off, choose **Turn off** on the Remote
+Control card in **Settings → Remote Crew**, or run this where the Crew runs; a
 stored off sticks across restarts and upgrades:
 
 ```bash
@@ -528,14 +536,24 @@ signing in resumes hosting without another restart. A Crew with no sign-in, a
 sign-in with no Kiro profile, and a Builder ID or social sign-in are held quietly:
 the log says so once (at INFO when the Crew was never signed in), and the Crew
 checks again every minute. While a personal Crew that is on only by default can't
-host yet, the Overview page shows nothing for it; `/api/tunnel/status` still names
+host yet, the status on Settings → About shows nothing for it; `/api/tunnel/status` still names
 the reason. That covers a gateway bound to one address other than loopback, which
 the relay can't reach: the Crew stays stopped until it restarts on a loopback or
-wildcard bind. A fault on the way, such as a lease service that times out or
-refuses the connection, still shows on the Tunnel tile, and so does a failure it
-can't recover from by itself, such as a relay that refuses this version. A Crew
-you turned on with `remote-control on` shows every reason on the Overview page's
-Tunnel tile.
+wildcard bind. While such a Crew waits on its sign-in or on its organization, the
+Remote Control card says that Remote Control is waiting for a company SSO
+sign-in that allows remote access, names the **Kiro account** tab in Settings,
+and says that until then nothing can reach this Crew, with **Turn off** beside
+it. `kirocrew remote-control status` says "no hosting sign-in found" in place of
+"on" when this terminal finds no stored sign-in that can host (none, a Builder ID
+or social sign-in, or one that names no Kiro profile), and its `--json` then
+carries `hosting_sign_in_found: false`. It reads only the stored sign-in and does
+not see what a running Kiro Crew is connected to; the Remote Control card shows
+that. So an expired sign-in, an organization's refusal and a bind the relay
+can't reach still read "on" there. A
+fault on the way, such as a lease service that times out or refuses the
+connection, still shows on the Tunnel tile, and so does a failure it can't recover from by itself, such as a relay that refuses this version. A Crew
+you turned on with `remote-control on` shows every reason on the Tunnel tile in
+Settings → About.
 
 A Shared Crew on the Kiro relay leases with its crew API key. Store the key under
 **Settings → Secrets**, then name it:
@@ -628,7 +646,7 @@ confused. They are unrelated.
 | **Kiro Crew** | The product. | Everywhere |
 | **Remote Crew** — spelled `instance` in config, routes and code (`instances.json`, `/api/instances`) | Another machine running its own gateway, reached over a tunnel. This page. | Settings → Remote Crew, the header switcher |
 | **Bot** (earlier called Crew Member or mate) | An always-on AI agent with its own workspace, memory, agent template and model, with a standing thread. Not a machine. | The Bots page — see [crew-members.md](crew-members.md) |
-| **Issue Radar crew** | An automation worker configured on a repository that claims an issue and moves it through the triage phases. Not a machine and not an assistant you chat with. | The Issue Radar Pipeline tab — see [issue-radar-pipeline.md](issue-radar-pipeline.md) |
+| **Issue Radar crew** | An automation worker configured on a repository that claims an issue and moves it through the triage phases. Not a machine and not an assistant you chat with. | The Issue Radar app's Pipeline tab |
 
 The short test: a Remote Crew is a **host**, a Bot is an **assistant**,
 an Issue Radar crew is a **worker on a repo**.
@@ -677,7 +695,7 @@ reports the first broken link, which is usually the whole answer.
 | `ssm_access_denied` | Your AWS profile was refused `ssm:SendCommand` on the instance. Add the three SSM permissions under [SSH or SSM](#ssh-or-ssm-which-transport) to the profile's IAM policy. |
 | `ssm_user_unknown` | The **Remote user** does not exist on the instance (Ubuntu images use `ubuntu`, not `ec2-user`). Set **Remote user** in **Edit settings**. |
 | `remote_wrong_port` | A Kiro Crew gateway answers on the instance, on another port than the one you configured. Set **Remote port** to the port the reason names. |
-| `remote_not_installed` | No `kirocrew` launcher for the **Remote user** where the token mint looks for one, and no sign a gateway ever ran there. Install Kiro Crew there as that user, or set **Remote kirocrew path**. |
+| `remote_not_installed` | No `kirocrew` launcher for the **Remote user** where the token mint looks for one, and no sign a gateway ever ran there. Install Kiro Crew there as that user (the message names the Session Manager shell, `sudo -iu <user>`, the one-line install and `kirocrew service install`; see the [EC2 guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/remote-crew-on-ec2.md)), or set **Remote kirocrew path**. |
 | `remote_down` | The machine is reachable but no gateway is listening on the port you configured. |
 | `not_connected` | Everything is fine; this instance just has no tunnel yet. Click **Connect**. |
 | `tunnel_down` | The forward died. Reconnect. |

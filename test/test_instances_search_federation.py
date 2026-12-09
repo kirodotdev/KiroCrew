@@ -260,6 +260,29 @@ class TestSearchAllEndpoint:
         assert row3["key"] == "ok3" and "modified" not in row3
 
     @pytest.mark.asyncio
+    async def test_local_and_peer_snippets_carry_spans_found_here_not_the_peers(self, monkeypatch):
+        """The page marks what the query matched in each snippet; a peer's own spans
+        are not trusted, so they are recomputed from the cleaned snippet."""
+        _enable_instances(monkeypatch)
+        snippet = "we retry the call because the budget is low"
+        peer_row = {"key": "ra1", "snippet": snippet, "marks": [[0, 2]]}
+        mgr = _Mgr({"a": (True, {"sessions": [peer_row]})})
+        state = _state(
+            [
+                {"key": "l1", "snippet": snippet},
+                {"key": "l2", "match": "meaning", "snippet": snippet},
+            ],
+            mgr,
+        )
+
+        resp = await hi.api_instances_search_sessions(_request(state, q="retry budget"))
+
+        rows = {r["key"]: r for r in (await _json_of(resp))["sessions"]}
+        assert rows["l1"]["marks"] == [[3, 8], [30, 36]]
+        assert rows["ra1"]["marks"] == [[3, 8], [30, 36]]
+        assert "marks" not in rows["l2"]
+
+    @pytest.mark.asyncio
     async def test_a_peer_match_kind_is_kept_only_when_it_is_one_of_the_two(self, monkeypatch):
         """RFC session semantic search 8.2: a peer's meaning row keeps its label,
         and any other value is dropped, so the row reads as a text match."""

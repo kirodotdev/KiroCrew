@@ -191,6 +191,15 @@ a set stops working the first time somebody hand-edits a file, and a directory o
 rather than reported makes a template somebody just got wrong indistinguishable from one
 that was never written.
 
+**The shipped scan is kept while its files are unchanged.** A Bot turn, a Dashboard read
+and each `dashboard_write` consult the registry, so `list_templates` keeps the shipped
+half on a stamp of the directory listing and, per template directory, the mtime, size and
+inode of `manifest.json`, `template.html` and `helpers/` (never ctime, which is creation
+time on Windows), taken before the scan. A moved stamp scans again, and a scan that saw a
+file stamped in the last 2 s is not kept (git's racy-stat rule, with the agents
+directory memo's window).
+The operator folder is scanned on every call.
+
 **One leading byte-order mark is not a break.** Windows editors save UTF-8 "with BOM"
 by default, so `manifest.json` is parsed through `user_json.loads_user_json` both where
 the catalog loads it and where an instance copies it on preview and adopt. Any other
@@ -471,7 +480,9 @@ empty, which would wake Bots inside those 30 minutes again and save over the oth
 A Bot mid-turn, with a turn already queued in its thread, held by a crew pause
 or driven by a monitor loop that will fire again (`goal_reminder._monitor_loop_drives`,
 the heartbeat's own check; a work-ledger patrol in its person-wait hold does not count,
-since a held tick fires no turn) is tried again on the next tick. Each wake is a model turn the person pays for, so it is recorded on the
+since a held tick fires no turn) is tried again on the next tick. The pause is read
+before the Bot's thread is loaded, as for a goal check-in, so a thread the person
+closed stays closed for the whole pause. Each wake is a model turn the person pays for, so it is recorded on the
 Bot's log as `dashboard/stale_wake` (actor `gateway`, reason `stale_fields`, the field
 names). A tick that wakes no one writes no row in the cron run history, so the
 ten-minute job does not fill the shared history index. A task's own "gone quiet"

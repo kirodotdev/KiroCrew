@@ -637,6 +637,37 @@ describe('usePinnedPrompt leaves a tall bubble in place, then pins it at rest', 
     expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: false })
   })
 
+  it('flags the pinned mark above the strip once it is under the card', () => {
+    const h = renderPin()
+    const g = mountGeometry(5)
+    // UserMessage renders the pinned mark between the bubble and the strip.
+    // The mark (124..144) is wholly under the card's resting bottom (164) while
+    // the strip (144..170) still shows 6px below it: the host re-shows the
+    // strip alone, so the covered mark is not a Tab stop under the card.
+    setRect(g.rows[2], -250, 420)
+    const { root, bubble, strip } = mountUserRow(g.rows[2])
+    const mark = document.createElement('button')
+    mark.setAttribute('data-message-pinned-mark', '')
+    root.insertBefore(mark, strip)
+    setRect(bubble, -246, 366)
+    setRect(mark, 124, 20)
+    setRect(strip, 144, 26)
+    setRect(g.rows[3], 170, 40)
+    setRect(g.rows[4], 900, 40)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    expect(h.result.current.pinned?.liveH, 'the card rests').toBeUndefined()
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: true, markCovered: true })
+    // 30px back up, the mark (154..174) shows 10px below the card again.
+    setRect(g.rows[2], -220, 420)
+    setRect(bubble, -216, 366)
+    setRect(mark, 154, 20)
+    setRect(strip, 174, 26)
+    setRect(g.rows[3], 200, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned).toMatchObject({ idx: 2, stripUncovered: true, markCovered: false })
+  })
+
   it('measures only the row\'s own strip and editing marker, never nodes inside the bubble', () => {
     const h = renderPin()
     const g = mountGeometry(5)
@@ -1087,6 +1118,22 @@ describe('usePinnedPrompt publishes the transcript top inset for sticky code hea
     act(() => { h.result.current.updatePinnedPrompt() })
     expect(h.result.current.pinned?.bannerH).toBe(60)
     expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('308px')
+  })
+
+  it('rises with a card the next prompt is pushing up, so no gap opens under it', () => {
+    // The push moves the card and shrinks the band's mask from the bottom by
+    // the same amount, so the stop line has to come up with it.
+    const h = renderPin()
+    const g = mountGeometry(5)
+    setRect(g.card, 104, 60)
+    wire(h, g)
+    // The next prompt's top is 40px below the fold, inside the card's 64px
+    // travel, so it pushes the card 24px up.
+    setRect(g.rows[4], 140, 40)
+    act(() => { h.result.current.updatePinnedPrompt() })
+    expect(h.result.current.pinned?.idx).toBe(2)
+    expect(h.result.current.pinned?.push).toBe(24)
+    expect(g.scroller.style.getPropertyValue('--mc-transcript-top-inset')).toBe('144px')
   })
 
   it('writes it on a scroller that mounts while nothing is pinned', () => {

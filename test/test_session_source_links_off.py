@@ -12,6 +12,7 @@ the flag round-trips through the metadata line.
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -282,14 +283,14 @@ class TestReSurface:
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
         from kiro_crew.dashboard.cron_inject import ensure_cron_slot
 
-        state = self._closed_cron_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_cron_tab, tmp_path, monkeypatch)
         await ensure_cron_slot(state, _cron_job())
         slot = state.get_slot("cron-j1")
         assert slot is not None and slot.linked_session_key == "cron:j1"
         assert slot.source_links_off is True and slot._source_links_off_hydrated is True
         assert slot.to_dict()["source_links"] == []
         slot.append("assistant", "run two", "")
-        assert _save_slot_to_history(state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         assert _stored(state, "cron:j1") is True
 
     @pytest.mark.asyncio
@@ -299,14 +300,14 @@ class TestReSurface:
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
         from kiro_crew.dashboard.cron_inject import _bind_cron_slot, restore_cron_turn_timeout
 
-        state = self._closed_cron_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_cron_tab, tmp_path, monkeypatch)
         log = state.conversation_log
         assert log is not None
         slot = _bind_cron_slot(state, _cron_job(), log.read_messages("cron:j1"), [])
         assert slot is not None
         assert slot.source_links_off is False and slot._source_links_off_hydrated is False
         slot.append("assistant", "run two", "")
-        assert _save_slot_to_history(state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         assert _stored(state, "cron:j1") is True
         await restore_cron_turn_timeout(state, "j1")
         assert slot.source_links_off is True and slot._source_links_off_hydrated is True
@@ -318,7 +319,7 @@ class TestReSurface:
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
         from kiro_crew.dashboard.cron_inject import _bind_cron_slot, restore_cron_turn_timeout
 
-        state = self._closed_cron_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_cron_tab, tmp_path, monkeypatch)
         log = state.conversation_log
         assert log is not None
         slot = _bind_cron_slot(state, _cron_job(), log.read_messages("cron:j1"), [])
@@ -327,7 +328,7 @@ class TestReSurface:
             await restore_cron_turn_timeout(state, "j1")
         assert slot._source_links_off_hydrated is False
         slot.append("assistant", "run two", "")
-        assert _save_slot_to_history(state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         assert _stored(state, "cron:j1") is True
 
     @pytest.mark.asyncio
@@ -338,7 +339,7 @@ class TestReSurface:
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
         from kiro_crew.slack import gateway
 
-        state = self._closed_cron_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_cron_tab, tmp_path, monkeypatch)
         monkeypatch.setattr("kiro_crew.dashboard.cron_inject.cron_tab_workspace", lambda job: "")
         real_inject = gateway.inject_cron_result_to_dashboard
         seen: list[bool] = []
@@ -361,7 +362,7 @@ class TestReSurface:
         assert seen == [True]
         slot = state.get_slot("cron-j1")
         assert slot is not None and slot.to_dict()["source_links"] == []
-        assert _save_slot_to_history(state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         assert _stored(state, "cron:j1") is True
 
     def _closed_channel_tab(self, tmp_path, monkeypatch) -> DashboardState:

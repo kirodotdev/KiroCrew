@@ -49,7 +49,7 @@ SHARED_BINDINGS_CHECKS = ("the_class_only_scan_can_fail",)
 #: A dataclass field is "data" when it has a plain default (a class attribute) and
 #: "annotation" when it has none or a ``default_factory``.
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
-    "__init__": ("function", False, "8a599024a427", "backend"),
+    "__init__": ("function", False, "d2c78f883fff", "backend"),
     "__post_init__": ("function", False, "b60c5fea256e", "backend"),
     "_apply_inflight_report": ("function", False, "44c5cabfd721", "backend_routing"),
     "_apps_declared_uris": ("annotation", False, "", ""),
@@ -66,7 +66,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_drain_replacement_subscribes": ("function", True, "ae52d10d808b", "backend_leases"),
     "_enqueue_to_stub": ("function", True, "1c7ff33f6400", "backend_stubs"),
     "_fail_claimed_request": ("function", True, "c35a6d7d959b", "backend_routing"),
-    "_fail_init": ("function", True, "98b3eb208330", "backend_handshake"),
+    "_fail_init": ("function", True, "4fe1733b5652", "backend_handshake"),
     "_fail_oversize_request": ("function", True, "b410c0f7cf09", "backend_routing"),
     "_fail_unparseable_response": ("function", True, "3a5d34ab8233", "backend_routing"),
     "_fetch_and_deliver_ui": ("function", True, "7a07cdb6d3e6", "backend_mcp_apps"),
@@ -87,6 +87,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_init_first_id": ("data", False, "", ""),
     "_init_first_stub": ("data", False, "", ""),
     "_init_pending": ("annotation", False, "", ""),
+    "_init_refused": ("data", False, "", ""),
     "_init_result": ("data", False, "", ""),
     "_init_state": ("data", False, "", ""),
     "_isolate_stdout_line": ("function", True, "8429f76851d1", "backend_routing"),
@@ -102,7 +103,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_notification_owner": ("function", False, "b9965eeb1d4b", "backend_routing"),
     "_now": ("staticmethod", False, "68f8b223e000", "backend"),
     "_on_resource_subscription_response": ("function", True, "54ff2e0a03d4", "backend_leases"),
-    "_on_upstream_initialize": ("function", True, "548096ba86f3", "backend_handshake"),
+    "_on_upstream_initialize": ("function", True, "538924a7ad71", "backend_handshake"),
     "_orphaned_leases": ("annotation", False, "", ""),
     "_parse_ui_contents": ("function", False, "cfabfdc984f2", "backend_mcp_apps"),
     "_pending_requests": ("annotation", False, "", ""),

@@ -305,6 +305,72 @@ def _pin_kill_and_reap_group_probe(_floor_monkeypatch):
 
 
 @floor_guard
+def _pin_own_host_names(_floor_monkeypatch):
+    """Keep the ssh self-target floor's own-host set off this machine's network.
+
+    The first read of ``argv_floor._own_host_names`` in a process seeds the set with
+    ``_own_interface_addresses`` (a datagram ``connect`` to two documentation peers to
+    learn the outbound address) and starts the ``kirocrew-own-host-resolve`` worker,
+    which runs ``socket.getfqdn()`` and ``socket.getaddrinfo`` on this host's names.
+    Any shell command a test vets can reach it, and every gateway boot warms it, so
+    whichever test read it first on a worker paid for a resolver it never asked about,
+    and every later test read what that host's DNS answered.
+
+    The pin is the set a packet-less seed gives: the hostname forms
+    ``socket.gethostname()`` reports (a local call, no lookup) and the loopback
+    addresses. The worker's backoff is pushed out so it never starts, and the
+    address table counts as read, so an IP literal is judged against this set and
+    the kernel probe rather than refused while a worker that never runs is awaited.
+    A test of the seed, the worker or the unread-table window sets those names
+    itself; its patch is applied after this one and wins.
+    """
+    import socket
+
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+    names = {"127.0.0.1", "::1"}
+    with contextlib.suppress(OSError):
+        short = socket.gethostname().strip().lower()
+        names |= {short, short.split(".", 1)[0]} - {""}
+    monkeypatch = _floor_monkeypatch
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset(names))
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", float("inf"))
+    monkeypatch.setattr(argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
+
+
+@floor_guard
+def _pin_host_verdicts_not_self(_floor_monkeypatch):
+    """Answer the ssh floor's DNS-alias verdict for every host name as "not this host".
+
+    A host name in an ssh target position that the textual layers cannot place goes to
+    ``argv_floor._resolved_host_verdict``, which starts a ``kirocrew-host-verdict``
+    worker that runs ``socket.getaddrinfo`` on the name and caches the answer for the
+    process. Shell-vetting tests name made-up hosts (``host``, ``dev-dsk``, and ``s3``
+    when an ``aws s3`` argument is read as a host), so each such test asked the
+    runner's DNS about a name nobody serves, and a later test on the worker read
+    whatever it cached.
+
+    The pin answers what DNS answers for such a name, which resolves nowhere near this
+    machine: not self. A name that is this machine is still caught by the own-host set,
+    which runs first, and a dotless alias by the hosts-file layer. Tests of the verdict
+    layer bind the real function back, captured at import
+    (``_REAL_RESOLVED_HOST_VERDICT`` in ``test/denied_commands_security_helpers.py``),
+    and stub the resolver underneath it; their patch is applied after this one and wins.
+    """
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+
+    def _not_self(_host: str, *, fail_closed: bool = True) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(argv_floor, "_resolved_host_verdict", _not_self)
+
+
+@floor_guard
 def _no_credential_env_residue():
     """Restore the credential env vars a test may have had INJECTED into it.
 

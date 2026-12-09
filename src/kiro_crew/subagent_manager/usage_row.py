@@ -22,7 +22,14 @@ def persist_usage_row(
     is_cc: bool,
     row_t0: list[float],
 ) -> None:
-    """Persist one per-prompt usage row and restart *row_t0* (``_run_inner_impl``'s helper)."""
+    """Persist one per-prompt usage row and restart *row_t0* (``_run_inner_impl``'s helper).
+
+    The row names the spawn's pin (``info.model``) only when the session serves
+    it. It names the bare model when a pair pin half applied and the engine's
+    target when the engine moved the prompt; it is blank while a fallback serves
+    the run or when the session refused or withheld the pin, so the writer reads
+    the model that ran from ``model_source``.
+    """
     # circular import: kiro_crew.subagent imports subagent_manager while it initialises;
     # by the time a run's prompt ends it is loaded.
     from kiro_crew import subagent as ns
@@ -41,20 +48,32 @@ def persist_usage_row(
             read_context_tokens,
             read_effective_agent,
         )
-        from kiro_crew.llm_helpers import engine_attributed_model
+        from kiro_crew.llm_helpers import (
+            engine_attributed_model,
+            provider_model_pin_partial,
+            provider_model_pin_refused,
+        )
 
         _used, _window = read_context_tokens(client)
         _usage_row = ns.asyncio.ensure_future(
             persist_token_record_async(
                 session_key,
-                # Blank while Crew's fallback serves this run: the explicit
-                # pin would bill the fallback's spend to a model that never
-                # executed; model_source reports what actually ran. An
-                # engine fallback bills the model the engine moved to.
+                # Blank while Crew's fallback serves this run or the session
+                # refused or withheld the pin: the explicit pin would bill
+                # the spend to a model that never executed; model_source
+                # reports what actually ran. A half-applied pair pin bills
+                # the bare model that ran, and an engine fallback the model
+                # it moved to.
                 (
                     ""
-                    if ns.provider_fallback_active(client)
-                    else engine_attributed_model(info.model or "", client)
+                    if (
+                        ns.provider_fallback_active(client)
+                        or (info.model and provider_model_pin_refused(client))
+                    )
+                    else engine_attributed_model(
+                        (info.model and provider_model_pin_partial(client)) or info.model or "",
+                        client,
+                    )
                 ),
                 completion,
                 provider="claude_code" if is_cc else "acp",

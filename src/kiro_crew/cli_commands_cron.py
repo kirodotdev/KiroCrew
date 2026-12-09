@@ -351,6 +351,14 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     # keyless job on every run that its `remove --managed-by ""` can't find.
     managed_by = getattr(args, "managed_by", None)
     message = args.message or ""
+    # The cron_add tool and POST /api/crons refuse a name that sanitizes to
+    # empty. Judge it the same way, so an unset $NAME, or one of only spaces or
+    # hidden characters, stores no job the Schedule page cannot label. Read
+    # here, not at module level: the facade's import inventory is frozen.
+    from kiro_crew.validation import sanitize_string
+
+    if not sanitize_string(args.name or ""):
+        _cron_add_fail("name is required")
 
     # ── Installer ownership key ──
     # Not stripped: the key is compared on bytes with the one the installer
@@ -767,7 +775,7 @@ def _ownerless_hint(job: object) -> str:
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
-        return "turned on and off on the bot's Goals tab"
+        return "turned on and off by its switch on the bot's Schedules tab"
     if is_stale_wake_job(job):
         return (
             "turned on and off by 'Wake bots to update out-of-date fields' "
@@ -803,6 +811,23 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         # Before the service below, which creates cron-history/ on a fresh data home.
         print("Usage: kirocrew cron {list|add|update|remove|pause|resume|trigger|history|preview}")
         return
+    # Local for the facade reason ``trigger`` gives below.
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal
+
+    store_writing = ("adopt", "add", "update", "remove", "pause", "resume")
+    # The store is read-only to every sandboxed process (``sandbox_leaves``).
+    refusal = (
+        sandbox_store_refusal(
+            f"kirocrew cron {action}",
+            "Use the cron tools (cron_add, cron_update, cron_remove, cron_pause, "
+            "cron_resume), which go through the gateway, or run this from your own terminal.",
+        )
+        if action in store_writing
+        else None
+    )
+    if refusal:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
 
     svc = CronService(base_dir=config_dir())
 
@@ -826,6 +851,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
 
         folder_names = {f["id"]: f["name"] for f in load_cron_folders()}
         jobs = svc.list_jobs(include_disabled=True)
+        # A corrupt store lists as empty: refuse rather than print "No cron jobs."
+        svc.raise_if_store_unreadable()
         if want_folder is not None:
             jobs = [j for j in jobs if (j.folder_id or "") == want_folder]
         if not jobs:

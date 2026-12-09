@@ -40,6 +40,9 @@ if TYPE_CHECKING:
         _wrap_argv_at_configured_tier,
         _wrap_argv_whoami,
     )
+    from kiro_crew.dashboard.handlers.sessions_parts.vault_usage import (  # noqa: F401
+        _vault_owns_usage_sync,
+    )
     from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (  # noqa: F401
         _NOT_TRANSCRIPT_OWNER,
         _STATE_APPROVALS_NOT_APP_VISIBLE,
@@ -63,6 +66,7 @@ if TYPE_CHECKING:
         _SHORT_SLOT_NAME_RE,
         _AppOwnedKeys,
         _app_search,
+        _filed_in_folder,
         _guarded_tail_wanted,
         _has_user_content,
         _is_machine_only_session,
@@ -136,10 +140,14 @@ if TYPE_CHECKING:
         _remove_slot_for_history_key,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
+        _STACKED_PREFIX_DEPTH,
+        WORKER_RELEASE_UNRECORDED_CODE,
+        _another_transcript_shares_worker,
         _claim_history_delete,
         _clear_history_rows,
         _clearable_history_keys,
         _delete_claimed_session,
+        _release_work_binding,
         _user_only_query,
         api_session_delete,
         api_sessions_clear,
@@ -182,6 +190,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
         _reset_all_sessions,
+        _restart_mcp_broker,
         api_sessions_restart,
         reset_sessions,
     )
@@ -226,6 +235,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_discovery import plain_markdown_document  # noqa: F401
     from kiro_crew.agent_discovery import read_agent_spec_strict  # noqa: F401
     from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
+    from kiro_crew.agent_sdk import kas_bundle as _kas_bundle  # noqa: F401
     from kiro_crew.agent_sdk.mcp_problems import mcp_server_state  # noqa: F401
     from kiro_crew.agent_sdk.mcp_refs import per_tool_grants  # noqa: F401
     from kiro_crew.agent_spec_format import agent_spec_candidates  # noqa: F401
@@ -252,7 +262,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401
-    from kiro_crew.history import _SEARCH_SCAN_WINDOW  # noqa: F401
     from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER  # noqa: F401
     from kiro_crew.history import HistoryLockTimeout  # noqa: F401
     from kiro_crew.history import SEARCH_MIN_CHARS  # noqa: F401
@@ -301,7 +310,6 @@ from kiro_crew import _facade_mirror
 from kiro_crew import workload_identity as _workload_identity
 from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn
 from kiro_crew.agent_sdk import engine_sign_in
-from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 from kiro_crew.agent_sdk.kas_machine import person_vault_fenced
 from kiro_crew.dashboard.handlers import kiro_usage_api, kiro_usage_api_key, plan_credit_alerts
 from kiro_crew.dashboard.handlers._shared import (
@@ -336,6 +344,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.usage_scrape import (
     _whoami_agreement,
     _wrap_argv_usage_scrape,
 )
+from kiro_crew.dashboard.handlers.sessions_parts.vault_usage import _vault_owns_usage
 from kiro_crew.dashboard.kiro_readiness import (
     _POLL_GATE_MAX_AGE_SECS,
     reject_if_kiro_unverified,
@@ -688,62 +697,6 @@ async def _signin_marker_is_stale(payload: dict[str, object]) -> bool:
     if marker is None or marker[0] is not payload:
         return True
     return await _vault_write_stamp() != marker[1]
-
-
-def _vault_owns_usage_sync() -> bool:
-    """True when Crew's sign-in vault is the credential the default harness runs on.
-
-    That is exactly when the session the user is chatting in draws its credential
-    from the vault, so the vault account IS the account whose credits the pill
-    must show and whose identity the dashboard names (:func:`fetch_local_identity`).
-    Two shapes, both on the KAS harness:
-
-    * the bundle route (``agent.kas_bundle``, or the automatic switch when
-      kiro-cli's relay cannot run here, ``kas_spawn_takes_bundle``): the engine
-      runs without kiro-cli and its access-token callback reaches Crew alone, so
-      the vault is the only credential there is -- signed in or not. A signed-out
-      vault then reports ``signin_required`` from the vault path rather than
-      consulting a kiro-cli readiness gate that has nothing to say about this
-      route. A host with no Kiro sign-in at all takes that switch (no kiro-cli,
-      or one proven signed out); judged on the flag alone, its poll would reach
-      the gate, whose 503 the dashboard can only show as a failed balance read
-      rather than the sign-in notice;
-    * the relay route: the vault owns the spawn only when it holds a usable
-      identity (the KAS spawn asks the same :func:`vault_holds_identity`
-      question); otherwise kiro-cli owns the login and the kiro-cli path applies.
-
-    Any other harness -- the kiro-cli backend above all -- keeps the kiro-cli
-    path, so a leftover Crew sign-in never relabels another account's usage.
-    Blocking (a config read and a vault read); never raises.
-    """
-    try:
-        # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must
-        # not load on the handlers' import path (see kiro_crew.acp.kas_host_auth).
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.auth.bridge import vault_holds_identity
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        agent = KiroCrewConfig.load().agent
-        if agent.acp_backend == ACP_BACKEND_KAS:
-            if agent.kas_bundle:
-                return True
-            # The spawn's own predicate, with its diagnostics at DEBUG: an unusable
-            # entry is a spawn-time WARNING, and this runs on every 30s poll of
-            # every open tab.
-            if vault_holds_identity(warn=False):
-                return True
-            # No Crew sign-in: the vault still owns usage when the spawn takes the
-            # bundle route anyway, because kiro-cli's relay cannot run here.
-            return _kas_bundle.kas_spawn_takes_bundle(agent)
-        return False
-    except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the gated kiro-cli path
-        logger.debug("Kiro usage: vault ownership probe failed (%s)", type(exc).__name__)
-        return False
-
-
-async def _vault_owns_usage() -> bool:
-    """:func:`_vault_owns_usage_sync` off the event loop."""
-    return await asyncio.to_thread(_vault_owns_usage_sync)
 
 
 async def _vault_fingerprint() -> str:
@@ -1784,7 +1737,7 @@ async def _alert_on_cached_reading(state: DashboardState) -> None:
     takes them, and judged by the GET's rule (:func:`_reading_not_servable`) on a fresh
     :func:`_vault_owns_usage` verdict: a reading the GET would not serve is not checked.
     That identity names the account the alert record is kept for. Off, with no identity
-    read, while ``telemetry.plan_alert_pcts`` is empty. Never raises.
+    read, while ``telemetry.plan_alert_pcts`` is empty and ``day_spike_factor`` is 0. Never raises.
     """
     usage, vault_fp, user_id = _usage_cache, _usage_cache_vault_fp, _usage_cache_user_id
     try:
@@ -1854,7 +1807,9 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from
             # the kiro-cli path): the user may have just signed in, so ask now.
-            # The marker stays on screen until the refresh replaces it.
+            # Served as loading, as a foreign reading is: beside a fresh sign-in
+            # the marker reads as that sign-in having lapsed.
+            served = {}
             refresh_now = True
     elif not_servable == "vault_unowned":
         # The vault path published this reading, but the vault does not own
@@ -1949,6 +1904,7 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
 # module binds it -- and no owner imports this module at run time.
 _OWNERS = (
     "kiro_crew.dashboard.handlers.sessions_parts.usage_scrape",
+    "kiro_crew.dashboard.handlers.sessions_parts.vault_usage",
     "kiro_crew.dashboard.handlers.sessions_parts.app_scope",
     "kiro_crew.dashboard.handlers.sessions_parts.history_reads",
     "kiro_crew.dashboard.handlers.sessions_parts.summaries",

@@ -32,7 +32,7 @@ from security_conductor_scripts_helpers import SCRIPTS, file_finding, out_json, 
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import platform_compat
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 @pytest.fixture
@@ -72,9 +72,7 @@ def verify_finding():
     return load_skill_script("security_conductor_verify_finding", SCRIPTS / "verify_finding.py")
 
 
-# --------------------------------------------------------------------------- #
 # verify_finding
-# --------------------------------------------------------------------------- #
 
 
 FAILING_TEST = "def test_the_guard_admits_what_it_must_refuse():\n    assert False\n"
@@ -87,7 +85,7 @@ def worktree(tmp_path: Path) -> Path:
     """A real git checkout, because that is what the verifier brief asks for."""
     root = tmp_path / "scratch-checkout"
     root.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True)
+    subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, timeout=FALLBACK_TIMEOUT_SECS)
     return root
 
 

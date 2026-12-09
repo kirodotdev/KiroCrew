@@ -30,6 +30,7 @@ const UPDATE_HANDLERS = [
   'ipcMain.handle("update:install"',
   'ipcMain.handle("update:set-channel"',
   'ipcMain.handle("update:set-auto-download"',
+  'ipcMain.handle("update:set-reminders"',
 ];
 
 test("every update:* IPC handler registers before the awaited gateway boot", () => {

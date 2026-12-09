@@ -92,7 +92,7 @@ def _ceiling_control() -> object:
     translator leaves the scope out when no ``permission_mode`` rule restricts it.
     """
     from kiro_crew.platform.context import installed_context
-    from kiro_crew.safety_override_permits import _APPROVAL_MODES_SCOPE
+    from kiro_crew.safety_override import _APPROVAL_MODES_SCOPE
 
     ctx = installed_context()
     ceiling = ctx.governance if ctx is not None else None
@@ -106,7 +106,7 @@ def _ceiling_denied() -> frozenset[str]:
     cannot be read denies both (fail closed: a rule is there and cannot be asked).
     """
     from kiro_crew.platform.governance_parts.evaluator import _query_level
-    from kiro_crew.safety_override_permits import _APPROVAL_MODES_SCOPE
+    from kiro_crew.safety_override import _APPROVAL_MODES_SCOPE
 
     try:
         control = _ceiling_control()
@@ -144,7 +144,7 @@ def _ceiling_lists_approve_for_me() -> bool:
     No rule, a deny-mode rule, or a rule that cannot be read: False (fail closed).
     """
     from kiro_crew.platform.governance_parts.evaluator import _query_level
-    from kiro_crew.safety_override_permits import _APPROVAL_MODES_SCOPE
+    from kiro_crew.safety_override import _APPROVAL_MODES_SCOPE
 
     try:
         control = _ceiling_control()

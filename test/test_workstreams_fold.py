@@ -78,9 +78,7 @@ def _task(board: dict[str, Any], title: str) -> dict[str, Any]:
     return matched[0]
 
 
-# --------------------------------------------------------------------------- #
 # the shape, which another template reads
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fold_is_registered_as_a_slot_fold() -> None:
@@ -181,9 +179,7 @@ def test_the_fold_never_reads_the_whole_log() -> None:
     assert projection._FOLDS["workstreams"].affects == projection.WORKSTREAMS_TYPES
 
 
-# --------------------------------------------------------------------------- #
 # the join: a task's cost is its bound worker's spend
-# --------------------------------------------------------------------------- #
 
 
 def test_a_task_is_costed_by_its_bound_worker_session() -> None:
@@ -258,9 +254,7 @@ def test_one_worker_on_two_items_is_counted_once_in_the_board_total() -> None:
     assert board["credits"] == 4.0
 
 
-# --------------------------------------------------------------------------- #
 # the nesting link: which task a nested board hangs under
-# --------------------------------------------------------------------------- #
 
 
 def _nested() -> list[Entry]:
@@ -551,9 +545,7 @@ def test_a_charge_with_no_opener_is_stated_not_assigned() -> None:
     assert _board(value, "g")["credits_reported"] is False
 
 
-# --------------------------------------------------------------------------- #
 # what came of it, and what needs me
-# --------------------------------------------------------------------------- #
 
 
 def test_the_counts_answer_what_is_done_and_what_needs_me() -> None:
@@ -664,8 +656,9 @@ def test_a_closed_item_no_longer_needs_me() -> None:
 
 def test_a_savepoint_from_before_reason_and_answered_rebuilds() -> None:
     """Items in an older savepoint carry no ``reason``/``answered``/``asked``, so
-    resuming one would miscount ``needs_you``. The bumped version retires it."""
-    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 4
+    resuming one would miscount ``needs_you``; one at the spender cap refused bound
+    workers' charges. The bumped version retires it."""
+    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 5
 
 
 def _asked(item_id: str, status: str, reason: str | None) -> list[Entry]:
@@ -871,9 +864,7 @@ def test_a_slot_reused_for_a_second_board_keeps_them_apart() -> None:
     assert [task["title"] for task in _board(value, "second board")["tasks"]] == ["new task"]
 
 
-# --------------------------------------------------------------------------- #
 # the caps, which are what make the fold's state bounded
-# --------------------------------------------------------------------------- #
 
 
 def test_tasks_past_the_cap_are_counted_rather_than_dropped_silently() -> None:
@@ -950,9 +941,7 @@ def test_the_step_does_not_edit_the_state_it_was_given() -> None:
     assert held_items == {}, "the earlier state's board grew an item"
 
 
-# --------------------------------------------------------------------------- #
 # the unit walk: every board the fold SHOWS it must be able to COST
-# --------------------------------------------------------------------------- #
 
 
 class _Handle:
@@ -988,9 +977,7 @@ def _chain(monkeypatch: pytest.MonkeyPatch, binds: dict[str, list[tuple[str, str
     )
 
 
-# --------------------------------------------------------------------------- #
 # how long a row has been quiet, and whether the fold is advancing at all
-# --------------------------------------------------------------------------- #
 
 
 def test_a_task_carries_the_time_its_worker_last_spoke() -> None:
@@ -1145,9 +1132,7 @@ def test_an_out_of_order_entry_does_not_pull_the_folds_stamp_backwards() -> None
     assert value["last_entry_at"] == projection._work_iso(NOON + 8 * HOUR)
 
 
-# --------------------------------------------------------------------------- #
 # what one task's drawer reads: the ruling, and the item's own narrative
-# --------------------------------------------------------------------------- #
 
 
 def _evented(action: str, text: str, kind: str, **data: Any) -> Entry:
@@ -1327,9 +1312,7 @@ def test_an_events_text_is_cut_for_the_page_it_travels_in() -> None:
     assert len(text) == projection.TEXT_LIMIT
 
 
-# --------------------------------------------------------------------------- #
 # the agentic value the lead writes beside the fold
-# --------------------------------------------------------------------------- #
 
 
 def _manifest(ftype: str = "array") -> TemplateManifest:
@@ -1522,3 +1505,27 @@ def test_a_person_wait_counts_only_once_the_conductor_relays_it() -> None:
     waits = {t["item_id"]: t["awaits_person"] for t in board["tasks"]}
     assert waits == {"unrelayed": False, "relayed": True, "superseded": False}
     assert board["needs_you"] == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "board_copy", "kept"),
+    [("done", True, None), ("progress", True, "fail"), ("done", False, "fail")],
+)
+def test_a_retry_done_clears_the_fail_only_on_the_boards_copy(status, board_copy, kept) -> None:
+    """A retry's ``done`` after a ``fail`` clears it, as the ``work`` fold does. A
+    worker-log copy (a mirror) folds after the board's units, so after a newer
+    verdict too, and never clears one."""
+    report: dict[str, Any] = {"item_id": "it_1", "actor": "worker", "status": status}
+    if board_copy:
+        report["board_copy"] = True
+    value = _fold(
+        [
+            _opened(CONDUCTOR),
+            _work("goal", goal="ship it", round=1),
+            _work("create", item_id="it_1", title="the fold", round=1),
+            _work("report", item_id="it_1", actor="worker", status="done", board_copy=True),
+            _work("verdict", item_id="it_1", verdict="fail"),
+            _work("report", **report),
+        ]
+    )
+    assert _task(_board(value, "ship it"), "the fold")["verdict"] == kept

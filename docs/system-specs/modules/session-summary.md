@@ -117,7 +117,10 @@ only if the transcript still exists with the exact signature the generation
 started from; otherwise it refuses (returns `False`) and the generator discards
 the payload without pushing a WS update or advancing its turn mark. The same
 check drops a summary a mid-generation append has already made stale, rather
-than storing it as the latest word.
+than storing it as the latest word. `_summarize_one` makes the same signature
+check inside its `publication_hold` before `set_cached_summary`: a transcript
+deleted during the model call gets no sidecar and an empty summary, so the
+caller falls back to the title; a changed one gets its summary back uncached.
 
 **Both halves of the identity are snapshotted by the CALLER, before the model
 call.** The generation is captured next to `sig`, never read at write time, for
@@ -520,7 +523,7 @@ than "not the dashboard":
 | Slack | `slack/handler_runtime/turn.py` (native ACP loop, run by `slack/handler.py`) or `messaging/driver.py` (`TurnDriver`) |
 | Discord, Telegram, Teams, Webex, WeCom, WeChat | `messaging/driver.py` (`TurnDriver`), one shared loop |
 | Task runner | `task_executor.py`, streaming an ACP client directly |
-| Cron wake | `slack/gateway_runtime/cron_turn.py` and `cron_delivery.py`; the result is *appended* into a `cron-<id>` slot by `dashboard/cron_inject.py` — a bare append with no turn lifecycle |
+| Cron wake | `slack/gateway_runtime/cron_turn.py`, `cron_turn_sequence.py` and `cron_delivery.py`; the result is *appended* into a `cron-<id>` slot by `dashboard/cron_inject.py` — a bare append with no turn lifecycle |
 | Agent webhooks | `dashboard/handlers/hooks.py` |
 | Workflow phase calls | `workflows/agent_exec.py` |
 | Subagents | `subagent.py` — never a `_ChatSlot` at all, so a `.intents` sidecar is not reachable |

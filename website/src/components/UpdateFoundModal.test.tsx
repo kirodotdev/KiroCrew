@@ -9,6 +9,7 @@ import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
 import { SNOOZE_SECS } from '../utils/updateNudge'
 import UpdateFoundModal from './UpdateFoundModal'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { updateInfoQuery } from '../api/updateInfoQuery'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
 import type { StatusData } from '../types'
@@ -116,6 +117,14 @@ describe('UpdateFoundModal — desktop source', () => {
     expect(screen.getByText('9.9.9')).toBeInTheDocument()
     expect(screen.getByText('zzq release notes')).toBeInTheDocument()
     expect(byName('components.updateFoundModal.download')).toBeInTheDocument()
+  })
+
+  it('is sized like the post-update changelog dialog: wide, viewport-capped, tall notes', async () => {
+    await mount(found)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+    expect(dialog()).toHaveClass('w-full', 'max-w-3xl', 'max-h-[85vh]')
+    expect(screen.getByTestId('update-found-body')).toHaveClass('overflow-y-auto', 'min-h-0')
+    expect(screen.getByTestId('update-found-notes')).toHaveClass('max-h-[60vh]')
   })
 
   it('stays closed on Settings > About, which already shows the update', async () => {
@@ -396,6 +405,46 @@ describe('UpdateFoundModal — desktop source', () => {
     expect(mockedApi.patchConfig).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape snoozes it and leaves the $name open under it to the next press', async ({ priority }) => {
+    // A lower layer open before the prompt, as the sidebar flyout or a list
+    // menu registers one (#25202).
+    const log: string[] = []
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    await mount(found, createTestStore(), <><Below /><UpdateFoundModal /></>)
+    await waitFor(() => expect(dialog()).toBeInTheDocument())
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(dialog()).not.toBeInTheDocument())
+    expect(log).toEqual([])
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['below'])
+  })
+
+  it('leaves a press from inside another dialog in front to that dialog', async () => {
+    const foreign = vi.fn()
+    await mount(found, createTestStore(), (
+      <>
+        <UpdateFoundModal />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>
+    ))
+    await screen.findByRole('dialog', { name: i18nT('components.updateFoundModal.update_available') })
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('dialog')).toHaveLength(2)
+    expect(mockedApi.patchConfig).not.toHaveBeenCalled()
+  })
+
   it('Escape during a pending skip cannot overwrite it with a snooze', async () => {
     let resolvePatch!: (v: unknown) => void
     mockedApi.patchConfig.mockReturnValue(new Promise(r => { resolvePatch = r }) as never)
@@ -404,7 +453,7 @@ describe('UpdateFoundModal — desktop source', () => {
     fireEvent.click(byName('components.updateFoundModal.skip_this_version'))
     // The skip PATCH is in flight; Escape must be a no-op, not a second
     // verdict — a snooze here would overwrite the user's stored skip.
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     await act(async () => { resolvePatch({}) })
     await waitFor(() => expect(dialog()).not.toBeInTheDocument())
     expect(mockedApi.patchConfig).toHaveBeenCalledTimes(1)
@@ -793,7 +842,7 @@ describe('UpdateFoundModal — gateway source', () => {
     expect(byName('components.updateFoundModal.dismiss')).toBeEnabled()
     expect(byName('components.updateFoundModal.skip_this_version')).toBeEnabled()
     expect(byName('components.updateFoundModal.remind_me_tomorrow')).toBeEnabled()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     await waitFor(() => expect(dialog()).not.toBeInTheDocument())
   })
 
@@ -1042,7 +1091,7 @@ describe('UpdateFoundModal — mandatory update (update_required)', () => {
     await mount(undefined, gatewayStore(requiredStatus))
     await waitFor(() => expect(dialog()).toBeInTheDocument())
 
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(dialog()).toBeInTheDocument()
     fireEvent.click(screen.getByRole('presentation'))
     expect(dialog()).toBeInTheDocument()
@@ -1173,7 +1222,7 @@ describe('UpdateFoundModal — a desktop build against the minimum version', () 
     await waitFor(() => expect(dialog()).toBeInTheDocument())
     expect(dialog()).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
     expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.dismiss') })).toBeNull()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(dialog()).toBeInTheDocument()
   }
 

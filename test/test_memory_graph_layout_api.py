@@ -16,9 +16,11 @@ from pathlib import Path
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
+from memory_graph_upkeep import after_upkeep, settle
 
 from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_edit
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
@@ -37,22 +39,63 @@ def _tier(env, name):
 
 
 async def _get(env, handler, store, **query):
-    response = await handler(request(env, query={"store": store, **query}, owner=True))
+    req = lambda: handler(request(env, query={"store": store, **query}, owner=True))  # noqa: E731
+    response = await after_upkeep(req, _tier(env, store)._db_path)
     assert response.status == 200, response.text
     return json.loads(response.text)
 
 
 async def _ready(env, store):
-    """The overview once the first build is in, waiting for the build child."""
-    # One build at most, waited on for under half the per-test timeout; the reset
-    # fixture kills a child that stalls past it.
-    for _ in range(2):
+    """The overview once the first build is in, with its adoption and catch-up done."""
+    for _ in range(3):
         body = await _get(env, api.api_memory_graph_overview, store)
-        if body["status"] == memory_graph_service.STATUS_READY:
+        if body["status"] == memory_graph_service.STATUS_READY and "catchup" not in body:
             return body
-        graph = memory_graph_service.graph_for(Path(_tier(env, store)._db_path))
-        await asyncio.to_thread(graph.wait_for_build, 50)
+        await settle(_tier(env, store)._db_path)
     raise AssertionError("the layout never became ready")
+
+
+def _gid(env, store, raw):
+    """The opaque id every graph route names the memory *raw* by in *store*."""
+    graph = memory_graph_service.graph_for(Path(_tier(env, store)._db_path))
+    return api._graph_id(raw, graph.sidecar.id_salt())
+
+
+async def _everywhere(env, store):
+    """A box select over the whole store: one box per disc, each over everything."""
+    overview = await _get(env, api.api_memory_graph_overview, store)
+    return [[c["id"], -1e9, -1e9, 1e9, 1e9] for c in overview["clusters"]]
+
+
+def _around(node):
+    """A box select of one dot: its disc, a box a millionth of a unit around it."""
+    e = 1e-6
+    return [[node["cluster"], node["x"] - e, node["y"] - e, node["x"] + e, node["y"] + e]]
+
+
+async def _select(env, store, boxes, **body):
+    """``POST /api/memory/graph/select``: the store in the query, the boxes in the body."""
+    req = lambda: api.api_memory_graph_select(  # noqa: E731
+        request(env, query={"store": store}, body={"boxes": boxes, **body}, owner=True)
+    )
+    response = await after_upkeep(req, _tier(env, store)._db_path)
+    assert response.status == 200, response.text
+    return json.loads(response.text)
+
+
+async def _select_all(env, store, **body):
+    """A box select over the whole store, its discs read from the layout file as
+    it is now (no request of its own, so a test's patched upkeep runs once)."""
+    graph = memory_graph_service.graph_for(Path(_tier(env, store)._db_path))
+    boxes = [[c["id"], -1e9, -1e9, 1e9, 1e9] for c in graph.sidecar.clusters()]
+    return await _select(env, store, boxes, **body)
+
+
+async def _records(env, store, **params):
+    """``POST /api/memory/records``: the list's parameters in a body, as a box select sends them."""
+    return await memory_edit.api_memory_records(
+        request(env, body={"store": store, **params}, owner=True)
+    )
 
 
 def _seed(tier, n, word="zebra", every=1):
@@ -85,7 +128,8 @@ async def test_each_node_names_its_links_both_ways_and_a_forgotten_memory_loses_
             assert links[b][a] == sim
             assert sim >= 0.55
     gone = next(i for i, out in links.items() if out)
-    tier.delete_semantic(gone, "user_explicit")
+    raw = {n["id"]: n["record"]["id"] for n in page["nodes"]}[gone]
+    tier.delete_semantic(raw, "user_explicit")
     page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
     assert all(gone not in {o for o, _ in n["links"]} for n in page["nodes"])
 
@@ -110,7 +154,7 @@ async def test_activity_locates_ids_in_the_overview_without_reading_node_tiles(e
         memory_graph_activity._located_frame, name, "recall", ["user.n0", "user.n29"]
     )
     assert frame["layout"] == overview["layout"]
-    assert set(frame["clusters"]) == {"user.n0", "user.n29"}
+    assert set(frame["clusters"]) == {_gid(env, name, "user.n0"), _gid(env, name, "user.n29")}
     assert set(frame["clusters"].values()) <= {c["id"] for c in overview["clusters"]}
     assert frame["store"] == ("" if name == "default" else name)
 
@@ -124,7 +168,8 @@ async def test_search_finds_every_match_none_of_them_loaded(env, name):
     body = await _get(env, api.api_memory_graph_search, name, q="zebra")
 
     assert body["total"] == 50
-    assert {m["id"] for m in body["matches"]} == {f"user.n{i}" for i in range(0, 300, 6)}
+    lit = {m["id"] for m in body["matches"]}
+    assert lit == {_gid(env, name, f"user.n{i}") for i in range(0, 300, 6)}
     assert all(isinstance(m["x"], float) and isinstance(m["y"], float) for m in body["matches"])
     # Every match names its cluster, so the page counts hits per topic unloaded.
     overview = await _get(env, api.api_memory_graph_overview, name)
@@ -156,8 +201,9 @@ async def test_graph_search_set_and_count_equal_the_list_with_word_and_meaning_h
     assert listed.status == 200
     words = json.loads(listed.text)
     graph = await _get(env, api.api_memory_graph_search, name, q="worktree")
-    assert {m["id"] for m in graph["matches"]} == {row["id"] for row in words["entries"]}
-    assert {m["id"] for m in graph["matches"]} == {"user.word", "user.both"}
+    lit = {m["id"] for m in graph["matches"]}
+    assert lit == {_gid(env, name, row["id"]) for row in words["entries"]}
+    assert lit == {_gid(env, name, "user.word"), _gid(env, name, "user.both")}
     assert graph["total"] == words["total"] == 2
     assert graph["meaning"] is False
 
@@ -170,21 +216,11 @@ async def test_box_select_counts_nodes_never_loaded_and_the_list_shows_them(env,
     page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE, limit="5")
     assert len(page["nodes"]) == 5
 
-    selected = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE)
+    boxes = await _everywhere(env, name)
+    selected = await _select(env, name, boxes)
     assert selected["count"] == 120
 
-    listed = await memory_edit.api_memory_records(
-        request(
-            env,
-            query={
-                "store": name,
-                "box": EVERYWHERE,
-                "box_layout": selected["layout"],
-                "limit": "100",
-            },
-            owner=True,
-        )
-    )
+    listed = await _records(env, name, box=boxes, box_layout=selected["layout"], limit="100")
     assert listed.status == 200, listed.text
     assert json.loads(listed.text)["total"] == 120
 
@@ -194,13 +230,17 @@ async def test_box_select_counts_nodes_never_loaded_and_the_list_shows_them(env,
 async def test_box_search_counts_and_lists_only_matching_memories(env, name):
     _seed(_tier(env, name), 12, every=3)
     await _ready(env, name)
-    selected = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE, q="zebra")
+    boxes = await _everywhere(env, name)
+    selected = await _select(env, name, boxes, q="zebra")
     assert selected["count"] == 4
     searched = await _get(env, api.api_memory_graph_search, name, q="zebra")
     assert selected["count"] == searched["total"]
-    filters = {"box": EVERYWHERE, "box_layout": selected["layout"]}
-    listed = await _get(env, memory_edit.api_memory_records, name, q="zebra", **filters)
-    assert {e["id"] for e in listed["entries"]} == {m["id"] for m in searched["matches"]}
+    filters = {"box": boxes, "box_layout": selected["layout"]}
+    response = await _records(env, name, q="zebra", **filters)
+    assert response.status == 200, response.text
+    listed = json.loads(response.text)
+    lit = {m["id"] for m in searched["matches"]}
+    assert {_gid(env, name, e["id"]) for e in listed["entries"]} == lit
     preview = await memory_edit.api_memory_bulk_preview(
         request(
             env,
@@ -215,11 +255,11 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
     assert preview.status == 200, preview.text
     assert json.loads(preview.text)["matched_count"] == 4
     for query in ({"q": "absent"}, {"q": "zebra", "kind": "lesson"}):
-        empty = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE, **query)
+        kinds = {"kinds": [query.pop("kind")]} if "kind" in query else {}
+        empty = await _select(env, name, boxes, **query, **kinds)
         assert empty["count"] == 0
     one = searched["matches"][0]
-    box = f"{one['x'] - 1e-6},{one['y'] - 1e-6},{one['x'] + 1e-6},{one['y'] + 1e-6}"
-    inside = await _get(env, api.api_memory_graph_select, name, bbox=box, q="zebra")
+    inside = await _select(env, name, _around(one), q="zebra")
     assert inside["count"] == 1
 
 
@@ -227,37 +267,21 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
 async def test_a_box_over_a_capped_search_counts_only_the_lit_matches(env, monkeypatch):
     _seed(_tier(env, "default"), 6, every=3)
     await _ready(env, "default")
-    cap = api.SEARCH_CAP
-    monkeypatch.setattr(api, "SEARCH_CAP", 1)
+    cap = selection.SEARCH_CAP
+    monkeypatch.setattr(selection, "SEARCH_CAP", 1)
     searched = await _get(env, api.api_memory_graph_search, "default", q="zebra")
     assert searched["total"] == 2
     assert len(searched["matches"]) == 1
-    selected = await _get(env, api.api_memory_graph_select, "default", bbox=EVERYWHERE, q="zebra")
+    selected = await _select(env, "default", await _everywhere(env, "default"), q="zebra")
     assert selected["count"] == 1
     spec = Path(__file__).parents[1] / "docs/system-specs/modules/memory-skills-hooks.md"
     (row,) = [
         line
         for line in spec.read_text(encoding="utf-8").splitlines()
-        if line.startswith("| GET | `/api/memory/graph/select` |")
+        if line.startswith("| POST | `/api/memory/graph/select` |")
     ]
     assert f"first {cap:,}" in row
     assert "all matches" not in row and "every match" not in row
-
-
-@pytest.mark.asyncio
-async def test_a_box_lists_only_the_records_inside_it(env):
-    name = "member-alice"
-    _seed(_tier(env, name), 40)
-    await _ready(env, name)
-    page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
-    one = page["nodes"][0]
-    box = f"{one['x'] - 1e-6},{one['y'] - 1e-6},{one['x'] + 1e-6},{one['y'] + 1e-6}"
-
-    listed = await memory_edit.api_memory_records(
-        request(env, query={"store": name, "box": box, "box_layout": page["layout"]}, owner=True)
-    )
-    body = json.loads(listed.text)
-    assert [e["id"] for e in body["entries"]] == [one["id"]]
 
 
 @pytest.mark.asyncio
@@ -269,7 +293,8 @@ async def test_box_pages_cover_every_node(env, name):
     for _ in range(75):
         query = {"bbox": EVERYWHERE, "limit": "20", **({"cursor": cursor} if cursor else {})}
         page = await _get(env, api.api_memory_graph_nodes, name, **query)
-        seen += [n["id"] for n in page["nodes"]]
+        seen += [n["record"]["id"] for n in page["nodes"]]
+        assert all(n["id"] == _gid(env, name, n["record"]["id"]) for n in page["nodes"])
         cursor = page["cursor"]
         if cursor is None:
             break
@@ -298,7 +323,9 @@ async def test_new_and_forgotten_memories_reach_the_graph_without_a_rebuild(env,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", STORES)
 @pytest.mark.parametrize("change", ["backfill", "new", "forget"])
-async def test_box_revision_tracks_reconciled_placements(env, name, change):
+async def test_box_revision_tracks_reconciled_placements(env, monkeypatch, name, change):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     tier = _tier(env, name)
     _seed(tier, 30)
     table = "memory_items" if tier.algorithm_version == "v2" else "semantic_memory"
@@ -311,8 +338,9 @@ async def test_box_revision_tracks_reconciled_placements(env, name, change):
     built_at = graph.sidecar.meta()["built_at"]
     assert first["layout"] == f"{built_at}.0"
     before = graph.sidecar.positions(["user.n0"])["user.n0"]
-    selected = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE)
-    filters = {"box": EVERYWHERE, "box_layout": selected["layout"]}
+    boxes = await _everywhere(env, name)
+    selected = await _select(env, name, boxes)
+    filters = {"box": boxes, "box_layout": selected["layout"]}
     selection = {"query": {"filters": filters}, "exclude": []}
     body = {"store": name, "selection": selection, "operation": {"type": "forget"}}
     preview = await memory_edit.api_memory_bulk_preview(request(env, body=body, owner=True))
@@ -331,18 +359,17 @@ async def test_box_revision_tracks_reconciled_placements(env, name, change):
     assert graph.sidecar.meta()["built_at"] == built_at
     if change == "forget":
         assert current["layout"] == first["layout"]
-        assert "user.n0" not in {n["id"] for n in current["nodes"]}
-        listed = await _get(env, memory_edit.api_memory_records, name, **filters)
-        assert listed["total"] == 29
+        assert "user.n0" not in {n["record"]["id"] for n in current["nodes"]}
+        response = await _records(env, name, **filters)
+        assert response.status == 200, response.text
+        assert json.loads(response.text)["total"] == 29
         return
     if change == "backfill":
         assert graph.sidecar.positions(["user.n0"])["user.n0"] != before
     else:
-        assert "user.late" in {n["id"] for n in current["nodes"]}
+        assert "user.late" in {n["record"]["id"] for n in current["nodes"]}
     assert current["layout"] == f"{built_at}.1"
-    listed = await memory_edit.api_memory_records(
-        request(env, query={"store": name, **filters}, owner=True)
-    )
+    listed = await _records(env, name, **filters)
     assert listed.status == 409, listed.text
     for handler, payload in (
         (memory_edit.api_memory_bulk_preview, body),
@@ -364,7 +391,7 @@ async def test_every_reply_names_the_layout_and_a_rebuild_changes_it(env, monkey
     replies = [
         await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE),
         await _get(env, api.api_memory_graph_search, name, q="zebra"),
-        await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE),
+        await _select(env, name, await _everywhere(env, name)),
     ]
     assert first and all(r["layout"] == first for r in replies)
 
@@ -415,6 +442,8 @@ async def _revision(env, name) -> str:
 async def test_the_overview_revision_moves_when_a_node_page_can_differ(
     env, monkeypatch, name, change
 ):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     tier = _tier(env, name)
     _seed_kinds(tier)
     first = (await _ready(env, name))["revision"]
@@ -446,6 +475,35 @@ async def test_the_overview_revision_moves_when_a_node_page_can_differ(
 
     assert moved not in ("", first)
     assert await _revision(env, name) == moved
+
+
+@pytest.mark.asyncio
+async def test_the_overview_names_the_revision_read_before_its_bounds(env, monkeypatch):
+    """A row placed while the overview reads its bounds leaves the older revision
+    on the reply, so the next poll sees the newer one and reads again."""
+    name = "default"
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    first = (await _ready(env, name))["revision"]
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    summary, nodes_revision = graph.sidecar.summary, graph.sidecar.nodes_revision
+    placed = {"done": False}
+
+    def summary_then_place():
+        out = summary()
+        placed["done"] = True
+        return out
+
+    def revision_after_place():
+        return nodes_revision() + (".placed" if placed["done"] else "")
+
+    monkeypatch.setattr(graph.sidecar, "summary", summary_then_place)
+    monkeypatch.setattr(graph.sidecar, "nodes_revision", revision_after_place)
+    # One request, sent once: `_get` asks again after the upkeep settles.
+    response = await api.api_memory_graph_overview(request(env, query={"store": name}, owner=True))
+    assert response.status == 200, response.text
+    assert json.loads(response.text)["revision"] == first
+    assert await _revision(env, name) != first
 
 
 @pytest.mark.asyncio
@@ -661,6 +719,8 @@ def _stamp_access(tier, when: datetime) -> None:
 
 @pytest.mark.asyncio
 async def test_an_access_stamp_inside_one_utc_day_leaves_the_revision(env, monkeypatch):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     morning = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
     clock = _clock_at(monkeypatch, morning)
     # The row's own day line (13:00) falls inside this UTC day.
@@ -730,6 +790,8 @@ async def test_refresh_reads_its_clock_while_it_holds_the_store_lock(env, monkey
 async def test_a_store_without_a_revision_counter_is_read_again_once_per_reconcile(
     env, monkeypatch
 ):
+    # A stamp with no new revision is caught up at once here (IDLE_PASS_SECS is the serve tests').
+    monkeypatch.setattr(memory_graph_service, "IDLE_PASS_SECS", 0.0)
     clock = _clock_at(monkeypatch, datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc))
     tier = _fading_store(env, datetime(2026, 11, 1, tzinfo=timezone.utc))
     # The read the product makes when the store has no memory_revisions table.
@@ -798,8 +860,8 @@ async def test_secret_fact_keys_are_redacted_consistently_in_nodes_and_search(en
     node = page["nodes"][0]
     match = search["matches"][0]
     assert node["id"] == match["id"]
-    assert node["id"].startswith(node["record"]["id"] + "#")
-    assert node["id"] != key
+    assert node["id"][0] == "m" and len(node["id"]) == 17 and node["id"] != key
+    assert node["record"]["id"] not in node["id"]
     for value in (node["id"], node["record"]["id"], node["label"], match["id"]):
         assert token[:4] not in value
         assert token[4:] not in value
@@ -839,16 +901,15 @@ async def test_two_keys_that_redact_alike_stay_two_nodes_each_opening_its_own(en
     assert {m["id"] for m in search["matches"]} == {n["id"] for n in nodes}
     for token in (first, second):
         assert token[4:] not in json.dumps(nodes)
-    # The suffix is keyed with the layout file's own salt, which no reply carries:
+    # The id is keyed with the layout file's own salt, which no reply carries:
     # from the stored id alone, nobody can check a guess against it.
     salt = memory_graph_service.graph_for(Path(tier._db_path)).sidecar.id_salt()
     assert salt.hex() not in json.dumps([nodes, search])
     for token in (first, second):
         raw = f"user.{token}"
-        bare = hashlib.blake2b(raw.encode(), digest_size=4).hexdigest()
-        keyed = hashlib.blake2b(raw.encode(), digest_size=4, key=salt).hexdigest()
-        assert not any(n["id"].endswith(bare) for n in nodes)
-        assert any(n["id"].endswith("#" + keyed) for n in nodes)
+        bare = "m" + hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
+        assert bare not in {n["id"] for n in nodes}
+    assert all(n["id"][0] == "m" and len(n["id"]) == 17 for n in nodes)
     # Each node's ref still opens its own memory.
     opened = set()
     for n in nodes:
@@ -869,7 +930,7 @@ async def test_a_secret_across_the_label_cut_is_redacted_whole(env):
     await _ready(env, name)
 
     page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
-    label = next(n["label"] for n in page["nodes"] if n["id"] == "user.secret")
+    label = next(n["label"] for n in page["nodes"] if n["record"]["id"] == "user.secret")
     assert token[4:30] not in label
     assert len(label) <= memory_graph_files.LABEL_CHARS
 
@@ -1062,7 +1123,10 @@ async def test_a_request_during_a_build_answers_at_once_without_waiting(env, mon
     handler = getattr(api, f"api_memory_graph_{route}")
 
     for _ in range(3):
-        body = await _get(env, handler, name, bbox=EVERYWHERE, q="zebra")
+        if route == "select":
+            body = await _select(env, name, [[0, -1e9, -1e9, 1e9, 1e9]], q="zebra")
+        else:
+            body = await _get(env, handler, name, bbox=EVERYWHERE, q="zebra")
         assert body["status"] == memory_graph_service.STATUS_BUILDING
 
     graph = memory_graph_service.graph_for(Path(_tier(env, name)._db_path))
@@ -1081,6 +1145,8 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     left.write_bytes(b"half a build")
     journal = Path(f"{left}-journal")
     journal.write_bytes(b"j")
+    status = Path(f"{left}{memory_graph_files.PROGRESS_SUFFIX}")
+    status.write_bytes(b'{"phase": "read", "rows": 30}')
     monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", -1.0)
     monkeypatch.setattr(memory_graph_service.gl, "spawn_rebuild", lambda *_a: _HeldBuild())
 
@@ -1090,6 +1156,7 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     assert memory_graph_service.graph_for(Path(tier._db_path))._build is not None
     assert not left.exists()
     assert not journal.exists()
+    assert not status.exists()
     assert (store_dir / memory_graph_files.GRAPH_LAYOUT_FILE).exists()
 
 
@@ -1177,6 +1244,24 @@ async def test_malformed_queries_are_refused(env, query):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rowid", [10**20, -(10**20)])
+async def test_a_cursor_row_id_past_the_integer_range_is_refused(env, rowid):
+    _seed(_tier(env, "default"), 30)
+    await _ready(env, "default")
+    first = await _get(env, api.api_memory_graph_nodes, "default", bbox=EVERYWHERE, limit="10")
+    gen, weight, _rowid = first["cursor"].split(":", 2)
+    response = await api.api_memory_graph_nodes(
+        request(
+            env,
+            query={"store": "default", "bbox": EVERYWHERE, "cursor": f"{gen}:{weight}:{rowid}"},
+            owner=True,
+        )
+    )
+    assert response.status == 400
+    assert "cursor is not one this route returned" in response.text
+
+
+@pytest.mark.asyncio
 async def test_a_non_owner_cannot_read_the_graph(env):
     for handler in (
         api.api_memory_graph_overview,
@@ -1184,8 +1269,15 @@ async def test_a_non_owner_cannot_read_the_graph(env):
         api.api_memory_graph_search,
         api.api_memory_graph_select,
     ):
-        response = await handler(request(env, query={"store": "member-alice", "bbox": EVERYWHERE}))
+        body = {"boxes": [[0, 0, 0, 1, 1]]} if handler is api.api_memory_graph_select else None
+        response = await handler(
+            request(env, query={"store": "member-alice", "bbox": EVERYWHERE}, body=body)
+        )
         assert response.status == 403
+    listed = await memory_edit.api_memory_records(
+        request(env, body={"store": "member-alice", "box": [[0, 0, 0, 1, 1]], "box_layout": "L1"})
+    )
+    assert listed.status == 403
 
 
 @pytest.mark.asyncio
@@ -1194,7 +1286,7 @@ async def test_box_from_replaced_layout_is_refused_before_any_edit(env, name, mo
     tier = _tier(env, name)
     _seed(tier, 5)
     layout = (await _ready(env, name))["layout"]
-    filters = {"box": EVERYWHERE, "box_layout": layout}
+    filters = {"box": await _everywhere(env, name), "box_layout": layout}
     selection = {"query": {"filters": filters}, "exclude": []}
     body = {"store": name, "selection": selection, "operation": {"type": "forget"}}
     preview = await memory_edit.api_memory_bulk_preview(request(env, body=body, owner=True))
@@ -1211,9 +1303,7 @@ async def test_box_from_replaced_layout_is_refused_before_any_edit(env, name, mo
     assert adopted["layout"] != layout
 
     for view in ({}, {"sort": "updated", "facets": "1"}):
-        listed = await memory_edit.api_memory_records(
-            request(env, query={"store": name, **filters, **view}, owner=True)
-        )
+        listed = await _records(env, name, **filters, **view)
         assert listed.status == 409, listed.text
         assert json.loads(listed.text)["code"] == "stale_memory_box"
     for handler, payload in (
@@ -1227,22 +1317,6 @@ async def test_box_from_replaced_layout_is_refused_before_any_edit(env, name, mo
         assert json.loads(response.text)["code"] == "stale_memory_box"
     unchanged = await _get(env, memory_edit.api_memory_records, name)
     assert unchanged["total"] == 5
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("layout", [None, "", 3, ["L1"]])
-async def test_box_requires_a_layout_id(env, layout):
-    filters = {"box": EVERYWHERE}
-    if layout is not None:
-        filters["box_layout"] = layout
-    body = {
-        "store": "default",
-        "selection": {"query": {"filters": filters}},
-        "operation": {"type": "forget"},
-    }
-    response = await memory_edit.api_memory_bulk_preview(request(env, body=body, owner=True))
-    assert response.status == 400, response.text
-    assert "box_layout" in json.loads(response.text)["error"]
 
 
 @pytest.mark.asyncio
@@ -1279,6 +1353,20 @@ def _db(env, name) -> Path:
 def _stores(env, *names):
     """``(name, open store)`` pairs as the gateway's memory loop passes them."""
     return [(n, _tier(env, n)) for n in names or ("default", "member-alice", "member-bob")]
+
+
+def _closed(env, *names):
+    """``(name, database path)`` pairs: stores the gateway has not opened."""
+    return [(n, _db(env, n)) for n in names]
+
+
+def _written_at(env, name, seconds: int) -> None:
+    """Set store *name*'s database and WAL modification times to *seconds* past
+    a fixed instant, so the pass's order does not hang on the clock's grain."""
+    ns = (10**9 + seconds) * 10**9
+    for path in (_db(env, name), Path(f"{_db(env, name)}-wal")):
+        if path.exists():
+            os.utime(path, ns=(ns, ns))
 
 
 def _spawned(monkeypatch, proc_for=lambda _db, _out: _HeldBuild()):
@@ -1338,6 +1426,8 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
 async def test_start_up_builds_stores_with_memories_and_no_layout_one_at_a_time(env, monkeypatch):
     _seed(_tier(env, "member-alice"), 30)
     _seed(_tier(env, "member-bob"), 30)
+    _written_at(env, "member-alice", 2)
+    _written_at(env, "member-bob", 1)
     started = _spawned(monkeypatch)
     stores = _stores(env)
 
@@ -1376,7 +1466,7 @@ async def test_start_up_skips_a_store_whose_upkeep_is_off(env, monkeypatch):
 
 
 def _tied(monkeypatch, tied: bool) -> None:
-    """Make this platform tie the build child to the gateway, or not (Windows)."""
+    """Tie the build child to the gateway, or not (the plain child)."""
     monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
 
 
@@ -1456,8 +1546,8 @@ def _half_written(out: Path) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_a_failed_build_removes_its_journal_only_off_windows(env, monkeypatch, tied):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatch, tied):
     _tied(monkeypatch, tied)
     name = "member-alice"
     _seed(_tier(env, name), 30)
@@ -1474,15 +1564,13 @@ async def test_a_failed_build_removes_its_journal_only_off_windows(env, monkeypa
         assert body["status"] == memory_graph_service.STATUS_BUILDING
 
     assert not outs[0].exists()
-    # On Windows the journal waits for the next build's start, as on main.
+    # Untied, the journal waits for the next build's start.
     assert Path(f"{outs[0]}-journal").exists() is not tied
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_a_stop_whose_wait_times_out_removes_the_files_only_off_windows(
-    env, monkeypatch, tied
-):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_stop_whose_wait_times_out_removes_the_files_only_when_tied(env, monkeypatch, tied):
     _tied(monkeypatch, tied)
     name = "member-alice"
     _seed(_tier(env, name), 30)
@@ -1505,7 +1593,7 @@ async def test_a_stop_whose_wait_times_out_removes_the_files_only_off_windows(
         graph.stop()
 
     assert proc.killed
-    # On Windows the wait raises before the file is removed, as on main.
+    # Untied, the wait raises before the file is removed.
     assert outs[0].exists() is not tied
     assert Path(f"{outs[0]}-journal").exists() is not tied
 
@@ -1642,7 +1730,7 @@ async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monke
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_built_file_is_adopted_unopened_and_logs_nothing(
+async def test_untied_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
     env, monkeypatch, caplog
 ):
     _tied(monkeypatch, False)
@@ -1665,7 +1753,9 @@ async def test_on_windows_a_built_file_is_adopted_unopened_and_logs_nothing(
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_READY
 
-    assert opened == []
+    # The one sidecar made on the work file is the reconcile's, before its adoption.
+    work_file = memory_graph_files.building_name(os.getpid())
+    assert opened == [_layout_file(env, name).with_name(work_file)]
     assert _graph_lines(caplog) == []
 
 
@@ -1697,12 +1787,15 @@ async def test_the_loop_adopts_its_own_build_and_the_next_start_builds_nothing(
 
 
 @pytest.mark.asyncio
-async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(env, monkeypatch, caplog):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(
+    env, monkeypatch, caplog, opened
+):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(1))
     caplog.set_level("INFO", logger=memory_graph_service.logger.name)
-    stores = _stores(env, name)
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores) is True
     assert memory_graph_service.start_due_build(stores) is False
@@ -1726,6 +1819,8 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
         return True
 
     stores = _stores(env, "default", name)
+    _written_at(env, "default", 2)
+    _written_at(env, name, 1)
     assert memory_graph_service.start_due_build(stores, admitted=admitted) is True
     assert checks == ["default", name]
     checks.clear()
@@ -1739,15 +1834,20 @@ async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch):
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch, opened):
     name = "member-alice"
     _seed(_tier(env, name), 30)
     started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(0))
     graph = memory_graph_service.graph_for(_db(env, name))
-    stores = _stores(env, name)
+    probed: list[str] = []
+    monkeypatch.setattr(
+        memory_graph_service.StoreGraph, "_has_rows", lambda self: probed.append(self.name)
+    )
+    stores = _stores(env, name) if opened else _closed(env, name)
 
     assert memory_graph_service.start_due_build(stores, admitted=lambda _n: False) is False
-    assert started == [] and graph.due_to_ask()
+    assert started == [] and probed == [] and graph.due_to_ask()
     # A build a graph read started is not adopted while the check refuses the store.
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_BUILDING
@@ -1836,9 +1936,7 @@ async def test_each_attempt_writes_its_own_work_file_and_only_its_own_is_adopted
 
 
 @pytest.mark.asyncio
-async def test_on_windows_a_read_builds_as_on_main_whatever_the_stop_signal(
-    env, monkeypatch, caplog
-):
+async def test_untied_a_read_builds_whatever_the_stop_signal(env, monkeypatch, caplog):
     from kiro_crew import shutdown_event
 
     _tied(monkeypatch, False)

@@ -1,17 +1,20 @@
-"""A fork-triggered workflow finds its pull request without walking every open one.
+"""A fork-triggered workflow finds its pull request by reading every open one.
 
 ``workflow_run`` carries no pull-request number for a fork, so each of these
-workflows resolves it from the run's head repository, branch and SHA. Listing
-every open pull request to do that costs one request per hundred open pull
-requests, in every workflow, on every fork head. The resolver asks for the
-head's own branch first (``head=<owner>:<ref>``, the list endpoint's filter) and
-walks the whole open set only when that answer holds no match.
+workflows resolves it from the run's head repository, branch and SHA. The list
+endpoint's ``head=<owner>:<ref>`` filter would answer in one page, but it
+matches the head label, so it can leave out an exact match whose label names
+another owner: two open pull requests on one head would then end on one of
+them where the whole open set refuses both, or names another first.
 
-The filter value is the fork's to choose, so what these tests pin is that it can
-only narrow the list: the resolver step is run for real against a stub ``gh``
-that answers the filtered query as GitHub does, and again against one that
-ignores the filter and answers every query with the whole open set. Both runs
-must end the same way.
+What these tests pin is that no filter changes how a resolver ends: the
+resolver step is run for real against a stub ``gh`` that answers a filtered
+query as GitHub does, and again against one that ignores the filter and answers
+every query with the whole open set. Both runs must end the same way, and the
+step asks for nothing but the whole open set.
+
+The walk can see one pull request twice, when the open set changes between
+page reads. It counts once, and two pull requests are never folded into one.
 
 The workflows are found by reading ``.github/workflows``, not listed here.
 """
@@ -24,7 +27,6 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import parse_qsl, quote
 
 import pytest
 import yaml
@@ -90,6 +92,12 @@ def _resolvers() -> list[Resolver]:
 RESOLVERS = _resolvers()
 by_resolver = pytest.mark.parametrize("resolver", RESOLVERS, ids=str)
 
+#: The resolvers that take the first exact match the open set lists. Every other
+#: resolver refuses a head that two open pull requests share.
+FIRST_MATCH_RESOLVERS = frozenset(
+    {"fork-first-principles-review.yml", "fork-security-scope-review.yml"}
+)
+
 
 def _pull(number: int, owner: str, name: str, ref: str, sha: str, label_owner: str = "") -> dict:
     return {
@@ -137,7 +145,8 @@ case "${2-}" in
       if [ "$1" = "--jq" ]; then expr="$2"; fi
       shift
     done
-    if [ -n "$expr" ]; then jq -r "$expr" "$page"; else cat "$page"; fi
+    # gh's --jq writes LF; a native jq.exe on Windows writes CRLF.
+    if [ -n "$expr" ]; then jq -r "$expr" "$page" | tr -d '\r'; else cat "$page"; fi
     exit 0
     ;;
 esac
@@ -167,12 +176,17 @@ class Outcome:
         text = "\n".join([self.stdout, self.outputs, *self.later_calls])
         return re.search(rf"(?<![0-9a-f]){number}(?![0-9a-f])", text) is not None
 
+    def selected(self, number: int) -> bool:
+        """Whether the step got past its match checks and went on to read this PR."""
+        read = re.compile(rf"api repos/{re.escape(REPO)}/pulls/{number}(?![0-9])")
+        return any(read.match(call) for call in self.later_calls)
+
 
 def _run(
     root: Path,
     resolver: Resolver,
     head: Head,
-    pulls: list[dict],
+    pages: list[list[dict]],
     *,
     filter_honoured: bool,
     list_fails: bool = False,
@@ -185,9 +199,14 @@ def _run(
     stubs.mkdir()
     _write_stub(stubs / "gh", GH_STUB)
     _write_stub(stubs / "sleep", "exit 0\n")
-    filtered = [p for p in pulls if p["head"]["label"] == head.label] if filter_honoured else pulls
-    (root / "walk.json").write_text(json.dumps(pulls), encoding="utf-8")
-    (root / "filtered.json").write_text(json.dumps(filtered), encoding="utf-8")
+    filtered = (
+        [[p for p in page if p["head"]["label"] == head.label] for page in pages]
+        if filter_honoured
+        else pages
+    )
+    # `gh api --paginate` prints each page's JSON array in turn.
+    (root / "walk.json").write_text("\n".join(map(json.dumps, pages)), encoding="utf-8")
+    (root / "filtered.json").write_text("\n".join(map(json.dumps, filtered)), encoding="utf-8")
     (root / "gh.log").write_text("", encoding="utf-8")
     event = {
         "repo": REPO,
@@ -226,13 +245,9 @@ def _run(
 
 
 def _both(root: Path, resolver: Resolver, head: Head, pulls: list[dict]) -> tuple[Outcome, Outcome]:
-    asked = _run(root / "asked", resolver, head, pulls, filter_honoured=True)
-    walked = _run(root / "walked", resolver, head, pulls, filter_honoured=False)
+    asked = _run(root / "asked", resolver, head, [pulls], filter_honoured=True)
+    walked = _run(root / "walked", resolver, head, [pulls], filter_honoured=False)
     return asked, walked
-
-
-def _head_param(query: str) -> list[tuple[str, str]]:
-    return parse_qsl(query.partition("?")[2], keep_blank_values=True)
 
 
 HEAD = Head("fork-owner", "base-repo", "fix/thing", "a" * 40)
@@ -243,10 +258,11 @@ def test_the_resolvers_are_found() -> None:
     # An empty roster would pass every test below without running anything.
     assert len({r.workflow for r in RESOLVERS}) >= 2
     assert all(r.script.count(LIST_SOURCE) == 1 for r in RESOLVERS)
+    assert FIRST_MATCH_RESOLVERS <= {r.workflow for r in RESOLVERS}
 
 
 @by_resolver
-def test_one_page_answers_when_the_branch_has_its_pull_request(
+def test_one_read_of_the_open_set_finds_the_branch_pull_request(
     tmp_path: Path, resolver: Resolver
 ) -> None:
     crowd = [_pull(20000 + i, f"user{i}", "base-repo", f"b{i}", OTHER_SHA) for i in range(5)]
@@ -254,26 +270,38 @@ def test_one_page_answers_when_the_branch_has_its_pull_request(
     asked, walked = _both(tmp_path, resolver, HEAD, pulls)
     assert asked.names(31337), asked.log
     assert asked.verdict() == walked.verdict(), asked.log + walked.log
-    assert len(asked.list_queries) == 1, asked.list_queries
-    assert _head_param(asked.list_queries[0]) == [
-        ("state", "open"),
-        ("head", HEAD.label),
-        ("per_page", "100"),
-    ]
+    assert asked.list_queries == [WALK], asked.list_queries
 
 
 @by_resolver
-def test_no_match_on_the_filtered_page_walks_the_open_set(
+def test_a_pull_request_whose_label_names_another_owner_is_found(
     tmp_path: Path, resolver: Resolver
 ) -> None:
     # The pull request's head label names another owner than its repository (a
-    # renamed or transferred fork), so the filter does not return it.
+    # renamed or transferred fork), so a head filter would not return it.
     pulls = [_pull(31337, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha, label_owner="old-name")]
     asked, walked = _both(tmp_path, resolver, HEAD, pulls)
     assert asked.names(31337), asked.log
     assert asked.verdict() == walked.verdict(), asked.log + walked.log
-    assert [("head" in dict(_head_param(q))) for q in asked.list_queries] == [True, False]
-    assert asked.list_queries[1] == WALK
+    assert asked.list_queries == [WALK], asked.list_queries
+
+
+@by_resolver
+def test_a_duplicate_head_whose_label_names_another_owner_ends_as_the_walk_ends(
+    tmp_path: Path, resolver: Resolver
+) -> None:
+    # Two open pull requests on one head repository, branch and SHA; the first
+    # one's head label names another owner, so a head filter returns only the
+    # second. The resolvers that refuse two matches must still refuse, and the
+    # ones that take the first match must take the one the whole open set lists
+    # first, never the one the filter left alone.
+    pulls = [
+        _pull(30000, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha, label_owner="old-name"),
+        _pull(30001, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha),
+    ]
+    asked, walked = _both(tmp_path, resolver, HEAD, pulls)
+    assert asked.verdict() == walked.verdict(), asked.log + walked.log
+    assert asked.list_queries == [WALK], asked.list_queries
 
 
 @by_resolver
@@ -300,15 +328,49 @@ def test_two_pull_requests_on_one_head_end_as_the_walk_ends(
 
 
 @by_resolver
+def test_a_pull_request_a_later_page_repeats_is_still_selected(
+    tmp_path: Path, resolver: Resolver
+) -> None:
+    # A page read after the open set changed can list a row an earlier page
+    # already returned. The repeat is the same pull request, so it is the only
+    # match and the step goes on to read it. The later read can carry fields
+    # that moved in between, so the repeat is not byte-identical.
+    crowd = [_pull(20000 + i, f"user{i}", "base-repo", f"b{i}", OTHER_SHA) for i in range(3)]
+    ours = _pull(31337, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha)
+    again = {**ours, "updated_at": "2026-01-02T00:00:00Z"}
+    pages = [[*crowd, ours], [again, *crowd]]
+    paged = _run(tmp_path / "paged", resolver, HEAD, pages, filter_honoured=False)
+    assert paged.selected(31337), paged.log
+
+
+@by_resolver
+def test_two_pull_requests_a_later_page_repeats_are_still_two(
+    tmp_path: Path, resolver: Resolver
+) -> None:
+    # Counting a repeated row once must not fold two pull requests on one head
+    # into one: the step ends as it does when each is listed once.
+    first = _pull(31337, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha)
+    second = _pull(42424, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha)
+    pages = [[first, second], [second, first]]
+    paged = _run(tmp_path / "paged", resolver, HEAD, pages, filter_honoured=False)
+    once = _run(tmp_path / "once", resolver, HEAD, [[first, second]], filter_honoured=False)
+    assert paged.verdict() == once.verdict(), paged.log + once.log
+    assert not paged.selected(42424), paged.log
+    assert paged.selected(31337) == (resolver.workflow in FIRST_MATCH_RESOLVERS), paged.log
+
+
+@by_resolver
 def test_a_failed_list_query_ends_the_step_with_nothing_resolved(
     tmp_path: Path, resolver: Resolver
 ) -> None:
     pulls = [_pull(31337, HEAD.owner, HEAD.name, HEAD.ref, HEAD.sha)]
-    failed = _run(tmp_path / "failed", resolver, HEAD, pulls, filter_honoured=True, list_fails=True)
+    failed = _run(
+        tmp_path / "failed", resolver, HEAD, [pulls], filter_honoured=True, list_fails=True
+    )
     assert failed.rc != 0, failed.log
     assert not failed.names(31337), failed.log
-    # A failed query knows nothing, so it is never answered by asking the walk.
-    assert all("head" in dict(_head_param(q)) for q in failed.list_queries), failed.list_queries
+    # A failed query knows nothing, so the step ends on it and asks for nothing else.
+    assert set(failed.list_queries) == {WALK}, failed.list_queries
 
 
 #: Characters a git ref may hold that mean something in a URL, a shell or jq.
@@ -331,7 +393,7 @@ HOSTILE_REFS = (
 
 @by_resolver
 @pytest.mark.parametrize("ref", HOSTILE_REFS, ids=range(len(HOSTILE_REFS)))
-def test_a_hostile_branch_name_changes_only_which_page_is_asked_for(
+def test_a_hostile_branch_name_never_reaches_the_list_query(
     tmp_path: Path, resolver: Resolver, ref: str
 ) -> None:
     head = Head("fork-owner", "base-repo", ref, "c" * 40)
@@ -344,14 +406,7 @@ def test_a_hostile_branch_name_changes_only_which_page_is_asked_for(
     ]
     asked, walked = _both(tmp_path, resolver, head, pulls)
     assert asked.verdict() == walked.verdict(), asked.log + walked.log
-    assert asked.list_queries == [
-        f"repos/{REPO}/pulls?state=open&head={quote(head.label, safe='')}&per_page=100"
-    ]
-    assert _head_param(asked.list_queries[0]) == [
-        ("state", "open"),
-        ("head", head.label),
-        ("per_page", "100"),
-    ]
+    assert asked.list_queries == [WALK], asked.list_queries
     if resolver.script.count("@tsv") == 0 or "\\" not in ref:
         assert asked.names(31337) and not asked.names(11111), asked.log
 
@@ -379,5 +434,4 @@ def test_asking_first_ends_as_the_walk_ends_on_any_open_set(
     root = tmp_path_factory.mktemp(f"case{next(_CASE)}")
     asked, walked = _both(root, resolver, head, pulls)
     assert asked.verdict() == walked.verdict(), asked.log + walked.log
-    assert "head" in dict(_head_param(asked.list_queries[0]))
-    assert len(asked.list_queries) <= 2
+    assert asked.list_queries == [WALK], asked.list_queries

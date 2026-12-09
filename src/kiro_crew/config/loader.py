@@ -82,12 +82,6 @@ from kiro_crew.config.fields import _coerce_bool, _safe_str  # noqa: F401
 # Historical loader names no builder reads any more (a section's defaults are its
 # DTO fields'), kept bound from their owners for the facade.
 from kiro_crew.config.integration_sections import (  # noqa: F401
-    _CU_DEFAULT_ATTACH_SCREENSHOT,
-    _CU_DEFAULT_MAX_TREE_DEPTH,
-    _CU_DEFAULT_MAX_TREE_NODES,
-    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
-    _CU_DEFAULT_SCREENSHOT_MAX_PX,
-    _CU_DEFAULT_TEXT_LIMIT,
     _DEFAULT_BACKOFF_MAX,
     _DEFAULT_MAX_RECOVERY,
     _DEFAULT_PROBE_FAILS,
@@ -95,6 +89,7 @@ from kiro_crew.config.integration_sections import (  # noqa: F401
     _DEFAULT_TUNNEL_BASE_PORT,
     _DEFAULT_WARM_SET_CAP,
     AppSettingsConfig,
+    AppUpdatesConfig,
     AwsConfig,
 )
 from kiro_crew.config.loader_agents import resolve_agent_identity
@@ -399,6 +394,17 @@ from kiro_crew.config.sections import (  # noqa: F401
     yolo_duration_to_secs,
 )
 
+# Historical loader names no builder reads any more, kept bound from the owner of
+# the ``computer_use`` section for the facade.
+from kiro_crew.config.sections_computer_use import (  # noqa: F401
+    _CU_DEFAULT_ATTACH_SCREENSHOT,
+    _CU_DEFAULT_MAX_TREE_DEPTH,
+    _CU_DEFAULT_MAX_TREE_NODES,
+    _CU_DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    _CU_DEFAULT_SCREENSHOT_MAX_PX,
+    _CU_DEFAULT_TEXT_LIMIT,
+)
+
 # Superseded-default registry. Leaf module: stdlib only, so importing it
 # here creates no cycle. The same module owns the one-shot adoption of the
 # entries that opt into it; ``config.migration`` applies the drift readers, and
@@ -525,16 +531,23 @@ def _agent_tier_model(
 
 
 def resolve_agent_tier_model(
-    config: KiroCrewConfig, agent_name: str | None = None, *, backend: str | None = None
+    config: KiroCrewConfig,
+    agent_name: str | None = None,
+    *,
+    selection_kind: str = "",
+    backend: str | None = None,
 ) -> str:
     """The model *agent_name* itself sets, or ``""`` when it leaves the choice to the tiers below.
 
-    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope, so a
-    non-empty answer is exactly the case where that resolver's answer came from the
-    agent (its crew ``model``, the user's ``templates.<name>.model``, or the template
-    file's own ``model``) rather than from an app setting or the Default Model.
+    Tiers 1 and 2 of :func:`resolve_effective_model` under the same backend scope and
+    *selection_kind*, so a non-empty answer is exactly the case where that resolver's
+    answer came from the agent (its crew ``model``, the user's ``templates.<name>.model``,
+    or the template file's own ``model``) rather than from an app setting or the
+    Default Model.
     """
-    return _agent_tier_model(config, agent_name, _model_scope_filter(config, backend))
+    return _agent_tier_model(
+        config, agent_name, _model_scope_filter(config, backend), selection_kind=selection_kind
+    )
 
 
 def _model_scope_filter(config: KiroCrewConfig, backend: str | None = None) -> Callable[[str], str]:
@@ -804,6 +817,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _stored_agent_dict,
         _strands_str_or_empty,
         _subagent_timeout_from,
+        _title_instructions,
         _title_refresh_every_turns,
         _translucent_panels_from,
         consume_managed_service_launch_environment,
@@ -1000,6 +1014,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         ConfigDocument,
         _drop_unsafe_agent_rows,
         _parse_app_settings,
+        _parse_app_updates,
         _parse_template_settings,
         _recording_config_reader,
         build_config,

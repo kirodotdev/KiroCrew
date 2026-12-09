@@ -45,7 +45,12 @@ from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
 
 logger = logging.getLogger("kiro_crew.cron")
 
-_CRONS_FILE = "crons.json"
+#: The directory that holds the job store. The sandbox seals this DIRECTORY read-only: a
+#: bind on the file itself is detached by the gateway's temp-file-and-rename save, a
+#: bind on the directory is not (``sandbox_leaves``).
+STORE_DIR = "cron-store"
+#: The store's path under the data home. Joins like a file name: ``base / _CRONS_FILE``.
+_CRONS_FILE = f"{STORE_DIR}/crons.json"
 
 
 #: 3: an empty job zone under an empty config zone is the host's zone, not UTC
@@ -135,6 +140,8 @@ def cron_store_lock(
     on Windows does not crash at open() before the spin starts.
     """
     store_dir.mkdir(parents=True, exist_ok=True)
+    # Beside the store's directory, not in it: that directory is read-only in the
+    # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
     with platform_compat.open_lock_file(lock) as lock_fd:
@@ -400,6 +407,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         on_tab_close="fresh" if j.get("on_tab_close") == "fresh" else "resume",
         folder_id=_guard_str("folder_id"),
         chat_folder_id=_guard_str("chat_folder_id"),
+        target_session_key=_guard_str("target_session_key"),
         project_path=_guard_str("project_path"),
         model=_guard_str("model"),
         last_retry_count=_guard_num("last_retry_count", 0),
@@ -470,9 +478,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
 
     * ``OSError`` — no file at all (every fresh install), permissions, or a
       directory where the file should be.
-    * ``UnicodeError`` — invalid UTF-8 on disk. The explicit encoding matches
-      :func:`~kiro_crew.atomic_write.atomic_write`, not the caller's locale.
-    * ``ValueError`` / ``TypeError`` — unparseable JSON.
+    * ``ValueError`` / ``TypeError`` — unparseable JSON, or bytes that are not
+      JSON text (``UnicodeDecodeError`` is a ``ValueError``). The bytes are
+      parsed as :func:`decode_store` parses them for :meth:`CronService._load`
+      (UTF-8 with or without a byte-order mark, or UTF-16/32, never the
+      caller's locale), so a store the scheduler loads is read here too.
     * ``RecursionError`` — deeply nested JSON; it is a ``RuntimeError``, not a
       ``ValueError``, so a decode-error tuple would miss it.
     * Shape — not an object holding a ``jobs`` list (``[]``, a scalar,
@@ -488,11 +498,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
     store still aborts an import or snapshot merge.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+        raw = path.read_bytes()
+    except OSError:
         # An ABSENT store is the fresh-install case: nothing to load is not a
         # fault. A path that is PRESENT but unusable — a directory, a broken
-        # symlink, unreadable bytes — is the opposite, since the scheduler
+        # symlink, a permission refusal — is the opposite, since the scheduler
         # loads nothing from it either and only that is worth reporting.
         # ``is_file()`` cannot draw this line: it is False for a directory and
         # for a broken symlink just as it is for a missing file. Use the
@@ -631,6 +641,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # A job with no project directory saves to the bytes an older build wrote.
     if j.project_path:
         record["project_path"] = j.project_path
+    if j.target_session_key:
+        record["target_session_key"] = j.target_session_key
     # Written only when set, by the same rule.
     if j.new_chat_per_run:
         record["new_chat_per_run"] = True
@@ -973,7 +985,8 @@ def quarantine_dir(store: Path) -> Path:
     hidden as the store was, and an agent cannot plant a copy for doctor to
     tell the user to restore.
     """
-    return store.parent / "cron-history" / "quarantine"
+    home = store.parent.parent if store.parent.name == STORE_DIR else store.parent
+    return home / "cron-history" / "quarantine"
 
 
 def quarantine_copies(store: Path) -> list[Path]:

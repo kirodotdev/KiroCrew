@@ -25,11 +25,11 @@ if TYPE_CHECKING:
         SpawnApprovalUnreachable,
         Stats,
         SubagentInfo,
-        _context_groups_field,
         asyncio,
         create_agent_folder,
         logger,
         parent_spawn_policy,
+        seed_run_folder,
         sel,
         time,
     )
@@ -1818,36 +1818,33 @@ class _PumpMixin(ManagerComponent):
                 pass
         return "released"
 
-    def _log_spawned_impl(self, info: SubagentInfo) -> None:
-        """Record spawn metrics and audit log entry.
+    def _log_spawned_impl(
+        self, info: SubagentInfo, _written: "BaseException | bool" = False
+    ) -> None:
+        """Seed the run's folder, then record spawn metrics and the audit entry.
+
+        The folder write ends in an fsync, so on the event loop ``seed_run_folder``
+        hands it to a worker thread and this call returns. The loop calls it again
+        with *_written* (True, or the write's error) once the write has landed, to
+        do everything below in the order it always ran. With no running loop the
+        write and what follows it run here in one pass.
 
         Args:
             info (SubagentInfo): The subagent metadata.
         """
-        # Persist agent folder to disk for orphan recovery
-        try:
-
-            create_agent_folder(
-                info.id,
-                task=info.task,
-                agent=info.agent,
-                parent_session=info.parent_session_key,
-                max_turns=info.max_turns,
-                context_groups=_context_groups_field(info),
-                delegation=info.delegation,
-                backend=info.backend,
-                depth=info.depth,
-                silent=info.silent,
-                memory_store=info.memory_store,
-                execution_context=info.execution_context,
-                memory_mode=info.memory_mode,
-                app=info.app,
+        if _written is False:
+            # Persist agent folder to disk for orphan recovery
+            queued_or_written = seed_run_folder(
+                info, create_agent_folder, lambda outcome: self._log_spawned_impl(info, outcome)
             )
-        except Exception:
+            if queued_or_written is None:
+                return
+            _written = queued_or_written
+        if _written is not True:
             logger.warning(
                 "Failed to create agent folder for %s",
                 info.id,
-                exc_info=info.memory_mode == "persistent",
+                exc_info=_written if info.memory_mode == "persistent" else False,
             )
             # The run task may already be registered. Its normal terminal path
             # settles the failure before allocating a provider, for every store.
@@ -1876,6 +1873,7 @@ class _PumpMixin(ManagerComponent):
         # for patch compatibility, so a module-level import in this file is not
         # visible from inside this function at all.
         try:
+            from kiro_crew.feature_days import record_feature
             from kiro_crew.metrics.events import SUBAGENTS_SPAWNED, emit_counter
 
             emit_counter(
@@ -1885,6 +1883,7 @@ class _PumpMixin(ManagerComponent):
                     "batched": bool(getattr(info, "batch_id", "")),
                 },
             )
+            record_feature("subagent")
         except Exception:
             logger.debug(
                 "subagent spawned counter failed", exc_info=info.memory_mode == "persistent"

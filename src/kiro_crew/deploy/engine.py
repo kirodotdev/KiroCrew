@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
 from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
@@ -102,9 +103,10 @@ def random_bucket_name() -> str:
 _AWS_BIN_DIRS = (
     "/opt/homebrew/bin",  # Apple Silicon Homebrew
     "/usr/local/bin",     # Intel Homebrew + official AWS CLI v2 pkg symlink
-    # The plugin's Windows installer adds this to the registry PATH only, which a
-    # running gateway never re-reads.
+    # The plugin's and the CLI v2's Windows installers add these to the registry
+    # PATH only, which a running gateway never re-reads.
     os.path.join("Amazon", "SessionManagerPlugin", "bin"),
+    os.path.join("Amazon", "AWSCLIV2"),
 )
 # The tools in those dirs that a child runs by name: ``aws ssm start-session``
 # runs the plugin, and an ssh ``ProxyCommand`` can run either.
@@ -727,32 +729,39 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
 
 # --- create primitives -----------------------------------------------------
 
-def _harden_bucket(bucket: str, profile: str, tagset: str) -> None:
+def _harden_bucket(
+    bucket: str, profile: str, tagset: str, *, checked: Optional[Callable[..., str]] = None
+) -> None:
     """Apply every at-rest control for a deploy bucket. Idempotent puts, so this is
     safe whether the bucket was freshly created or recovered from a partial run.
 
     Single source of truth on purpose: this ran as two divergent copies before, and
     a control added to one silently did not apply to the deploy path that actually
     runs. ``tagset`` is the only per-caller difference.
+
+    ``checked`` runs each call, :func:`_checked` when omitted. The App Kit seam that
+    hardens a bucket an app just created passes its own runner, which records each
+    step and stops at the first that fails (``apps/aws_cli_harden.py``).
     """
-    _checked(
+    run = checked or _checked
+    run(
         ["s3api", "put-public-access-block", "--bucket", bucket,
          "--public-access-block-configuration",
          "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"],
         profile, action="s3:PutBucketPublicAccessBlock",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-ownership-controls", "--bucket", bucket,
          "--ownership-controls", "Rules=[{ObjectOwnership=BucketOwnerEnforced}]"],
         profile, action="s3:PutBucketOwnershipControls",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-encryption", "--bucket", bucket,
          "--server-side-encryption-configuration",
          '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'],
         profile, action="s3:PutEncryptionConfiguration",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-tagging", "--bucket", bucket, "--tagging", tagset],
         profile, action="s3:PutBucketTagging",
     )

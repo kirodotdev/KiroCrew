@@ -168,6 +168,17 @@ def test_the_caller_renames_itself_and_only_itself(_events) -> None:
     )
 
 
+def test_a_rename_retitles_the_callers_open_thread_without_a_reopen() -> None:
+    _seed()
+    state = FakeState()
+    slot = _thread(state, ASSISTANT_MEMBER_NAME)
+    slot.title = "Bot"
+    status, body = _update(state, {"display_name": "Pebble"})
+    assert status == 200, body
+    assert slot.title == "Pebble"
+    assert state.titles == [(MATE_SLOT, "Pebble")]
+
+
 def test_an_old_thread_cannot_change_the_crewmate_that_replaced_it(_events) -> None:
     """Mate deleted and created again while its old thread still ran: the old
     turn's thread is on the deleted crewmate's store, so the new row is kept."""

@@ -1458,8 +1458,18 @@ def broadcast_ws_subagent_subscribers(self: DashboardState, msg_type: str, data:
 
 
 async def close_all_ws(self: DashboardState) -> None:
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_all_ws()
+
+
+async def close_ws_for_shutdown(self: DashboardState) -> None:
+    """Close the sockets at the start of a stop; ``close_all_ws`` still runs later."""
+    _send_pending_refreshes(self)
+    await _websocket_for(self).close_ws_for_shutdown()
+
+
+def _send_pending_refreshes(self: DashboardState) -> None:
     # Send any pending coalesced refresh frame before the sockets close.
     for coalescer in (self._refresh_coalescer, self._history_coalescer):
         if coalescer is not None:
             coalescer.shutdown()
-    await _websocket_for(self).close_all_ws()

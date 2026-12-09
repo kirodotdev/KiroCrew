@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
+import { screen, fireEvent, waitFor, within, act, cleanup } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
+import { browserStageStore } from '../../hooks/useBrowserLive.stage'
 
 /* The crewmate's schedules, on the Profile card (crewmate-panel IA).
  *
@@ -84,6 +85,8 @@ vi.mock('../../api/client', () => ({
       setGoal: vi.fn(), setKeyResults: vi.fn(), setSchedules: vi.fn(),
     },
     sendChat: vi.fn(),
+    // The starters box on the Settings page saves through this one.
+    updateKirocrewAgent: vi.fn(() => Promise.resolve({ ok: true })),
   },
 }))
 
@@ -117,12 +120,14 @@ vi.mock('../../components/ChatPane', () => ({
     onOpenCrewWorkLog,
     openSideChat,
     onFileOpen,
+    threads,
   }: {
     slotKey: string
     onSessionOpen?: (k: string) => void
     onOpenCrewWorkLog?: () => void
     openSideChat?: (slot: string) => boolean
     onFileOpen?: (path: string) => void
+    threads?: { onOpen?: (mid: string) => void }
   }) => (
     <div data-testid="chat-pane-stub">
       {slotKey}
@@ -130,9 +135,18 @@ vi.mock('../../components/ChatPane', () => ({
       <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
       <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
       <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
+      {/* A reply's thread footer, offered only while reply threads are on. */}
+      {threads?.onOpen && <button onClick={() => threads.onOpen?.('m-1')}>Open reply thread</button>}
     </div>
   ),
 }))
+// The reply thread itself is not this file's business: the case that opens one
+// only asks whether it is still on screen.
+vi.mock('./ThreadPanel', () => ({ default: () => <div data-testid="thread-panel" /> }))
+vi.mock('../../api/threads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/threads')>()
+  return { ...actual, threadsApi: { ...actual.threadsApi, summary: vi.fn(() => Promise.resolve({ threads: {} })) } }
+})
 
 const navigateSpy = vi.fn()
 vi.mock('react-router-dom', async (importOriginal) => {
@@ -274,6 +288,8 @@ beforeEach(() => {
   setWindowWidth(WIDE_WINDOW)
   vi.mocked(api.crons).mockResolvedValue({ jobs: JOBS } as never)
   vi.mocked(api.defaultAgent).mockResolvedValue({ default_agent: 'kirocrew' } as never)
+  // Reply threads off, unless a case turns them on.
+  vi.mocked(api.kirocrewConfig).mockResolvedValue({ agents: {} } as never)
 })
 
 describe('MembersPage Profile card Schedules tab', () => {
@@ -344,13 +360,14 @@ describe('MembersPage Profile card Schedules tab', () => {
   })
 
   it.each([
-    ['a daily goal check-in', { daily: true }, 'Goals tab', true],
-    ['a weekly goal check-in', { weekly: true }, 'Goals tab', true],
-    ['a monthly goal check-in', { monthly: true }, 'Goals tab', true],
-    // Starts with the same words as the check-ins line: only the Goals tab mention tells them apart.
-    ['the Heartbeat', { heartbeat: true }, 'No schedules yet.', false],
-  ])('neither the tab nor the New schedule page says nothing wakes the mate while %s is on', async (_label, on, line, mentionsGoals) => {
-    // The check-ins and the Heartbeat wake the mate without being a row here.
+    ['a daily goal check-in', { daily: true }],
+    ['a weekly goal check-in', { weekly: true }],
+    ['a monthly goal check-in', { monthly: true }],
+    ['the Heartbeat', { heartbeat: true }],
+  ])('neither the tab nor the New schedule page says nothing wakes the mate while %s is on', async (_label, on) => {
+    // The check-ins and the Heartbeat wake the mate from the Proactive rows
+    // above the list, so the empty line says only that there are no schedules.
+    const line = 'No schedules yet.'
     vi.mocked(api.crons).mockResolvedValue({ jobs: [] } as never)
     vi.mocked(api.memberGoals.get).mockResolvedValue({
       slug: 'oncall', member: 'oncall', goals: [], key_results: [], reports: [], removed_goal: null, removed_key_result: null,
@@ -362,12 +379,12 @@ describe('MembersPage Profile card Schedules tab', () => {
     const list = await openSchedulesTab()
     await waitFor(() => expect(within(list).getByTestId('crew-schedule-empty')).toHaveTextContent(line))
     expect(list).not.toHaveTextContent(/Nothing wakes/)
-    expect(within(list).getByTestId('crew-schedule-empty').textContent).toSatisfy((text: string) => text.includes('Goals tab') === mentionsGoals)
+    expect(list).not.toHaveTextContent('Goals tab')
     fireEvent.click(screen.getByTestId('crew-schedule-create'))
     const page = await screen.findByTestId('crew-profile-page-new-schedule')
     await waitFor(() => expect(within(page).getByTestId('member-schedules')).toHaveTextContent(line))
     expect(page).not.toHaveTextContent(/Nothing wakes/)
-    expect(within(page).getByTestId('member-schedules').textContent).toSatisfy((text: string) => text.includes('Goals tab') === mentionsGoals)
+    expect(page).not.toHaveTextContent('Goals tab')
   })
 
   it('reads the list without asking which crew is the default', async () => {
@@ -885,6 +902,43 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     expect(screen.getByRole('tab', { name: 'Workspace' })).toHaveAttribute('aria-selected', 'true')
   })
 
+  it("the Bot's own browser card opens its full-screen sheet without asking about a docked Profile's draft", async () => {
+    // Unmount first: a reset's notify() would re-render the mounted page outside act().
+    onTestFinished(() => { cleanup(); browserStageStore.__resetForTests() })
+    localStorage.setItem('mc-members-panel-open', '0')
+    await openDraft()
+    expect(screen.getByTestId('crew-profile-docked')).toBeInTheDocument()
+    // The page hosts the big view, yet Expand on the Bot's own card keeps the sheet it hosts.
+    expect(browserStageStore.hasHost()).toBe(true)
+    act(() => { browserStageStore.open('member-oncall', { turnId: null, mode: 'live' }) })
+    expect(browserStageStore.get('member-oncall')?.surface).toBe('sheet')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+  })
+
+  it("a worker's Live asks before a docked Profile's draft goes: kept, its stage is dropped and an open reply thread stays", async () => {
+    onTestFinished(() => { cleanup(); browserStageStore.__resetForTests() })
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agents: {}, dashboard: { crewmate_threads: true } } as never)
+    localStorage.setItem('mc-members-panel-open', '0')
+    await openDraft()
+    expect(screen.getByTestId('crew-profile-docked')).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: 'Open reply thread' }))
+    await screen.findByTestId('thread-panel')
+    // A Sessions row's Live asks the page to show that worker's browser big.
+    act(() => { browserStageStore.open('chat-w1', { turnId: null, mode: 'live' }) })
+    await answer('Cancel')
+    // Kept: the draft and the reply thread stay, and no stage points at the panel.
+    expect(browserStageStore.get('chat-w1')).toBeNull()
+    expect(screen.getByTestId('thread-panel')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+    act(() => { browserStageStore.open('chat-w1', { turnId: null, mode: 'live' }) })
+    await answer('Discard')
+    // Discarded: the Preview tab opens on it, and the reply thread steps aside.
+    expect(await screen.findByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true')
+    expect(browserStageStore.get('chat-w1')?.surface).toBe('panel')
+    await waitFor(() => expect(screen.queryByTestId('thread-panel')).toBeNull())
+  })
+
   it('Workspace from a FLOATING Profile opens Files without asking — the card and its draft stay mounted', async () => {
     // With the panel already open the card floats, and Files opens beside it:
     // nothing unmounts, so there is no draft to ask about. The old code asked
@@ -1086,21 +1140,13 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     } finally { window.matchMedia = original }
   })
 
-  it.each(['goal', 'milestone', 'checkins'] as const)('refuses all exits while a %s request is pending', async kind => {
+  it.each(['goal', 'milestone'] as const)('refuses all exits while a %s request is pending', async kind => {
     let finish: (value: never) => void = () => {}
     const pending = new Promise<never>(resolve => { finish = resolve })
-    const mutation = kind === 'goal' ? api.memberGoals.setGoal : kind === 'milestone' ? api.memberGoals.setKeyResults : api.memberGoals.setSchedules
+    const mutation = kind === 'goal' ? api.memberGoals.setGoal : api.memberGoals.setKeyResults
     vi.mocked(mutation).mockReturnValue(pending)
-    await openGoalsDraft(kind === 'checkins' ? 'goal' : kind)
-    if (kind === 'checkins') {
-      fireEvent.click(screen.getByTestId('crew-profile-back'))
-      await answer('Discard')
-      // Any check-in tile opens the Check-ins page, where the switches are.
-      fireEvent.click(await screen.findByTestId('crew-goals-checkin-daily'))
-      fireEvent.click(await screen.findByRole('switch', { name: 'Weekly report' }))
-    } else {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    }
+    await openGoalsDraft(kind)
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(mutation).toHaveBeenCalledTimes(1))
     expect(holdsDocument()).toBe(true)
     fireEvent.click(screen.getByTestId('crew-profile-close'))
@@ -1109,6 +1155,27 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     expect(askToLeave()).toBe('false')
     expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'goals')
     expect(screen.queryByRole('dialog')).toBeNull()
+    await act(async () => { finish(goals as never) })
+    await waitFor(() => expect(holdsDocument()).toBe(false))
+  })
+
+  it('refuses all exits while a check-in switch on the Schedules tab is saving', async () => {
+    let finish: (value: never) => void = () => {}
+    const pending = new Promise<never>(resolve => { finish = resolve })
+    vi.mocked(api.memberGoals.setSchedules).mockReturnValue(pending)
+    await openCrewmate('oncall', ['scout'])
+    fireEvent.click(screen.getByTestId('member-identity-pill'))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Schedules' }))
+    // The Check-ins card sits in the Proactive section, under the Heartbeat;
+    // its tiles push the Check-ins page, where the switches are.
+    fireEvent.click(await screen.findByTestId('crew-checkin-daily'))
+    const page = await screen.findByTestId('crew-checkins-page')
+    fireEvent.click(within(page).getByRole('switch', { name: 'Weekly report' }))
+    await waitFor(() => expect(api.memberGoals.setSchedules).toHaveBeenCalledWith('oncall', 'oncall', { weekly: true }))
+    await waitFor(() => expect(holdsDocument()).toBe(true))
+    fireEvent.click(screen.getByTestId('crew-profile-close'))
+    fireEvent.click(within(screen.getByTestId('crew-profile-panel')).getByRole('tab', { name: 'Sessions', hidden: true }))
+    expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'schedule')
     await act(async () => { finish(goals as never) })
     await waitFor(() => expect(holdsDocument()).toBe(false))
   })
@@ -1165,5 +1232,63 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
     const [message, slot] = vi.mocked(api.sendChat).mock.calls[0]
     expect(message).toBe('I want to set a goal for you. Ask me what matters, then write it down for me to approve.')
     expect(slot).toBe('member-oncall')
+  })
+})
+
+describe('MembersPage Profile card — Settings page starters draft', () => {
+  /** The Profile tab's Settings door pushes the page; the box is on it. */
+  async function openStartersBox() {
+    await openCrewmate()
+    fireEvent.click(screen.getByTestId('member-identity-pill'))
+    const card = await screen.findByTestId('crew-profile-panel')
+    fireEvent.click(within(card).getByRole('tab', { name: 'Profile' }))
+    // The settings body is a lazy import.
+    fireEvent.click(await screen.findByTestId('crew-profile-settings-row', {}, { timeout: 5000 }))
+    return await screen.findByTestId('crew-profile-starters-input')
+  }
+
+  it('Back with an unsaved starters draft asks first, and keeps the draft on Cancel', async () => {
+    const box = await openStartersBox()
+    fireEvent.change(box, { target: { value: 'Plan my week' } })
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await answer('Cancel')
+    expect(screen.getByTestId('crew-profile-starters-input')).toHaveValue('Plan my week')
+    expect(screen.getByTestId('crew-profile-back')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await answer('Discard')
+    // The pushed page's Back control is what says the page is open: the page itself
+    // outlives the pop for its exit slide.
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-back')).toBeNull())
+  })
+
+  it('Back while the starters save is in flight waits: no question, the page stays', async () => {
+    vi.mocked(api.updateKirocrewAgent).mockReturnValue(new Promise(() => {}) as never)
+    const box = await openStartersBox()
+    fireEvent.change(box, { target: { value: 'Plan my week' } })
+    fireEvent.click(screen.getByTestId('crew-profile-starters-save'))
+    await waitFor(() => expect(api.updateKirocrewAgent).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    // The refusal is a promise answer, so give the guard a turn before looking.
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByTestId('crew-profile-back')).toBeInTheDocument()
+  })
+
+  it('Back with nothing unsaved leaves the page at once, as it does on main', async () => {
+    await openStartersBox()
+    fireEvent.click(screen.getByTestId('crew-profile-back'))
+    await waitFor(() => expect(screen.queryByTestId('crew-profile-back')).toBeNull())
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('a starters draft also holds the document and vetoes leaving the route', async () => {
+    const box = await openStartersBox()
+    expect(holdsDocument()).toBe(false)
+    fireEvent.change(box, { target: { value: 'Plan my week' } })
+    expect(holdsDocument()).toBe(true)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    onTestFinished(() => { confirm.mockRestore() })
+    expect(askToLeave()).toBe('false')
+    expect(confirm).toHaveBeenCalledTimes(1)
   })
 })

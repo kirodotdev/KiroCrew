@@ -136,7 +136,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
     "delete_if_metadata_only": ("function", "3d87abfb463e", "history"),
     "delete_memory_consolidation_session": ("function", "8cd62139c6bd", "history"),
-    "delete_session": ("function", "822cf7171de0", "history"),
+    "delete_session": ("function", "645f31524fff", "history"),
     "derivation_hold": ("function", "dfeef8bbc1c0", "history_derivation"),
     "derive_messages": ("function", "d4d3f09b758c", "history_derivation"),
     "derive_messages_chained": ("function", "d4d3f09b758c", "history_derivation"),
@@ -194,7 +194,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "record_consolidation_failure": ("function", "fe8a2b418865", "history_marker"),
     "rewrite_session": ("function", "b67b482624a6", "history"),
     "rotation_generation": ("function", "028659ce42ac", "history_marker"),
-    "search_sessions": ("function", "7e3c77aa3c18", "history"),
+    "search_sessions": ("function", "fac8d7adbdf1", "history"),
     "session_mtime": ("function", "eed46331c744", "history"),
     "set_cached_intent_summary": ("function", "271ca4530d1f", "history_summaries"),
     "set_cached_summary": ("function", "1d6bdfb57c5e", "history_summaries"),
@@ -528,9 +528,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, r"class attributes of\s+``ConversationLog``") == registries
 
 
-# --------------------------------------------------------------------------- #
 # ``type(self).<registry>`` reads the class's object only while no subclass binds its own.
-# --------------------------------------------------------------------------- #
 
 
 def _class_names_binding_registries(source: str) -> list[str]:
@@ -627,9 +625,7 @@ def test_no_subclass_binds_its_own_registry() -> None:
         assert not _REGISTRIES & set(vars(sub)), f"{sub.__qualname__} binds a registry"
 
 
-# --------------------------------------------------------------------------- #
 # Identity: the logger and the moved classes.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", history._OWNERS)
@@ -658,9 +654,7 @@ def test_every_moved_exception_is_one_class_named_through_the_facade() -> None:
     assert issubclass(history.TranscriptBusy, history.TranscriptWithheld)
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _reads(module: ModuleType) -> set[str]:

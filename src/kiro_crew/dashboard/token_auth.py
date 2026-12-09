@@ -45,6 +45,7 @@ from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE
     cookie_jar_needs_pruning,
     foreign_port_cookies,
     generate_refresh_token,
+    prunable_foreign_port_cookies,
     refresh_cookie_name,
     refresh_cookie_path,
 )
@@ -1486,18 +1487,18 @@ def token_auth_middleware(
 
             # Trim other-port auth cookies from the shared 127.0.0.1 jar so it
             # can't grow past aiohttp's header limit (see
-            # refresh_tokens.foreign_port_cookies). Gated on jar size so live
-            # co-existing gateways keep their sessions until accumulation
-            # genuinely threatens overflow. This page request only carries
-            # other-port ACCESS cookies (path "/"); other-port refresh cookies
-            # (path "<prefix>/api/auth") are trimmed on the next refresh call.
-            if cookie_jar_needs_pruning(request.cookies):
-                for _stale_name, _stale_path in foreign_port_cookies(
-                    request.cookies,
-                    _cookie_port_from_host(request, port),
-                    refresh_cookie_path(request),
-                ):
-                    resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
+            # refresh_tokens.prunable_foreign_port_cookies). Gated on jar size,
+            # longest-unissued ports first, so live co-existing gateways keep
+            # their sessions while dead ports are trimmed. This page request
+            # only carries other-port ACCESS cookies (path "/"); other-port
+            # refresh cookies (path "<prefix>/api/auth") are trimmed on the next
+            # refresh call.
+            for _stale_name, _stale_path in prunable_foreign_port_cookies(
+                request.cookies,
+                _cookie_port_from_host(request, port),
+                refresh_cookie_path(request),
+            ):
+                resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
 
             # Initial mint via token URL: also attach a refresh cookie so
             # the user does not have to re-mint via URL every ~20h. Inlined
@@ -1722,6 +1723,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         LOCAL_AUTH_METADATA_PATH,
         LOCAL_AUTH_REVOKE_PATH,
         LOCAL_AUTH_TOKEN_PATH,
+        POD_HOST_SIGN_IN_PATHS,
         RELAY_VIEWER_TOKEN_PATH,
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
@@ -1819,6 +1821,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.internal_caller_pool import (  # noqa: F401
         MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
+        peer_identity_executor,
     )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,

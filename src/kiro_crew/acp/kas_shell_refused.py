@@ -19,13 +19,11 @@ when one of those is reported.
 from __future__ import annotations
 
 import json
-import logging
+import stat
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.acp.kas_permissions import projection_accepts
-
-logger = logging.getLogger(__name__)
 
 #: The field a session-start deny record carries when the agent's own rules
 #: refuse every shell command (``kas_agents.spec_keys_without_carrier``).
@@ -65,50 +63,31 @@ def refusing_rule(permissions: Any) -> dict[str, Any] | None:
     return next((rule for rule in covering if rule.get("match")), covering[0] if covering else None)
 
 
-def _spec_file(agent: str, spec_dir: Path, rule: dict[str, Any]) -> Path | None:
-    """The file in *spec_dir* that holds *rule* for a session of *agent*, or ``None``.
+def _names_a_file(path: Path | None) -> bool:
+    """Whether *path*, the file the session's spec was read from, is a regular file.
 
-    The spec was read before this lookup, and the lookup skips a linked spec the
-    reader follows, so it can answer another file of that name. The file it
-    answers is therefore named only when its document is the one the session's
-    reader returns for *agent* and its own block holds *rule*: a different
-    document is never named, whatever rules it carries. A spec that cannot be
-    named gets no line.
+    A link is not named (see the module's shortcut), and neither is a path that
+    is gone: one lstat of the path the read took, so it never answers another file.
     """
-    # Call-time: the agent package imports the config loader, which sits above
-    # this module, and ``kas_agents`` imports this module.
-    from kiro_crew.acp.kas_agents import load_agent_spec
-    from kiro_crew.agent import session_agent_spec_path
-    from kiro_crew.agent_discovery import read_agent_spec_strict
-
+    if path is None:
+        return False
     try:
-        path = session_agent_spec_path(agent, agents_dir=spec_dir)
-        if path is None:
-            return None
-        held = read_agent_spec_strict(path, operation="kas_shell_refused_notice", source="unknown")
-        if held != load_agent_spec(spec_dir, agent):
-            return None
-    except Exception:  # noqa: BLE001 - a file that cannot be named gets no line
-        logger.debug("no agent file to name for %r in %s", agent, spec_dir, exc_info=True)
-        return None
-    block = held.get("permissions") if isinstance(held, dict) else None
-    rules = block.get("rules") if isinstance(block, dict) else None
-    return path if isinstance(rules, list) and rule in rules else None
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
-def shell_refused_notice(agent: str, spec: dict[str, Any], spec_dir: Path) -> str:
+def shell_refused_notice(agent: str, spec: dict[str, Any], path: Path | None) -> str:
     """The session-start line for a spec whose own rules refuse every shell command, else ``""``.
 
-    *spec* is the spec as read from *spec_dir*. The line names the file a person
-    can open, so a spec whose file cannot be named gets none. The upgrade
-    sentence is added only for a ``*`` in a file kiro-cli's upgrade stamped
-    (``kiroUpgrade``).
+    *spec* is the spec as read from *path*, the file its read took
+    (``kas_agents.load_agent_spec``'s *read_from*), or ``None`` when it was not
+    read from one file. The line names that file, so a spec whose file cannot be
+    named gets none. The upgrade sentence is added only for a ``*`` in a file
+    kiro-cli's upgrade stamped (``kiroUpgrade``).
     """
     rule = refusing_rule(spec.get("permissions"))
-    if rule is None:
-        return ""
-    path = _spec_file(agent, spec_dir, rule)
-    if path is None:
+    if rule is None or not _names_a_file(path):
         return ""
     if not rule.get("match"):
         return (

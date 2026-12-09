@@ -71,13 +71,15 @@ def cutover_refusal() -> dict[str, object] | None:
     }
 
 
-def refusal() -> tuple[str, str] | None:
+def refusal(*, committed: bool = True) -> tuple[str, str] | None:
     """``(code, sentence)`` while a restart must not start, else ``None``.
 
     ``removal_in_progress`` while a removal lease is live or inside its grace barrier;
     ``cutover_in_progress`` while the cutover's lock is held or its committed latch is
     set. A caller reads this after its last await and :func:`hold` s its restart with no
-    await between.
+    await between. ``committed=False`` leaves the latch out, for a stop of the gateway:
+    a committed cutover has finished its writes, so only another restart must wait for
+    the one it scheduled.
 
     Both are read off the modules already loaded, never imported here: a restart after
     an update apply must load no code from the replaced tree, and a module that never
@@ -91,7 +93,9 @@ def refusal() -> tuple[str, str] | None:
             "Restart again once it has finished.",
         )
     cutover = sys.modules.get("kiro_crew.gateway_cutover.cutover")
-    if cutover is not None and (cutover._MAKE_LIVE_LOCK.locked() or cutover._MAKE_LIVE_COMMITTED):
+    if cutover is not None and (
+        cutover._MAKE_LIVE_LOCK.locked() or (committed and cutover._MAKE_LIVE_COMMITTED)
+    ):
         return (
             "cutover_in_progress",
             "Cannot restart: a cutover is in progress. Restart again once it has finished.",

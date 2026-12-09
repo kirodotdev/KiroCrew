@@ -10,7 +10,7 @@ per-turn shards every other usage reader scans
 guard: a ``tokens`` row with a parseable local day.
 
 Dimensions (``by``): ``channel`` (where the session came from: ``dashboard``,
-``cron``, ``background``, ``telegram`` …), ``agent``, ``model``, and
+``bot``, ``cron``, ``background``, ``telegram`` …), ``agent``, ``model``, and
 ``cohort`` — the ISO week in which the row's session was first seen inside the
 window, keyed by that week's Monday. Cohort is the one dimension that is a
 property of the session rather than of the row, so it is assigned in a second
@@ -21,9 +21,10 @@ its oldest cohort layer as sessions "started by" a date rather than a week of
 starts.
 
 The channel is derived from the row's session key with
-:func:`~kiro_crew.messaging.link.telemetry_channel_of`, never read from the
-row's own ``surface`` field — the same rule, for the same reason, as the Spend
-panel's ``cost_breakdown``: historical rows can carry a wrong but non-empty
+:func:`~kiro_crew.dashboard.handlers.usage_store.usage_channel_of` (the
+telemetry label, except that a Bot's own chat and the workers it opened read
+``bot``), never read from the row's own ``surface`` field — the same rule, for
+the same reason, as the Spend panel's ``cost_breakdown``: historical rows can carry a wrong but non-empty
 ``surface`` (``dashboard`` for a Telegram turn), and the row schema has no
 writer marker that would tell such a row from a trustworthy one. The key is
 authoritative, and it also keeps the layer set closed (one label per channel,
@@ -85,7 +86,6 @@ from kiro_crew import model_registry
 from kiro_crew import sel as _sel_mod
 from kiro_crew.dashboard.handlers import usage as _usage
 from kiro_crew.jsonl_util import bounded_records
-from kiro_crew.messaging.link import telemetry_channel_of
 
 logger = logging.getLogger(__name__)
 
@@ -199,15 +199,17 @@ def _row_from(obj: dict[str, Any]) -> _Row | None:
     if ts_epoch is None or day is None:
         return None
     slot = _str_field(obj, "slot")
+    agent = _str_field(obj, "agent")
     return _Row(
         day=day,
         ts=ts_epoch,
         slot=slot,
-        # From the session key, not the row's ``surface`` field — see the
-        # module doc. A row with no key has no channel to derive and stays
-        # unattributed rather than taking the classifier's ``unknown``.
-        channel=telemetry_channel_of(slot) if slot else "",
-        agent=_str_field(obj, "agent"),
+        # From the session key (and, for a Bot's work, the agent), not the row's
+        # ``surface`` field — see the module doc. A row with no key and no Bot
+        # agent has no channel to derive and stays unattributed rather than
+        # taking the classifier's ``unknown``.
+        channel=channel if (channel := _usage.usage_channel_of(slot, agent)) != "unknown" else "",
+        agent=agent,
         # Same canonicalisation the daily chart applies, so a model that
         # crossed a provider id migration never splits into two buckets.
         model=model_registry.canonicalize_for_provider(

@@ -24,6 +24,7 @@ from kiro_crew.hooks import (
     ScriptHookStore,
     run_script_hook,
 )
+from kiro_crew.shell_quoting import shell_quoted
 
 _IS_MACOS = platform.system() == "Darwin"
 _IS_WINDOWS = platform.system() == "Windows"
@@ -1460,7 +1461,7 @@ class TestRunScriptHookShellDenyList:
         # everything) the gate must let it through.
         from kiro_crew.security import is_denied
 
-        command = f"chmod 777 {tmp_path / 'probe'}"
+        command = f"chmod 777 {shell_quoted(tmp_path / 'probe')}"
         # Precondition: this command IS denied by default, so the pass below is the
         # opt-out at work and not a command the gate never matched.
         assert is_denied(command), "precondition: chmod 777 is a default deny rule"

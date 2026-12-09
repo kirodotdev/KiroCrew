@@ -288,15 +288,19 @@ def describe_vault_identity() -> str | None:
     fields :func:`vault_holds_identity` decides on -- plus the date a lapsed
     SSO-OIDC client registration expired, so a vault that will fail
     its first callback is diagnosable before the first spawn. ``None`` when
-    nothing is stored or the vault cannot be read.
+    nothing is stored. A vault that cannot be read gets a line too: the shared
+    sign-in resolver (``lts_sign_in._vault_entry``) keeps it the spawn's owner,
+    and nothing else doctor prints says why that spawn will fail.
     """
     try:
         store = default_token_store()
         token = store.resolve()
+        if token is None and store.holds_no_identity():
+            return None
     except Exception:  # noqa: BLE001 - diagnostics never raise
-        return None
+        token = None
     if token is None:
-        return None
+        return "sign-in vault could not be read -> NOT usable -- sign in again or sign out"
     now = datetime.now(timezone.utc)
     remaining = token.expires_at - now
     minutes = int(remaining.total_seconds() // 60)

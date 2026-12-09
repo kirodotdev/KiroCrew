@@ -430,6 +430,7 @@ class TestEveryCallerPassesThePin:
         root = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
         missing: list[str] = []
         unchecked: list[str] = []
+        no_required_pick: list[str] = []
         calls = 0
         for path in root.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
@@ -445,6 +446,15 @@ class TestEveryCallerPassesThePin:
                     continue
                 calls += 1
                 crew = [kw.value for kw in node.keywords if kw.arg == "crew_backend"]
+                # The second pre-gate value (H3): every caller names it, ``None`` or
+                # the provider factory's own ``required_pick`` parameter, never a
+                # pick built at the call.
+                required = [kw.value for kw in node.keywords if kw.arg == "required_pick"]
+                if not required or not (
+                    (isinstance(required[0], ast.Constant) and required[0].value is None)
+                    or (isinstance(required[0], ast.Name) and required[0].id == "required_pick")
+                ):
+                    no_required_pick.append(f"{path.relative_to(root)}:{node.lineno}")
                 if not crew:
                     missing.append(f"{path.relative_to(root)}:{node.lineno}")
                 elif not _is_pre_gate_checked(crew[0]):
@@ -475,6 +485,7 @@ class TestEveryCallerPassesThePin:
                     ), where
         assert calls >= 9, "the scan found too few callers to be looking at the source"
         assert missing == []
+        assert no_required_pick == []
         # H17: the pin reaches the gate only as the pre-gate check's own result,
         # evaluated in the call's arguments, so an unstartable pin has already
         # refused and nothing stale or unchecked can arrive.
@@ -1117,6 +1128,31 @@ class TestReadPath:
         assert set(body["worker_harnesses"]) == {"kas", "claude"}
 
     @pytest.mark.asyncio
+    async def test_the_bots_list_judges_a_pinned_crews_model_on_its_harness(self, seeded):
+        # A model only the pinned harness lists is the Bot's own in the Bots list,
+        # as in the editor's readout, though the Settings harness would drop it.
+        from kiro_crew import model_registry
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents[seeded].acp_backend = "claude"
+        cfg.agents[seeded].model = "harness-only-model"
+        cfg.save()
+        model_registry.refresh_advertised_models(
+            capabilities_for(cfg.agent.acp_backend).model_id_namespace, ["settings-only-model"]
+        )
+        model_registry.refresh_advertised_models(
+            capabilities_for("claude").model_id_namespace, ["harness-only-model"]
+        )
+        async with TestClient(TestServer(_app())) as client:
+            rows = (await (await client.get("/api/agents")).json())["agents"]
+            body = await (
+                await client.get("/api/agents/resolved-model", params={"agent": seeded})
+            ).json()
+        assert body["agent_model"] is True
+        assert next(r for r in rows if r["name"] == seeded)["own_model"] == "harness-only-model"
+
+    @pytest.mark.asyncio
     async def test_a_kiro_pin_on_v3_reads_as_stored_and_runs_on_kas(self, seeded):
         from kiro_crew.agent_sdk import backends
 
@@ -1187,6 +1223,31 @@ class TestReadPath:
         assert body["model"] == "claude-opus-5.5"
         # The kiro-cli id is out of that harness's scope, so the harness picks.
         assert body.get("harness_model") == ""
+
+    @pytest.mark.asyncio
+    async def test_the_bots_list_judges_an_unpinned_crews_model_on_its_member_route(
+        self, seeded, _floor_monkeypatch
+    ):
+        # An id only the member route lists is the Bot's own, though Settings drops it.
+        cfg = self._member_route_cfg("goose", _floor_monkeypatch)
+        cfg.agents[seeded].member_id = MEMBER_ID
+        cfg.agents[seeded].model = "anthropic/claude-haiku-4-5"
+        async with TestClient(TestServer(_app())) as client:
+            rows = (await (await client.get("/api/agents")).json())["agents"]
+        row = next(r for r in rows if r["name"] == seeded)
+        assert row["own_model"] == "anthropic/claude-haiku-4-5"
+
+    @pytest.mark.asyncio
+    async def test_the_bots_list_judges_a_crew_without_a_member_id_on_the_settings_harness(
+        self, seeded, _floor_monkeypatch
+    ):
+        # Its chats start on the Settings harness, which drops an id only the member route lists.
+        cfg = self._member_route_cfg("goose", _floor_monkeypatch)
+        cfg.default_agent = seeded
+        cfg.agents[seeded].model = "anthropic/claude-haiku-4-5"
+        async with TestClient(TestServer(_app())) as client:
+            rows = (await (await client.get("/api/agents")).json())["agents"]
+        assert next(r for r in rows if r["name"] == seeded)["own_model"] == ""
 
     @pytest.mark.asyncio
     async def test_the_default_crew_is_judged_on_the_configured_backend(

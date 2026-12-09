@@ -53,7 +53,7 @@ omit the policy.
 | `cfg` | carrier (`KiroCrewConfig`) | loaded config | same |
 | `providers` | adapter | `DefaultProviderRegistry` (the baseline in `agent_sdk/backends.py`; registration is a no-op) | registers an edition backend after the core knows and verifies its routing |
 | `publish` | adapter | `DefaultPublishRegistry` (registers the personal cloud drive under `PERSONAL_DRIVE_PROVIDER`; leaves the unnamed default unregistered) | registers enterprise artifact/publish providers |
-| `agent_runtime` | adapter | `DefaultAgentRuntime` (`run_first_run_setup` and `works_in_place` wired; `managed_mcp_servers` **RESERVED**) | extra one-time first-run provisioning; repositories a Bot's worker works in place |
+| `agent_runtime` | adapter | `DefaultAgentRuntime` (`run_first_run_setup`, `works_in_place`, `worker_worktree_subpath`, `prepare_worktree` and `release_worktree` wired; `managed_mcp_servers` **RESERVED**) | extra one-time first-run provisioning; repositories a Bot's worker works in place; a per-worker worktree layout and its setup and tidy-up |
 | `agent_executable` | adapter | `DefaultAgentExecutableResolver` (identity) | resolves an edition-managed launcher to its direct executable before core sandboxing |
 | `gateway_lifecycle` | adapter | `DefaultGatewayLifecycleProvider` (`restart_launcher()` → `None`) | stable absolute launcher for package-manager-owned gateway installs |
 | `sandbox` | settings | `DefaultSandboxPolicy` (`_STRICT_DIRS`/`_CC_DIRS`) | additional edition-specific credential dirs |
@@ -89,6 +89,7 @@ omit the policy.
 | `browser_credentials` | adapter | `DefaultBrowserCredentialProvider` (`name()` → `None`; nothing else is called) | session cookies for Kiro's own Chromium on the edition's own domains; applied by the gateway's browser supervisor at every start and when the source or the settings changed before a navigation, never to the person's own Chrome; optional `sign_in_hosts` and `sign_in_for_origin` sign one site in when its page is sent to the edition's sign-in host ([browser](browser.md) § Credentials) |
 | `speech` | adapter | `DefaultSpeechProviderRegistry` (no STT or TTS providers, `default_stt()` / `default_tts()` → `None`) | edition-registered speech-to-text and text-to-speech providers and the edition's default choice. **ADD-only**: a registered name joins the built-in `stt.provider` / `voice_reply.provider` sets and can never shadow a built-in, a retired STT name or `off` (boot raises `PlatformCompositionError`). The edition default applies only to an absent key; a stored value always wins. Validation, defaults, STT/TTS dispatch, live dictation and the capability lists route through it (pluggable speech providers RFC, [#22982](https://github.com/kirodotdev/KiroCrew/issues/22982)) |
 | `acceptance_checks` | adapter | `DefaultAcceptanceCheckProvider` (`run_acceptance_check()` → exit 2, no report) | the edition's checks behind `kirocrew acceptance-check`, the goal conductor's `edition_check` ([Acceptance check command](#acceptance-check-command-edition_check)) |
+| `decision_models` | adapter | `DefaultDecisionModelRegistry` (`entries()` → `()`) | decision models the edition adds to the Decision model list in Settings. **ADD-only**: an entry's id can never be a built-in model's, `none`, `custom`, `clef` or a duplicate (boot raises `PlatformCompositionError`). Config can select a registered entry by the address the owner-only provider route builds and cannot load code ([decisions § 17](decisions.md#17-decision-models-an-edition-adds-platformcontextdecision_models)) |
 | `feature_apps` | tuple | **RESERVED** — `()`; apps register via `apps_loader` (provenance record only) | — (slot inert) |
 
 > `remote_provisioners` note — this seam lets the Set-up tab under Settings →
@@ -185,7 +186,7 @@ the accessor cannot check it and this paragraph cannot enforce it. Every call si
 `context.PEEK_CALLERS` with that reason, and `test_platform_cpp_seam_coverage.py`
 fails the build on an undeclared peek AND on an entry whose call site is gone.
 Its entries include the exempt-host lookup (below), `redact_log_via_context`, the
-speech-provider and `edition_locks.py` policy reads, the Slack worker-stop
+speech-provider, decision-model and `edition_locks.py` policy reads, the Slack worker-stop
 admission checks, and `governance_parts/carriers.py::active_policy_distribution`. The gate is a review forcing
 function, not a proof — it cannot verify that a written justification is true,
 only that one was written where a reviewer will read it.
@@ -218,7 +219,8 @@ no boot but reaches the sandbox and redaction chokepoints, a spawned app backend
 calling the backend SDK's spawn, git hook, scrub or audit names
 ([app-kit-platform](app-kit-platform.md) §40, seam level 21), resolves its context
 through `resolve_context_unbooted()`: an installed context, or the standalone default
-`current_context()` builds, is returned as it is; where `current_context()` refuses
+`current_context()` builds, is returned as it is (except the standalone default of a
+cache-only process, below); where `current_context()` refuses
 (a profile other than standalone with nothing installed), the steps-1-to-3 context is
 composed under `_BOOT_LOCK`, so the companion is exactly one boot accepts, and only its
 `UNBOOTED_POLICY_SLOTS` (`sandbox`, `credentials`, `security`, `denied_rules`,
@@ -239,7 +241,16 @@ warning with the exception class only, and is retried when a source file moves a
 (while it fails, the cache metadata counts too, so a central source's unchanged poll
 retries it, at most once per refresh interval). Since it runs boot's gates, an
 unrecoverable profile file makes it refuse, while a gateway adopting a central push binds
-the new ceiling (`apply_ceiling` skips that refusal). A context anything else installed is
+the new ceiling (`apply_ceiling` skips that refusal). The standalone default
+`current_context()` built is recorded the same way when the process is cache-only
+(`policy_distribution.cache_only`: an app backend of a gateway whose ceiling is central),
+on its first SDK call, which composes at once because the default may predate it; its
+recompose reloads `governance` alone with `load_security_policy()`, as
+`build_default_context` does, and runs none of boot's gates (`bootstrap._recomposed`).
+`context.is_lazy_default` names that default, and any declared install clears it. A
+standalone default that is not cache-only is kept as it is, and so is a backend spawned
+while its gateway ran on a local tier: it is not cache-only, so it keeps the ceiling its
+first SDK call composed until the app restarts. A context anything else installed is
 never recomposed.
 
 The MCP gateway daemon, which runs no boot and no policy refresh, installs no context
@@ -1087,8 +1098,8 @@ Wired sites:
   sites and their `surface`: `_turn_context_usage` (`dashboard/chat_turn/turn_stats.py`,
   `"dashboard"`), `slack/handler_runtime/turn.py` and `slack/transport_dispatch.py`
   (`"slack"`), `subagent_manager/run_turn.py` (`"subagent"`),
-  `slack/gateway_runtime/cron_turn.py` (`"cron"`, once per landed step),
-  `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
+  `slack/gateway_runtime/cron_turn.py` and `cron_turn_sequence.py` (`"cron"`, once
+  per landed step), `task_executor.py` (`"task"`), `dashboard/handlers/hooks.py` (`"webhook"`),
   `slack/gateway_runtime/heartbeat_turns.py` (`"heartbeat"`),
   `slack/gateway_runtime/runtime_charge.py` (`"subagent_report"`, the parent turn
   that reads a sub-agent's report), `telegram/dispatch/turn_engine.py`
@@ -1245,7 +1256,15 @@ Wired sites:
   only because of the unset default, `remote_control/default_notice.py` logs one
   line and rings one `system.agent` bell note naming who can now reach it and the
   off command, and records it in `<data home>/remote-control-notice.json` so it is
-  said once. A Builder ID or social sign-in, which can never host, is refused
+  said once. A personal Crew's text (`PERSONAL_TEXT`) says only the owner's own
+  Kiro account can reach it, that it reaches their chats and settings, and both
+  off routes; a team or workload Crew keeps `TEXT`. The gateway picks between them
+  from the config the relay started with (`server_runtime/tunnel.py`), not from a
+  later edit. `GET /api/remote-control`
+  adds `cannot_host_yet: true` when the relay client's snapshot carries that flag
+  on a Crew `personal_by_default` holds for, and the Settings Remote Control card
+  then shows one line in place of its not-connected hints. A bind the relay cannot
+  reach (`stopped`) is not marked there: no sign-in helps it. A Builder ID or social sign-in, which can never host, is refused
   before any request as `lease.LeaseSignInCannotHost`; the lease client holds on a
   fixed `SIGN_IN_CANNOT_HOST_RECHECK_SECONDS` step and logs it once. With the switch off, it imports no relay client modules;
   the headless API server builds none, so the relay client does not start there.
@@ -1437,6 +1456,23 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   fail-closed, including a wrap that returns unwrapped argv; the contract is in
   [security](security.md) ("Per-session masks"). Default `SessionMasks()`; a
   companion without the method asks for nothing.
+- `AgentRuntime.worker_worktree_subpath(repo: str) -> tuple[str, ...] | None`:
+  asked by `crewmate_worktree.ensure` on a worker's turn, with the repository's
+  checkout root. `None` (Default): the Bot's one shared worktree, as above. One to
+  three plain folder names (each one the name cleaning keeps as it is, never `.`
+  or `..`): the worker gets its own worktree at
+  `<Bot worktrees>/workers/<worker>/<names...>` on
+  `<prefix><slug>/<worker>/<repo>`, removed when its session is closed
+  (crew-mode.md). Any other answer is `None` with a warning; read through
+  `safe_context_call` like `works_in_place`.
+- `AgentRuntime.prepare_worktree(repo: str, path: str) -> None`: called by
+  `crewmate_worktree.ensure` once, right after a `git worktree add` it made
+  succeeds, in either layout. A raise undoes the add (folder, registration, and
+  a branch it cut) and refuses that worktree. Default: nothing; a runtime without
+  the method skips it.
+- `AgentRuntime.release_worktree(repo: str, path: str) -> None`: called after
+  each `git worktree remove` the gateway runs on a Bot's worktree succeeds. A
+  kept (dirty) worktree is not released, and a raise is logged. Default: nothing.
 - `SlackEnterpriseGate.heartbeat_safe_tools() -> frozenset[str]` — consulted by
   `slack/gateway_runtime/tool_policy.py::_is_heartbeat_safe_tool` after the core
   branches, matched only as the exact trusted `@server/tool` identity. Default
@@ -1924,19 +1960,53 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `browser_harness.sign_in_guard`, on Kiro's Chromium with the opt-in on, on the
   relay's own session of each agent tab. `sign_in_hosts()` answers from memory;
   `sign_in_for_origin` runs in a worker thread bounded at 15 s, `target.reason`
-  `navigate`, `renew` or `page_request` (an empty sign-in URL: start at the origin).
+  `navigate`, `renew` or `page_request` (an empty sign-in URL for a page's own
+  request: start at the origin). It assists and never blocks: a bounce it signs is
+  opened again, and any other answer lets the bounce go on to the sign-in host, so
+  the browser signs in with its own seeded session.
   Its *origin* is not checked against `domains()` or `browser.credentials.domains`,
-  which scope the bulk `cookies()` pull and decide only whether a host's own 3xx
-  sign-in URL is handed on (a host off them gets an empty one with `page_request`,
-  and a provider without `page_request_origin` signs no such host), and may be a host a page moved the tab
+  which scope only the bulk `cookies()` pull, and may be a host a page moved the tab
   to or named, so the provider MUST refuse an origin its own sign-in service does
   not serve. It answers `{"ok": True, "cookies": [...]}` (the site's
-  own cookies for that one origin) or `{"ok": False, "reason": <code>, "message":
+  own cookies for that one origin, plus an optional `landing` URL the tab opens
+  when the sign-in's result is a one-time value in the URL; opened only on the
+  origin's host, a host the op asked for or the page the tab showed, through the
+  caller's URL gate, never
+  written to the audit log) or `{"ok": False, "reason": <code>, "message":
   ...}` with a reason from a fixed generic set (`not_signed_in`,
   `device_check_failed`, `signer_missing`, `signer_timeout`, `refused`, `other`).
   The agent, the live card and the SEL see the host, the outcome and the code,
   never a URL or value ([browser](browser.md) § Credentials, "Signing one origin
-  in"). v1 addition, no `CONTRACT_VERSION` bump. No other sign-in seam exists.
+  in"). v1 addition, no `CONTRACT_VERSION` bump.
+- `BrowserCredentialProvider.sign_in_hop(hop_url) -> Optional[str]` — OPTIONAL,
+  read with `getattr`, used only beside the two above; the Default has none. WIRED:
+  `browser_harness.sign_in_guard` + `sign_in_hop`. Asked, in a worker thread
+  bounded at 15 s, for a tab's main-frame `GET` to a sign-in host the signer did not
+  sign: one a sign-in host's own server 3xx named, or a move the site made itself
+  (never a posted form, a held tab or the agent's own `navigate`), after the caller's
+  chat, the ceiling and the switch pass. It answers the callback URL that step would
+  redirect to, or `None`. The tab gets a `302` to it only when it is `https`,
+  printable ASCII with no space, has no user name, is at most 16384 characters, is on
+  one of the step's hosts (for a step a sign-in host named: a sign-in host, one the
+  tab's own redirect chain came through, the page it showed or a host its op asked
+  for; for a move the site made: only that site), and passes the caller's URL gate,
+  read again after the answer; anything else lets the step go on as before. At most
+  `HOPS_MAX` (6) steps per tab per 30 s; past it, one `not_signed` row with
+  `reason=rate_cap`. SEL and the op's block get `via=hop` and the
+  step's host, never the callback ([browser](browser.md) § Credentials, "A step at
+  the sign-in service"). v1 addition, no `CONTRACT_VERSION` bump.
+- `BrowserCredentialProvider.sign_in_fetch(url, origin) -> Optional[str]` —
+  OPTIONAL, read with `getattr`, used only beside `sign_in_hop`; the Default has
+  none. WIRED: `browser_harness.sign_in_guard` + `sign_in_hop`. Asked, bounded at
+  15 s, for a page's own `fetch` or XHR `GET` to a sign-in host whose `Origin` is the
+  page the tab shows and whose URL carries one `https` `redirect_uri` on that page's
+  own host, when the caller's URL gate allows that page and the person does not hold
+  the tab. It answers the body the sign-in host would have given that page, issued to
+  that host only, or `None`; the request is then answered `200`, readable by that
+  origin only, at most `FETCHES_MAX` (12) per page load and `FETCHES_WINDOW_MAX`
+  (72) per tab per 30 s. SEL gets `via=hop_fetch`
+  and the page's host, never the body. v1
+  addition, no `CONTRACT_VERSION` bump. No other sign-in seam exists.
 
 **`McpToolingProvider` is intentionally scoped to MCP tooling only** —
 `extra_mcp_servers()`, `extra_skills()`, and `extra_mcp_scopes()`. Agent

@@ -484,6 +484,7 @@ from kiro_crew.security import (  # noqa: F401
     redact_credentials,
     redact_exfiltration_urls,
     sandbox_credential_targets,
+    write_protected_home_targets,
 )
 from kiro_crew.security.credential_sources import tool_output_fingerprints  # noqa: F401
 from kiro_crew.sel import sel  # noqa: F401
@@ -854,6 +855,7 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_elicitation",
     "kiro_crew.acp.client_antigravity",
     "kiro_crew.acp.client_copilot",
+    "kiro_crew.acp.client_claude_file_asks",
     "kiro_crew.acp.client_claude_session",
     "kiro_crew.acp.client_claude_seed",
     "kiro_crew.acp.client_seed_ownership",

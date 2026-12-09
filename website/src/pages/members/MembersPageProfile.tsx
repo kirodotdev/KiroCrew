@@ -38,10 +38,12 @@ import { i18nT } from '../../i18n/t'
 import CrewOnItsOwn, { patrolLoopOf } from './CrewOnItsOwn'
 import ErrorNotice from '../../components/ErrorNotice'
 import CrewProfilePanel, { type ProfileTab } from './CrewProfilePanel'
-import CrewBotPauseControl, { CrewBotPausedLine, useBotPaused } from './CrewBotPauseControl'
-import CrewGoalsPane, { useMemberGoals } from './CrewGoals'
+import CrewBotPauseControl, { CrewBotPausedLine } from './CrewBotPauseControl'
+import { useCrewWorkerSummary } from '../chat/command-center/CrewWorkerList'
+import CrewGoalsPane, { CrewSpendSections, spendSummary, useMemberGoals } from './CrewGoals'
 import CrewHeartbeatRow from './CrewHeartbeat'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
+import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import { createPortal } from 'react-dom'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
@@ -467,7 +469,7 @@ export function useMembersPageProfileFlight({
 }
 
 /**
- * The Schedules tab's "On its own" row: the crewmate's patrol over the tasks it
+ * The Schedules tab's patrol row, under "Proactive": the crewmate's patrol over the tasks it
  * handed out (`patrolLoopOf`), with its open-task count from the crew board and
  * the one control, Pause / Resume. The board read is a masked projection and
  * 404s for a session that never conducted anything: that is a gap (no count),
@@ -559,13 +561,17 @@ interface MembersPageProfileCardProps {
   copyOpen?: boolean
   /** Pause / Resume and its paused read are offered: the owner's only, as Make a copy is. */
   pauseOpen?: boolean
+  /** The Settings page's starters box: an unsaved draft, a save in flight. */
+  onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
+  /** The face's avatar builder: open with a pick not yet applied, a save in flight. */
+  onAvatarDraftChange?: (dirty: boolean, busy: boolean) => void
 }
 
 /** The Profile card, as a docked column or a floating card over the thread column. */
 export function MembersPageProfileCard({
   crewEditing, profileCard, rosterView, thread, sidePanel, schedules, profileFlight, navigate, leave,
   setEditingCrew, profile, threadColumnRef, slotsLoaded, active, activeSlug, activeMemberName,
-  onGoalsDraftChange, onExportDraftChange, copyOpen, pauseOpen,
+  onGoalsDraftChange, onExportDraftChange, onStartersDraftChange, onAvatarDraftChange, copyOpen, pauseOpen,
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
@@ -581,7 +587,7 @@ export function MembersPageProfileCard({
   } = schedules
   const { nowTs, reduceMotion, profileDocked, faceFlight, profileAutomation, profileReadFailed } = profileFlight
   // Read only while the card is open, as its Pause pill and paused line read it.
-  const botPaused = useBotPaused(pauseOpen && activeView && profile && !activeCollision ? activeMemberKey : '')
+  const { rootPaused: botPaused, pausedAt } = useCrewWorkerSummary(pauseOpen && activeView && profile && !activeCollision ? activeMemberKey : '')
   const patrolSlot = activeSlot || active?.slot_key || ''
   const patrolLoop = patrolLoopOf(profileAutomation)
   // A failed slot read shows no row (fail closed) but says so: silence here would
@@ -599,15 +605,15 @@ export function MembersPageProfileCard({
     : patrolLoop
       ? <CrewPatrolRow key={patrolSlot} loop={patrolLoop} slotKey={patrolSlot} nowTs={nowTs} onBusyChange={setPatrolBusy} />
       : null
-  // What wakes this crewmate without being a schedule row: its goal check-ins
-  // (listed on the Goals tab) and its Heartbeat or patrol (rows above the list).
-  // Both empty lines below say so rather than "nothing wakes this bot".
+  // What wakes this crewmate without being a schedule row: its Heartbeat, goal
+  // check-ins or patrol (the Proactive rows above the list). Both empty lines
+  // below say so rather than "nothing wakes this bot".
   const goalSchedules = profileGoalsQuery.data?.schedules
   const heartbeatOn = !!goalSchedules?.heartbeat
   const checkInsOn = !!(goalSchedules?.daily || goalSchedules?.weekly || goalSchedules?.monthly)
-  const schedulesEmptyLine = checkInsOn
-    ? t('pages.membersPage.schedule_none_check_ins')
-    : heartbeatOn || selfBody ? t('pages.membersPage.schedule_none_self_waking') : t('pages.membersPage.schedules_empty')
+  const schedulesEmptyLine = heartbeatOn || checkInsOn || selfBody
+    ? t('pages.membersPage.schedule_none_self_waking')
+    : t('pages.membersPage.schedules_empty')
   // Notes — the crewmate's own standing notes, read-only (no editor:
   // see CrewNotesTab). Its briefing read is gated on the tab being on
   // screen, like the work log's reads.
@@ -741,6 +747,8 @@ export function MembersPageProfileCard({
   // thread closes so the reply is in view; a docked column stays.
   const sendToChat = async (message: string) => {
     if (!confirmedSlot) return 'refused' as const
+    // Spoken at the send, as the composer's own send is.
+    announceSentIn(confirmedSlot, message)
     return (await sendTurn({ slot: confirmedSlot, message })).status
   }
   const onSent = () => {
@@ -765,6 +773,8 @@ export function MembersPageProfileCard({
       onOpenMemory={memberMemoryDisplay(activeView) === 'private' && activeView.memory_store
         ? () => { const destination = memoryRoute({ store: activeView.memory_store ?? '' }); leave(() => navigate(destination), destination) }
         : undefined}
+      spendBody={activeSlug && activeMemberName ? <CrewSpendSections slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} pausedAt={pausedAt} /> : null}
+      spendValue={profileGoalsQuery.isError ? '' : spendSummary(profileGoalsQuery.data?.spend, t)}
       initialTab={profile.tab}
       schedules={schedulesForActive}
       schedulesLoading={schedulesCountQuery.isPending}
@@ -792,12 +802,14 @@ export function MembersPageProfileCard({
       ) : null}
       faceRef={cardFaceRef}
       faceHidden={!!faceFlight}
-      settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} /></Suspense>}
+      settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} /></Suspense>}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}
       onExportDraftChange={onExportDraftChange}
       canCopy={copyOpen}
       onEdit={() => setEditingCrew(active.name)}
+      avatarEditable={!!pauseOpen}
+      onAvatarDraftChange={onAvatarDraftChange}
       onOpenFiles={() => openCrewView('files')}
       onFreshStart={activeSlot && !freshStart.isPending ? askFreshStart : undefined}
       // A Bot whose slug's thread belongs to another crew is not this gateway's to pause.

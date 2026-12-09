@@ -82,6 +82,7 @@ never their values. Keep keys in your own AWS files instead.
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
 | ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
 | Very deep nesting | a command with more than 32 `$( )`, `<( )` or `>( )` substitutions open inside each other | Each rule re-reads every nested body, so the cost grows with the depth; past 32 no rule can read the command in bounded time. The refusal says `substitution nesting deeper than 32` and asks for a flatter command. No session override waives it. Backticks and plain `( )` groups do not count. |
+| Very long repeated variables | a command whose same-line variables, once their values are put in for every use, add more than 20 KiB of text, such as a long quoted value assigned once and then used hundreds of times | The rules read the command as the shell runs it, with every value put in, so such a command takes them seconds to minutes. The refusal says `variable substitutions adding more than 20480 characters` and asks you to write the value out or split the command. No session override waives it. A command wrapped in `bash -c '...'` is read more than once and counts more. |
 
 The full built-in rule list, with a human-readable description per rule, is in
 the dashboard under **Settings → Security**.
@@ -197,6 +198,12 @@ narrow them and export them.
 | `-n N` | at most `N` rows are shown (default 20, counted after the filters) |
 | `--format F` | `text` (default), `jsonl` or `csv` |
 | `--out FILE` | writes a `jsonl` or `csv` export to `FILE` and `FILE.manifest.json` |
+
+`--by-type` prints totals instead of rows: for the window and field filters given,
+the count and stored bytes of each event type, most bytes first, then the total and
+the oldest and newest time counted. It reads the live log and the closed segments,
+is not held to the 50,000-row budget below, and writes nothing; `-n`, `--format` and
+`--out` do not apply to it and each prints a warning.
 
 Flags combine, and a row must match every field filter. A value is compared as
 whole text, never as a pattern, and case matters: `--outcome Denied` finds

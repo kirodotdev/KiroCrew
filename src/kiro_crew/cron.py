@@ -203,6 +203,7 @@ from kiro_crew.cron_service.store import (  # noqa: F401 -- re-exported
     quarantine_unreadable_store,
     store_digest,
 )
+from kiro_crew.cron_service.store_location import store_path
 from kiro_crew.executors import cron_gate_budget  # noqa: F401 -- re-exported
 from kiro_crew.executors import subprocess_executor  # noqa: F401 -- re-exported
 from kiro_crew.metrics.events import CRON_FIRES, emit_counter  # noqa: F401 -- re-exported
@@ -293,7 +294,7 @@ def _default_dir() -> Path:
 # behind the file-tool fence and the sandbox mask.
 def cron_store_quarantine_copies() -> tuple[Path, list[Path]]:
     """The cron store's path and every copy gateway startup moved aside, for doctor."""
-    store = config_dir() / _CRONS_FILE
+    store = store_path(config_dir())
     return store, quarantine_copies(store)
 
 
@@ -319,7 +320,7 @@ def unhealthy_jobs_from_disk() -> tuple[list[tuple[str, str]], list[tuple[str, s
     """
     auto_paused: list[tuple[str, str]] = []
     errored: list[tuple[str, str]] = []
-    records, loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, loadable = _read_job_records(store_path(config_dir()))
     for j in records:
         try:
             # The job as the scheduler would load it, so `kirocrew cron list`,
@@ -350,7 +351,7 @@ def job_pause_state_from_disk(job_id: str) -> str | None:
     whether that job is still scheduled to run again, answered from the store
     directly so it holds when the gateway is down.
     """
-    records, _loadable = _read_job_records(config_dir() / _CRONS_FILE)
+    records, _loadable = _read_job_records(store_path(config_dir()))
     for j in records:
         if str(j.get("id") or "") != job_id:
             continue
@@ -572,7 +573,10 @@ class CronService:
         _defer_initial_load: bool = False,
     ):
         self._dir = base_dir if base_dir is not None else _default_dir()
-        self._path = self._dir / _CRONS_FILE
+        # Read through ``store_path``: construction writes nothing and takes no lock. The
+        # first write moves an old-location store first (``_prepare_writable_path``).
+        self._path = store_path(self._dir)
+        self._path_writable = False
         #: Where :meth:`create` moved an unparseable store, or None.
         self.quarantined_store: Path | None = None
         self._on_job = on_job
@@ -751,6 +755,8 @@ class CronService:
     unack_job = _job_writes.unack_job
     unack_job_async = _job_writes.unack_job_async
     _unack_job_locked = _job_writes._unack_job_locked
+    record_continued_run_async = _job_writes.record_continued_run_async
+    _record_continued_run_locked = _job_writes._record_continued_run_locked
     # Removing jobs: ``kiro_crew.cron_service.service.job_removal``.
     remove_job = _job_removal.remove_job
     remove_job_async = _job_removal.remove_job_async
@@ -839,6 +845,8 @@ class CronService:
     get_job_async = _store_sync.get_job_async
     status = _store_sync.status
     _file_lock = _store_sync._file_lock
+    _prepare_writable_path = _store_sync._prepare_writable_path
+    _refresh_read_path = _store_sync._refresh_read_path
     _record_fingerprint = _store_sync._record_fingerprint
     _keep_store_document = _store_sync._keep_store_document
     _forget_store_document = _store_sync._forget_store_document

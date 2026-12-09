@@ -19,7 +19,7 @@ import asyncio
 import os
 import re
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -75,6 +75,29 @@ class _Provider:
 
     async def reject_tool(self, request_id):
         self.rejected.append(request_id)
+
+
+class _BilledOnCloseProvider(_Provider):
+    """A title stream that never ends on its own; its backend bills the prompt as
+    it ends, which only the session handle's close of the cut turn makes happen."""
+
+    def __init__(self, late_credits: float) -> None:
+        super().__init__()
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._late_credits = late_credits
+        self._open = False
+
+    async def stream(self, message, timeout=120.0):
+        self.prompts.append(message)
+        self.last_prompt_stats = SimpleNamespace(credits=0.0)
+        self._open = True
+        await asyncio.Event().wait()
+        yield _ev(EVENT_COMPLETE)  # pragma: no cover - the budget cuts the wait above
+
+    async def close_abandoned_turn(self) -> None:
+        if self._open:
+            self._open = False
+            self.last_prompt_stats.credits += self._late_credits
 
 
 class _Sessions:
@@ -290,18 +313,20 @@ class TestManualTitleWins:
 
     @pytest.mark.asyncio
     async def test_a_title_from_before_a_restart_is_not_overwritten(self, audits):
-        """The PERSISTED guard, which is the one that survives a restart.
+        """The PERSISTED guard, which is the one another process cannot get past.
 
         After a restart the claim tracker is empty, so the in-process guard above
-        is blind and the claim is taken again. The record itself still carries the
-        name, and ``update_metadata_if``'s guard refuses under the lock.
+        is blind and the claim is taken again. A name already on the record at the
+        pin spends no turn (``test_auto_title_named_record_no_turn.py``); this one
+        lands from another process while the turn streams, so only
+        ``update_metadata_if``'s guard, under the lock, can refuse it.
 
         Mutation: write with an unguarded ``set_title``/``update_metadata`` (or
-        ignore the returned ``applied``) — red, because a manual title made in an
-        earlier process is silently replaced, on the transcript AND on the
+        ignore the returned ``applied``) — red, because a manual title made in
+        another process is silently replaced, on the transcript AND on the
         channel.
         """
-        log = _Log({"title": "Quarterly review"})
+        log = _Log(becomes={"created_at": _Log.STAMP, "title": "Quarterly review"})
         renamed: list[str] = []
         assert auto_title.try_claim(_KEY) is True  # ← the restart: no memory of it
         title = await _call(
@@ -779,10 +804,13 @@ class TestDeletedDuringTheTurn:
         claim: releasing it spends another naming turn on a conversation that
         does not need one.
 
+        The name lands after the pin, so the turn runs and the write is refused.
+
         Mutation: release the claim unconditionally on refusal -- red.
         """
         assert auto_title.try_claim(_KEY) is True
-        log = _Log({"title": "Chosen by hand", "created_at": "2026-09-20T05:00:00.100000+00:00"})
+        stamp = "2026-09-20T05:00:00.100000+00:00"
+        log = _Log({"created_at": stamp}, becomes={"title": "Chosen by hand", "created_at": stamp})
         title = await _call(_Sessions(_title_provider()), log, _KEY, "u", "a", source="telegram")
         assert title == ""
         assert log.meta["title"] == "Chosen by hand"  # untouched
@@ -924,16 +952,18 @@ class TestTurn:
         assert "a" * (auto_title.TITLE_INPUT_CHARS + 1) not in prompt
 
     @pytest.mark.asyncio
-    async def test_a_skip_verdict_releases_the_claim(self, audits):
+    @pytest.mark.parametrize("verdict", ["SKIP", "“SKIP”"])
+    async def test_a_skip_verdict_releases_the_claim(self, audits, verdict):
         """Mutation: drop the ``release_claim`` on the SKIP branch — red.
 
         A conversation that was not nameable YET must be nameable at its next
-        exchange; keeping the claim leaves it on the fallback name forever.
+        exchange; keeping the claim leaves it on the fallback name forever. A
+        verdict in curly quotes is the same verdict, not a name.
         """
         auto_title.try_claim(_KEY)
         renamed: list[str] = []
         title = await _call(
-            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text="SKIP"), _ev(EVENT_COMPLETE)])),
+            _Sessions(_Provider([_ev(EVENT_TEXT_CHUNK, text=verdict), _ev(EVENT_COMPLETE)])),
             _Log(),
             _KEY,
             "hi",
@@ -982,6 +1012,28 @@ class TestTurn:
         assert title == ""
         assert "title" not in log.meta  # the abandoned turn wrote nothing
         assert auto_title.is_titled(_KEY) is False
+
+    @pytest.mark.asyncio
+    async def test_a_turn_cut_by_its_budget_is_billed_under_its_task(self, audits, monkeypatch):
+        """The cut turn's credits arrive only as its close ends it, after the budget."""
+        # The stream waits on an event nobody sets, so the budget always cuts it.
+        monkeypatch.setattr(
+            auto_title, "TITLE_TURN_TIMEOUT_SECS", 0.01  # flake-ok: the stream never ends
+        )
+        auto_title.try_claim(_KEY)
+        sessions = _Sessions(_BilledOnCloseProvider(late_credits=1.5))
+        with patch(
+            "kiro_crew.dashboard.handlers.usage.persist_token_record_async",
+            new_callable=AsyncMock,
+        ) as persist:
+            title = await _call(sessions, _Log(), _KEY, "u", "a", source="telegram")
+
+        assert title == ""
+        assert auto_title.is_titled(_KEY) is False
+        assert sessions.released == [sessions.acquired[0]]
+        assert persist.await_count == 1
+        assert persist.await_args.kwargs["surface"] == "bg:telegram_auto_title"
+        assert persist.await_args.args[2].credits == 1.5
 
     @pytest.mark.asyncio
     async def test_a_transcript_write_failure_still_renames_the_channel(self, audits):
@@ -1161,6 +1213,56 @@ class TestPromptIsolation:
 
 
 # ──────────────────────────────────────────────────────────────────────
+# The owner's title instructions
+# ──────────────────────────────────────────────────────────────────────
+class TestTitleInstructions:
+    """``dashboard.title_instructions`` names a channel conversation too."""
+
+    _STYLE = "Lead with the repo name, then a verb"
+
+    @staticmethod
+    def _use_config(monkeypatch, **dashboard):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections import DashboardConfig
+
+        cfg = KiroCrewConfig(dashboard=DashboardConfig(**dashboard))
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(lambda: cfg))
+
+    @pytest.mark.asyncio
+    async def test_the_instructions_reach_the_naming_turn_before_the_skip_rule(
+        self, audits, monkeypatch
+    ):
+        """Mutation: build the prompt without ``_title_instructions()`` -- red."""
+        self._use_config(monkeypatch, title_instructions=self._STYLE)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        prompt = provider.prompts[0]
+        # The preamble names the tags too; the tagged user side opens on its own line.
+        instruction = prompt.split(f"\n<conv-{_token(prompt)}-user>")[0]
+        assert self._STYLE in instruction
+        assert instruction.index(self._STYLE) < instruction.index(auto_title.TITLE_SKIP_VERDICT)
+        assert auto_title._TITLE_REPLY_LIMITS in instruction
+        assert "3-6 words" not in prompt
+
+    @pytest.mark.asyncio
+    async def test_unset_instructions_keep_the_built_in_style(self, audits, monkeypatch):
+        self._use_config(monkeypatch)
+        provider = _title_provider()
+        await _call(_Sessions(provider), None, _KEY, "u", "a", source="telegram")
+        assert "3-6 words" in provider.prompts[0]
+        assert "Title style" not in provider.prompts[0]
+
+    def test_a_failed_config_read_names_in_the_built_in_style(self, monkeypatch):
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        def _broken_load():
+            raise OSError("config unreadable")
+
+        monkeypatch.setattr(KiroCrewConfig, "load", staticmethod(_broken_load))
+        assert auto_title._title_instructions() == ""
+
+
+# ──────────────────────────────────────────────────────────────────────
 # Prompt and title cleaning
 # ──────────────────────────────────────────────────────────────────────
 class TestCleaning:
@@ -1210,6 +1312,27 @@ class TestCleaning:
         """A CRLF reply stored ``Fix login bug"\\r``: the closing quote stayed
         because the ``\\r`` after it was not in the strip set. Mutation: drop
         ``\\r`` from the strip set -- red."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("“Fix login bug”", "Fix login bug"),
+            ("‘Fix login bug’", "Fix login bug"),
+            ("「デプロイ手順」", "デプロイ手順"),
+            ("『デプロイ手順』", "デプロイ手順"),
+            ("《部署网关》", "部署网关"),
+            ("部署网关。", "部署网关"),
+            ("部署网关．", "部署网关"),
+            ("“SKIP”", ""),
+            ("「SKIP」", ""),
+        ],
+    )
+    def test_curly_and_cjk_wrapping_is_trimmed_like_the_dashboard_title(self, raw, expected):
+        """A zh/ja reply wraps its name in curly or corner quotes and ends it
+        with a full-width stop; the channel title trims the same set the
+        dashboard title does, so the quotes are not stored and a quoted SKIP is
+        the verdict. Mutation: strip only ``"'. \\t\\r`` -- red on every row."""
         assert auto_title.clean_title(raw) == expected
 
     @pytest.mark.parametrize(

@@ -21,7 +21,7 @@ import MemoryList from './memoryPage/MemoryList'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import { memoryRoute } from '../settings/memoryRoute'
-import { seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
+import { SEED_FAILED, seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
 import { PILL_ON } from './memoryPage/MemoryListParts'
 import { useIsMobile } from '../../hooks/useIsMobile'
 
@@ -80,7 +80,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
     },
     onSettled: onCopied,
   })
-  const failedResults = copy.data?.results.filter(r => ['unconfirmed', 'rejected', 'not_attempted'].includes(r.outcome)) ?? []
+  const failedResults = copy.data?.results.filter(r => SEED_FAILED.has(r.outcome)) ?? []
   const failureReasons = failedResults.flatMap(result => result.reason?.trim() ? [result.reason.trim()] : [])
   const copyFailure = [
     copy.data?.partial ? t('memoryV2.copy_partial') : '',
@@ -136,7 +136,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
       {!data.pending && !data.error && data.more && <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={data.loadingMore || undefined} onClick={() => { if (!data.loadingMore) void data.loadMore() }}>{t('memoryV2.show_more')}</Btn>}
       {!data.pending && !data.error && !visible.length && !data.more && <p className="text-[13px] text-muted">{t('memoryV2.empty')}</p>}
       {copy.data && <div className="text-[13px]">
-        {copy.data.results.filter(r => r.reason && !['unconfirmed', 'rejected', 'not_attempted'].includes(r.outcome)).map((r, i) => <p key={`${r.id}:${i}`}>{r.reason}</p>)}
+        {copy.data.results.filter(r => r.reason && !SEED_FAILED.has(r.outcome)).map((r, i) => <p key={`${r.id}:${i}`}>{r.reason}</p>)}
       </div>}
     </div>
   </Modal>
@@ -184,7 +184,7 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     leave(() => navigate(destination), destination)
   }
   if (!privateMemory && !legacyMemory) {
-    return <div className="min-w-0 space-y-4">{switcher}{notices}<Card className="mb-0 min-w-0 py-4">
+    return <div className="min-w-0 space-y-4">{switcher}{switcherLine}{notices}<Card className="mb-0 min-w-0 py-4">
       <CardTitle>{t('memoryV2.identity_unavailable')}</CardTitle>
       <p className="mt-2 text-[13px] text-muted">{t('pages.kiroCrewAgentsPage.memory_binding_unavailable')}</p>
       <Btn className="mt-3 min-h-11" onClick={() => {
@@ -206,8 +206,8 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
         emptyActions={<>{privateMemory && <Btn className="min-h-11" onClick={openMember}><ArrowUpRight className="lucide-inline" />{t('memoryV2.open_member', { name: storeName })}</Btn>}{privateMemory && <Btn className="min-h-11" disabled={!summary.exists} onClick={() => setCopying(true)}><Copy className="lucide-inline" />{t('memoryPage.copy_from')}</Btn>}</>} />}
       panels={{
         graph: <MemoryGraphPanel store={store} />,
-        profile: <><p className="text-[13px] text-muted">{t(privateMemory ? 'memoryV2.profile_hint' : 'memoryV2.profile_hint_legacy')}</p><MemoryDocCard docKey="preferences" store={store} title={t('pages.overview.memoryTab.preferences')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryPreferences} write={api.saveMemoryPreferences} onDirtyChange={value => setDirtyDocs(old => old.preferences === value ? old : { ...old, preferences: value })} /><MemoryDocCard docKey="projects" store={store} title={t('pages.overview.memoryTab.projects')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryProjects} write={api.saveMemoryProjects} onDirtyChange={value => setDirtyDocs(old => old.projects === value ? old : { ...old, projects: value })} /></>,
-        recovery: <><p className="text-[13px] text-muted">{t(privateMemory ? 'memoryV2.recovery_hint' : 'memoryV2.recovery_hint_legacy')}</p><MemoryBackupsCard store={store} privateMemory={privateMemory} /><MemoryRetiredCard store={store} privateMemory={privateMemory} /></>,
+        profile: <><MemoryDocCard docKey="preferences" store={store} title={t('pages.overview.memoryTab.preferences')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryPreferences} write={api.saveMemoryPreferences} onDirtyChange={value => setDirtyDocs(old => old.preferences === value ? old : { ...old, preferences: value })} /><MemoryDocCard docKey="projects" store={store} title={t('pages.overview.memoryTab.projects')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryProjects} write={api.saveMemoryProjects} onDirtyChange={value => setDirtyDocs(old => old.projects === value ? old : { ...old, projects: value })} /></>,
+        recovery: <><MemoryBackupsCard store={store} privateMemory={privateMemory} /><MemoryRetiredCard store={store} privateMemory={privateMemory} /></>,
         // Repeated failures are counted across every chat and their lessons save to Global
         // memory, so a bot page points there instead of saving a lesson outside this store.
         failures: <Card className="mb-0 min-w-0"><p className="text-[13px] text-muted">{t('memoryPage.failures_in_global')}</p><Btn className="mt-3 min-h-11" onClick={() => leave(() => navigate(GLOBAL_FAILURES_ROUTE), GLOBAL_FAILURES_ROUTE)}><ArrowUpRight className="lucide-inline" />{t('memoryPage.open_global_failures')}</Btn></Card>,

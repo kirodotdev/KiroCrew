@@ -396,6 +396,10 @@ class CronJob:
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).
     chat_folder_id: str = ""
+    # The dashboard chat (``dashboard:<slot>``) a result is ALSO posted into,
+    # named on ``POST /api/crons``. Delivery only: the job keeps its own tab,
+    # session and identity. ``""`` posts into no other chat.
+    target_session_key: str = ""
     # Optional project directory an agent job's session runs in.
     # ``""`` (and a record written before the field existed) keeps
     # today's cwd: the bound agent's workspace, else the per-session scratch
@@ -723,7 +727,7 @@ class CronJob:
     def record_success(self) -> None:
         """Reset the failure counter and lift any execution auto-pause.
 
-        Clearing an auto-pause also re-enables the job: :func:`_job_enabled`
+        Clearing an auto-pause also re-enables the job: ``store._record_is_enabled``
         rebuilds ``enabled`` on load as ``not user_paused and not auto_paused``,
         so leaving it False would pause the job in memory only, until a restart
         silently resumed it. A user pause stays: ``user_paused`` is never changed

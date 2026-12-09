@@ -511,6 +511,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
         if birth_refusal is not None:
             return birth_refusal
+    # The Sessions New row such a create names, so its app hears the session's first
+    # automatic title; kept only when plausible, and otherwise ignored.
+    from kiro_crew.dashboard.app_title_notice import record_title_notice, title_notice_claim
+
+    notice_claim = await title_notice_claim(body) if birth_project else None
     # A New chat asking to open in the directory of the chat the person last had open
     # (``dashboard.new_chat_previous_project``), read after the folder check, which can
     # drop a default folder and its pin. With the setting off nothing below is probed.
@@ -953,6 +958,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         artifact_slug = body.get("artifact") if isinstance(body, dict) else None
         if isinstance(artifact_slug, str) and ARTIFACT_SLUG_RE.match(artifact_slug):
             slot._artifact = artifact_slug
+        if reopening_persisted_cron:
+            # The closed session's own folder, tags, pin and colour, as a re-minted
+            # cron tab takes them; a folder the request names is applied below.
+            # Seeded after the refile check, so a reopen that names a folder is
+            # judged as a first open of the same name is, and the saved folder is
+            # checked against the store this route gives the slot.
+            from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
+
+            seed_minted_cron_tab(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False
@@ -1052,6 +1066,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # The person picked the row that named it, so it counts as their pick.
             slot.project = birth_project
             slot._project_picked = True
+        record_title_notice(slot, notice_claim, birth_project, minted=is_new_slot and not joined)
         if carry.project and is_new_slot and not slot.project:
             # Picked only when the person picked it on the chat it came from.
             slot.project, slot._project_picked = carry.project, carry.picked
@@ -1415,9 +1430,18 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # So a folder lane the new session inherited is announced here, through the
     # tag routes' dispatcher and permit gate.
     if inherited_tags_move is not None:
+        # Classified under the tags lock: a tag PATCH or DELETE holds it until its
+        # write has committed or been put back, and this create has awaited since it
+        # took the tags, so a status or removal still in flight is never read.
+        async with tags_write_lock(state):
+            lanes = {
+                tid: dict(tag)
+                for tid, tag in _tag_vocabulary(state).items()
+                if tid in inherited_tags_move[1]
+            }
         await dispatch_session_lane_changed_bulk(
             [(slot.key, *inherited_tags_move)],
-            tags_by_id=_tag_vocabulary(state),
+            tags_by_id=lanes,
             session_keys={slot.key: effective_session_key(slot)},
             request=request,
         )

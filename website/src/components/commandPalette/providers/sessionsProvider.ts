@@ -9,7 +9,7 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
 import { resumeFromHistory } from '../../../store/chatSlice'
 import { useSelectInstance } from '../../../hooks/useSelectInstance'
 import { focusComposerForResumedSession } from '../../../pages/chat/composerFocus'
-import { fuzzyMatch, substringIndices } from '../../../utils/fuzzyMatch'
+import { fuzzyMatch, snippetIndices, substringIndices } from '../../../utils/fuzzyMatch'
 import { i18nT } from '../../../i18n/t'
 import { sessionDisplayTitle } from '../../../utils/sessionDisplayTitle'
 import type { Result, ResourceProvider } from '../types'
@@ -74,6 +74,8 @@ export interface SessionSearchItem {
   agent?: string
   /** Match-centered content snippet, present when the hit was in the body. */
   snippet?: string
+  /** `[start, end]` spans of `snippet` the query matched (UTF-16 units); absent from an older gateway or a peer's row. */
+  marks?: Array<[number, number]>
   /** Folder the session is filed under, when any (maps to a chip in the row). */
   folder_id?: string
   memory_mode?: 'persistent' | 'incognito' | 'temporary'
@@ -200,7 +202,12 @@ export function createSessionsProvider(deps: SessionsProviderDeps): ResourceProv
         // apart and shows a key search why it matched.
         const keyLine = !snippet && label !== title ? s.key : undefined
         const subSource = snippet || keyLine
-        const subIdx = subSource ? substringIndices(q, subSource) : undefined
+        // The gateway's spans name the snippet as sent, so they apply only to an untrimmed one.
+        const subIdx = !subSource
+          ? undefined
+          : snippet && snippet === s.snippet
+            ? snippetIndices(q, subSource, s.marks)
+            : substringIndices(q, subSource)
         const baseSubtitle = keyLine
           ? [keyLine, s.agent].filter(Boolean).join(' · ')
           : snippet || s.agent || undefined

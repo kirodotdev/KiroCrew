@@ -1,25 +1,20 @@
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { SendReceiptStatus } from '../../chat-core/transport/sendTurn'
 import { createPortal } from 'react-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { Activity, AlarmClock, CalendarDays, CalendarRange, Check, ChevronLeft, ChevronRight, Clock, Coins, FileText, Flag, Goal, MessageCircle, Pencil, Plus, Sun, Trash2, Undo2, type LucideIcon } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
-import { api, type GoalKeyResult, type GoalSchedules, type MemberGoal, type MemberGoals, type UsagePeriod } from '../../api/client'
-import { Btn, Input, Toggle } from '../../components/ui'
-import SimpleSelect from '../../components/SimpleSelect'
+import { Activity, Check, ChevronLeft, ChevronRight, Clock, Coins, FileText, Flag, Goal, MessageCircle, Pencil, Plus, Trash2, Undo2, type LucideIcon } from 'lucide-react'
+import { Trans, useTranslation } from 'react-i18next'
+import { api, type GoalKeyResult, type MemberGoal, type MemberGoals, type UsagePeriod } from '../../api/client'
+import { Btn, Input } from '../../components/ui'
 import SegmentedControl from '../../components/SegmentedControl'
+import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
-import { fmtCredits, fmtCurrency, fmtNumber, fmtRelative, fmtUnit, fmtWeekday } from '../../i18n/format'
+import { fmtCredits, fmtCurrency, fmtDateTime, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
 import { cn } from '../../lib/utils'
-import { ProfilePagePushContext } from './CrewProfilePanel'
-
-/** On the wrapper, not the trigger: on touch the native `<select>` is `w-full`
- *  inside a block wrapper, so a width on the control left its chevron at the
- *  row's far edge, and a fixed height clipped the 16px touch text. */
-const PICKER_STYLE = { width: '11rem' } as const
+import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
 /** The query key every view of one crewmate's goal record shares. */
 export const memberGoalsKey = (slug: string, member: string) => [...MEMBER_GOALS_QUERY_PREFIX, slug, member] as const
@@ -36,6 +31,13 @@ export function useMemberGoals(slug: string, member: string, enabled = true) {
   })
 }
 
+/** Retry for a failed goal-record read: the query re-reads only on remount or
+ *  window focus, so without it the failure stays on screen. */
+export function GoalsReadRetry({ q }: { q: Pick<ReturnType<typeof useMemberGoals>, 'refetch' | 'isFetching'> }) {
+  const { t } = useTranslation()
+  return <Btn onClick={() => { void q.refetch() }} disabled={q.isFetching}>{t('pages.settings.crewmatesSection.retry')}</Btn>
+}
+
 /** How far a reading is toward its target, 0..1, or null when it cannot be told.
  *  Numbers compare as numbers ("19" of "27"); a word target ("yes") is reached
  *  when the reading is that word. */
@@ -47,7 +49,7 @@ export function keyResultProgress(kr: Pick<GoalKeyResult, 'current' | 'target'>)
   return kr.current.trim().toLowerCase() === kr.target.trim().toLowerCase() ? 1 : 0
 }
 
-type Tone = 'accent' | 'info' | 'ok' | 'warn' | 'quiet'
+export type Tone = 'accent' | 'info' | 'ok' | 'warn' | 'quiet'
 const TONE_TILE: Record<Tone, string> = {
   accent: 'bg-accent-subtle text-accent',
   info: 'bg-info-subtle text-info-text',
@@ -77,7 +79,7 @@ function SectionHeader({ title, icon: Icon, tone, trailing }: { title: string; i
  *  (the Profile tab's language), its header the first row inside it, a
  *  hairline under the header. A card with `flush` holds its rows edge to edge
  *  below that; otherwise it pads its content. */
-function Section({ title, icon, tone, children, testId, trailing, flush }: {
+export function Section({ title, icon, tone, children, testId, trailing, flush }: {
   title: string
   icon: LucideIcon
   tone: Tone
@@ -97,7 +99,7 @@ function Section({ title, icon, tone, children, testId, trailing, flush }: {
 }
 
 /** The icon tile (the Profile tab's Row/Tile tile). */
-function RowTile({ children, tone, size = 'md' }: { children: ReactNode; tone: Tone; size?: 'sm' | 'md' }) {
+export function RowTile({ children, tone, size = 'md' }: { children: ReactNode; tone: Tone; size?: 'sm' | 'md' }) {
   return <span className={cn('rounded-[9px] grid place-items-center shrink-0', size === 'sm' ? 'w-7 h-7' : 'w-8 h-8', TONE_TILE[tone])} aria-hidden="true">{children}</span>
 }
 
@@ -191,27 +193,11 @@ function KeyResultPage({ kr, goals, actions }: { kr: GoalKeyResult; goals: Membe
   )
 }
 
-/** One check-in on the first page: on or off, and when it runs. */
-/** One check-in as its own card: on or off and when it runs. The three tiles
- *  sit inside ONE button (the door to the Check-ins page, where the switches and
- *  pickers live), so the row carries one control, not three. */
-function CheckInTile({ icon: Icon, tone, label, status, on, testId }: { icon: LucideIcon; tone: Tone; label: string; status: string; on: boolean; testId: string }) {
-  return (
-    <span className="flex flex-col items-start gap-1.5 rounded-2xl border border-border bg-bg p-3 min-w-0 text-left" data-testid={testId} data-on={on ? 'true' : 'false'}>
-      <RowTile tone={on ? tone : 'quiet'} size="sm"><Icon size={15} /></RowTile>
-      <span className={cn('text-[12.5px] font-semibold leading-tight line-clamp-2', on ? 'text-text' : 'text-muted')}>{label}</span>
-      <span className="text-[11.5px] text-muted truncate w-full">{status}</span>
-    </span>
-  )
-}
-
 /** The credits the Bot's work used, as the gateway summed them from what was
  *  metered. Never a zero for "nobody measured": that reads Not reported. */
 function SpendCard({ spend, name }: { spend: NonNullable<MemberGoals['spend']>; name: string }) {
   const { t } = useTranslation()
-  const value = spend.status === 'pending' ? t('pages.membersPage.goals_spend_pending')
-    : spend.status === 'not_reported' ? t('pages.membersPage.goals_spend_not_reported')
-      : t(spend.partial ? 'pages.membersPage.goals_spend_at_least' : 'pages.membersPage.goals_spend_value', { credits: fmtCredits(spend.credits) })
+  const value = spendSummary(spend, t)
   return (
     <Section title={t('pages.membersPage.goals_spend')} icon={Coins} tone="quiet" testId="crew-goals-spend">
       <span className={cn('block text-[15px] font-semibold leading-snug tabular-nums', spend.status === 'reported' ? 'text-text' : 'text-muted')} data-testid="crew-goals-spend-value">{value}</span>
@@ -245,8 +231,13 @@ export function useMemberUsage(slug: string, member: string, days: UsagePeriod) 
  *  miss worker sessions reads At least. A failed read keeps the period control
  *  over an error notice; while another period is read the card reads Still
  *  counting, never the last period's figures. Hidden until the first answer,
- *  and when an answer has no figures. */
-function UsageSection({ slug, member, name }: { slug: string; member: string; name: string }) {
+ *  and when an answer has no figures. Last used is left out while a figure
+ *  reads At least (a dropped worker may be newer); Paused since is the owner's
+ *  `pausedAt` from the page's pause read, '' for anyone else or no pause. By
+ *  model lists each model's credits and dollar cost, both when both are set,
+ *  and is left out while the figures read At least (a dropped worker may have
+ *  used a model it misses). */
+function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: string; name: string; pausedAt: string }) {
   const { t } = useTranslation()
   const [days, setDays] = useState<UsagePeriod>(DEFAULT_USAGE_PERIOD)
   // The control is on screen only once the card is, so after a pick the card
@@ -260,13 +251,17 @@ function UsageSection({ slug, member, name }: { slug: string; member: string; na
     if (value === null || usage?.status !== 'reported') return t('pages.membersPage.goals_spend_not_reported')
     return usage.partial ? t('pages.membersPage.goals_usage_at_least', { value: format(value) }) : format(value)
   }
+  const usd = (v: number) => fmtCurrency(v, 'USD', { maximumFractionDigits: 4 })
   const rows = usage?.status === 'reported' ? [
     ['credits', t('pages.membersPage.goals_usage_credits'), figure(usage.credits, fmtCredits)],
-    ['cost', t('pages.membersPage.goals_usage_cost'), figure(usage.cost, v => fmtCurrency(v, 'USD', { maximumFractionDigits: 4 }))],
+    ['cost', t('pages.membersPage.goals_usage_cost'), figure(usage.cost, usd)],
     ['model-calls', t('pages.membersPage.goals_usage_model_calls'), figure(usage.model_calls, v => fmtNumber(v))],
     ['input-tokens', t('pages.membersPage.goals_usage_input_tokens'), figure(usage.input_tokens, v => fmtNumber(v))],
     ['output-tokens', t('pages.membersPage.goals_usage_output_tokens'), figure(usage.output_tokens, v => fmtNumber(v))],
-  ] as const : []
+    ...(usage.last_used && !usage.partial ? [['last-used', t('pages.membersPage.goals_usage_last_used'), fmtDateTime(usage.last_used)] as const] : []),
+    ...(pausedAt ? [['paused-since', t('pages.membersPage.goals_usage_paused_since'), fmtDateTime(pausedAt)] as const] : []),
+  ] : []
+  const models = usage?.status === 'reported' && !usage.partial ? usage.models : []
   return (
     <Section title={t('pages.membersPage.goals_usage')} icon={Activity} tone="quiet" testId="crew-goals-usage">
       <div data-testid="crew-goals-usage-body" data-days={days} data-fetching={q.isFetching ? 'true' : 'false'}>
@@ -295,15 +290,81 @@ function UsageSection({ slug, member, name }: { slug: string; member: string; na
             ))}
           </dl>
         )}
+        {models.length > 0 && (
+          <div className="mt-3" data-testid="crew-goals-usage-by-model">
+            <div className="text-[11px] leading-none font-semibold tracking-wide uppercase text-muted mb-2" aria-hidden="true">{t('pages.membersPage.goals_usage_by_model')}</div>
+            <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 m-0" aria-label={t('pages.membersPage.goals_usage_by_model')}>
+              {models.map(m => (
+                <div key={m.model} className="contents" data-testid="crew-goals-usage-model">
+                  <dt className="min-w-0 text-[13px] text-muted">
+                    {m.model ? <TruncatedText full={m.model} className="block font-mono" /> : t('pages.membersPage.goals_usage_model_not_reported')}
+                  </dt>
+                  <dd className="m-0 text-[13px] font-semibold text-text tabular-nums text-right">
+                    {[
+                      m.credits === null ? '' : t('pages.membersPage.goals_spend_value', { credits: fmtCredits(m.credits) }),
+                      m.cost === null ? '' : usd(m.cost),
+                    ].filter(Boolean).join(' · ')}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
         <span className="block mt-2 text-[12px] text-muted leading-snug">{t('pages.membersPage.goals_usage_hint', { name })}</span>
       </div>
     </Section>
   )
 }
 
+/** The Credits used line as the Profile tab's row reads it: the same words the
+ *  card shows, or nothing when the gateway could not read it. */
+export function spendSummary(spend: MemberGoals['spend'] | undefined, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  if (!spend) return ''
+  if (spend.status === 'pending') return t('pages.membersPage.goals_spend_pending')
+  if (spend.status === 'not_reported') return t('pages.membersPage.goals_spend_not_reported')
+  return t(spend.partial ? 'pages.membersPage.goals_spend_at_least' : 'pages.membersPage.goals_spend_value', { credits: fmtCredits(spend.credits) })
+}
+
+/** What the Bot spends, on the page the Profile tab's Credits used row pushes:
+ *  Credits used, then Usage. It reads the same goal record the Goals tab does
+ *  (one query key, so a write there keeps the spend line here); a failed or
+ *  pending goal read shows no Credits used card, a failed one says so in its
+ *  place (never a figure kept from an earlier read), and Usage keeps its own rules. */
+export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
+  slug: string
+  member: string
+  name: string
+  /** When the Bot's own pause began, for its owner only; '' otherwise. */
+  pausedAt?: string
+}) {
+  const { t } = useTranslation()
+  const goals = useMemberGoals(slug, member)
+  const spend = goals.isError ? undefined : goals.data?.spend
+  return (
+    <div className="flex flex-col gap-3 px-4 py-4" data-testid="crew-spend-sections">
+      {goals.isError && <ErrorNotice message={t('pages.membersPage.goals_spend_load_failed')} askAgent testId="crew-spend-error" actions={<GoalsReadRetry q={goals} />} />}
+      {spend && <SpendCard spend={spend} name={name} />}
+      <UsageSection slug={slug} member={member} name={name} pausedAt={pausedAt} />
+    </div>
+  )
+}
+
 function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
   const { t } = useTranslation()
-  if (!goals.reports.length) return <p className="px-3.5 py-3 text-[13px] text-muted">{t('pages.membersPage.goals_reports_none')}</p>
+  const switchTab = useContext(ProfileTabSwitchContext)
+  // The check-ins that write reports are on the Schedules tab: the empty
+  // line names them and links there (the card's tab switch, when there is one).
+  if (!goals.reports.length) {
+    const tabName = t('pages.membersPage.schedules_tab')
+    const schedules = switchTab
+      ? <button type="button" onClick={() => switchTab('schedule')} className="text-accent hover:underline cursor-pointer focus-ring rounded" data-testid="crew-goals-reports-schedules">{tabName}</button>
+      : <span>{tabName}</span>
+    return (
+      <p className="px-3.5 py-3 text-[13px] text-muted" data-testid="crew-goals-reports-none">
+        <Trans i18nKey="pages.membersPage.goals_reports_none_turn_on" components={{ schedules }} />
+      </p>
+    )
+  }
   return (
     <ul data-testid="goal-reports">
       {goals.reports.slice(0, limit).map(r => (
@@ -323,8 +384,6 @@ function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
   )
 }
 
-const WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const
-const MONTH_DAYS = Array.from({ length: 28 }, (_, i) => i + 1)
 /** The heartbeat's intervals in minutes (`member_goals.HEARTBEAT_INTERVALS`). */
 export const HEARTBEAT_INTERVALS = [30, 60, 120, 240] as const
 
@@ -337,23 +396,21 @@ export const wakesPerDay = (minutes: number, from = 0, to = 24) => Math.ceil(((t
 export const fmtInterval = (minutes: number) =>
   minutes < 60 ? fmtUnit(minutes, 'minute', { unitDisplay: 'short' }) : fmtUnit(minutes / 60, 'hour', { unitDisplay: 'short' })
 
-/** The page pushed over the first page: one goal, one milestone, or the
- *  check-in settings. A NEW goal (`id: null`) is a page only for a crewmate
+/** The page pushed over the first page: one goal or one milestone. A NEW goal (`id: null`) is a page only for a crewmate
  *  WITHOUT the mate tools; otherwise it starts in the crewmate's chat (the New
  *  goal modal below). */
-type GoalsPage = { kind: 'goal'; id: string | null } | { kind: 'kr'; id: string } | { kind: 'checkins' }
+type GoalsPage = { kind: 'goal'; id: string | null } | { kind: 'kr'; id: string }
 
 /** The crewmate's Goals tab. The first page only SHOWS state: the goals, the
- *  milestones and which goals each serves, which check-ins are on, the saved
- *  reports. Every edit and every detail is a page pushed over it (the Profile
+ *  milestones and which goals each serves, the saved reports. Every edit and every detail is a page pushed over it (the Profile
  *  tab's About and Notes move the same way). A new goal is set by TALKING to
  *  the crewmate: the Create a goal row opens a modal that says, in plain
  *  words, what a goal is and how the crewmate uses one, and its one button
  *  sends an opening message as the user into the crewmate's thread
  *  (`onSendToChat`, the transport's delivery verdict), after which the
  *  crewmate asks back and proposes the goal on its card as it does today. The
- *  Heartbeat is not a goal check-in and is not on this tab: it is the
- *  Schedules tab's row (`CrewHeartbeat.tsx`). */
+ *  goal check-ins and the Heartbeat are not on this tab: they are the Schedules
+ *  tab's Proactive section (`CrewHeartbeat.tsx`). */
 export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent, onDraftStateChange, onRequestLeave }: {
   slug: string
   member: string
@@ -383,7 +440,6 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
     /** The whole set as it read when editing began, ids included. */
     base: { id: string; text: string; target: string }[]
   } | null>(null)
-  const timeId = useId()
   // The New goal modal: closed, open, or the state of the message its button sent.
   const [newGoal, setNewGoal] = useState<'closed' | 'open' | 'sending' | 'failed' | 'unconfirmed'>('closed')
   // Synchronous latch: a second click or an exit in the same tick cannot abandon
@@ -453,8 +509,7 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   const pageGoal = page?.kind === 'goal' && page.id ? goals?.goals.find(g => g.id === page.id) : undefined
   const pageTitle = !page ? ''
     : page.kind === 'goal' ? (pageGoal ? t('pages.membersPage.goals_goal_number', { number: pageGoal.number }) : t('pages.membersPage.goals_new_goal'))
-      : page.kind === 'checkins' ? t('pages.membersPage.goals_checkins')
-        : pageKr?.text ?? ''
+      : pageKr?.text ?? ''
 
   // The page's goal or milestone is gone (removed here or elsewhere): go back to
   // the first page, where the Undo row is. Retitling instead would re-push the
@@ -492,16 +547,12 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   // made here closes the page through its own success callback).
   useEffect(() => { if (pageGone && !dirty) closePage() })
 
-  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-goals-error" />
+  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-goals-error" actions={<GoalsReadRetry q={q} />} />
   if (!goals) return <p role="status" className="text-[13px] text-muted">{t('pages.membersPage.goals_loading')}</p>
 
   const hasGoal = goals.goals.length > 0
   const removedKr = goals.removed_key_result && goals.removed_key_result.id === undoable.kr ? goals.removed_key_result : null
   const removedGoal = goals.removed_goal && goals.removed_goal.id === undoable.goal ? goals.removed_goal : null
-  const setSchedule = (changes: Partial<GoalSchedules>) => run(() => api.memberGoals.setSchedules(slug, member, changes))
-  const sched = goals.schedules
-  const anyCheckIn = sched.daily || sched.weekly || sched.monthly
-  const off = t('pages.membersPage.goals_checkin_off')
   const openGoal = (goal?: MemberGoal) => {
     setEditing({ text: goal?.text ?? '', expected: goal?.text ?? '' })
     openPage({ kind: 'goal', id: goal?.id ?? null })
@@ -514,19 +565,8 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
   }
 
   // No hand-off: an open goal or milestone draft holds unsaved text that
-  // navigation would lose. Check-in, Undo and draft-free removal failures can hand off.
+  // navigation would lose. Undo and draft-free removal failures can hand off.
   const saveError = save.isError && <ErrorNotice message={t('pages.membersPage.goals_save_failed')} askAgent={!editing && !krEdit} testId="crew-goals-save-error" />
-
-  const checkRow = (opts: { label: string; checked: boolean; onChange: (v: boolean) => void; extra?: ReactNode; hint?: ReactNode }) => (
-    <div className="border-t border-border first:border-t-0 px-3.5 py-2.5">
-      <div className="flex items-center gap-3">
-        <span className={cn('flex-1 min-w-0 text-[13px]', hasGoal ? 'text-text' : 'text-muted')}>{opts.label}</span>
-        <Toggle checked={opts.checked} disabled={!hasGoal} onChange={opts.onChange} label={opts.label} />
-      </div>
-      {opts.hint && <p className="mt-1 text-[12px] text-muted">{opts.hint}</p>}
-      {opts.checked && opts.extra && <div className="mt-2">{opts.extra}</div>}
-    </div>
-  )
 
   const goalPage = (goal: MemberGoal | undefined) => {
     const linked = goal ? goals.key_results.filter(k => (k.goal_ids ?? []).includes(goal.id)) : []
@@ -624,63 +664,6 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
     </>
   )
 
-  const checkinsPage = (
-    <div className="flex flex-col gap-3" data-testid="crew-goals-checkins-page">
-      {saveError}
-      {!hasGoal && <p className="text-[12.5px] text-muted px-1">{t('pages.membersPage.goals_checkins_need_goal')}</p>}
-      <section className="rounded-2xl border border-border bg-bg overflow-hidden">
-        {checkRow({
-          label: t('pages.membersPage.goals_daily'),
-          checked: sched.daily, onChange: v => setSchedule({ daily: v }),
-        })}
-        {checkRow({
-          label: t('pages.membersPage.goals_weekly'),
-          checked: sched.weekly, onChange: v => setSchedule({ weekly: v }),
-          extra: (
-            <SimpleSelect
-              options={WEEKDAYS.map(String)}
-              optionLabels={WEEKDAYS.map(d => fmtWeekday(d === 0 ? 7 : d, 'long'))}
-              value={String(sched.weekday)}
-              onChange={v => setSchedule({ weekday: Number(v) })}
-              disabled={!hasGoal || !sched.weekly}
-              aria-label={t('pages.membersPage.goals_weekday')}
-              style={PICKER_STYLE}
-            />
-          ),
-        })}
-        {checkRow({
-          label: t('pages.membersPage.goals_monthly'),
-          checked: sched.monthly, onChange: v => setSchedule({ monthly: v }),
-          extra: (
-            <SimpleSelect
-              options={MONTH_DAYS.map(String)}
-              optionLabels={MONTH_DAYS.map(day => t('pages.membersPage.goals_month_day_option', { day }))}
-              value={String(sched.month_day)}
-              onChange={v => setSchedule({ month_day: Number(v) })}
-              disabled={!hasGoal || !sched.monthly}
-              aria-label={t('pages.membersPage.goals_month_day')}
-              style={PICKER_STYLE}
-            />
-          ),
-        })}
-        {anyCheckIn && (
-          <label htmlFor={timeId} className="flex items-center gap-3 border-t border-border px-3.5 py-2.5 text-[13px] text-text">
-            <span className="flex-1">{t('pages.membersPage.goals_time')}</span>
-            <input
-              id={timeId}
-              type="time"
-              aria-label={t('pages.membersPage.goals_time')}
-              value={sched.time}
-              onChange={e => { if (e.target.value) setSchedule({ time: e.target.value }) }}
-              className="h-8 rounded-lg border border-border bg-bg px-2 text-[13px] text-text focus-ring"
-              data-testid="crew-goals-time"
-            />
-          </label>
-        )}
-      </section>
-    </div>
-  )
-
   // The New goal modal: what a goal is and how the crewmate uses one, in the
   // words a first-time user has, then one button that opens the conversation.
   // No text box here: the goal is written down by the crewmate, on its card.
@@ -750,7 +733,6 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
       const goal = pg.id ? goals.goals.find(g => g.id === pg.id) : undefined
       return pg.id && !goal ? (dirty ? gonePage : null) : goalPage(goal)
     }
-    if (pg.kind === 'checkins') return checkinsPage
     const kr = goals.key_results.find(k => k.id === pg.id)
     return kr ? krPage(kr) : (dirty ? gonePage : null)
   }
@@ -808,10 +790,6 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
       </Section>
       {newGoalModal}
 
-      {goals.spend && <SpendCard spend={goals.spend} name={name} />}
-
-      <UsageSection slug={slug} member={member} name={name} />
-
       <Section
         flush
         title={t('pages.membersPage.goals_key_results')}
@@ -835,24 +813,6 @@ export default function CrewGoalsPane({ slug, member, name, onSendToChat, onSent
             {goals.key_results.map(kr => <KeyResultRow key={kr.id} kr={kr} goals={goals.goals} onOpen={() => openPage({ kind: 'kr', id: kr.id })} />)}
           </ul>
         )}
-      </Section>
-
-      {/* Check-ins: the three tiles in a row inside ONE button, the door to the
-          Check-ins page, in a card like its neighbours. */}
-      <Section title={t('pages.membersPage.goals_checkins')} icon={AlarmClock} tone="info" testId="crew-goals-checkins">
-        <div className="flex flex-col gap-2">
-          {!hasGoal && <span className="block text-[12px] text-muted">{t('pages.membersPage.goals_checkins_need_goal')}</span>}
-          <button
-            type="button"
-            onClick={() => openPage({ kind: 'checkins' })}
-            className="grid grid-cols-3 gap-2 w-full text-left rounded-2xl cursor-pointer focus-ring [&:hover>span]:bg-bg-hover"
-            data-testid="crew-goals-checkins-open"
-          >
-            <CheckInTile icon={Sun} tone="warn" label={t('pages.membersPage.goals_daily')} on={sched.daily} status={sched.daily ? sched.time : off} testId="crew-goals-checkin-daily" />
-            <CheckInTile icon={CalendarDays} tone="info" label={t('pages.membersPage.goals_weekly')} on={sched.weekly} status={sched.weekly ? `${fmtWeekday(sched.weekday === 0 ? 7 : sched.weekday, 'short')} · ${sched.time}` : off} testId="crew-goals-checkin-weekly" />
-            <CheckInTile icon={CalendarRange} tone="accent" label={t('pages.membersPage.goals_monthly')} on={sched.monthly} status={sched.monthly ? `${t('pages.membersPage.goals_month_day_option', { day: sched.month_day })} · ${sched.time}` : off} testId="crew-goals-checkin-monthly" />
-          </button>
-        </div>
       </Section>
 
       <Section flush title={t('pages.membersPage.goals_reports')} icon={FileText} tone="warn" testId="crew-goals-reports">

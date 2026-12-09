@@ -344,6 +344,24 @@ describe('every filter dimension answers the three consumers together', () => {
     expect(keys(buildSidebarRows(inputs([titled, linked], { filters: { search: { text: '#70' } } })).filteredSlots)).toEqual(['l'])
   })
 
+  it('finds a title written in another form of the same characters', () => {
+    const decomposed = local('d', { title: 'Cafe\u0301 notes' })
+    const other = local('o', { title: 'lunch' })
+    const found = buildSidebarRows(inputs([decomposed, other], { filters: { search: { text: 'caf\u00e9' } } }))
+    expect(keys(found.filteredSlots)).toEqual(['d'])
+    const ranked = buildSidebarRows(inputs([decomposed, other], {
+      local: { searchRanks: new Map() }, filters: { search: { text: 'caf\u00e9' } },
+    }))
+    expect(keys(ranked.filteredSlots)).toEqual(['d'])
+  })
+
+  it('treats a search box holding only spaces as not searching', () => {
+    const rows = [local('a', { title: 'deploy plan' }), local('b', { title: 'lunch' })]
+    const built = buildSidebarRows(inputs(rows, { filters: { search: { text: '  ' } } }))
+    expect(keys(built.filteredSlots).sort()).toEqual(['a', 'b'])
+    expect(built.filtersNarrowing).toBe(false)
+  })
+
   it('says whether a filter other than the search box narrows the list', () => {
     const rows = [local('a', { tags: ['t1'] }), local('b')]
     expect(buildSidebarRows(inputs(rows, { filters: { search: { text: 'Title' } } })).filtersNarrowing).toBe(false)
@@ -552,8 +570,27 @@ describe('the open chat is exempt from the status chips', () => {
     expect(keys(build(unreadOnly).filteredSlots)).not.toContain('inst-a:open')
   })
 
-  it('gets no pass from a chip that opening a chat does not change', () => {
-    expect(keys(build({ status: { active: new Set<SessionFilterKey>(['running']) } }).filteredSlots)).toEqual([])
+  it('stays listed under In progress after its turn ended, and is not counted on the chip', () => {
+    const rows = build({ status: { active: new Set<SessionFilterKey>(['running']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+    expect(rows.statusCounts.running).toBe(0)
+  })
+
+  it('stays listed under Recent once it is outside the Recent window', () => {
+    const rows = buildSidebarRows(inputs([opened, unreadRow], {
+      local: { openKey: 'open' }, filters: { status: { active: new Set<SessionFilterKey>(['recent']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+  })
+
+  it('gets no pass from Pinned or Conductor mode, which being in a chat does not change', () => {
+    for (const key of ['pinned', 'crew'] as const) {
+      const rows = build({ status: { active: new Set<SessionFilterKey>([key]) } })
+      expect(keys(rows.filteredSlots)).toEqual([])
+      expect(rows.revealBlockingFilters[2].hides(opened)).toBe(true)
+    }
   })
 
   it('is not blamed on the status chips when the search drops it, so a reveal clears only the search', () => {

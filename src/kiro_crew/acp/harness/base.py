@@ -464,6 +464,15 @@ class SessionExtras:
     true only while this gateway serves the loopback site. ``False`` on every other host.
     """
 
+    withheld_servers: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the agent's spec this start withholds.
+
+    Decided by the projection before ``session/new`` (``kas_spec_projection.withheld_servers``),
+    and recorded on the session's MCP report right after each ``begin_session``
+    that uses this payload (``McpSessionReport.record_withheld``). Empty on every
+    other host.
+    """
+
     withdrawn_stub_names: frozenset[str] = frozenset()
     """Session-level stubs the caller selected that this payload does not mount.
 

@@ -496,6 +496,8 @@ class TestPendingInjectionIsSpared:
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         key = "cron:nightly"
         await _idle_session(mgr, key)
+        # Its turn ended long before the tick reads it (``RSS_SETTLE_SECS``).
+        mgr._sessions[key].last_used = float("-inf")
         injecting = {key: 0}
         mgr.set_injection_probe(lambda k: injecting.get(k, 0) > 0)
 
@@ -539,6 +541,8 @@ class TestPendingInjectionIsSpared:
         mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
         key = "cron:nightly"
         await _idle_session(mgr, key)
+        # Its turn ended long before the tick reads it (``RSS_SETTLE_SECS``).
+        mgr._sessions[key].last_used = float("-inf")
         mgr.set_injection_probe(lambda k: False)
         mgr._has_attached_subagents = AsyncMock(return_value=False)  # type: ignore[method-assign]
         recycled = AsyncMock(return_value=True)
@@ -642,7 +646,7 @@ class TestPendingInjectionIsSpared:
         """The seam is worthless unless its one owner fills it.
 
         Read from source rather than by building a gateway: the counter is
-        ``SlackGateway`` state and the install sits in the same constructor that
+        ``GatewayOrchestrator`` state and the install sits in the same constructor that
         mints the manager, so nothing short of that construction exercises it.
         """
         from pathlib import Path

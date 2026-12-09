@@ -80,6 +80,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    LEGACY_LOG_ENTRY_TYPES_KEY,
     LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
     _row_error,
@@ -91,8 +92,8 @@ from kiro_crew.dashboard.handlers import gateway_cutover  # noqa: E402
 from kiro_crew.dashboard.token_auth_app_scope import EXACT_API_ENTRY_MARK  # noqa: E402
 
 #: ``AppContext`` attributes above seam level 1, with the level that publishes each
-#: (app-kit-platform.md §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54, §55). An
-#: app reads them as ``ctx.<seam>`` or feature-detects them with
+#: (app-kit-platform.md §30, §32a, §32b, §36, §40, §44, §48, §49, §50, §51, §53, §54,
+#: §55). An app reads them as ``ctx.<seam>`` or feature-detects them with
 #: ``getattr(<context>, "<seam>", None)``.
 _CONTEXT_SEAMS = {
     "turns": 2,
@@ -123,6 +124,10 @@ _CONTEXT_SEAMS = {
     "artifact_library": 39,
     "chat_launch": 40,
     "host_exports": 41,
+    "slack": 50,
+    "sealed_record": 54,
+    "checkout_start_reservation": 57,
+    "seams": 66,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -137,10 +142,15 @@ _HOST_ROUTE_LEVELS = {
 }
 
 #: Methods of a context seam published after the seam, with the level that publishes
-#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a). They
-#: count where the method is read off that seam of a context (``ctx.turns.pool(...)``).
+#: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
+#: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57) and
+#: ``ctx.spawn.can_require`` (level 64). They count
+#: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
+    "aws_cli.harden_bucket": 51,
+    "slack.link_thread": 58,
+    "spawn.can_require": 64,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,
@@ -275,8 +285,10 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``permissions.sandboxedChildren`` at level 29, ``permissions.githubCli`` at level
     32, ``permissions.awsCli`` at level 33, a ``permissions.api`` entry that admits a
     host route a later level serves, at that level, ``permissions.workflows`` at
-    level 35, ``permissions.members`` at level 36 and ``permissions.hostData`` at level
-    39, 41 with an ``export.*`` entry), the context seams any non-test
+    level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
+    39, 41 with an ``export.*`` entry, ``permissions.unattended`` at level 44,
+    ``permissions.slack`` at level 50 and ``ownerCeilings`` at level 59), the context
+    seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
     each backend SDK name or keyword published above level 7 that any of them
@@ -360,6 +372,12 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.workflows"] = 35
     if permissions.get("members") is True:
         uses["app.json permissions.members"] = 36
+    if permissions.get("unattended") is True:
+        uses["app.json permissions.unattended"] = 44
+    if permissions.get("slack") is True:
+        uses["app.json permissions.slack"] = 50
+    if raw.get("ownerCeilings"):
+        uses["app.json ownerCeilings"] = 59
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         exports = any(str(e).startswith("export.") for e in permissions["hostData"])
         uses["app.json permissions.hostData"] = 41 if exports else 39
@@ -628,24 +646,32 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
-    prefixes = pin.legacy_slot_key_prefixes or _current_legacy_slot_key_prefixes(pin.name)
+    current = _current_pin(pin.name)
+    prefixes = pin.legacy_slot_key_prefixes or (
+        current.legacy_slot_key_prefixes if current is not None else ()
+    )
     if prefixes:
         row[LEGACY_SLOT_KEY_PREFIXES_KEY] = list(prefixes)
+    entry_types = pin.legacy_log_entry_types or (
+        current.legacy_log_entry_types if current is not None else ()
+    )
+    if entry_types:
+        row[LEGACY_LOG_ENTRY_TYPES_KEY] = list(entry_types)
     return row
 
 
-def _current_legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
-    """The legacy slot-key prefixes *name*'s current row carries, or ``()``.
+def _current_pin(name: str) -> AdoptionPin | None:
+    """*name*'s current row, for the keys written by hand that a recompute carries.
 
-    Written by hand, never measured, so a recompute at a new commit carries them from
-    the row it replaces. A name with no row, or no readable table, has none.
+    The legacy slot-key prefixes and log entry types are never measured, so a recompute
+    at a new commit carries them from the row it replaces. A name with no row, or no
+    readable table, has none.
     """
     try:
         document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return ()
-    pin = parse_adoption_pins(document).get(name)
-    return pin.legacy_slot_key_prefixes if pin is not None else ()
+        return None
+    return parse_adoption_pins(document).get(name)
 
 
 def _draft_pin(

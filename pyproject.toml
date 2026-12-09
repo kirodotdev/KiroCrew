@@ -27,7 +27,23 @@ kirocrew = "kiro_crew._bootstrap:main"
 
 [dependency-groups]
 # Pinned dev tool versions for reproducible CI. Bump as needed.
+# `dev` is the group CI installs. It is `dev-base` plus the test-only packages
+# that have no prebuilt wheel on some supported dev hosts, so `make build` can
+# install `dev-base` everywhere and those packages only where a wheel exists.
 dev = [
+    {include-group = "dev-base"},
+    # Same shape as PyJWT in `dev-base`. usearch ships in the optional
+    # `memory-index` extra, which CI never installs, so the memory index tests'
+    # `pytest.importorskip("usearch")` would skip the local backend, the change
+    # log and V2 recall through the index. Declared here so they run; the
+    # runtime dependency stays optional (no manylinux_2_17 wheel). Pinned to the
+    # extra's floor so CI tests the oldest release users can get. Its numkong
+    # dependency ships Linux wheels only for manylinux_2_28, and its sdist does
+    # not compile with the newest GCC Amazon Linux 2 offers, so `make build`
+    # installs this group with --only-binary and carries on when that fails.
+    "usearch==2.26.6",
+]
+dev-base = [
     "pytest==9.0.3",
     # 3.6 runs every test on the worker's main thread; on 3.5 with execnet 2.1 a
     # test can land on a side thread, where signal.signal() raises ValueError.
@@ -71,13 +87,6 @@ dev = [
     # runtime concern for the desktop bundle, NOT a core install_requires. Pinned to
     # the exact version the desktop matrix ships (packaging/build-desktop.sh).
     "imageio-ffmpeg==0.6.0",
-    # Same shape as PyJWT above. usearch ships in the optional `memory-index`
-    # extra, which CI never installs, so the memory index tests'
-    # `pytest.importorskip("usearch")` would skip the local backend, the change
-    # log and V2 recall through the index. Declared here so they run; the
-    # runtime dependency stays optional (no manylinux_2_17 wheel). Pinned to the
-    # extra's floor so CI tests the oldest release users can get.
-    "usearch==2.26.6",
     # Python vulnerability audit, pinned like every other tool here and installed
     # by the SAME `--group dev` step, which is what makes the audit reproducible:
     # the step this replaces ran `pip install pip-audit` with no version, so two
@@ -98,7 +107,7 @@ dev = [
     # second AWS-call style.
     #
     # The version matters rather than merely being bounded: the crew image's own
-    # apps/builtins/aws_control/crew/runtime/container/requirements.txt pins
+    # crew_image/runtime/container/requirements.txt pins
     # boto3==1.35.99, which predates the lambda-microvms service model entirely.
     # A venv carrying both resolutions lands on the older one and the contract
     # test has no model to read. CI keeps them apart -- only the
@@ -133,12 +142,7 @@ line-length = 100
 force-exclude = "/_vendor/|/test/workflows/malicious/"
 
 [tool.isort]
-# `tests` covers the builtin apps' own test packages (e.g.
-# src/kiro_crew/apps/builtins/code_review_sage/tests), imported as
-# `from tests.fixtures import ...` with the app dir as the sys.path root.
-# isort used to infer first-party from the repo-root tests/ directory; that
-# directory was removed in #6577, so the classification is pinned explicitly.
-known_first_party = ["kiro_crew", "tests"]
+known_first_party = ["kiro_crew"]
 
 # required for compatibility with black:
 profile = "black"

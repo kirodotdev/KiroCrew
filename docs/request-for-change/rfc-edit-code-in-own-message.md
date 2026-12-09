@@ -1,10 +1,10 @@
 ---
 title: Edit a code block in your own message, in a code editor inside Edit & resend
-status: in-progress
+status: implemented
 author: amadsalmon, with Kiro Crew
 created: 2026-11-29
-last-audited: 2026-12-02
-audited-at: 51ff75c81b
+last-audited: 2026-12-03
+audited-at: f6b999609c
 doc-pr: 44691
 implementation-prs: [44709]
 tracking-issues: [44637]
@@ -14,14 +14,15 @@ superseded-by: []
 
 # RFC: Edit a code block in your own message
 
-**Status:** in-progress. A maintainer's approval of this document's pull request is
-the design sign-off [#44637](https://github.com/kirodotdev/KiroCrew/issues/44637)
-(`tier:T3`) waits for. The editor is built in
-[#44709](https://github.com/kirodotdev/KiroCrew/pull/44709), which is open; nothing
-of it is on main. It replaces the Edit & resend text box for messages that hold
-code, so the First Principles lane needs this decision on the base branch before
-#44709 lands. Every symbol on main below was read at `51ff75c81b`; the files
-#44709 adds are named as that pull request builds them.
+**Status:** implemented. The one phase landed in
+[#44709](https://github.com/kirodotdev/KiroCrew/pull/44709) (merged 2026-12-02):
+Edit & resend opens each code block of a message that holds code in
+`EditResendCodeView` (`website/src/pages/chat/EditResendCodeView.tsx`), and
+`splitDraft` / `joinDraft` in `website/src/pages/chat/editDraftParts.ts` split and
+rejoin the draft (checked at `f6b999609c`). The design sign-off is
+[#44637](https://github.com/kirodotdev/KiroCrew/issues/44637) (`tier:T3`). The
+Current state section below describes the code before the change, as read at
+`51ff75c81b`.
 
 ## Summary
 
@@ -212,8 +213,8 @@ is ⌘Enter on macOS and Ctrl+Enter elsewhere.
 ## Migration plan
 
 One phase, one pull request after this document:
-[#44709](https://github.com/kirodotdev/KiroCrew/pull/44709), open, which closes
-#44637. It needs #44647, which is on main. It does not wait for #44643 or
+[#44709](https://github.com/kirodotdev/KiroCrew/pull/44709), merged 2026-12-02,
+which closed #44637. It needs #44647, which is on main. It does not wait for #44643 or
 #44644, which change only the code block outside the editor. If the editor
 takes `first-load-0` past its ceiling in `website/scripts/check-bundle-size.mjs`,
 #44709 raises that ceiling by the file's own 5% rule and states the measured

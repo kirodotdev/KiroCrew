@@ -36,6 +36,7 @@ import type { SessionFilterKey } from './types'
 import { SESSION_FILTERS } from './filters'
 import { modelFilterLabel } from './models'
 import { CreatorFilterChip, CreatorFilterSection } from './creatorFilterMenu'
+import { SIDEBAR_SEARCH_INPUT_ID, SIDEBAR_SEARCH_SCOPE_CHIP_ID, sessionSearchPlaceholder } from './searchScope'
 import { DisclosureChevron } from './chrome'
 import { keepRowInMenuView } from '../../lib/menuRowReveal'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -163,10 +164,10 @@ export const FOLDER_SORT_LABEL_KEY: Record<FolderSortMode, string> = {
  *  runs-elsewhere chips, mounted only where InstanceTabBar is not: an embedded pane (the bar never
  *  polls there) and a top-level /embed/* route (that layout has no top bar).
  *  Everywhere else the bar shows the same failure, so a second notice would
- *  duplicate it. Both surfaces stay silent on exactly one denial, decided by
- *  the shared `isInstancesDisabledError`: the gateway's own `instances_disabled`
- *  403 (the feature is simply off). The route's other 403s (non-owner,
- *  Slack-origin) are real authorization failures and show on both. */
+ *  duplicate it. Both stay silent on two denials: `instances_disabled` (the feature
+ *  is off, `isInstancesDisabledError`) and `owner_only` (the list is not this
+ *  person's to read, `isPermissionRefusal`). The route's other 403s
+ *  (Slack-origin) are real authorization failures and show on both. */
 function RemoteCrewNamesError() {
   const { pathname } = useLocation()
   const topBarAbsent = isEmbeddedPane() || pathname.startsWith('/embed/')
@@ -176,7 +177,7 @@ function RemoteCrewNamesError() {
     queryFn: () => api.listInstances(),
     enabled: topBarAbsent,
   })
-  if (!topBarAbsent || !error || isInstancesDisabledError(error)) return null
+  if (!topBarAbsent || !error || isInstancesDisabledError(error) || isPermissionRefusal(error)) return null
   // Lead with what failed in product terms; the server's text follows it.
   const detail = errMessage(error)
   return (
@@ -232,9 +233,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         // search row (components/SearchFilterBar), also mounted by the Crew
         // Members roster.
       <SearchFilterBar
-        placeholder={i18nT('pages.chatSidebar.search_sessions')}
+        placeholder={sessionSearchPlaceholder(shell.searchScope)}
         clearLabel={i18nT('pages.chatSidebar.clear_search')}
-        value={slotFilter}
+        value={slotFilter} id={SIDEBAR_SEARCH_INPUT_ID}
+        aria-describedby={shell.searchScope.folder ? SIDEBAR_SEARCH_SCOPE_CHIP_ID : undefined}
         onChange={setSlotFilter}
         trailingCount={availableLanes.length > 1 ? 2 : 1}
         trailing={(
@@ -246,19 +248,21 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
              *  Hidden entirely when only the tree is available, which is the
              *  pre-existing "no folders, nothing to flatten" case. */}
             {availableLanes.length > 1 && (
-            <button
-              type="button"
-              className={`relative w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors border-none ${lane !== 'tree' ? 'text-accent bg-accent-subtle' : 'text-muted hover:text-text hover:bg-bg-hover bg-transparent'}`}
+            <IconButton
+              /* This row's 24px box and lane tint, with no press scale, like the funnel beside it. */
+              className={`relative w-6 h-6 p-0 flex items-center justify-center transition-colors active:scale-100 ${lane !== 'tree' ? 'text-accent bg-accent-subtle hover:text-accent hover:bg-accent-subtle' : ''}`}
               onClick={cycleLane}
-              /* Both strings describe the ACTION and are derived from `nextLane`, not
+              /* The name describes the ACTION and is derived from `nextLane`, not
                * from the lane in view: this is the feature's only entry point, so a
                * label naming the current lane tells every user -- and every screen
                * reader -- that the press goes somewhere it does not.
                *
                * With a board configured the toggle flattens INSIDE each column rather
                * than producing the single flat lane, so the copy must not promise
-               * "all chats without folders" (one combined list). */
-              title={laneSwitchLabel}
+               * "all chats without folders" (one combined list).
+               *
+               * No `title`: `IconButton` shows this name as its hint, on hover and
+               * on keyboard focus, where a native tooltip never shows. */
               aria-label={laneSwitchLabel}
               /* NOT `aria-pressed`. This cycles three positions, and a boolean would
                * announce the same "pressed" for conductor and for flat -- two different
@@ -274,8 +278,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                 * dissolve is what says "the same button changed" instead.
                 *
                 * The icon takes no pointer events, so the node under the cursor is the
-                * button that carries the `title`, never the animated span: the native
-                * tooltip then reads the same plain element the funnel beside it does. */}
+                * button that carries the hint's handlers, never the animated span. */}
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={conductorView ? 'conductor' : 'list'}
@@ -289,7 +292,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   {conductorView ? <ListTree size={14} /> : <List size={14} />}
                 </motion.span>
               </AnimatePresence>
-            </button>
+            </IconButton>
             )}
             <DropdownMenu open={filterSortOpen !== false} onOpenChange={setFilterSortOpen}>
               <DropdownMenuTrigger asChild>

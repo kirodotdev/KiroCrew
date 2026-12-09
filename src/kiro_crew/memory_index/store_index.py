@@ -15,10 +15,20 @@ This is the part every backend shares, and where the guarantees live:
 - **One embedding space.** A build records the store's embedding signature; a
   store whose signature changed rebuilds.
 
-``memory.index.mode`` decides whether any of it runs: ``off`` (default) never
-builds and keeps no change log, ``shadow`` builds and compares the index's
-candidates with the scan's answer without changing it, ``on`` answers from the
-index whenever it is ready.
+``memory.index.mode`` decides whether any of it runs: ``on`` (the config default)
+answers from the index whenever it is ready, ``off`` never builds and keeps no
+change log, ``shadow`` builds and compares the index's candidates with the scan's
+answer without changing it. A store opened without settings reads ``off``.
+
+**Follower.** A store opened with ``_index_follower`` set (a recall-pool child,
+:mod:`kiro_crew.recall_pool_v2`) never writes the store or the index directory for
+its index: it does not take the directory, install, trim or strip the change log.
+It opens the generation the owner saved read-only (``local.open_saved``: the vector
+file memory-mapped, so every follower shares those pages) and keeps the changes
+since that save in memory, caught up from the log the owner keeps; when nothing
+usable is saved, or the log does not reach back to the save, it builds its own
+index in memory. With no log installed it scans. The owner saves its vectors
+before it trims the log, so the saved file always covers what the log dropped.
 """
 
 from __future__ import annotations
@@ -27,6 +37,7 @@ import logging
 import math
 import struct
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -39,9 +50,10 @@ from kiro_crew.memory_index.contract import (
     IndexDoc,
     IndexQuery,
     MemoryIndex,
+    MemoryIndexError,
     StoreRef,
 )
-from kiro_crew.memory_index.registry import create_index_backend
+from kiro_crew.memory_index.registry import create_index_backend, missing_dependency
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -64,7 +76,14 @@ TERMS_K: Final = 4096
 #: i8 scalars move a cosine by up to about this much, and recall re-scores every
 #: candidate from the store's float32 vector.
 FLOOR_MARGIN: Final = 0.02
+#: How often a follower holding its own build looks for the owner's save.
+SAVED_PROBE_SECS: Final = 5.0
+#: Longest a follower waits for the owner's first save before it builds its own.
+OWNER_SAVE_WAIT_SECS: Final = 60.0
 _EMBED_SIG_KEY: Final = "embedding_space_sig"
+#: The store connection's own busy timeout (``vector_memory_lifecycle._BUSY_TIMEOUT_MS``),
+#: put back after the change-log install's no-wait attempt.
+_STORE_BUSY_TIMEOUT_MS: Final = 5000
 _INDEX_DIR_SUFFIX: Final = ".index"
 
 # One background build at a time per process, across stores: a build is CPU-heavy
@@ -197,6 +216,12 @@ class StoreIndex:
         #: Build in a spawned child (its own interpreter lock) when the backend can
         #: adopt a generation written elsewhere; otherwise on this thread.
         self.in_child = True
+        #: Read-only on the store: see "Follower" in the module docstring.
+        self.follower = bool(getattr(store, "_index_follower", False))
+        #: A follower that built its own index looks for the owner's save at most
+        #: this often, and keeps the save it found for the next build.
+        self._saved_probe_at = 0.0
+        self._saved: Any = None
         #: Bound the wait for a child independently of the caller's deadline.
         self.child_timeout = CHILD_TIMEOUT_SECS
         #: ``shadow`` comparisons: kind -> [rows checked, rows the index missed].
@@ -228,6 +253,8 @@ class StoreIndex:
         )
 
     def _index_dir(self) -> str | None:
+        if self.follower:
+            return None
         path = getattr(self._store, "_db_path", None)
         return str(path) + _INDEX_DIR_SUFFIX if path else None
 
@@ -236,15 +263,21 @@ class StoreIndex:
         with store._db_lock:
             if changelog.is_installed(store.db, store._lineage):
                 return True
+            if self.follower:
+                return False  # the owner installs it; until then this process scans
             if store.db.in_transaction:
                 return False  # never install inside, or roll back, someone else's write
+            # This runs on a recall's path, so it never waits for another
+            # connection's write lock: a busy store scans now and installs the log on a
+            # later recall.
+            store.db.execute("PRAGMA busy_timeout=0")
             try:
                 store.db.execute("BEGIN IMMEDIATE")
             except Exception:
-                logger.warning(
-                    "memory index: change log install skipped (store busy)", exc_info=True
-                )
+                logger.debug("memory index: change log install skipped (store busy)", exc_info=True)
                 return False
+            finally:
+                store.db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
             try:
                 changelog.install(store.db, store._lineage)
                 store.db.execute("COMMIT")
@@ -260,6 +293,48 @@ class StoreIndex:
             self._space = self._current_space()
             self._drop_backend()
         return True
+
+    def _dependency_missing(self) -> bool:
+        """Whether the backend cannot open here; marks the open failed when so.
+
+        Checked before the change log is installed, so a host without the backend's
+        package never writes to the store for an index it cannot open. Logged once
+        per store, as a failed open is, and retried after an install
+        (:func:`note_backend_installed`).
+        """
+        # Read before the probe: an install that finishes during it must still
+        # read as newer than this failure, so the next recall retries the open.
+        installs = _backend_installs
+        missing = missing_dependency(self.settings.backend)
+        if not missing:
+            return False
+        self._failed = missing
+        self._open_failed = True
+        self._open_failed_at = installs
+        logger.info("memory index: %s; recall scans this store", missing)
+        return True
+
+    def _strip_log_now(self) -> None:
+        """Strip a change log an earlier run installed, never waiting for the write lock.
+
+        For the owner of a store whose backend cannot open: nothing would trim the log,
+        and every write would grow it. Creates nothing.
+        shortcut: a busy store keeps its log until the next start or install retries
+        the open; retry on later recalls if a log left that way is seen to grow.
+        """
+        if self.follower:
+            return  # the owner's index reads this log; only the owner strips it
+        # Every statement on the store's shared connection runs under its lock; the
+        # caller (``_usable``) holds it already, and the lock is reentrant.
+        with self._store._db_lock:
+            db = self._store.db
+            if not changelog.is_present(db):
+                return
+            db.execute("PRAGMA busy_timeout=0")
+            try:
+                changelog.strip_now(db)
+            finally:
+                db.execute(f"PRAGMA busy_timeout={_STORE_BUSY_TIMEOUT_MS}")
 
     def _drop_backend(self) -> None:
         """Forget the open backend and close it, best effort: a derived index that
@@ -302,6 +377,8 @@ class StoreIndex:
             return None
         if not self._own_index_dir():
             return None
+        # Read before the open, for the reason _dependency_missing gives.
+        installs = _backend_installs
         try:
             backend = create_index_backend(self.settings.backend)
             backend.open(
@@ -314,14 +391,18 @@ class StoreIndex:
         except Exception as exc:
             self._failed = f"{type(exc).__name__}: {exc}"
             self._open_failed = True
-            self._open_failed_at = _backend_installs
+            self._open_failed_at = installs
             logger.warning(
-                "memory index: backend %r did not open", self.settings.backend, exc_info=True
+                "memory index: backend %r did not open",
+                self.settings.backend,
+                # A missing dependency is one line, not a traceback per store.
+                exc_info=not isinstance(exc, MemoryIndexError),
             )
             # This process owns the index, so nothing else reads the log: drop it
             # rather than let every write grow it with no index to trim it.
-            with self._store._db_lock:
-                changelog.strip_now(self._store.db)
+            if not self.follower:
+                with self._store._db_lock:
+                    changelog.strip_now(self._store.db)
             return None
         self._backend = backend
         status = backend.status()
@@ -369,6 +450,8 @@ class StoreIndex:
 
     def _catch_up(self, backend: MemoryIndex) -> bool:
         """Apply logged changes the backend has not seen. False: too many, rebuild."""
+        if self.follower and self._own_build(backend) and self._found_owner_save():
+            return False  # rebuild: the next build swaps the owner's save in
         store = self._store
         applied = backend.status().applied_seq
         with store._db_lock:
@@ -382,6 +465,12 @@ class StoreIndex:
                 return False  # trimmed past what this index saw
             changes = changelog.changes_after(store.db, applied, CATCH_UP_MAX + 1)
         if len(changes) > CATCH_UP_MAX:
+            return False
+        if self.follower and _overlay_size(backend) + len(changes) > CATCH_UP_MAX:
+            return False  # reopen the owner's newer save rather than hold every change
+        if not changes or changes[0][0] != applied + 1:
+            # Seqs are gapless, so a missing first row was trimmed by the owner
+            # before this index saw it (a follower lags the owner): rebuild.
             return False
         live, gone = self._docs_for(changes)
         last = changes[-1][0] if changes else current
@@ -402,6 +491,12 @@ class StoreIndex:
         from kiro_crew.memory_index.local import LocalIndex
 
         store = self._store
+        if self.follower and isinstance(backend, LocalIndex):
+            saved, self._saved = self._saved, None
+            if saved is None:
+                saved = self._await_owner_save()
+            if saved is not None:
+                return saved
         if isinstance(backend, LocalIndex) and backend.index_root is not None and self.in_child:
             from kiro_crew.memory_index.build_child import run_build_in_child
 
@@ -417,6 +512,70 @@ class StoreIndex:
                 return backend.adopt(built[0], build_seq=built[1])
         docs, seq = snapshot_docs(str(store._db_path), store._embedding_dim)
         return backend.rebuild(iter(docs), build_seq=seq)
+
+    def _owner_saved(self) -> Any:
+        """A follower's build: the owner's saved generation opened read-only
+        (``local.open_saved``), when the change log still holds every change since
+        it was saved. ``None``: build from the store instead."""
+        from kiro_crew.memory_index.local import open_saved
+
+        path = getattr(self._store, "_db_path", None)
+        if not path:
+            return None
+        handle = open_saved(str(path) + _INDEX_DIR_SUFFIX, self._space)
+        if handle is None:
+            return None
+        seq = handle.build_seq  # type: ignore[attr-defined]
+        store = self._store
+        with store._db_lock:
+            current = changelog.current_seq(store.db)
+            oldest = changelog.oldest_seq(store.db)
+        if current < seq or (oldest and oldest > seq + 1) or current - seq > CATCH_UP_MAX:
+            handle.gen.close()  # type: ignore[attr-defined]
+            return None
+        return handle
+
+    def _await_owner_save(self) -> Any:
+        """The owner's save, waiting up to :data:`OWNER_SAVE_WAIT_SECS` while the
+        owner has an index directory but no usable save yet (its first build is
+        running): building a second copy here would hold that memory twice."""
+        import os
+
+        path = getattr(self._store, "_db_path", None)
+        if os.name == "nt":
+            return None  # Windows readers build their own (``local.open_saved``)
+        root = str(path) + _INDEX_DIR_SUFFIX if path else ""
+        deadline = time.monotonic() + OWNER_SAVE_WAIT_SECS
+        while True:
+            saved = self._owner_saved()
+            if saved is not None or self._closed or not root or _has_saved_vectors(root):
+                # A save that exists but was refused (another space, a log that does
+                # not reach back to it) does not change by waiting.
+                return saved
+            if not os.path.isfile(os.path.join(root, "current")):
+                return None
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)  # flake-ok: polls for another process's build, bounded
+
+    @staticmethod
+    def _own_build(backend: MemoryIndex) -> bool:
+        """Whether *backend* holds an index built in this process (not a save it reads)."""
+        from kiro_crew.memory_index.local import LocalIndex
+
+        return isinstance(backend, LocalIndex) and not backend.reads_saved()
+
+    def _found_owner_save(self) -> bool:
+        """A follower that built its own index (the owner had saved none yet) finds
+        the owner's save once one appears, checked every :data:`SAVED_PROBE_SECS`."""
+        now = time.monotonic()
+        if self._saved is not None:
+            return True
+        if now - self._saved_probe_at < SAVED_PROBE_SECS:
+            return False
+        self._saved_probe_at = now
+        self._saved = self._owner_saved()
+        return self._saved is not None
 
     def _build(self) -> None:
         try:
@@ -447,6 +606,21 @@ class StoreIndex:
                 self._building = False
 
     def _trim(self, upto: int) -> None:
+        if self.follower:
+            return  # the owner trims what its own index applied
+        from kiro_crew.memory_index.local import LocalIndex
+
+        backend = self._backend
+        if isinstance(backend, LocalIndex):
+            # A follower reads the saved generation and catches up from the log, so
+            # the saved vectors must cover what the trim drops.
+            try:
+                backend.save_saved_vectors()
+            except Exception:
+                logger.debug(
+                    "memory index: vector save before trim failed; keeping the log", exc_info=True
+                )
+                return
         store = self._store
         with store._db_lock:
             if store.db.in_transaction:
@@ -494,6 +668,9 @@ class StoreIndex:
                 # Only the owner reads and trims the log, so only the owner installs
                 # it: a second process on the store scans and leaves the file alone.
                 if not self._own_index_dir():
+                    return None
+                if self._backend is None and self._dependency_missing():
+                    self._strip_log_now()
                     return None
                 if not self._ensure_log():
                     return None
@@ -569,6 +746,15 @@ class StoreIndex:
             return None
         return found
 
+    def warm_state(self) -> str:
+        """``ready`` when a search now is answered by the index (caught up first),
+        ``building`` while a build runs (one is started if needed), ``scan`` when
+        this process cannot use an index (it did not open, or no change log)."""
+        if self._usable() is not None:
+            return "ready"
+        with self._lock:
+            return "building" if self._building else "scan"
+
     def record_fallback(self, kind: str) -> None:
         """Count a search the index handed back to the scan."""
         self.fallbacks[kind] = self.fallbacks.get(kind, 0) + 1
@@ -577,6 +763,9 @@ class StoreIndex:
         with self._lock:
             self._closed = True
             self._ready = False
+            saved, self._saved = self._saved, None
+            if saved is not None:
+                saved.gen.close()
             try:
                 self._drop_backend()
             finally:
@@ -590,6 +779,30 @@ class StoreIndex:
                     release_lock(self._owner_fd)
                     os.close(self._owner_fd)
                     self._owner_fd = None
+
+
+def _has_saved_vectors(index_dir: str) -> bool:
+    """Whether the generation ``current`` names under *index_dir* has its vectors
+    saved; one that has not is still being built by its owner."""
+    import os
+
+    try:
+        with open(os.path.join(index_dir, "current"), encoding="utf-8") as pointer:
+            name = pointer.read().strip()
+    except OSError:
+        return False
+    from kiro_crew.memory_index.local import _is_generation_name
+
+    return _is_generation_name(name) and os.path.isfile(
+        os.path.join(index_dir, name, "vectors.usearch")
+    )
+
+
+def _overlay_size(backend: MemoryIndex) -> int:
+    """Docs a read-only saved generation holds in memory (``local.open_saved``)."""
+    from kiro_crew.memory_index.local import LocalIndex
+
+    return backend.overlay_size() if isinstance(backend, LocalIndex) else 0
 
 
 def _discard(backend: MemoryIndex, handle: Any) -> None:
@@ -666,6 +879,8 @@ def index_log_unwanted(store: VectorMemoryStore) -> bool:
     the change log: nothing trims it any more, so ``init()`` strips it. A store
     opened with no config must not strip the log another process relies on."""
     settings = getattr(store, "_index_settings", None)
+    if getattr(store, "_index_follower", False):
+        return False
     return settings is not None and settings.mode == "off" and changelog.is_present(store.db)
 
 
@@ -680,7 +895,8 @@ def index_for(store: VectorMemoryStore) -> StoreIndex | None:
                 store._memory_index = None
                 # Switched off while running: nothing trims the log from here on.
                 # An index turned back on reinstalls it and rebuilds.
-                changelog.strip_now(store.db)
+                if not current.follower:
+                    changelog.strip_now(store.db)
             return None
         if (
             current is None

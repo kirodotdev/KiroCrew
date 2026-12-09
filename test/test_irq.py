@@ -631,6 +631,59 @@ def test_window_closes_when_everything_in_flight_clears():
     assert isinstance(_verdict(probe, coalesce_secs=_COALESCE), Skip)
 
 
+def _count_state_writes(monkeypatch) -> list:
+    """Record every ``save_state`` call while still writing through to disk."""
+    import kiro_crew.irq as irq_mod
+
+    writes: list = []
+    real = irq_mod.save_state
+
+    def counting(path, state) -> bool:
+        writes.append(path)
+        return real(path, state)
+
+    monkeypatch.setattr(irq_mod, "save_state", counting)
+    return writes
+
+
+@pytest.mark.parametrize("coalesce_secs", [0, _COALESCE], ids=["window-off", "window-on"])
+def test_quiet_ticks_do_not_rewrite_unchanged_state(monkeypatch, coalesce_secs):
+    """A quiet tick that leaves the state as it found it does not write.
+
+    Every armed watch ticks on a schedule, and a settled one ticks quietly almost
+    every time, so a rewrite there costs a temp file and a rename per tick per
+    watch for bytes the file already holds. A tick that DOES change the state
+    still writes, or the next tick would act on stale memory.
+    """
+    writes = _count_state_writes(monkeypatch)
+    quiet = [Tick(epoch="e1", observations=[], pending=0) for _ in range(4)]
+    probe = ScriptedProbe(quiet + [Tick(epoch="e2", observations=[], pending=0)])
+
+    assert isinstance(_verdict(probe, coalesce_secs=coalesce_secs), Skip)
+    assert len(writes) == 1, "the first tick records the epoch"
+    for _ in range(3):
+        assert isinstance(_verdict(probe, coalesce_secs=coalesce_secs), Skip)
+    assert len(writes) == 1, f"{len(writes) - 1} rewrites of unchanged state on 3 quiet ticks"
+
+    assert isinstance(_verdict(probe, coalesce_secs=coalesce_secs), Skip)
+    assert len(writes) == 2, "a quiet tick that changes the state must still write it"
+    assert load_state(state_path("test-kind", "sub-1", "job-1"))["epoch"] == "e2"
+
+
+def test_a_tick_holding_a_window_still_writes_every_tick(monkeypatch):
+    """A held window is written on every tick even when nothing in it changed:
+    that write is what tells the kernel whether the window can be remembered,
+    and an unrememberable window has to be delivered instead of held."""
+    writes = _count_state_writes(monkeypatch)
+    probe = ScriptedProbe(
+        [Tick(epoch="e1", observations=[_wake("red:a")], pending=3) for _ in range(3)]
+    )
+    for tick in range(3):
+        before = len(writes)
+        assert isinstance(_verdict(probe, coalesce_secs=999), Skip)
+        assert len(writes) > before, f"tick {tick} held the window without writing it"
+
+
 def test_unwritable_state_delivers_instead_of_swallowing_the_window():
     """A window has to REMEMBER when it opened, so an unwritable state directory
     does not merely degrade coalescing -- it destroys it: every subprocess

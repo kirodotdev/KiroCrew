@@ -108,9 +108,7 @@ async def test_the_mint_still_refuses_what_it_refused(monkeypatch: pytest.Monkey
         assert "document" not in await resp.json()
 
 
-# ---------------------------------------------------------------------------
 # The bootstrap, run for real under node
-# ---------------------------------------------------------------------------
 
 #: A frame window: what it posts is recorded; an appended inline module is run as a
 #: data: module (what a browser does with a nonce'd inline module script).

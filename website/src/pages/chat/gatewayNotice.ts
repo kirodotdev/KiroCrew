@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../../types'
 
+import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { isRetryNotice } from '../../lib/retryNotice'
 import type { NoticeTone } from './NoticeCard'
@@ -111,6 +112,10 @@ const NOTICE_FAMILIES = {
   member_rebind_kept_agent: { role: 'notice', card: 'notice', tone: 'info' },
   member_harness_elsewhere: { role: 'notice', card: 'notice', tone: 'info' },
   agent_no_tools: { role: 'notice', card: 'notice', tone: 'info' },
+  mcp_client_secret_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_client_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_organization_sign_in_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_organization_sign_in_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_mode_changed: { role: 'notice', card: 'notice', tone: 'info' },
   harness_task_completed: { role: 'notice', card: 'notice', tone: 'info' },
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -140,7 +145,10 @@ const NOTICE_FAMILIES = {
   capability_tool_limits_unsupported: { role: 'error', card: 'error' },
   kas_signed_out: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
+  install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
+  credentials_refused: { role: 'error', card: 'error' },
+  credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
 } as const satisfies Record<string, Family>
 
@@ -216,6 +224,10 @@ const COPY_KEY = {
   member_rebind_kept_agent: 'pages.chat.gatewayNotice.member_rebind_kept_agent',
   member_harness_elsewhere: 'pages.chat.gatewayNotice.member_harness_elsewhere',
   agent_no_tools: 'pages.chat.gatewayNotice.agent_no_tools',
+  mcp_client_secret_needed_single: 'pages.chat.gatewayNotice.mcp_client_secret_needed_single',
+  mcp_client_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_secret_needed_several',
+  mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single',
+  mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several',
   harness_mode_changed: 'pages.chat.gatewayNotice.harness_mode_changed',
   harness_task_completed: 'pages.chat.gatewayNotice.harness_task_completed',
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
@@ -245,7 +257,10 @@ const COPY_KEY = {
   capability_tool_limits_unsupported: 'pages.chat.gatewayNotice.capability_tool_limits_unsupported',
   kas_signed_out: 'pages.chat.gatewayNotice.kas_signed_out',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
+  install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
+  credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
+  credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
 } as const satisfies Record<GatewayNoticeToken, string>
 
@@ -470,6 +485,10 @@ const LEGACY: readonly Legacy[] = [
     token: 'session_reconnect_give_up',
   },
   { re: /^⟳ The agent could not load its cloud credentials — restarting it to load them again…$/u, token: 'credentials_reloading' },
+  {
+    re: /^The agent still could not load its cloud credentials after a restart\. Fix them first\. The provider said: (?<detail>.+) Then send your message again\.$/u,
+    token: 'credentials_reload_failed',
+  },
   {
     re: /^⟳ Preserved model reasoning no longer matches this conversation — rebuilding the model session from this chat and retrying once…$/u,
     token: 'reasoning_mismatch_rebuilding',
@@ -775,7 +794,38 @@ function copyOf({ token, args }: Shape): string {
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
+}
+
+/** The organization rows' copy when the row names its identity provider. The
+ *  client-secret rows have no identity provider, so they map to their own key. */
+const MCP_AUTH_BLOCKED_IDP_KEY = {
+  mcp_client_secret_needed_single: null,
+  mcp_client_secret_needed_several: null,
+  mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single_idp',
+  mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several_idp',
+} as const satisfies Partial<Record<GatewayNoticeToken, string | null>>
+
+/**
+ * The copy of an MCP server row that waits for a client secret or the
+ * organization sign-in (`chat_turn/mcp_auth_blocked_notice.py`). `servers` is a
+ * JSON list of the names shown, joined in the reader's language with the count
+ * `more` leaves out; `idp` picks the wording that names the identity provider.
+ */
+function mcpAuthBlockedCopy(token: keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args: Args): string {
+  let servers: string[] = []
+  try {
+    const parsed: unknown = typeof args.servers === 'string' ? JSON.parse(args.servers) : []
+    if (Array.isArray(parsed)) servers = parsed.filter((s): s is string => typeof s === 'string' && s !== '')
+  } catch {
+    servers = []
+  }
+  const more = typeof args.more === 'number' && args.more > 0 ? args.more : 0
+  const names = fmtList([...servers, more ? i18nT('pages.chatPage.mcp_sign_in_needed_more', { count: more }) : ''])
+  const idp = typeof args.idp === 'string' ? args.idp : ''
+  const withIdp = MCP_AUTH_BLOCKED_IDP_KEY[token]
+  return i18nT(idp && withIdp ? withIdp : COPY_KEY[token], { names, idp })
 }
 
 /**
