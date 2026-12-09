@@ -3,8 +3,8 @@ title: Lesson headlines -- when the standing rules outgrow the session-start bud
 status: draft
 author: javenciu
 created: 2026-12-08
-last-audited: 2026-12-08
-audited-at: a9d10cd1f1
+last-audited: 2026-12-09
+audited-at: 688dc711a8
 doc-pr: null
 implementation-prs: []
 tracking-issues: [20445]
@@ -46,7 +46,7 @@ leaves 114 out with no text (77 and 123 with a first message). With this setting
 
 ### 2.1 What main does today
 
-Read at `a9d10cd1f1`; names, not line numbers.
+Read at `688dc711a8`; names, not line numbers.
 
 - `context_assembly/store_admission.py` `_lessons_renderer` asks the store for the two lesson tiers
   with window-independent budgets: the rule tier gets `_LESSONS_STARTUP_CAP` (37,000 characters,
@@ -287,10 +287,6 @@ This RFC goes first as a docs-only pull request.
    form never changes the lesson's key. Sends: a caller that omits the optional `headline` behaves as
    today, stored lessons keep the derived headline and nothing is backfilled. It adds a persisted
    field, which CONTRIBUTING counts as a large change; this RFC is the design record it needs.
-
-Not in this stack: the topic index's `render` stops at the first topic line that does not fit
-(`break`) and holds room for a "more" line it may not write. Under slice 1 it renders into less room
-more often, so that margin case is more likely. It is a separate bug fix for its own pull request.
 
 ## 7. Backward compatibility
 
