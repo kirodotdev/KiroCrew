@@ -280,24 +280,28 @@ class TestRemintKeepsTheStoredMuteAndThreshold:
         from kiro_crew.dashboard.cron_inject import ensure_cron_slot
 
         state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
-        state.conversation_log.update_metadata("cron:job42", {field: True})
+        await asyncio.to_thread(state.conversation_log.update_metadata, "cron:job42", {field: True})
         await ensure_cron_slot(state, _job())
         await asyncio.to_thread(_save_run, state, "run two")
         slot = state.get_slot("cron-job42")
         assert slot is not None and getattr(slot, field) is True
-        assert state.conversation_log.get_metadata("cron:job42").get(field) is True
+        meta = await asyncio.to_thread(state.conversation_log.get_metadata, "cron:job42")
+        assert meta.get(field) is True
 
     @pytest.mark.asyncio
     async def test_run_start_keeps_the_threshold(self, tmp_path, monkeypatch) -> None:
         from kiro_crew.dashboard.cron_inject import ensure_cron_slot
 
         state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
-        state.conversation_log.update_metadata("cron:job42", {"autocompact_pct": 60.0})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, "cron:job42", {"autocompact_pct": 60.0}
+        )
         await ensure_cron_slot(state, _job())
         await asyncio.to_thread(_save_run, state, "run two")
         slot = state.get_slot("cron-job42")
         assert slot is not None and slot.autocompact_pct == 60.0
-        assert state.conversation_log.get_metadata("cron:job42")["autocompact_pct"] == 60.0
+        meta = await asyncio.to_thread(state.conversation_log.get_metadata, "cron:job42")
+        assert meta["autocompact_pct"] == 60.0
         # The session manager's override map is process-local: the minted tab pushes
         # the threshold there, or the session compacts at the global one.
         state.sessions.set_autocompact_pct.assert_any_call("cron:job42", 60.0)
