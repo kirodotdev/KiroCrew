@@ -162,7 +162,7 @@ async def test_a_step_waiting_for_a_person_and_the_answer_each_reach_the_chat_li
         await router.answer_question(router.questions()[0]["key"], {"tc-9": ["MySQL"]})
     timers.settle()
 
-    # Then: it went out again with chat-1 no longer needing the person
+    # Then: it went out again with chat-1 not needing the person
     assert state.needs_you[-1:] == [False]
 
 
