@@ -366,6 +366,8 @@ export const PLACEMENT_WAIT_MS = 60_000
 export class NotDrawable extends Error {}
 /** The server's catch-up of the layout failed: the read stops, the picture stays. */
 export class CatchUpFailed extends Error {}
+/** The store's layout build failed with no layout to serve, until the server's next try. */
+export class BuildFailed extends Error {}
 
 /** Whether an overview reports a catch-up still running. */
 export const catchingUp = (o: GraphOverview | null | undefined): o is GraphOverview & { catchup: GraphCatchUp } =>
@@ -481,6 +483,7 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
     if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
     o = await poll(() => api.memoryGraphOverview(store), opts, wait)
   }
+  if (o.status === 'failed') throw new BuildFailed()
   // A forced read (Refresh) takes the layout once the server's
   // pass that covers it has ended (`pass_done` >= `pass_asked`), whatever else
   // the store or other readers do, at most REFRESH_WAIT_MS; so the picture is

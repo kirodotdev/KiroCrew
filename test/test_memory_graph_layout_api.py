@@ -1133,6 +1133,42 @@ async def test_a_request_during_a_build_answers_at_once_without_waiting(env, mon
     assert isinstance(graph._build.proc, _StuckBuild)
 
 
+class _FailedBuild(_HeldBuild):
+    """A build child that already exited with an error."""
+
+    def poll(self):
+        return 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["overview", "nodes", "search", "select"])
+async def test_a_failed_first_build_answers_failed_until_the_next_try(env, monkeypatch, route):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    spawned: list[_FailedBuild] = []
+    monkeypatch.setattr(
+        memory_graph_service.gl,
+        "spawn_rebuild",
+        lambda *_a: spawned.append(_FailedBuild()) or spawned[-1],
+    )
+    clock = [1000.0]
+    monkeypatch.setattr(memory_graph_service, "_retry_clock", lambda: clock[0])
+    handler = getattr(api, f"api_memory_graph_{route}")
+    # A failed build answers failed, and starts none, until the retry wait.
+    for after, status, builds in [
+        (0.0, memory_graph_service.STATUS_BUILDING, 1),
+        (0.0, memory_graph_service.STATUS_FAILED, 1),
+        (memory_graph_service.BUILD_RETRY_SECS - 0.5, memory_graph_service.STATUS_FAILED, 1),
+        (memory_graph_service.BUILD_RETRY_SECS, memory_graph_service.STATUS_BUILDING, 2),
+    ]:
+        clock[0] = 1000.0 + after
+        if route == "select":
+            body = await _select(env, name, [[0, -1e9, -1e9, 1e9, 1e9]], q="zebra")
+        else:
+            body = await _get(env, handler, name, bbox=EVERYWHERE, q="zebra")
+        assert (body["status"], len(spawned)) == (status, builds)
+
+
 @pytest.mark.asyncio
 async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_starts(env, monkeypatch):
     name = "member-alice"
@@ -1415,7 +1451,7 @@ async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_em
     # not try that store again; the read path retries on its own clock.
     memory_graph_service.graph_for(_db(env, "default"))._build.proc.kill()
     body = await _get(env, api.api_memory_graph_overview, "default")
-    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert body["status"] == memory_graph_service.STATUS_FAILED
     assert memory_graph_service.graph_for(_db(env, "default"))._build is None
     assert memory_graph_service.start_due_build(stores) is False
     assert started == [_db(env, "default")]
@@ -1559,9 +1595,9 @@ async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatc
         return _ExitedBuild(1)
 
     _spawned(monkeypatch, failed)
-    for _ in range(2):
+    for status in (memory_graph_service.STATUS_BUILDING, memory_graph_service.STATUS_FAILED):
         body = await _get(env, api.api_memory_graph_overview, name)
-        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        assert body["status"] == status
 
     assert not outs[0].exists()
     # Untied, the journal waits for the next build's start.
@@ -1889,9 +1925,9 @@ async def test_a_child_that_lost_its_gateway_is_not_adopted_even_with_a_whole_fi
         return _ExitedBuild(OWNER_GONE_EXIT)
 
     _spawned(monkeypatch, spawn)
-    for _ in range(2):
+    for status in (memory_graph_service.STATUS_BUILDING, memory_graph_service.STATUS_FAILED):
         body = await _get(env, api.api_memory_graph_overview, name)
-        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        assert body["status"] == status
     graph = memory_graph_service.graph_for(_db(env, name))
     assert graph.sidecar.meta() is None
     assert not outs[0].exists()

@@ -20,10 +20,10 @@ import { api } from '../api/client'
 import { captureMockDefaults } from './mockDefaults'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { ApiError } from '../api/apiError'
-import { PICTURE_VERSION, barValue, boxHoldsDot, checkPicture, discsMoved, readDetails, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
+import { BuildFailed, PICTURE_VERSION, barValue, boxHoldsDot, checkPicture, discsMoved, readDetails, readPicture, type Picture } from '../pages/overview/memoryGraph/graphPicture'
 import { PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { MAX_BYTES, MAX_PICTURES, __resetPictureStoreForTests, loadPicture, pictureKey, savePicture } from '../pages/overview/memoryGraph/pictureStore'
-import { REFRESH_EVERY_MS, __resetGraphPicturesForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
+import { BUILD_RETRY_MS, REFRESH_EVERY_MS, __resetGraphPicturesForTests, useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -296,6 +296,14 @@ describe('a read whose layout is placed anew while it runs', () => {
     await expect(read).rejects.toBeInstanceOf(Error)
     expect(clock).toBeGreaterThanOrEqual(60_000)
     expect(waits.every(ms => ms === waits[0])).toBe(true)
+  })
+
+  it('stops with BuildFailed when the build it waits for fails, and reads no page', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce({ status: 'building' } as never).mockResolvedValue({ status: 'failed' } as never)
+    await expect(readPicture('s', { wait: async () => {} })).rejects.toBeInstanceOf(BuildFailed)
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(2)
+    expect(api.memoryGraphNodes).not.toHaveBeenCalled()
+    expect(api.memoryGraphDots).not.toHaveBeenCalled()
   })
 })
 
@@ -592,6 +600,23 @@ describe('the picture hook', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(24 * 3_600_000) })
     expect(api.memoryGraphOverview).toHaveBeenCalledTimes(reads)
     expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a failed first build again once the server retries it, and draws what that build brings', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ status: 'failed' } as never)
+    const { result } = renderHook(() => useGraphPicture('s', { now: () => 5000 }), { wrapper: wrapper() })
+    for (let i = 0; i < 20 && !result.current.error; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(result.current.error).toBeInstanceOf(BuildFailed)
+    const asked = vi.mocked(api.memoryGraphOverview).mock.calls.length
+    // Short of the server's retry wait nothing is read; past it the read starts again.
+    await act(async () => { await vi.advanceTimersByTimeAsync(BUILD_RETRY_MS - 100) })
+    expect(api.memoryGraphOverview).toHaveBeenCalledTimes(asked)
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(OVERVIEW as never)
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    for (let i = 0; i < 20 && !result.current.picture; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(result.current.picture?.ids).toEqual([A, B])
+    expect(result.current.error).toBeNull()
   })
 
   it('a Refresh during the unseen read of a stored picture shows its bar, or replaces it to reconcile', async () => {

@@ -21,7 +21,7 @@ import { fmtNumber } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import {
-  applyDetails, barValue, catchingUp, namesFor, namesOtherBuild, pictureOverview, readPicture, withoutDots,
+  BuildFailed, applyDetails, barValue, catchingUp, namesFor, namesOtherBuild, pictureOverview, readPicture, withoutDots,
   type Picture, type ReadProgress,
 } from './graphPicture'
 import { graphBuildSteps } from './graphBuildSteps'
@@ -51,6 +51,9 @@ const stopJobs = () => { for (const job of jobs.values()) job.stop.abort(); jobs
 /** How old a kept picture may be when the tab is entered before it is read once
  *  again; while the tab stays open nothing reads it by itself. */
 export const REFRESH_EVERY_MS = 10 * 60_000
+/** How long after a failed first build the page reads again: the server's
+ *  `BUILD_RETRY_SECS`, after which that read starts the next build. */
+export const BUILD_RETRY_MS = 60_000
 
 const pictures = new Map<string, Entry>()
 /** Per key, moved by everything after which an answer begun before may hold a
@@ -606,6 +609,15 @@ export function useGraphPicture(store: string, opts: { now?: () => number; shown
   }, [tabShown, key, store, now])
 
   const entry = pictures.get(key) ?? null
+
+  // A first build that failed is read again, unseen, once the server's retry wait
+  // is over: that read starts the next build, and its bar shows while it runs.
+  const buildFailed = !entry && !jobs.has(key) && failures.get(key) instanceof BuildFailed ? failures.get(key) : null
+  useEffect(() => {
+    if (!buildFailed) return
+    const timer = window.setTimeout(() => { if (failures.get(key) === buildFailed) start(store, now, false) }, BUILD_RETRY_MS)
+    return () => window.clearTimeout(timer)
+  }, [key, store, now, buildFailed])
 
   // While the server catches the layout up, its counts are asked for again each
   // second (a plain overview, which starts no read); the picture stays as drawn.

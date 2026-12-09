@@ -124,4 +124,22 @@ describe('MemoryGraphTab loading bar', () => {
     // Still the failed card: its Retry stays while the read runs again.
     expect(within(screen.getByRole('progressbar').closest('div.flex')!).getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') })).toBeTruthy()
   })
+
+  it('says a failed layout build failed, with no bar, and reads a ready layout on Retry', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // Every route answers failed, as the server does until its next try.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ status: 'failed' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'failed', nodes: [], cursor: null } as never)
+    renderTab()
+    expect(await screen.findByTestId('memory-graph-build-failed')).toBeTruthy()
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-canvas')).toBeNull()
+    // The overview's own answer stops the read: no node page is asked.
+    expect(api.memoryGraphNodes).not.toHaveBeenCalled()
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(READY as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [{ id: 'aa', kind: 'fact', x: 0, y: 0, cluster: 0, weight: 1, label: 'aa', ref: 'r', record: { kind: 'fact', id: 'aa' } }], cursor: null } as never)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.memoryGraphTab.retry') }))
+    expect(await screen.findByTestId('memory-graph-canvas')).toBeTruthy()
+  })
 })

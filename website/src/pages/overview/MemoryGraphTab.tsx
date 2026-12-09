@@ -33,7 +33,7 @@ import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
 import { GraphViewControls } from './memoryGraph/GraphViewControls'
 import { NO_DIM, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
-import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
+import { BuildFailed, boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
@@ -1689,6 +1689,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
   if (failed) return withDetail(<Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {pic.refreshing ? <GraphLoading progress={pic.bar} steps={pic.steps} />
+      : pic.error instanceof BuildFailed ? <ErrorNotice askAgent testId="memory-graph-build-failed" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={i18nT('pages.overview.memoryGraphTab.build_failed')} messagePlacement="below" className="w-full" />
       : <ErrorNotice askAgent testId="memory-graph-load-error" {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)} messagePlacement="below" className="w-full" />}
     <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div>{detailRoom}</Card>)

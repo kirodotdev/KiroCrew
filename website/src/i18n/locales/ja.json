@@ -14295,6 +14295,7 @@
         "search_memory_nodes": "メモリノードを検索",
         "search_nodes": "ノードを検索…",
         "load_failed": "メモリグラフを読み込めませんでした",
+        "build_failed": "グラフを構築できませんでした。約 1 分後に再試行します。",
         "retry": "再試行",
         "canvas_unavailable": "このブラウザーではグラフを描画できません。検索と「記憶」タブは引き続き使えます。",
         "fit_view": "全体を表示",

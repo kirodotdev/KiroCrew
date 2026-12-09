@@ -66,6 +66,7 @@ from kiro_crew.memory_graph_files import (
     BUILDING_SUFFIX,
     GRAPH_LAYOUT_FILE,
     STATUS_BUILDING,
+    STATUS_FAILED,
     STATUS_READY,
     building_name,
 )
@@ -78,6 +79,14 @@ logger = logging.getLogger(__name__)
 
 #: Seconds before a failed build is tried again.
 BUILD_RETRY_SECS = 60.0
+
+
+def _retry_clock() -> float:
+    """The clock the retry wait is timed on (tests replace it, or the module's
+    ``time``)."""
+    return time.monotonic()
+
+
 #: Most builds the background pass starts per gateway process; a store past it
 #: is built at its first open.
 BACKGROUND_BUILD_CAP = 8
@@ -324,7 +333,8 @@ class StoreGraph:
     ) -> str:
         """What a graph request does before it answers: return
         :data:`STATUS_READY` when a usable layout file exists, else
-        :data:`STATUS_BUILDING` (starting the build when none runs). Never waits
+        :data:`STATUS_BUILDING` (starting the build when none runs), or
+        :data:`STATUS_FAILED` while a failed build waits out its retry. Never waits
         for upkeep: when the store's files moved since the last pass, a build
         exited, the weights' day changed, or *force* (Refresh), it asks for a
         background pass (:meth:`_kick`) and answers from the file as it is.
@@ -357,6 +367,10 @@ class StoreGraph:
                 elif build is None and not self._retry_wait():
                     self._start_build()
                 if self.sidecar.meta() is None:
+                    # A failed build waits out BUILD_RETRY_SECS with nothing running:
+                    # say so, rather than "building" for a build that is not there.
+                    if self._build is None and self._failed_at:
+                        return STATUS_FAILED
                     return STATUS_BUILDING
             # A rebuild the file's own meta asks for (drift, an old version
             # mark) starts here; one for another vector width needs a scan of the
@@ -420,14 +434,15 @@ class StoreGraph:
                 self._wake.wait(left)
 
     def refresh(self, tier: Any, now: datetime | None = None, force: bool = False) -> str:
-        """Run one upkeep pass now and return its status: the background pass's
+        """Run one upkeep pass now and return its status (:data:`STATUS_FAILED`
+        when there is no layout and the last build failed): the background pass's
         own work, inline. Blocking (it can take seconds on a large store): for
         the background thread, tests and the command line, never a request."""
         with self._upkeep:
             return self._pass(tier, now, force)
 
     def _retry_wait(self) -> bool:
-        return bool(self._failed_at) and time.monotonic() - self._failed_at < BUILD_RETRY_SECS
+        return bool(self._failed_at) and _retry_clock() - self._failed_at < BUILD_RETRY_SECS
 
     def _kick(self, force: bool) -> None:
         """Ask for a background pass; start its thread when none runs. Called
@@ -545,6 +560,10 @@ class StoreGraph:
                 if self._build is None:
                     self._start_build()
         if self.sidecar.meta() is None:
+            # A failed build waits out BUILD_RETRY_SECS with nothing running:
+            # say so, rather than "building" for a build that is not there.
+            if self._build is None and self._failed_at:
+                return STATUS_FAILED
             return STATUS_BUILDING
         # The usual check: the store's file stamp, then its revision counter
         # (the stamp can hold still across a commit in the same mtime tick
@@ -801,7 +820,7 @@ class StoreGraph:
         else:
             self._build = None
             logger.warning("memory graph build for store %s exited %s", self.name, rc)
-            self._failed_at = time.monotonic()
+            self._failed_at = _retry_clock()
             _remove_output(build.out)
         return True
 
