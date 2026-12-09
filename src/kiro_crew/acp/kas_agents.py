@@ -816,12 +816,13 @@ def to_client_custom_agent(
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Project one Crew agent spec onto a KAS ``ClientCustomAgent`` descriptor.
 
     Pure: *prompt* is already-resolved content (see :func:`resolve_prompt`).
-    *withheld_out*, *forward_ssh_auth_sock* and *prereg_out* are handed to
-    :func:`_project_mcp_servers`.
+    *withheld_out*, *forward_ssh_auth_sock*, *prereg_out* and *dropped_out* are
+    handed to :func:`_project_mcp_servers`.
 
     *stub_server_names* are the servers that will arrive as the session-level
     ``mcpServers`` param and must not also be declared here — see
@@ -1216,6 +1217,7 @@ def to_client_custom_agent(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         scope_muted=scope_muted,
         prereg_out=prereg_out,
+        dropped_out=dropped_out,
     )
     if mcp_servers:
         out["mcpServers"] = mcp_servers
@@ -1499,6 +1501,7 @@ def build_kas_custom_agents(
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
     hook_checkout: str | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the ``_meta.kiro.customAgents`` batch that binds *agent_id* on KAS.
 
@@ -1506,8 +1509,8 @@ def build_kas_custom_agents(
     hooks (``kas_spec_projection.session_projects_folder_hooks``), so a PreToolUse
     hook in that folder's ``.kiro/hooks`` files withholds what it covers.
 
-    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted* and
-    *prereg_out* are handed to :func:`_project_mcp_servers`. Only this, the
+    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted*,
+    *prereg_out* and *dropped_out* are handed to :func:`_project_mcp_servers`. Only this, the
     session's own agent, collects secrets: ``setClientSecret`` names a server of
     the session, so a sub-agent target's confidential block stays withheld.
 
@@ -1565,6 +1568,7 @@ def build_kas_custom_agents(
             governance_app=governance_app,
             scope_muted=scope_muted,
             prereg_out=prereg_out,
+            dropped_out=dropped_out,
             # Any key turns the relay on (its reference is shared), so a session
             # with none yet (a background or pooled runtime) still relays env.
             launch_key=session_key or f"unkeyed-{secrets.token_hex(8)}",
