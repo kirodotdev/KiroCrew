@@ -645,6 +645,11 @@ _VALUE_CODES: Final[frozenset[str]] = frozenset(
 )
 
 
+#: Refusal codes about the PAGE (none, or a Model that does not load): answered by an
+#: accepted write to the SAME field, which proves the page in force now declares it.
+_PAGE_CODES: Final[frozenset[str]] = frozenset({*PACKAGE_REFUSALS.values(), "package_unreadable"})
+
+
 def correction_entry(
     field: str, mistakes: Mapping[str, Any] | None, crew_key: str = ""
 ) -> dict[str, Any] | None:
@@ -656,7 +661,9 @@ def correction_entry(
     * a NAME group (``unknown_field``, ``field_not_agentic``) is answered by a write
       to a DIFFERENT field -- the lesson is which name to use;
     * a VALUE group (``wrong_type`` and its siblings) is answered by a write to the
-      SAME field -- the name was right and the value was not.
+      SAME field -- the name was right and the value was not;
+    * a PAGE group (``no_instance`` and its siblings) is answered by a write to the
+      SAME field -- the page that was missing or broken now declares it.
 
     ``None`` when the book holds no such group, so an ordinary write appends no
     second entry.
@@ -678,7 +685,7 @@ def correction_entry(
         code = str(group.get("code") or "")
         if not named or (group.get("corrected_to") or []):
             continue
-        if code in _VALUE_CODES and named == field:
+        if (code in _VALUE_CODES or code in _PAGE_CODES) and named == field:
             wrong.add(named)
         elif code in _NAME_CODES and named != field:
             wrong.add(named)
