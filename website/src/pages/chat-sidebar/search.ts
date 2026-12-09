@@ -95,12 +95,16 @@ type SessionSearchTransform<T> = (sessions: { key: string; title?: string; snipp
  * worked when it did not. `failed` lets the caller say so instead. Only the
  * newest request may write either value, so a slow, older response (success or
  * failure) never lands over a newer one.
+ *
+ * `folderId` scopes the search to that folder and its subfolders. A scoped search
+ * is never federated: a connected crew's folder ids name its own folders, not ours.
  */
 export function useDebouncedSessionSearchState<T>(
   query: string,
   transform: SessionSearchTransform<T>,
   revalidateSignal?: string,
   federated = false,
+  folderId: string | null = null,
 ): { result: T | null; failed: boolean } {
   const [state, setState] = useState<{ result: T | null; failed: boolean }>({ result: null, failed: false })
   const setResult = (result: T | null) => setState({ result, failed: false })
@@ -109,10 +113,14 @@ export function useDebouncedSessionSearchState<T>(
   const queryRef = useRef(query)
   queryRef.current = query
   const debounceActive = useRef(false)
+  const revalidationOwed = useRef(false)
+  const queryFetchSignal = useRef<string | undefined | null>(revalidateSignal)
   // Read via ref so a connect/disconnect mid-debounce doesn't re-fire the
   // keystroke effect; the NEXT search simply takes the new route.
   const federatedRef = useRef(federated)
   federatedRef.current = federated
+  const folderIdRef = useRef(folderId)
+  folderIdRef.current = folderId
 
   // One fetch for both effects below: the federated endpoint merges the local
   // gateway with every connected remote instance (rank-interleaved, remote rows
@@ -122,6 +130,8 @@ export function useDebouncedSessionSearchState<T>(
   // CONNECTED peers are fanned out, so this is a rare transient, and the local
   // results still render.
   const fetchSessions = async (q: string) => {
+    const scope = folderIdRef.current
+    if (scope != null) return api.sessionsSearch(q, undefined, scope)
     if (!federatedRef.current) return api.sessionsSearch(q)
     try {
       const d = await api.instancesSearchSessions(q)
@@ -135,34 +145,50 @@ export function useDebouncedSessionSearchState<T>(
     }
   }
 
-  // Debounced: fires 250ms after the last query keystroke.
+  // Debounced: fires 250ms after the last query keystroke or scope change.
+  const lastFolderId = useRef(folderId)
   useEffect(() => {
     const q = query.trim()
     const myToken = ++token.current
+    revalidationOwed.current = false
+    queryFetchSignal.current = revalidateSignal
+    const scopeChanged = lastFolderId.current !== folderId
+    lastFolderId.current = folderId
     if (q.length < SEARCH_MIN_CHARS) { setResult(null); debounceActive.current = false; return }
     debounceActive.current = true
     // A failure described the PREVIOUS query; drop the flag for the new one
-    // while its request is pending, but keep any result on screen.
-    setState(s => (s.failed ? { ...s, failed: false } : s))
+    // while its request is pending, but keep any result on screen. A result for
+    // another scope answered a different question, so it goes too.
+    if (scopeChanged) setResult(null)
+    else setState(s => (s.failed ? { ...s, failed: false } : s))
     let cancelled = false
     const t = setTimeout(async () => {
-      try {
-        const d = await fetchSessions(q)
-        if (cancelled || myToken !== token.current) return
-        setResult(transform(d.sessions || [], sessionSearchScan(d)))
-      } catch {
-        if (cancelled || myToken !== token.current) return
-        setFailed()
+      const runCurrentSearch = async (currentQuery: string, currentToken: number) => {
+        try {
+          const d = await fetchSessions(currentQuery)
+          if (cancelled || currentToken !== token.current) return false
+          setResult(transform(d.sessions || [], sessionSearchScan(d)))
+        } catch {
+          if (cancelled || currentToken !== token.current) return false
+          setFailed()
+        }
+        return true
       }
+      const settledCurrent = await runCurrentSearch(q, myToken)
       // Cleared AFTER the await: clearing first leaves a window where the debounce
       // has "finished" but the fetch is outstanding, so the effect below duplicates it.
       // A cancelled run leaves it alone: the cleanup already cleared it, and the
       // NEXT query's debounce may have set it again since.
-      finally { if (!cancelled) debounceActive.current = false }
+      if (!cancelled) debounceActive.current = false
+      if (!settledCurrent || !revalidationOwed.current) return
+      revalidationOwed.current = false
+      const currentQuery = queryRef.current.trim()
+      if (currentQuery.length < SEARCH_MIN_CHARS) return
+      await runCurrentSearch(currentQuery, ++token.current)
     }, 250)
     return () => { cancelled = true; clearTimeout(t); debounceActive.current = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query])
+  }, [query, folderId])
 
   // Trailing-throttled re-run on signal change. Compares values rather than
   // flipping a flag so it survives StrictMode's double-mount.
@@ -170,14 +196,26 @@ export function useDebouncedSessionSearchState<T>(
   useEffect(() => {
     if (prevSignal.current === revalidateSignal) return
     prevSignal.current = revalidateSignal
+    // A query or scope effect from this render already fetches this signal's data.
+    // Consume the match once: the digest can return to a historical value (A-B-A).
+    const coveredByQueryFetch = queryFetchSignal.current === revalidateSignal
+    queryFetchSignal.current = null
+    if (coveredByQueryFetch) return
+    const queryToken = token.current
     let cancelled = false
     const t = setTimeout(async () => {
+      // A newer query or scope owns its own fetch and supersedes this signal.
+      if (queryToken !== token.current) return
       // Preconditions are re-read here, not at effect time: only a signal change or
       // unmount clears this timer, so a keystroke would otherwise scan a stale query.
       const q = queryRef.current.trim()
       if (q.length < SEARCH_MIN_CHARS) return
-      // A pending debounce or in-flight fetch serves this same query already.
-      if (debounceActive.current) return
+      // Pending work may predate this signal, so it owes one current-scope search
+      // after settling instead of standing in for the changed data set.
+      if (debounceActive.current) {
+        revalidationOwed.current = true
+        return
+      }
       const myToken = ++token.current
       try {
         const d = await fetchSessions(q)
@@ -196,11 +234,13 @@ export function useDebouncedSessionSearchState<T>(
 }
 
 /** The backend ranking while the query is long enough, and folders whose name matches. */
-export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolderHidden }: {
+export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolderHidden, scopeIds = null }: {
   slotFilter: string
   slotSearchRanks: Map<string, number> | null
   folders: ChatFolder[]
   isFolderHidden: (f: ChatFolder) => boolean
+  /** The folder scope's subtree while one is set: a folder outside it never matches. */
+  scopeIds?: ReadonlySet<string> | null
 }) {
   // The backend relevance ranking, live only while the query is long enough to
   // have been sent. Shared by the search dimension's row predicate and by
@@ -236,11 +276,12 @@ export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolde
     // different door. It costs nothing in session retention either: the hide only
     // applies while the subtree holds no active session, so a hidden folder has none
     // to keep.
-    const matched = folders.filter(f => !isFolderHidden(f) && includesFolded(folderNameText(f), q))
+    const matched = folders.filter(f => !isFolderHidden(f) && (!scopeIds || scopeIds.has(f.id))
+      && includesFolded(folderNameText(f), q))
     if (matched.length === 0) return null
     const ids = new Set<string>()
     for (const f of matched) for (const id of collectFolderSubtreeIds(folders, f.id)) ids.add(id)
     return ids
-  }, [slotFilter, folders, isFolderHidden])
+  }, [slotFilter, folders, isFolderHidden, scopeIds])
   return { searchRanked, folderNameMatchIds }
 }

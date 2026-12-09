@@ -158,6 +158,11 @@ async def api_instances_list(request: web.Request) -> web.Response:
             # Served as stored: the menu resolves it against ``instances`` above,
             # so an id naming no registered crew simply marks nothing.
             "default_destination": instances_cfg.default_destination,
+            # Whether the pane relay is on (RFC rfc-remote-crew-pane-relay). The SPA
+            # reads this to decide, when the dashboard is on a non-loopback origin,
+            # whether to open a pane through the relay instead of the loopback
+            # forward port. Off by default, so the SPA behaves exactly as today.
+            "pane_relay": instances_cfg.pane_relay,
         }
     )
 

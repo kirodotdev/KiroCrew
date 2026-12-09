@@ -1305,4 +1305,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "exfiltration-URL and credential redactors (`redact`) before it leaves the "
         "record, and a release compares the list it was sent with that same view.",
     ),
+    (
+        "A relayed remote pane's reads",
+        "dashboard/instance_pane_body_redaction.py",
+        "Every text and JSON body the pane relay and its doc relay return from a remote "
+        "crew, on its way to the capability holder's browser. Only the credential "
+        "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
+        "the body is the remote's own read, not model output carrying a link; binary "
+        "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
+    ),
 )

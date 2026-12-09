@@ -218,6 +218,55 @@ async def test_an_apps_idempotency_key_is_its_grants_own(client) -> None:
     assert len({first, theirs, owners}) == 3
 
 
+@pytest.mark.asyncio
+async def test_an_app_keeps_at_most_its_limit_of_conversations_with_no_turn(
+    client, monkeypatch
+) -> None:
+    from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM
+
+    # ``raising=False``: on a tree without the limit the third create is then answered
+    # 200, and the test fails on that answer.
+    monkeypatch.setattr(crew_api_conversations, "GRANT_EMPTY_CONVERSATIONS_MAX", 2, raising=False)
+    monkeypatch.setattr(crew_api_conversations, "sel", lambda: client.audit)
+    conversations = client.app[CONVERSATIONS_KEY]
+    writer = _as_grant(scopes=WRITER)
+    keyed = {**writer, "Idempotency-Key": "make-1"}
+    first = await _made(client, keyed)
+    second = await _made(client, writer)
+    told = len(conversations.instance.events_after(OWNER_STREAM, 0, 100)["events"])
+
+    response, body = await _call(client, "POST", "", writer)
+    _contract_error(response, body, 403, "conversation_limit_reached")
+    logged = client.audit.log_api_access.call_args.kwargs
+    assert (logged["operation"], logged["outcome"], logged["error"]) == (
+        crew_api_conversations.CREATE_OPERATION,
+        "denied",
+        "conversation_limit_reached",
+    )
+    assert {row["id"] for row in conversations.listed(Caller(GRANT))} == {first, second}
+    assert len(conversations.instance.events_after(OWNER_STREAM, 0, 100)["events"]) == told
+    # A retry of a create that was answered still gets its first answer.
+    assert await _made(client, keyed) == first
+    # A turn that starts a conversation is not refused.
+    turn, _alone = await _ask(client)
+    assert turn.status == 200
+    # Another grant counts its own; the owner is not held to it.
+    for _ in range(2):
+        await _made(client, _as_grant(OTHER_GRANT, WRITER))
+    for _ in range(3):
+        await _made(client, AS_OWNER)
+
+    # A turn run in one makes room, and so does a delete.
+    turn, _ran = await _ask(client, {**ASK, "conversation": first})
+    assert turn.status == 200
+    third = await _made(client, writer)
+    response, body = await _call(client, "POST", "", writer)
+    _contract_error(response, body, 403, "conversation_limit_reached")
+    response, _deleted = await _call(client, "DELETE", "/{id}", writer, third)
+    assert response.status == 200
+    await _made(client, writer)
+
+
 # -- through token auth ---------------------------------------------------------------
 
 ID = "conv_" + "0123456789abcdef" * 2

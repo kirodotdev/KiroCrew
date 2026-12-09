@@ -30,6 +30,7 @@ import { isElectron } from '../lib/electron'
 import { crewPopoutUrl } from '../lib/crewPopout'
 import { getCrewPopoutHub, HOST_CLOSE_POPOUT, isDesktopAppPane, postToHost } from '../lib/hostRelay'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
+import { openBroadcastChannel } from './safeBroadcastChannel'
 
 /** Heartbeat cadence (ms) for the main window's liveness ping. */
 export const HEARTBEAT_MS = 5_000
@@ -279,8 +280,9 @@ export function createPopoutController(opts: PopoutControllerOptions): PopoutCon
   }
 
   function ensureChannel(): BroadcastChannel | null {
-    if (channel || typeof BroadcastChannel === 'undefined') return channel
-    channel = new BroadcastChannel(channelName)
+    if (channel) return channel
+    channel = openBroadcastChannel(channelName)
+    if (!channel) return null
     channel.onmessage = (e: MessageEvent<PopoutMsg>) => handleMessage(e.data)
     return channel
   }

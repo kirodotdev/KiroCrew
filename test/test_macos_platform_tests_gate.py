@@ -183,6 +183,9 @@ class TestTheMovedLaneIsTheSameLane:
         assert "-n auto" not in shard, "the mac shard is back on the memory budget (1 worker)"
         assert " -n 2 " in shard
         assert "--splits" not in runs, "pytest-split re-imports every shard's discards"
+        # Path-hash alone made shard 2 1.40x the mean shard on every nightly from
+        # 12-03 to 12-09 and one cancelled at the cap; the Linux pins even it out.
+        assert "--file-shard-pins scripts/ci_file_shard_pins.txt" in shard
 
     #: The concurrent ``macos-15`` job count this lane's ceiling was calibrated at, from
     #: the day it held 53 of the 56 in-progress macOS jobs and one shard waited 14 hours

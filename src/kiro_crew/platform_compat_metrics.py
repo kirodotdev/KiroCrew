@@ -450,22 +450,36 @@ def limit_malloc_arenas(
 #: history load times inside the default's own spread.
 ENGINE_MALLOC_ARENA_MAX = 2
 
+#: glibc mmap threshold (bytes) handed to Crew's own KAS engine as
+#: ``MALLOC_MMAP_THRESHOLD_``. Allocations of this size and up get their own
+#: mapping, which ``free`` unmaps. Without it the engine keeps ~95 MB (0.66.117)
+#: to ~104 MB (0.66.157) of freed start-up memory in its brk heap for its whole
+#: life: V8's malloc peaks near 100 MB while it parses the 16.9 MB bundle and is
+#: back to ~2 MB after. Measured on 0.66.157, one engine, 3 sessions x 7 servers,
+#: 30 s idle, 3 interleaved runs: settled RSS 316 -> 212 MB, brk heap 104 -> 9 MB,
+#: CPU-s and init time inside the unchanged run's own spread. 65536 left the brk
+#: heap as it was (0.66.117).
+ENGINE_MALLOC_MMAP_THRESHOLD = 32768
+
 
 def engine_malloc_arena_env(env: dict[str, str]) -> None:
-    """Cap glibc malloc arenas in a child about to be spawned, through *env*.
+    """Set glibc malloc limits in a child about to be spawned, through *env*.
 
     The child is another program (Crew's KAS engine, a Node process), so
-    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` once at the
-    child's first allocation. Processes that child spawns in turn inherit it.
-    An operator's own ``MALLOC_ARENA_MAX`` (any value, empty included) or
-    ``glibc.malloc.arena_max`` tunable is left as it is. Set only on Linux;
-    a non-glibc libc ignores the variable.
+    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` and
+    ``MALLOC_MMAP_THRESHOLD_`` once, at the child's first allocation. Processes
+    that child spawns in turn inherit them. Each is set on its own: an
+    operator's own variable (any value, empty included) or its
+    ``glibc.malloc.arena_max`` / ``glibc.malloc.mmap_threshold`` tunable is left
+    as it is. Set only on Linux; a non-glibc libc (musl) ignores both variables.
     """
-    if not IS_LINUX or "MALLOC_ARENA_MAX" in env:
+    if not IS_LINUX:
         return
-    if "glibc.malloc.arena_max" in env.get("GLIBC_TUNABLES", ""):
-        return
-    env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+    tunables = env.get("GLIBC_TUNABLES", "")
+    if "MALLOC_ARENA_MAX" not in env and "glibc.malloc.arena_max" not in tunables:
+        env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+    if "MALLOC_MMAP_THRESHOLD_" not in env and "glibc.malloc.mmap_threshold" not in tunables:
+        env["MALLOC_MMAP_THRESHOLD_"] = str(ENGINE_MALLOC_MMAP_THRESHOLD)
 
 
 def log_malloc_arena_cap(result: MallocArenaCap) -> None:

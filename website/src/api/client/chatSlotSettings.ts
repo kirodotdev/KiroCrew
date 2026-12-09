@@ -132,6 +132,7 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** The KAS session's approve-for-me (KAS approves tool calls on its own);
          *  present only while the session offers it. */
         approve_for_me?: boolean
+        pin_row?: { pin: string; row: string }
         /** The chat's "Use workflows" option; present only while the chat offers one,
          *  a chat with no session yet included. */
         workflow_launch?: SlotWorkflowLaunch

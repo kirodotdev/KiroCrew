@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from kiro_crew.discord.renderer import build_model_components
+from kiro_crew.llm_helpers import provider_model_pin_refused
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.sel import sel
 
@@ -249,9 +250,19 @@ async def _apply_model(
     try:
         provider = self.sessions.get_provider(session_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
-        if set_model is None:
+        if provider is None or set_model is None:
             return next_new
         await set_model(model_id)
+        # A shared-runtime session records an adapter's refusal instead of
+        # raising and stays on its old model; read it back as the dashboard's
+        # live switch does, so a refusal is never answered "Now using". The
+        # stored preference still reaches the next conversation.
+        if provider_model_pin_refused(provider):
+            logger.warning("discord !model: live set_model refused for %s", session_key)
+            return (
+                f"⚠️ Couldn't switch this conversation to {label} — it applies to "
+                f"your next conversation (`!new`)."
+            )
     except Exception as exc:
         logger.warning(
             "discord !model: live set_model failed for %s: %s",

@@ -542,6 +542,9 @@ export function handleArtifactUpdate(queryClient: QueryClient, data: FrameData):
       emitArtifactDeleted(slug)
       // The folder cards' counts come from the folder list.
       queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+      // An open file panel reads its "In Artifacts" state under this key, by
+      // file path. The frame names only the slug, so re-read every path.
+      queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] })
     } else if (isArtifactEditing(slug)) {
       // A human has an unsaved buffer open on this artifact. Refetching
       // would move the editor's baseline while the buffer keeps the older
