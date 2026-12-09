@@ -38,10 +38,19 @@ How a provider gets here:
   a registry that accepts the record's own id alone (:mod:`kiro_crew.apps.adopted_seams`).
   A third-party record is never loaded this way, and neither is a record that fails
   pin trust. Its providers are then the ones :func:`release_app` hands a seam back to.
+* An app's own context fills one of :data:`DECLARED_SEAMS` with
+  ``ctx.seams.register(seam, provider)`` (:mod:`kiro_crew.apps.seams_sdk`, seam level
+  66), which calls :func:`register_from_context` under the context's own app id. That
+  path is for a provider that needs the app's context, such as ``ctx.aws_cli``, which
+  the one-time load cannot hand a tree. It never replaces a holder, and
+  :func:`release_app` removes what it registered.
 
-A provider answers whether or not its app is ENABLED. Every core feature above
-worked with its app switched off, which is the default, and a seam must not change
-what they do.
+A provider the one-time load or a builtin's seams module registered answers whether or
+not its app is ENABLED. Every core feature above worked with its app switched off,
+which is the default, and a seam must not change what they do. A provider an app's
+context registered answers only while that app's code is loaded, since the context it
+runs through is the loaded app's; when the app is off, the core caller answers as with
+no provider.
 
 One provider per seam. A second app that registers a seam another app already holds
 is refused, because otherwise the answer would depend on import order. Worker slot
@@ -57,7 +66,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Callable, Protocol, cast
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +84,13 @@ SEAM_TRANSFER_STAGING = "transfer_staging"
 #: Whether a stopped legacy autonudge loop is kept as a tombstone row instead of being
 #: removed. Provider: :class:`StoppedLoopTombstone`.
 SEAM_STOPPED_LOOP_TOMBSTONE = "stopped_loop_tombstone"
+
+#: The seams an app's context may fill (:func:`register_from_context`): each one core
+#: declares a provider protocol for and a core caller asks. :data:`SEAM_TRANSFER_STAGING`
+#: is not one, since nothing asks it.
+DECLARED_SEAMS = frozenset(
+    {SEAM_CREW_RUNTIME, SEAM_AWS_ACCOUNT_POLICY, SEAM_STOPPED_LOOP_TOMBSTONE}
+)
 
 #: The module a builtin app ships at its package root to register its providers.
 BUILTIN_SEAMS_MODULE = "seams"
@@ -126,6 +142,14 @@ class StoppedLoopTombstone(Protocol):
         ...
 
 
+class _ContextEntry(tuple[str, object]):
+    """A :data:`_providers` entry an app's context registered (:func:`register_from_context`).
+
+    The same ``(app id, provider)`` pair as every entry, marked by its type so
+    :func:`register` refuses to replace it and :func:`release_app` removes it.
+    """
+
+
 #: Guards :data:`_providers`. Never held across an import: a seams module being
 #: imported on another thread takes it in :func:`register` while it holds that
 #: module's import lock.
@@ -150,9 +174,10 @@ def register(seam: str, app_id: str, provider: object) -> None:
     """Make *provider* the answer to *seam*, on behalf of the app *app_id*.
 
     The same app registering again replaces its own provider, so a module that is
-    imported twice does not fail. A different app is refused. The builtin load never
-    replaces a provider already registered under its id: it only keeps its own for
-    :func:`release_app`.
+    imported twice does not fail. A different app is refused, and so is anyone while
+    an app's context holds the seam (:func:`register_from_context`), the same app
+    included. The builtin load never replaces a provider already registered under its
+    id: it only keeps its own for :func:`release_app`.
     """
     from_builtin_load = _loading_thread == threading.get_ident()
     with _lock:
@@ -162,12 +187,56 @@ def register(seam: str, app_id: str, provider: object) -> None:
                 f"seam {seam!r} is already provided by app {held[0]!r}; "
                 f"app {app_id!r} cannot provide it too"
             )
+        if isinstance(held, _ContextEntry):
+            raise ValueError(
+                f"seam {seam!r} is held by app {held[0]!r}'s context; "
+                "it cannot be replaced while that app is loaded"
+            )
         entry = (app_id, provider)
         if from_builtin_load:
             _builtin_providers[seam] = entry
             if held is not None:
                 return
         _providers[seam] = entry
+
+
+def register_from_context(
+    seam: str, app_id: str, provider: object, *, current: Callable[[], bool]
+) -> None:
+    """Make *provider* the answer to *seam* for *app_id*, from that app's own context.
+
+    ``ctx.seams.register`` (:mod:`kiro_crew.apps.seams_sdk`) is the only caller, and it
+    passes the context's own app id, so an app fills a seam under its own id alone.
+    Stricter than :func:`register`:
+
+    * *seam* must be one of :data:`DECLARED_SEAMS` (``ValueError`` otherwise, and for a
+      ``None`` provider);
+    * a seam another holder has is refused with ``PermissionError``, never replaced:
+      another app, and the same app's provider that the one-time load or its wheel
+      copy's seams module registered. The one-time load runs first, so a provider it
+      registers is always found here, whatever order the process ran in. The same
+      app's own earlier context registration is replaced, so a retried ``on_startup``
+      does not fail;
+    * *current* is asked under the registry's lock, so it only reads, and must answer
+      ``True``: the context's load has not been unloaded since it was built. The
+      unload moves that answer before it calls :func:`release_app`, so a registration
+      never outlives the load it was made for (``PermissionError`` otherwise);
+    * it is never kept for a hand-back: :func:`release_app` removes it.
+    """
+    if not isinstance(seam, str) or seam not in DECLARED_SEAMS:
+        raise ValueError(
+            f"not a seam core declares; an app's context fills one of {sorted(DECLARED_SEAMS)}"
+        )
+    if provider is None:
+        raise ValueError("a seam provider cannot be None")
+    _load_builtin_seams()
+    with _lock:
+        if not current():
+            raise PermissionError(f"app {app_id!r} was unloaded since this context was built")
+        held = _providers.get(seam)
+        if held is not None and not (isinstance(held, _ContextEntry) and held[0] == app_id):
+            raise PermissionError(f"seam {seam!r} is already provided by app {held[0]!r}")
+        _providers[seam] = _ContextEntry((app_id, provider))
 
 
 def release_app(app_id: str) -> None:
@@ -180,10 +249,19 @@ def release_app(app_id: str) -> None:
     the app is enabled, so it is restored. A seam no builtin provides is left as it
     is, and so is a builtin's own provider. The builtin load runs first, so a copy
     unloaded before any lookup still has a provider to hand back to.
+
+    A provider *app_id*'s context registered (:func:`register_from_context`) is removed
+    outright, since it runs through the context of the load being unloaded, and its
+    seam answers ``None``: such a registration is only ever made on a seam nothing
+    held, so there is no provider to hand back to.
     """
     _load_builtin_seams()
     with _lock:
         for seam, held in list(_providers.items()):
+            if isinstance(held, _ContextEntry):
+                if held[0] == app_id:
+                    del _providers[seam]
+                continue
             builtin = _builtin_providers.get(seam)
             if held[0] == app_id and builtin is not None and held is not builtin:
                 _providers[seam] = builtin
