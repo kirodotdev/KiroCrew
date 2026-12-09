@@ -544,7 +544,6 @@ export function AgentRunSettings() {
       {provider.capabilities.warmPool && (
       <Card>
         <CardTitle><Flame className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.warm_pool')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.warm_pool_description')} /></CardTitle>
-        <p className="text-muted text-[12px] mb-2">{i18nT('pages.overview.kiroCrewCfgTab.warm_pool_save_note')}</p>
         {/* No hand-off: the Subagent Settings card above may hold an unsaved
             draft, and a hand-off to the chat would navigate away from it. */}
         <ErrorNotice message={saveErr} variant="inline" />
@@ -598,7 +597,6 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   return (
     <Card>
       <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.subagent_settings')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.controls_how_many_subagents_can_run_concurrently')} /></CardTitle>
-      <p className="text-muted text-[12px] mb-2">{i18nT('pages.overview.kiroCrewCfgTab.subagent_save_note')}</p>
       <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
         <label htmlFor="subagent-max-turns" data-setting-id="agent.max-turns-per-subagent" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
           <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100')} /></span>

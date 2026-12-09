@@ -100,6 +100,7 @@ from kiro_crew.task_models import (
     VerificationStatus,
 )
 from kiro_crew.task_planner import group_parallel_tasks
+from kiro_crew.task_review_verdict import read_review_verdict
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
 from kiro_crew.task_unattended import (
@@ -1716,6 +1717,7 @@ async def self_review(
             prompt,
             on_event=person_only_directive_refuser(review_key, []),
             spec_hooks=SessionSpecGate(client, review_key),
+            parse=read_review_verdict,
         )
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
