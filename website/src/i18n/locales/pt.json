@@ -14946,6 +14946,7 @@
         "search_memory_nodes": "Buscar nós de memória",
         "search_nodes": "Buscar nós…",
         "load_failed": "Não foi possível carregar o grafo de memória",
+        "build_failed": "Não foi possível criar o grafo.",
         "retry": "Tentar novamente",
         "canvas_unavailable": "Este navegador não consegue desenhar o grafo. A busca e a aba Lembranças continuam funcionando.",
         "refresh_failed": "Pressione Tentar novamente para atualizar o grafo.",

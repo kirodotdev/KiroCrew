@@ -14946,6 +14946,7 @@
         "search_memory_nodes": "Rechercher des nœuds de mémoire",
         "search_nodes": "Rechercher des nœuds…",
         "load_failed": "Impossible de charger le graphe de mémoire",
+        "build_failed": "Impossible de construire le graphe.",
         "retry": "Réessayer",
         "canvas_unavailable": "Ce navigateur ne peut pas dessiner le graphe. La recherche et l’onglet Souvenirs fonctionnent toujours.",
         "refresh_failed": "Appuie sur Réessayer pour mettre le graphe à jour.",

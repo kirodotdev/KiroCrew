@@ -14220,6 +14220,7 @@
         "search_memory_nodes": "搜索记忆节点",
         "search_nodes": "搜索节点…",
         "load_failed": "无法加载记忆图谱",
+        "build_failed": "无法构建图谱。",
         "retry": "重试",
         "canvas_unavailable": "此浏览器无法绘制图谱。搜索和“记忆”标签页仍可使用。",
         "refresh_failed": "按“重试”更新图谱。",
