@@ -104,15 +104,15 @@ reply that returned at least one row, beside the existing `Took N s.` line
 A turn-end reminder (the gateway asks again after the turn) was weighed and is
 not proposed: it costs one more model call per such turn and comes after the
 agent has finished. If phase 1's shadow numbers show agents still do not rate
-(open question 2), the next step is one line at the start of the next turn
+(section 13), the next step is one line at the start of the next turn
 naming the rows recalled last turn: about 40 tokens, no extra model call.
 
 **Which memories can be rated.** Only ids this session was shown: rows of a
 `memory_recall` reply, the V2 session-start experience block, and pinned
-memory (section 4 of step 0). Lessons in the injected lessons blocks carry no
+memory. Lessons in the injected lessons blocks carry no
 id (`memory_provider.render._lines` and the store route's lesson lines in
 `vector_memory_runtime/lessons.py` print `- <text>`)
-and cannot be rated in this revision (open question 3).
+and cannot be rated in this revision (section 13).
 
 ## 4. Verdicts and ranking
 
@@ -286,20 +286,23 @@ before it is on main. No stacked PRs.
 - A "not helpful" verdict.
 - A verdict editing, retiring or deleting a memory. Dreaming may read verdicts
   later; that is its own change.
-- Rating lessons from the injected blocks (open question 3).
+- Rating lessons from the injected blocks (section 13).
 - Settings for any constant.
 
-## 13. Open questions
+## 13. Decided
 
-1. **Count a `replaced_by` pointer as a full `helped` for the named row?**
-   Recommend yes: the agent tested the old value against the new one. If
-   phase 1 shows pointers are often wrong, drop it to a half.
-2. **If agents still rarely rate after the nudge line, add the next-turn line?**
-   Recommend: decide on phase 1's numbers. Add it only if fewer than one in
-   five recall replies with rows is followed by a verdict.
-3. **Give injected lessons an id so they can be rated?** Recommend not now. An
-   id on every lesson line costs about 20 characters per line on every turn,
-   and lessons already have re-teach and pinning signals. Revisit after P2.
-4. Revision 1's questions stand: count edits made before ship (recommend yes,
+The maintainer settled these on 2026-12-09:
+
+1. **A `replaced_by` pointer counts as one full `helped`** for the named row:
+   the agent tested the old value against the new one.
+2. **The next-turn line is decided on phase 1's numbers.** It is added when
+   fewer than one in five recall replies with rows is followed by a verdict.
+3. **Injected lessons get no id now.** An id on every lesson line costs about
+   20 characters per line on every turn, and lessons already have re-teach and
+   pinning signals.
+
+## 14. Open questions
+
+1. Revision 1's questions stand: count edits made before ship (recommend yes,
    as written); let a bot session's verdict move a Global-store row (recommend
    yes: the verdict is about the row, whoever used it).
