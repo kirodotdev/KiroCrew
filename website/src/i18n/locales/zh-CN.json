@@ -8944,7 +8944,8 @@
       "blanket_bot_chat_stop_failed_other": "“信任所有第三方 app”已关闭，但 Bot“{{slugs}}”的对话里还有已不受信任 app 的工具。用下面的按钮移除，或重启 {{productName}}。",
       "bot_chat_stop_retry_hint": "对话记录会保留。",
       "bot_chat_stop_unknown_bot": "某个 Bot",
-      "restart_gateway_link": "打开系统设置以重启 {{productName}}"
+      "restart_gateway_link": "打开系统设置以重启 {{productName}}",
+      "recommended": "推荐"
     },
     "artifactDeployPage": {
       "0_00_mo": "~$0.00/月",

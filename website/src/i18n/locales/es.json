@@ -9308,7 +9308,8 @@
       "blanket_bot_chat_stop_failed_other": "La confianza en todas las apps de terceros está desactivada, pero los bots \"{{slugs}}\" todavía tienen herramientas de apps que ya no son de confianza. Quítalas con el botón de abajo o reinicia {{productName}}.",
       "bot_chat_stop_retry_hint": "El historial del chat se conserva.",
       "bot_chat_stop_unknown_bot": "un bot",
-      "restart_gateway_link": "Abrir la configuración del sistema para reiniciar {{productName}}"
+      "restart_gateway_link": "Abrir la configuración del sistema para reiniciar {{productName}}",
+      "recommended": "Recomendado"
     },
     "artifactDeployPage": {
       "0_00_mo": "~$0.00/mes",
