@@ -301,10 +301,12 @@ class TestPersistence:
 
     def test_the_refusal_names_the_way_to_a_tab(self) -> None:
         """Shown verbatim under the form's Save button: it must not claim only a
-        persistent job can be filed, and it names every next step."""
+        persistent job can be filed, and it names every next step by the form's
+        label, with the field the CLI and the tools take."""
         message = fields._CHAT_FOLDER_NEEDS_PERSISTENT
-        assert "new chat" in message and "new_chat_per_run on" in message
-        assert "Clear the chat folder" in message and "keep the session" in message
+        assert 'turn on "Start each run in a new chat" (new_chat_per_run)' in message
+        assert "Clear the chat folder" in message
+        assert 'turn off "Fresh session each run" (persistent_session)' in message
 
     def test_a_new_chat_per_run_job_is_created_with_its_folder(self, tmp_path) -> None:
         """Each run mints its own tab, and a minted tab is filed in the job's folder."""
