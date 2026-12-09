@@ -207,14 +207,15 @@ _COLOUR_FN = re.compile(r"\b(rgba?|hsla?|oklch|oklab|lab|lch)\(")
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-def _style_bodies(html: str) -> str:
-    """The text of every ``<style>`` element in *html*, joined, in one linear pass.
+def _split_styles(html: str) -> tuple[list[str], str]:
+    """The text of each ``<style>`` element in *html*, and *html* without them, in one pass.
 
     The tags are found in an ASCII-lowered copy of the same length, so each offset in it
     is an offset into *html*: ``casefold`` turns "ß" into "ss" and would shift them.
     """
     low = html.translate(_ASCII_LOWER)
-    out: list[str] = []
+    bodies: list[str] = []
+    markup: list[str] = []
     at = 0
     while True:
         start = low.find("<style", at)
@@ -226,9 +227,35 @@ def _style_bodies(html: str) -> str:
         close = low.find("</style>", open_end + 1)
         if close < 0:
             break
-        out.append(html[open_end + 1 : close])
-        at = close + len("</style>")
-    return " ".join(out)
+        bodies.append(html[open_end + 1 : close])
+        markup.append(html[at : open_end + 1])
+        at = close
+    markup.append(html[at:])
+    return bodies, "".join(markup)
+
+
+#: A comment, or a quoted string or unquoted ``url(`` read whole so a ``/*`` inside it is
+#: not a comment. Every branch always matches from where it starts (an unclosed comment
+#: runs to the end, an unclosed string to the end of its line, as in CSS), so the scan is
+#: one linear pass. Not ``theme_validate``'s comment pattern: that one normalises text for
+#: a denylist, where reading strings as text would let a comment hide a match.
+_COMMENT_OR_STRING = re.compile(
+    r"/\*.*?(?:\*/|\Z)"
+    r"|(?<![-\w])url\([^\"'()]*"
+    r'|"(?:[^"\\\n]|\\.?)*(?:"|$)'
+    r"|'(?:[^'\\\n]|\\.?)*(?:'|$)",
+    re.S | re.M | re.I,
+)
+
+
+def _strip_comments(css: str) -> str:
+    """*css* with every ``/* ... */`` comment replaced by a space, in one linear pass.
+
+    A browser reads a comment as white space, so its words are neither part of the next
+    rule's selector nor a declaration; an unclosed comment runs to the end of the text.
+    A ``/*`` inside a quoted string (``content: "/*"``) is text, not a comment.
+    """
+    return _COMMENT_OR_STRING.sub(lambda m: " " if m.group().startswith("/*") else m.group(), css)
 
 
 def _resolve(value: str, tokens: Mapping[str, Any], *, pin_host: bool = True) -> str:
@@ -312,10 +339,12 @@ def theme_warnings(package: Mapping[str, Any]) -> list[str]:
     tokens: Mapping[str, Any] = raw_tokens if isinstance(raw_tokens, Mapping) else {}
     css = theme.get("css") if isinstance(theme, Mapping) else ""
     html = ((package.get("view") or {}).get("html")) or ""
-    styles = _style_bodies(html) if isinstance(html, str) else ""
-    text = f"{css if isinstance(css, str) else ''}\n{styles}"
-    out = _undefined_var_warnings(text, html if isinstance(html, str) else "", tokens)
-    out += font_warnings(text, html if isinstance(html, str) else "", tokens)
+    bodies, markup = _split_styles(html) if isinstance(html, str) else ([], "")
+    # Each sheet on its own, so an unclosed comment ends with its sheet, as in a browser.
+    sheets = [css if isinstance(css, str) else "", *bodies]
+    text = "\n".join(_strip_comments(sheet) for sheet in sheets)
+    out = _undefined_var_warnings(text, markup, tokens)
+    out += font_warnings(text, markup, tokens)
     if any(marker in text for marker in _BOTH_SCHEMES):
         return out
     fg_token = bg_token = False

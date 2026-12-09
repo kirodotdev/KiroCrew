@@ -1747,7 +1747,10 @@ in light and dark and preserve the intended design. A decorative surface can
 remain when it carries no text. A defined custom property is not an error.
 The host stylesheet retains its scheme-aware fallbacks. The colour checks read
 at most `MAX_THEME_RULES` (400) CSS rules and 16 selectors per rule, and a page
-past that bound is told the check stopped (`THEME_CUT_SHORT`).
+past that bound is told the check stopped (`THEME_CUT_SHORT`). Every check reads
+`theme.css` and each `<style>` element with its `/* ... */` comments replaced by
+white space, as a browser does: a `/*` inside a quoted string or an unquoted
+`url()` is text, and an unclosed comment ends with its own sheet.
 A type check (`font_warnings`, carried in `theme_warnings`) adds a soft line,
 worded as a pairing rule, when the page sets more than two distinct font
 families (a role variable and its generic families count as one: sans, serif
