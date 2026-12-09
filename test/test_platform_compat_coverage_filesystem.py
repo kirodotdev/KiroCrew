@@ -465,6 +465,8 @@ class TestRestrictToOwner:
         # Loose first, so the tighten has a write to make: an already owner-only
         # directory takes no chmod, and the failing one below would never run.
         target.mkdir()
+        # A deliberately loose fixture under tmp_path, so the tighten has a write to make.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         os.chmod(target, 0o755)
         real_chmod = os.chmod
         under_test = pc.restrict_dir_to_owner.__code__

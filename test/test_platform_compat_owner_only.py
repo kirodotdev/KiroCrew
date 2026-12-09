@@ -227,6 +227,8 @@ class TestRestrictToOwnerArgvOnLinux:
         # Loose first: an already owner-only directory takes no write at all.
         loose = tmp_path / "loose"
         loose.mkdir()
+        # A deliberately loose fixture under tmp_path, so the tighten has a write to make.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         os.chmod(loose, 0o755)
         modes: list[int] = []
         _route_dir_chmod(monkeypatch, lambda _path, mode: modes.append(mode))
@@ -765,6 +767,8 @@ class TestOwnerOnlyModeIsIdempotent:
     def _owner_only_dir(tmp_path):
         d = tmp_path / "home"
         d.mkdir()
+        # 0o700 is the owner-only mode under test, the restrictive one for a directory.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
         os.chmod(d, 0o700)
         return d
 
