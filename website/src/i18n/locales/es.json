@@ -11172,7 +11172,8 @@
         "refresh": "Actualizar",
         "retry": "Reintentar",
         "title": "Archivos",
-        "tree_error": "No se pudo cargar el árbol de archivos"
+        "tree_error": "No se pudo cargar el árbol de archivos",
+        "tree_timed_out": "Se agotó el tiempo al cargar el árbol de archivos. Un repositorio git o una carpeta más pequeña carga más rápido"
       },
       "deepLink": {
         "message_unavailable": "Este mensaje ya no está en esta conversación."

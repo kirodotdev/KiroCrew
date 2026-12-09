@@ -5996,7 +5996,8 @@
         "refresh": "Refresh",
         "retry": "Retry",
         "title": "Files",
-        "tree_error": "Couldn't load the file tree"
+        "tree_error": "Couldn't load the file tree",
+        "tree_timed_out": "Loading the file tree timed out. A git repository or a smaller folder loads faster"
       },
       "subagentRunCard": {
         "agent_finished_one": "{{count}} agent finished",

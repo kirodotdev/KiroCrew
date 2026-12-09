@@ -10925,7 +10925,8 @@
         "refresh": "Aktualisieren",
         "retry": "Erneut versuchen",
         "title": "Dateien",
-        "tree_error": "Der Dateibaum konnte nicht geladen werden"
+        "tree_error": "Der Dateibaum konnte nicht geladen werden",
+        "tree_timed_out": "Zeitüberschreitung beim Laden des Dateibaums. Ein git-Repository oder ein kleinerer Ordner lädt schneller"
       },
       "deepLink": {
         "message_unavailable": "Diese Nachricht ist nicht mehr in dieser Unterhaltung."
