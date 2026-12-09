@@ -312,6 +312,22 @@ def test_a_failing_transcript_fan_out_is_swallowed():
     triggers.transcript_publisher(_Broken())("w1", "plan")
 
 
+def test_a_step_transcript_change_pushes_no_chat_list(monkeypatch):
+    # Given: chat-1 needs a person, and the transcript push on a state that records chat list pushes
+    monkeypatch.setattr(slot_projection, "kas_slots_needing_person", lambda: frozenset({"chat-1"}))
+    state, timers = _Sidebar(), _Timers()
+    publish = triggers.transcript_publisher(state, schedule=timers)
+
+    # When: two steps stream in turn, each going quiet after its burst
+    for node in ("plan", "code", "plan"):
+        publish("w1", node)
+        publish("w1", node)
+        timers.settle()
+
+    # Then: every burst sent its transcript frames and no chat list went out
+    assert len(_steps(state)) == 6 and state.pushed == []
+
+
 def test_install_adds_the_push_to_the_dashboard_hooks_and_uninstall_removes_them(
     monkeypatch,
 ):
