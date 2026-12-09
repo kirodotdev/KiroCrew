@@ -278,3 +278,27 @@ def test_wecom_listed_transcript_keeps_the_operator_agent(tmp_path, monkeypatch)
     d, turn = _wecom_turn(monkeypatch, "alice")
     meta, _slot = _persist_and_surface(tmp_path, monkeypatch, d, turn)
     assert meta.get("agent") == "kirocrew"
+
+
+# ── Generation seed: the guest bucket counts, so /new after a restart never reuses it ──
+
+
+def _guest_only_generation(sessions, guest_gen: int) -> None:
+    """Answer a stored generation for the tool-less bucket only."""
+
+    def max_generation(bucket, *_a, **_kw):
+        return guest_gen if TOOLLESS_TURN_AGENT in bucket else 0
+
+    sessions.max_generation = max_generation
+
+
+def test_weixin_seed_counts_the_guest_bucket(tmp_path, monkeypatch):
+    d, _seen = _weixin(tmp_path, monkeypatch, dm_policy="open", allowed=["owner-1"])
+    _guest_only_generation(d.sessions, 4)
+    assert d._seed_gen("stranger-1") == 4
+
+
+def test_wecom_seed_counts_the_guest_bucket(monkeypatch):
+    d, _seen = _wecom(monkeypatch, allow_all=True, allowed=["alice"])
+    _guest_only_generation(d.sessions, 4)
+    assert d._seed_gen("mallory") == 4
