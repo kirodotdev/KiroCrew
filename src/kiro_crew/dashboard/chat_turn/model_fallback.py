@@ -1273,6 +1273,7 @@ async def _refusal_fallback_retry(turn) -> bool:
         # frames ride the replay: this is their one delivery to the
         # fallback model.
         keep_merge_cards=True,
+        provenance=(turn._current_recovery_provenance if turn._turn_tool_calls == 0 else None),
     )
     # Stop-generation snapshots (slot + session) at ENQUEUE: the drain
     # purges the replay when either counter moved (a Stop landed while
@@ -1624,6 +1625,7 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                             # transient/throttle retries.
                             payload=payload_for_replay(_is_synthetic),
                             extra_meta=_ma_replay_extra,
+                            provenance=turn._current_recovery_provenance,
                         )
                         # Record THIS replay's queue id: it is the replay's
                         # identity. The drain claims it for the replay turn

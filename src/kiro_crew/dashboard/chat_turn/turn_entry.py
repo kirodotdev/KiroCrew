@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
@@ -249,6 +250,17 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # reclassified or mirrored as authenticated-human speech.
     _incoming_message = message
     turn._incoming_message = _incoming_message
+    # What the provider-budget capacity gate may read as a request: the turn's
+    # own payload unless it is runner- or app-authored (a recovery's own
+    # continuation text is not), plus each consumed steer that this session's
+    # human typed (at the steer-consumed echo). A payload another session or a
+    # scheduled job injected is read like typed text: an injected capacity phrase
+    # keeps a banner visible, the pre-suppression behaviour, and loses nothing. The
+    # user-origin flag is not the gate because a queue entry restored across a
+    # restart carries no such flag, and a human request replayed from it would
+    # lose its answer.
+    _user_authority_text = "" if _synthetic_payload else _incoming_message
+    turn._user_authority_text = _user_authority_text
 
     # An admitted turn does not cancel a return summary: a patrol turn is not
     # the person, and a typed turn already cancelled it through its user row.
@@ -349,6 +361,32 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Who started this turn, for the approvals, questions and lesson writes
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
+
+    # One recovery owner may act only on turns carrying host-minted provenance.
+    # Queue drain copies the queue entry's tag onto the persisted current row.
+    # The continuation text is deliberately shared with the ordinary post-token
+    # transient retry, so text equality cannot confer provider-banner stripping
+    # or provider-specific queue policy.
+    _provider_budget_recovery_owned = bool(
+        _synthetic_payload
+        and _current_replay_message is not None
+        and has_recovery_provenance(
+            _current_replay_message, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT
+        )
+    )
+    turn._provider_budget_recovery_owned = _provider_budget_recovery_owned
+    _transient_recovery_owned = bool(
+        _synthetic_payload
+        and _current_replay_message is not None
+        and has_recovery_provenance(_current_replay_message, RecoveryProvenance.TRANSIENT_RETRY)
+    )
+    turn._transient_recovery_owned = _transient_recovery_owned
+    _current_recovery_provenance: RecoveryProvenance | None = (
+        RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT
+        if _provider_budget_recovery_owned
+        else RecoveryProvenance.TRANSIENT_RETRY if _transient_recovery_owned else None
+    )
+    turn._current_recovery_provenance = _current_recovery_provenance
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key
@@ -977,6 +1015,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # be recorded as a success or reset the retry budgets.
     _noticed_leak = False
     turn._noticed_leak = _noticed_leak
+    # Set when a provider leaked its private weighted-token budget reminder as
+    # answer text (``_classify_turn_banner`` in the settle phase).
+    # ``_recovering_provider_artifact`` is the banner-only subcase: no answer was
+    # given, so like _recovering_promise it must not record success, consolidate,
+    # or reset the retry budgets.
+    turn._provider_budget_banner = False
+    turn._recovering_provider_artifact = False
     # Set when a REAL mid-turn compaction terminal cleared `assistant_text`
     # while it held a leaked tool call. The turn-end gates read that
     # accumulator, so the fact has to be captured at the boundary or it is lost
