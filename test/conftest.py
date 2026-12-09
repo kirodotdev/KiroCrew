@@ -592,6 +592,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
     _forget_not_a_pull_request_answers,
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,

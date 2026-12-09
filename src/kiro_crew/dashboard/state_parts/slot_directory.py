@@ -405,6 +405,13 @@ def native_subagent_snapshots(
                 # otherwise lacks, so the batch's duration reads the same after a reload.
                 if isinstance(info.get("started"), (int, float)):
                     extras["started"] = float(info["started"])
+                # A running card's tool count and newest call id, the two fields a
+                # managed run's snapshot sends, so a reconnect keeps the card's count.
+                if not info.get("done"):
+                    if isinstance(info.get("tool_count"), int):
+                        extras["tool_count"] = info["tool_count"]
+                    if info.get("last_tool_call_id"):
+                        extras["last_tool_call_id"] = str(info["last_tool_call_id"])
                 base["frame_extras"] = extras
             if info.get("done"):
                 done_at = float(info.get("done_at") or 0.0)

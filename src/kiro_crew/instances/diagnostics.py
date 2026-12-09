@@ -35,6 +35,7 @@ from kiro_crew.instances.ssm_token_mint import (
     NOT_INSTALLED_REASON,
     USER_UNKNOWN_REASON,
     _send_over_ssm,
+    not_installed_reason,
 )
 from kiro_crew.instances.token_mint import (
     REMOTE_BIN_CANDIDATES,
@@ -571,7 +572,7 @@ async def _probe_remote_dashboard_ssm(
     # Without a custom remote_bin the mint runs a run-marker's launcher before the
     # candidates, and only a gateway that ran writes a marker, so one means installed.
     if not launcher and not (marked and custom_remote_bin(remote_bin) is None):
-        return REMOTE_NOT_INSTALLED, _SSM_REASONS[REMOTE_NOT_INSTALLED].format(user=run_as)
+        return REMOTE_NOT_INSTALLED, not_installed_reason(run_as, ssm_target, profile, region)
     return down
 
 

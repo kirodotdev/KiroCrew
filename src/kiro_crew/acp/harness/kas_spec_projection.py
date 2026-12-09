@@ -20,6 +20,7 @@ from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_prompt import spec_prompt
 from kiro_crew.acp.session_mcp import project_agent_spec
+from kiro_crew.agent_discovery import in_agents_dir_revision_scope
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -114,6 +115,7 @@ def folder_hook_checkout(folder: str | Path | None, session_key: str) -> str | N
     return str(folder)
 
 
+@in_agents_dir_revision_scope
 def resolve_projected_spec(
     agents_dir: Path,
     agent: str,
@@ -354,25 +356,16 @@ def _skill_scope(
     """
     from kiro_crew.acp import kas_skill_scope
 
-    def _failed(
-        copy_names: list[str], cause: Exception | None = None
-    ) -> tuple[dict[str, Any], ...]:
+    def _failed(copy_names: list[str]) -> tuple[dict[str, Any], ...]:
         logger.warning(
             "KAS skill scope for %r failed; the session gets no skill but its copies",
             agent,
             exc_info=True,
         )
         if notices is not None:
-            if str(cause) == kas_skill_scope._NO_SAFE_WALK:
-                advice = (
-                    "This platform cannot check this project's skills safely, "
-                    "so starting a new chat will not change that."
-                )
-            else:
-                advice = "Start a new chat to try again."
             notices.append(
                 f"⚠ Crew could not work out which skills agent {agent} may use, "
-                f"so its skills are off for this session. {advice}"
+                "so its skills are off for this session. Start a new chat to try again."
             )
         rule: dict[str, Any] = {"capability": kas_skill_scope.SKILL_CAPABILITY, "effect": "deny"}
         # Only literal names can be ``exclude`` entries, and one rule holds a bounded
@@ -400,8 +393,8 @@ def _skill_scope(
             also_allowed=frozenset(c.name for c in copies),
             session_dir=session_dir,
         )
-    except Exception as exc:  # see the docstring: only the copies stay usable
-        return _failed([c.name for c in copies], exc), tuple(c.uri for c in copies)
+    except Exception:  # see the docstring: only the copies stay usable
+        return _failed([c.name for c in copies]), tuple(c.uri for c in copies)
     return tuple(rules), tuple(c.uri for c in copies)
 
 

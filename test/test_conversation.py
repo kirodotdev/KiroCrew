@@ -64,6 +64,39 @@ class TestConversationStateBasics:
         assert c.maybe_rotate(1, now=1000.0 + 11 * 60, idle_minutes=10) is True
         assert c.current_gen(1) == 1
 
+    def test_idle_counts_from_the_turn_end(self):
+        c: ConversationState[int] = ConversationState()
+        c.maybe_rotate(1, now=1000.0, idle_minutes=10)  # a turn starts
+        c.record_turn_end(1, 1000.0 + 30 * 60)  # and answers 30 minutes later
+        assert c.maybe_rotate(1, now=1000.0 + 32 * 60, idle_minutes=10) is False
+        assert c.current_gen(1) == 0
+        c.record_turn_end(1, 1000.0 + 33 * 60)
+        assert c.maybe_rotate(1, now=1000.0 + 44 * 60, idle_minutes=10) is True
+        assert c.current_gen(1) == 1
+
+    def test_would_rotate_answers_as_maybe_rotate_and_records_nothing(self):
+        c: ConversationState[int] = ConversationState()
+        c.maybe_rotate(1, now=1000.0, idle_minutes=10)
+        c.record_turn_end(1, 1000.0 + 30 * 60)
+        assert c.would_rotate(1, 1000.0 + 32 * 60, idle_minutes=10) is False
+        assert c.would_rotate(1, 1000.0 + 41 * 60, idle_minutes=10) is True
+        assert c.current_gen(1) == 0
+        assert c.last_active(1) == 1000.0
+
+    def test_a_turn_end_alone_never_rotates_the_first_message(self):
+        c: ConversationState[int] = ConversationState()
+        c.record_turn_end(1, 1000.0)
+        assert c.maybe_rotate(1, now=1000.0 + 60 * 60, idle_minutes=10) is False
+
+    def test_daily_boundary_reads_the_last_message_not_the_turn_end(self):
+        from datetime import date, datetime, time
+
+        boundary = datetime.combine(date(2026, 6, 15), time(4)).timestamp()
+        c: ConversationState[int] = ConversationState()
+        c.maybe_rotate(1, now=boundary - 30 * 60, daily_reset_hour=4)  # a turn starts 03:30
+        c.record_turn_end(1, boundary + 60 * 60)  # and answers 05:00
+        assert c.maybe_rotate(1, now=boundary + 62 * 60, daily_reset_hour=4) is True
+
 
 class TestSeeding:
     def test_seed_sets_initial_gen(self):

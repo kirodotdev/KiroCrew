@@ -2685,7 +2685,10 @@ launcher that ran or a custom `remote_bin` can return too, does not count), its
 `TokenMintError` starts with the same sentence as `ssm_user_unknown` /
 `remote_not_installed`, then the raw status and redacted tails. The sentences live in
 `ssm_token_mint` and the ladder imports them, so Connect and Diagnose cannot word one
-cause two ways.
+cause two ways. The not-installed sentence carries its own way out: the Session
+Manager shell for the target (with the crew's AWS profile and Region when set,
+`ssm_token_mint.not_installed_reason`), `sudo -iu` to the remote user, the one-line install and
+`kirocrew service install`, and a link to the EC2 guide's SSM section.
 
 `ssm_unreachable` and `ssm_target_missing` are SSM-specific diagnosis codes; the shared
 rungs reuse SSM-worded reasons so the copy never tells an SSM user to "check SSH access".

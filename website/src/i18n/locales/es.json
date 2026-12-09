@@ -255,6 +255,8 @@
     "discord_community": "Comunidad de Discord",
     "disk_unavailable": "Disco: no disponible",
     "dismiss": "Descartar",
+    "do_not_disturb_unknown": "No molestar: error de lectura",
+    "do_not_disturb_until": "No molestar hasta las {{time}}",
     "dsk": "DSK",
     "expand_sidebar": "Expandir la barra lateral",
     "gateway_connected": "Gateway conectado",
@@ -387,7 +389,9 @@
     "relay_remote_control_off": "El acceso remoto a esta Crew está desactivado",
     "relay_remote_control_off_detail": "El propietario de la Crew desactivó el acceso remoto. Solo él puede volver a activarlo, desde el equipo de la Crew.",
     "relay_remote_control_off_waits": "Esta página se volverá a conectar sola cuando se active de nuevo.",
-    "terminal_owner_only": "Solo el propietario de la Crew puede usar el terminal."
+    "terminal_owner_only": "Solo el propietario de la Crew puede usar el terminal.",
+    "do_not_disturb_manual": "No molestar está activado hasta que lo desactives",
+    "do_not_disturb_until_off_short": "Hasta apagarlo"
   },
   "appSdk": {
     "chatSession": {
@@ -3202,6 +3206,8 @@
       "harness_mark": "Se ejecuta en {{harness}}",
       "model_switch_applies_next_turn": "Tu próximo mensaje usará el modelo que elijas. Esta respuesta termina con el modelo con el que empezó.",
       "terminal_attachments": "Quita los archivos adjuntos antes de ejecutar un comando de terminal.",
+      "paste_files_refused_on_crew": "En esta ventana no se pueden adjuntar archivos. Para compartir el archivo, pégalo en el panel propio de la tripulación.",
+      "paste_files_refused": "En este chat no se pueden adjuntar archivos, así que el archivo pegado no se añadió.",
       "terminal_folder_attachments": "Quita las carpetas adjuntas antes de ejecutar el comando. Al quitar una carpeta, también se elimina su referencia {{folderRef}} del comando.",
       "terminal_default_directory": "Directorio inicial del terminal",
       "terminal_empty": "Escribe un comando después de !. Lo revisarás antes de que se ejecute.",
@@ -18024,6 +18030,13 @@
         "deliver_to": "Enviar a",
         "deliver_to_group": "Enviar las notificaciones de {{name}} a",
         "desktop_alerts": "Alertas de escritorio",
+        "dnd_load_failed": "No se pudo leer No molestar, así que su estado actual es desconocido.",
+        "dnd_on_until": "Activado hasta las {{time}}",
+        "dnd_save_failed": "No se pudo cambiar No molestar. Inténtalo de nuevo.",
+        "dnd_state_unknown": "Desconocido",
+        "do_not_disturb": "No molestar",
+        "do_not_disturb_description": "Retiene las insignias, banners, sonidos, notificaciones push y mensajes de apps de chat en todos los dispositivos, para todas las personas de esta instalación. Las notificaciones retenidas esperan en la campana, en «Mostrar silenciadas».",
+        "do_not_disturb_exceptions": "Las notificaciones críticas, las aprobaciones y un chat que te pregunta algo o falla siguen llegando.",
         "no_channels": "Aún no hay fuentes de notificación.",
         "notify_when_a_background_chat_finishes": "Avisar cuando un chat en segundo plano termine",
         "notify_when_a_background_chat_finishes_description": "Muestra una notificación del sistema con el nombre del chat que terminó, pero solo mientras esta ventana esté minimizada o detrás de otra aplicación.",
@@ -18186,7 +18199,9 @@
         "channel_tip_terminal": "Cuando el shell de una pestaña de terminal sale con un error o se cierra a la fuerza. La pestaña se cierra, así que el código de salida se guarda aquí.",
         "channel_memory": "Fallos repetidos",
         "channel_tip_memory": "Una vez por semana, cuando un fallo de herramienta del agente se siguió repitiendo. Solo si activaste el aviso semanal en Memoria.",
-        "channel_tip_relay": "Una vez por crew, cuando una Crew compartida que puedes abrir a través del relay aparece por primera vez en tu lista."
+        "channel_tip_relay": "Una vez por crew, cuando una Crew compartida que puedes abrir a través del relay aparece por primera vez en tu lista.",
+        "dnd_until_off": "Hasta que lo desactive",
+        "dnd_on_manual": "Activado hasta que lo desactives"
       },
       "privacyPanel": {
         "recordMetricsLabel": "Registrar métricas",
