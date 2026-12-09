@@ -8490,9 +8490,7 @@ tell): KAS loads that tree anyway, so the scope becomes the default trees as Cre
 admits them (`~/.kiro/skills` and the replica), written as the rules below. The
 check runs once per session start, and the `exclude` form keeps only the names
 found then, so a skill added to either tree later is not offered in that session.
-Past the exclude bound on a platform that cannot walk the tree (Windows) such a
-scope keeps no rule, since only a deny of every skill could hold the tree back
-there. Those roots are glob-escaped, so a home path holding `[` keeps its skills.
+Those roots are glob-escaped, so a home path holding `[` keeps its skills.
 An empty scope (an agent that may not inherit, or a workspace that turned
 inheritance off) denies every skill. KAS compiles `exclude` unsplit, and Crew
 bounds every rule at `kas_permissions._MAX_PATTERNS_PER_RULE` (KAS's compiler
@@ -8511,17 +8509,23 @@ top-level entry that is a directory or a link, whatever its name (dot folders an
 `node_modules` included), and every front-matter `name` found is denied, since
 denying a name KAS would not load costs nothing. For a deny list a skill the census
 cannot name stays offered, so each case raises `WorkspaceSkillCensusIncomplete`
-instead of writing a partial list, and takes the failed-scope rule below: a
-platform where `skill_trust.project_skill_traversal_supported()` is false
-(Windows), unless the session `cwd` lists no `.kiro` entry (matched case-blind),
-the one absence it can prove there: a listing opens no child, while a probe under
-a real `.kiro` would resolve it by path; a session `cwd` that is not verifiably an absolute directory, taken
+instead of writing a partial list, and takes the failed-scope rule below. Where
+`skill_trust.project_skill_traversal_supported()` is false (Windows, which has no
+descriptor-relative open), the tree is walked through `platform_compat_links`
+pins instead (`_pinned_workspace_skill_files`): each folder is opened without
+following a reparse point (`FILE_FLAG_OPEN_REPARSE_POINT`) and held open without
+`FILE_SHARE_DELETE`, so nothing on the path can be renamed or swapped for a
+junction while its skills are listed and read; each entry is judged from its
+folder's listing, any reparse point raises, and names match case-blind there. The
+session `cwd` and the folders above it are still resolved by path, as KAS itself
+does. Cases that raise: a session `cwd` that is not verifiably an absolute directory, taken
 exactly as ACP sends it (never through `skill_trust.canonical_key`, which trims and
 expands and so can name another checkout); more than
 `kas_skill_scope._MAX_SKILL_FILES` top-level folders (the listing keeps only
-folders and links and stops at the first one past the bound); a link at `.kiro`,
+folders and links and stops at the first one past the bound); a link (on Windows any reparse point) at `.kiro`,
 `.kiro/skills`, a skill folder or its `SKILL.md` (KAS follows it, Crew does not); a
-directory Crew cannot open or list; a `SKILL.md` that is not a regular file, or
+directory Crew cannot open or list (on Windows also a skill folder Crew may search
+but not list); a `SKILL.md` that is not a regular file, or
 that the no-link read refuses; front matter still open at the
 `_FRONTMATTER_BYTES` read bound (KAS reads the whole file); and front matter Crew's
 reader refuses where KAS's may not (a YAML or JSON error, including an alias, a
