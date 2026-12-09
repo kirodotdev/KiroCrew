@@ -164,6 +164,13 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, a
   module-level `None` a function fills through `global`, or a module-level empty dict
   a function stores keys into, in `src/kiro_crew` that no floor resets).
+  A cache keyed by a path under `tmp_path` is not isolated by that key: with
+  `tmp_path_retention_policy = failed` pytest removes a passing test's `tmp_path`, so
+  the next parametrized case of the same test gets the same path back and reads the
+  entry the last case wrote. A change that makes production code READ a cache still
+  listed in `test/process_cache_floor_baseline.txt` ships its floor reset and deletes
+  that line in the same commit: a listed cache has no reset, so each new reader turns
+  an earlier test's entry into a later test's answer.
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
