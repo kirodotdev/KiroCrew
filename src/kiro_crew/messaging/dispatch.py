@@ -133,7 +133,7 @@ from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (r
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rollback_skill_bodies  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import stop_reason_landed  # noqa: F401 (re-exported)
-from kiro_crew.messaging.turn_bracket import TurnBracket, rearm_first_turn, typed_text_span
+from kiro_crew.messaging.turn_bracket import TurnBracket, typed_text_span
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import settle_turn
 from kiro_crew.security import (
@@ -323,7 +323,9 @@ class _TransientCompactionRetryGuard(Renderer):
       landed, exactly the guard the dashboard's transient siblings use. A
       consumed mid-turn steer counts too: the backend folded a correction the
       replayed ``user_text`` does not carry, so re-running the original prompt
-      would silently discard what the user was told was accepted;
+      would silently discard what the user was told was accepted. Text that
+      is only the adapter's control notices (``OutputEvent.control_notice``)
+      does not count: it is neither the model's output nor a side effect;
     * the provider must report ``last_compaction_transient`` as ``True`` --
       compared against ``True``, not read for truthiness, so a provider that
       never set the attribute (or exposes an auto-created stand-in for it)
@@ -410,7 +412,7 @@ class _TransientCompactionRetryGuard(Renderer):
             self._held_done = event
             self.retries_used += 1
             return
-        if event.kind in _EMITTED_KINDS:
+        if event.kind in _EMITTED_KINDS and not event.control_notice:
             self.emitted = True
         await self.inner.dispatch(event)
 
@@ -431,6 +433,24 @@ class _TransientCompactionRetryGuard(Renderer):
     def drop_held(self) -> None:
         """Forget the withheld completion: the replay's own DONE supersedes it."""
         self._held_done = None
+
+    async def retract_abandoned(self) -> None:
+        """Take back what the abandoned attempt wrote, before the replay writes.
+
+        The replay writes into the same renderer, so the abandoned attempt's
+        notices would otherwise read "Compacting failed" above the answer, once
+        per attempt (``Renderer.retract_text``). It can await the network (Webex
+        edits its status frame), so the pipeline calls it BEFORE its last Stop
+        and ``/new`` look, never between that look and ``driver.run``.
+        """
+        # Defensive lookup, as for the other reads of the wrapped renderer above.
+        retract = getattr(self.inner, "retract_text", None)
+        if not callable(retract):
+            return
+        try:
+            await retract()
+        except Exception:  # noqa: BLE001: a display step must not cost the replay
+            logger.debug("retry guard: retracting the abandoned notices failed", exc_info=True)
 
 
 class ChannelTurns:
@@ -839,7 +859,7 @@ class ChannelTurns:
                 logger.exception("%s monitor session claim failed", channel)
                 return self._outcome(Verdict.FAILED, monitor)
             _acquired = claimed = True
-            bracket.owe_resume(is_new=is_new, resumed=resumed)
+            bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
             _fence_token = _claim_token
             _turn_provider = provider
             if self._opens_crew_log(asker):
@@ -1012,7 +1032,7 @@ class ChannelTurns:
                     _acquired = True
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
-                    bracket.owe_resume(is_new=is_new, resumed=resumed)
+                    bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
                     # Hold the provider this attempt obtained, for the failure
                     # handler's attribution question. Captured HERE rather than looked
                     # up when a failure is handled: the recovery paths replace a dead
@@ -1100,7 +1120,7 @@ class ChannelTurns:
                         _fence_token,
                     )
                     provider, is_new, resumed = reprojection.claimed
-                    bracket.owe_resume(is_new=is_new, resumed=resumed)
+                    bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
                     _reprojected = _reprojected or reprojection.reprojected
                     if reprojection.superseded or (
                         reprojection.reprojected
@@ -1125,13 +1145,16 @@ class ChannelTurns:
                     prompt = await prepare(provider, text)
                     if session_stop_generation(sessions, session_key) != stop_gen_at_entry:
                         # A Stop while ``prepare`` awaited (a download can take a
-                        # minute) has no provider turn to cancel yet.
+                        # minute) has no provider turn to cancel yet. Nothing was
+                        # prompted, so the first turn the claim took is given back.
+                        bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                         await renderer.dispatch(
                             OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
                         )
                         verdict = Verdict.ABANDONED
                         return self._outcome(verdict, monitor, acquired=True)
                     if not prompt:
+                        bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                         verdict = Verdict.EMPTY
                         return self._outcome(verdict, monitor, acquired=True)
                 if is_new and not asker.resumed:
@@ -1312,13 +1335,17 @@ class ChannelTurns:
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
+                    # The take-back may await the network, so it goes first: nothing
+                    # this pipeline awaits then sits between the look below and
+                    # ``driver.run`` (the driver's own pre-prompt hook waits remain).
+                    await retry_guard.retract_abandoned()
                     # Last look before the replay opens a prompt: a Stop issued at any
                     # point since the turn began -- including inside the reset gap --
                     # means the user does not want this message run, and a ``/new``
                     # means the conversation it belonged to is over. Either way the
                     # completion the guard held is delivered instead, so the channel
-                    # finalizes the abandoned reply exactly as a permanent failure
-                    # would.
+                    # finalizes the abandoned reply as a permanent failure would,
+                    # less the notices the take-back above removed.
                     stopped = session_stop_generation(sessions, session_key) != stop_gen_at_entry
                     superseded = (
                         session_conversation_generation(sessions, session_key) != conv_gen_at_entry
@@ -1352,9 +1379,7 @@ class ChannelTurns:
                     # first turn the claim took and the stopped turn the restore
                     # took. A monitor wake keeps its own handling: an abandoned
                     # wake retires its monitor.
-                    rearm_first_turn(
-                        sessions, session_key, provider, is_new=is_new, resumed=resumed
-                    )
+                    bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                     bracket.rearm_cancelled_turn()
                     await renderer.dispatch(
                         OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
@@ -1641,7 +1666,7 @@ class ChannelTurns:
             logger.warning("%s memory unavailable: %s", channel, exc)
             verdict = Verdict.MEMORY_REFUSED
             if _acquired and isinstance(exc, EmbedAdmissionTimeout):
-                rearm_first_turn(sessions, session_key, provider, is_new=is_new, resumed=resumed)
+                bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                 bracket.rearm_cancelled_turn()
             if monitor is None and not quiet:
                 try:
