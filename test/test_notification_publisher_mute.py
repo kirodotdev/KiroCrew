@@ -446,6 +446,7 @@ class TestSendMessageBellFallback:
         await _send_message_fallback(state, worker, options=["Ship it", "Hold"])
         assert state._notification_log[-1]["priority"] == "default"
         assert "silenced" not in state._notification_log[-1]
+        assert state._notification_log[-1]["asks_user"] is True
         assert unread_count(state._notification_log) == 1
 
     @pytest.mark.asyncio
@@ -454,6 +455,7 @@ class TestSendMessageBellFallback:
         worker = _open(state, "chat-2-200")
         await _send_message_fallback(state, worker)
         assert state._notification_log[-1]["priority"] == "default"
+        assert "asks_user" not in state._notification_log[-1]
         assert unread_count(state._notification_log) == 1
 
     @pytest.mark.asyncio

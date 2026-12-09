@@ -81,8 +81,7 @@
       "label": "Kiro Memory",
       "tab": "agent",
       "route": "/settings/agent?highlight=key%3Aagent.orchestrator_memory",
-      "description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-      "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
+      "hint": "Personal chats can read memories saved by other Kiro clients, read-only. Off, Kiro Agent chats here read none of them, and Kiro Crew's own memory stays the same. Applies from the next new chat.",
       "configKey": "agent.orchestrator_memory",
       "guidable": true
     },
@@ -1820,8 +1819,7 @@
       "label": "ACP runtime sharing",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.acp-runtime-sharing",
-      "description": "Saves computer memory by running several chats in one background program. You choose which kinds of chat share it. They reply at the same time and can't see each other's messages. Turn it off and each new chat gets its own program again.",
-      "hint": "Chats whose harness switch below is on share one background program and reply at the same time, so a long reply in one chat never makes the others wait. If the shared program stops, every chat in it restarts. Chats never see each other's messages. One program runs up to 10 chats by default. Kiro CLI chats, KAS chats on an older engine, and chats whose switch is off keep a program each. Applies to chats you start after changing it. Turned off, each new chat starts its own program, which uses more memory.",
+      "hint": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
       "guidable": true
     },
     {
@@ -1829,8 +1827,7 @@
       "label": "Agent Harness for worker chats",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.agent-harness-for-worker-chats",
-      "description": "Lets a main chat run its worker chats on a different Agent Harness, such as Claude or Codex.",
-      "hint": "A main chat can start each worker chat on a different Agent Harness, such as Claude or Codex, instead of the one set in Settings > Agent Harness. A bot's own Agent Harness setting keeps working either way.",
+      "hint": "A main chat can run each worker chat on a different Agent Harness, such as Claude or Codex.",
       "guidable": true
     },
     {
@@ -1871,8 +1868,7 @@
       "label": "App browser access",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.app-browser-access",
-      "description": "Apps can show, read and use the browser tabs of their own chats once you approve it.",
-      "hint": "An app that asks for browser access can show the live browser of its own chats on its page, read those pages, and click and type there. Each part waits for your approval on the app's page. While this is off, no app gets any of it, even one you approved.",
+      "hint": "Approve each part on the app's page: showing, reading, or clicking and typing in its own chats' browser tabs. While this is off, no app gets browser access, even an app you approved.",
       "guidable": true
     },
     {
@@ -1880,8 +1876,7 @@
       "label": "App tools in bot chats",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.app-tools-in-bot-chats",
-      "description": "Lets apps you allow add their tools to a bot's chat. Each call follows the bot's own approval setting.",
-      "hint": "To stop one bot, untick it on the app's page.",
+      "hint": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
       "guidable": true
     },
     {
@@ -1898,7 +1893,7 @@
       "label": "Automatic cards for all sessions",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.dynamic_dashboard_cards",
-      "description": "Summaries of each session’s recent work and next steps, shown on the All Dashboards page, which the Sessions list’s ⋮ menu opens. A model call writes each one, so they use model credits.",
+      "description": "Uses model credits.",
       "configKey": "dashboard.dynamic_dashboard_cards",
       "guidable": true
     },
@@ -1907,8 +1902,7 @@
       "label": "Chat on a crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.chat-on-a-crew",
-      "description": "Starts chats on a connected remote crew.",
-      "hint": "Adds “New chat on crew” to the create menu, which starts a session on a remote crew — another machine you have connected under Settings > Remote Crew — and shows each connected crew’s sessions in their own group in the Sessions list. Unfinished.",
+      "hint": "Adds “New chat on crew” to the create menu. It starts a chat on another machine you connected under Settings → Remote Crew. Each crew's sessions get their own group in the Sessions list.",
       "guidable": false
     },
     {
@@ -1916,8 +1910,7 @@
       "label": "Connected computers",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.connected-computers",
-      "description": "Chats on this server can work in a folder on your own computer.",
-      "hint": "Your computer connects to this server and shares only the folder you approve. Turning this off stops sharing and never deletes files. Remote Crew is the reverse: it lets you use this server from another device.",
+      "hint": "Chats on this server can work in a folder you approve on your own computer. Turning this off stops sharing and never removes files.",
       "guidable": true
     },
     {
@@ -1942,7 +1935,6 @@
       "label": "Explore",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.explore",
-      "description": "Features to try, in the top bar.",
       "hint": "Adds Explore to the top bar: features to try, your progress, and a Try today card on a new chat.",
       "guidable": true
     },
@@ -1951,8 +1943,7 @@
       "label": "Folder conductor",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.folder-conductor",
-      "description": "Moves the chat that started a folder's chats to the top.",
-      "hint": "Lifts the chat that started a folder's other chats to the top of that folder: an accent bar down its left edge and a small conductor tag beside the agent name. This changes the order of the Sessions list, so the list stays as it is until you turn it on. The folder menu's chat item is always there.",
+      "hint": "Moves the chat that started a folder's other chats to the top of that folder, with a conductor tag.",
       "guidable": true
     },
     {
@@ -1968,8 +1959,8 @@
       "label": "KAS sub-agents",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.kas-sub-agents",
-      "description": "On KAS, the default agent runs quick sub-agents inside the engine, and some agent permissions are read the way kiro-cli reads them, in chats and sub-agents started after you switch this.",
-      "hint": "On, in KAS chats: the default agent hands quick tasks to its built-in helper or to up to 8 of your own agents inside its turn, held to the chat agent's rules and stopped with the turn; a sub-agent that spawn_run starts on another agent runs without asking only what the chat that started it runs without asking; a denyByDefault command list holds even when the agent pre-approves the shell; and an agent that excludes the sub-agent tool, or uses one of three deniedCommands forms, is read as kiro-cli reads it, which the chat says when it starts. Off: Kiro Crew starts the default agent's sub-agents as sessions of their own that you can open and stop in the Subagents panel.",
+      "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
+      "hint": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
       "guidable": true
     },
     {
@@ -1977,8 +1968,7 @@
       "label": "Kiro Managed Environments",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.kiro-managed-environments",
-      "description": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. Turning this on opens none until you launch one.",
-      "hint": "The machines use your company sign-in. While you're signed in with it, you can't chat with the agent on this computer, and the sign-in form says so first. To chat here again, sign in with another account.",
+      "hint": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
       "guidable": true
     },
     {
@@ -1986,8 +1976,7 @@
       "label": "Let agents control your other sessions",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Aagent.session_control",
-      "description": "When off, agents can no longer open, message, stop or close your other sessions. A change applies at once, even to sessions already running.",
-      "hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
+      "hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. A change applies at once, also to running sessions. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
       "configKey": "agent.session_control",
       "guidable": true
     },
@@ -1996,8 +1985,8 @@
       "label": "Let Dev Fleet test machines use this computer's sign-in",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
-      "description": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
-      "hint": "Dev Fleet is the app that starts test copies of Kiro Crew. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
+      "description": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
+      "hint": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
       "guidable": true
     },
     {
@@ -2005,8 +1994,7 @@
       "label": "Mark out-of-date Dashboard fields",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields",
-      "description": "Marks bot-written Dashboard fields that are out of date.",
-      "hint": "When a bot has not rewritten a field it writes on its Dashboard page for a day (or the field's own limit), the page marks that field with how long ago it was updated, and the bot is reminded to write it again in its next turn and check-in.",
+      "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
       "guidable": true
     },
     {
@@ -2014,8 +2002,7 @@
       "label": "MCP sign-in by Kiro Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mcp-sign-in-by-kiro-crew",
-      "description": "Lets chats use MCP servers that Kiro Crew signs in to, such as GitHub, Asana, Google and servers you add. Turn it on, then connect them in Settings > Connections.",
-      "hint": "Kiro Crew signs in to MCP servers itself and passes the sign-in to chats on a harness it supports, such as Kiro Agent, Claude or Codex. kiro-cli chats sign in as before. Disconnect a server on Connections to remove access.",
+      "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
       "guidable": true
     },
     {
@@ -2032,8 +2019,7 @@
       "label": "Phone widgets",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.phone-widgets",
-      "description": "Lets your Bots prepare home-screen widgets for the Kiro Mobile app. Nothing reaches your phone yet.",
-      "hint": "Your Bots learn to save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet: this Crew doesn't serve widgets to a phone. While this is off, Bots aren't told about widgets and can't save them.",
+      "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
       "guidable": true
     },
     {
@@ -2041,8 +2027,7 @@
       "label": "Quick worker check before a hard choice",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.quick-worker-check-before-a-hard-choice",
-      "description": "Two or three workers test a high-stakes choice and hand you a short brief.",
-      "hint": "When a conductor meets a choice with two paths and a wrong pick is hard to undo, it offers to let two or three workers talk it through first, instead of a 45-minute debate. They check the facts themselves and finish with a short brief: the answer, why, and what they picked for you. Not happy with it? Start another one.",
+      "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
       "guidable": true
     },
     {
@@ -2050,7 +2035,6 @@
       "label": "Remote dispatch",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Awork_ledger.remote_dispatch",
-      "description": "Runs conductor mode tasks on connected machines.",
       "hint": "Lets conductor mode chats run tasks on machines you've connected under Remote Crew.",
       "configKey": "work_ledger.remote_dispatch",
       "guidable": true
@@ -2070,7 +2054,7 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.run-a-local-gateway",
       "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
-      "hint": "Start a gateway on this machine. Leave it on unless this app's port already reaches a crew on another machine, or the app cannot connect the next time it opens, which is when this takes effect. That needs the crew saved for this port with “Set Remote Host…” in the Connection menu, plus a tunnel: tick “Keep an SSH tunnel to this crew open” there (macOS and Linux) or keep your own SSH tunnel running. Settings → Remote Crew connections stop when this is off, so they do not count.",
+      "hint": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
       "guidable": true
     },
     {
@@ -2078,8 +2062,7 @@
       "label": "Send pending approvals to chat apps",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.send-pending-approvals-to-chat-apps",
-      "description": "Tells a connected chat app when a tool needs approval.",
-      "hint": "When a tool approval opens or an agent asks you a question, Kiro Crew sends a note about it to the chat apps the notification bridge delivers to. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply to the note: approve or deny an approval, or send the number of an answer the note lists. Answer anything else in the dashboard.",
+      "hint": "Sends a note to your notification bridge's chat apps when a tool needs approval or an agent asks a question. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply approve, deny or the number of an answer. Answer anything else in the dashboard.",
       "guidable": true
     },
     {
@@ -2087,8 +2070,7 @@
       "label": "Session Environments",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.session-environments",
-      "description": "Runs a chat in its own remote workspace.",
-      "hint": "Shows the Session Environments settings. Existing chats stay on this machine; a chat moves only if you pick a profile for it before its first message.",
+      "hint": "Shows the Session Environments settings. To run a chat remotely, pick a profile before its first message. Existing chats stay on this machine.",
       "guidable": true
     },
     {
@@ -2096,7 +2078,7 @@
       "label": "Shared Crew",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
-      "description": "People tab, invites and shared sessions",
+      "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
       "guidable": true
     },
     {
@@ -2104,8 +2086,7 @@
       "label": "Visual refresh",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
-      "description": "A new look for the dashboard. Nothing changes yet.",
-      "hint": "Turns on the in-progress restyle of the dashboard. Nothing is restyled yet: pieces appear as they land, and may look unfinished or change between updates. Turn it off to go back to the current look.",
+      "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
       "guidable": true
     },
     {
@@ -2113,8 +2094,8 @@
       "label": "Wake bots to update out-of-date fields",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.wake-bots-to-update-out-of-date-fields",
-      "description": "Asks a bot to update its out-of-date fields.",
-      "hint": "When a field a bot writes on its Dashboard page goes out of date, Kiro Crew starts one short turn in that bot's chat asking it to write the field again, even with no check-in on. At most one such turn per bot every 30 minutes, and each one uses credits.",
+      "description": "Uses model credits.",
+      "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
       "guidable": true
     },
     {
@@ -2138,8 +2119,7 @@
       "label": "Worker status under the reply",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.worker-status-under-the-reply",
-      "description": "A conductor's latest reply says what its workers are doing.",
-      "hint": "Under a conductor's latest finished reply, one line says how many of its workers need you, have stalled, are running or are waiting. Click it to open Workers in the side panel. Useful when the sidebar is closed, on a phone, or in split view. Older replies show nothing, and the line goes away when no worker is busy.",
+      "hint": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
       "guidable": true
     },
     {
@@ -2659,6 +2639,14 @@
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.show-a-banner-while-this-window-is-open",
       "hint": "A card slides in under the top bar when a notification arrives, then tucks into the bell.",
+      "guidable": true
+    },
+    {
+      "id": "notifications.silence-chats-opened-by-bots-and-scheduled-jobs",
+      "label": "Silence chats opened by Bots and scheduled jobs",
+      "tab": "notifications",
+      "route": "/settings/notifications/alerts?highlight=notifications.silence-chats-opened-by-bots-and-scheduled-jobs",
+      "description": "Chats that Bots and scheduled jobs open make no sound and raise no desktop notification in this browser. They still show in the bell and the in-app banner. A question, a failed turn or a tool approval from one still alerts you. Push notifications are not affected.",
       "guidable": true
     },
     {

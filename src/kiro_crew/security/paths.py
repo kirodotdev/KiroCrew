@@ -1105,6 +1105,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tool_expandvars,
         _trim_windows_name_ends,
         bounded_judgment,
+        gate_expands_spelling,
     )
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,

@@ -11,9 +11,11 @@ module the security posture registry names as the sink.
 
 from __future__ import annotations
 
+import asyncio
 import weakref
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_gate as _r_gate
 from kiro_crew.kas_workflows import router_reads as _r_reads
 from kiro_crew.kas_workflows import wire
@@ -51,10 +53,10 @@ async def control(
         # A finished run has no driver to race; any process may delete it.
         runtime = await self._reader()
     self._require(runtime, method, _VERBS.get(action, action))
-    redrive = method in (wire.METHOD_RESUME, wire.METHOD_RETRY, wire.METHOD_INVOKE)
-    stops = self._stops_of_run(workflow_id) if redrive else {}
-    await self._call(runtime, method, params)
-    self._end_stops(stops)  # taken: the Stops it was sent over end, no newer one
+    if method in (wire.METHOD_RESUME, wire.METHOD_RETRY, wire.METHOD_INVOKE):
+        await _redrive(self, runtime, method, params, self._stops_of_run(workflow_id))
+    else:
+        await self._call(runtime, method, params)
     if action == "delete":
         self.mirror.forget(workflow_id)
         self._run_runtime.pop(workflow_id, None)
@@ -141,8 +143,7 @@ async def retry(
         raise KasWorkflowError(str(exc)) from exc
     self._require(runtime, wire.METHOD_RETRY, "retry")
     stops = self._stops_of_run(workflow_id)
-    response = await self._call(runtime, wire.METHOD_RETRY, params)
-    self._end_stops(stops)
+    response = await _redrive(self, runtime, wire.METHOD_RETRY, params, stops)
     self._redriven(workflow_id, runtime)
     return [n for n in wire.as_list(response.get("retriedNodeIds")) if isinstance(n, str)]
 
@@ -156,8 +157,7 @@ async def restart(self: KasWorkflowRouter, workflow_id: str) -> None:
         raise KasWorkflowError(self._NOT_CONNECTED)
     self._require(runtime, wire.METHOD_INVOKE, "running a workflow again")
     stops = self._stops_of_run(workflow_id)
-    await self._call(runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id})
-    self._end_stops(stops)
+    await _redrive(self, runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id}, stops)
     self._redriven(workflow_id, runtime)
 
 
@@ -179,9 +179,7 @@ async def grant(
         raise KasWorkflowError(str(exc)) from exc
     driver = self._driver(workflow_id)
     self._require(driver, wire.METHOD_RESUME, "granting more passes")
-    stops = self._stops_of_run(workflow_id)
-    await self._call(driver, wire.METHOD_RESUME, params)
-    self._end_stops(stops)
+    await _redrive(self, driver, wire.METHOD_RESUME, params, self._stops_of_run(workflow_id))
     self.revision += 1
 
 
@@ -349,7 +347,7 @@ async def _send_step_reply(
     prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": body}]}
     stops = self._stops_of_session(session_id)  # read before the reply is sent
     try:
-        await _prompt_step(self, session_id, runtime, prompt, body)
+        await _prompt_step(self, session_id, runtime, prompt, body, stops)
     except KasWorkflowError:
         cwd = await self._run_project(workflow_id, runtime)
         if not cwd:
@@ -374,16 +372,49 @@ async def _send_step_reply(
 
         # One load per step at a time: a step chat read meanwhile awaits this one.
         await _r_reads._load_once(self, workflow_id, session_id, _load)
-        await _prompt_step(self, session_id, runtime, prompt, body)
-    # Taken: only now does the Stop it was sent over end (a refused reply, or a
-    # Stop marked while it awaited Kiro Agent, stays).
-    self._end_stops(stops)
+        await _prompt_step(self, session_id, runtime, prompt, body, stops)
+
+
+async def _redrive(
+    self: KasWorkflowRouter,
+    runtime: Any,
+    method: str,
+    params: dict[str, Any],
+    stops: dict[str, int],
+) -> dict[str, Any]:
+    """Send a re-drive; the Stops in *stops* end the moment its successful answer is read.
+
+    The answer's future is held from before the write, so the first request read after
+    that answer, the resumed turn's own, finds them ended (``router_answers._settle_redrives``).
+    A Stop marked meanwhile has a newer value and stays.
+    """
+    future: Any = None
+
+    def hold(answer: asyncio.Future[dict[str, Any]]) -> None:
+        self._redrives[answer] = stops
+
+    try:
+        future = await runtime.send_request_for_answer(method, params, on_registered=hold)
+        return await asyncio.wait_for(future, self._timeout)
+    except Exception as exc:
+        if isinstance(exc, asyncio.TimeoutError):  # no text of its own: AcpRequestTimeout's words
+            exc = TimeoutError(f"Request {method} timed out after {self._timeout:g}s")
+        raise KasWorkflowError(f"Kiro Agent refused {method.rsplit('/', 1)[-1]}: {exc}") from exc
+    finally:
+        if future is not None:
+            runtime.forget_request(future)  # a no-op once answered
+        _r_answers._settle_redrives(self)
 
 
 async def _prompt_step(
-    self: KasWorkflowRouter, session_id: str, runtime: Any, prompt: dict[str, Any], body: str
+    self: KasWorkflowRouter,
+    session_id: str,
+    runtime: Any,
+    prompt: dict[str, Any],
+    body: str,
+    stops: dict[str, int],
 ) -> None:
-    """Send the reply *prompt*; the step's transcript shows *body* from the send on.
+    """Send the reply *prompt* over *stops*; the step's transcript shows *body* from the send on.
 
     Kiro Agent sends no ``user_message_chunk`` for a prompt it was sent, so the
     reply is added here. It goes in before the prompt, because the step's answer
@@ -393,7 +424,7 @@ async def _prompt_step(
     transcripts = self._step_transcripts
     entry = transcripts.note_reply(session_id, body, _now_iso(self._clock()))
     try:
-        await self._call(runtime, wire.METHOD_SESSION_PROMPT, prompt)
+        await _redrive(self, runtime, wire.METHOD_SESSION_PROMPT, prompt, stops)
     except Exception:
         if entry is not None:
             transcripts.withdraw(session_id, entry)

@@ -93,8 +93,9 @@ class StepStopWatch:
 
     Shared by both executors. :meth:`raise_if_interrupted` raises
     :class:`WorkflowStepInterrupted` for an ``_INTERRUPTED_STOP_REASONS`` stop, and a
-    plain ``RuntimeError`` naming the stop for any other failed stop class (a
-    request or output cap, a refusal, the ``error:`` family, an unknown reason, as
+    plain ``RuntimeError`` naming the stop for any other stop that is not a normal
+    end of turn (a request or output cap, a refusal, the ``error:`` family, the
+    tool-stall watchdog's ``stalled`` stop included, an unknown reason, as
     ``classify_stop_reason`` reads them), so the step fails instead of recording
     the cut-off text as its result.
 
@@ -131,7 +132,7 @@ class StepStopWatch:
             raise WorkflowStepInterrupted(
                 f"agent turn was stopped before it finished ({self.stop_reason})"
             )
-        if classify_stop_reason(self.stop_reason).is_terminal_failure:
+        if not classify_stop_reason(self.stop_reason).is_success:
             raise RuntimeError(
                 f"agent turn ended early, its text is incomplete ({self.stop_reason})"
             )
