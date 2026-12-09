@@ -47,7 +47,8 @@ __all__ = [
 _BOT_API_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 #: Extensions for the mimetypes Telegram delivers WITHOUT a ``file_name`` --
-#: voice notes and video_notes carry only ``file_id`` + ``mime_type``. Pinned
+#: voice notes carry only ``file_id`` + ``mime_type``, and a video_note carries no
+#: ``mime_type`` either, so ``_build_inbound`` supplies ``video/mp4``. Pinned
 #: rather than left to ``mimetypes.guess_extension`` because that maps
 #: ``audio/ogg`` to ``.oga``, which some transcription backends reject.
 _MIME_EXT_OVERRIDES = {

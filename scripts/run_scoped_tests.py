@@ -234,7 +234,7 @@ _WORKER_CEILING = 12
 # root is asserted to exist by the self-test: a root that resolves to nothing
 # looks exactly like a root with no matching tests, which is how a dead
 # broad-impact prefix survived four review rounds here.
-_BACKEND_TEST_ROOTS = ("test", "src/kiro_crew/apps/builtins")
+_BACKEND_TEST_ROOTS = ("test", "src/kiro_crew/apps/builtins", "src/kiro_crew/crew_image")
 _BACKEND_TEST_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py$")
 # `website/electron/` is deliberately absent: those specs belong to the
 # `node --test` lane and vitest cannot collect them.

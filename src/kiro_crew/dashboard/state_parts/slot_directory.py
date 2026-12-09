@@ -392,12 +392,15 @@ def native_subagent_snapshots(
                 "task": str(info.get("task") or ""),
                 "agent": str(info.get("agent") or ""),
             }
-            # The label and model a card's frames carry, when it has them.
-            base.update({key: str(info[key]) for key in ("label", "model") if info.get(key)})
+            # The label and model a card's frames carry, when it has them. The replayed
+            # frame is built from fixed fields plus ``frame_extras``, so they go there too.
+            shown = {key: str(info[key]) for key in ("label", "model") if info.get(key)}
+            base.update(shown)
+            extras: dict[str, object] = dict(shown)
             # A KAS engine sub-agent's card (``dashboard.engine_subagent_cards``) stays
             # marked: what its replayed frame carries beyond every native card's.
             if info.get("engine"):
-                extras: dict[str, object] = {"engine": True}
+                extras["engine"] = True
                 # The turn the card belongs to, so the page groups one turn's cards.
                 if info.get("engine_turn"):
                     extras["engine_turn"] = str(info["engine_turn"])
@@ -412,6 +415,7 @@ def native_subagent_snapshots(
                         extras["tool_count"] = info["tool_count"]
                     if info.get("last_tool_call_id"):
                         extras["last_tool_call_id"] = str(info["last_tool_call_id"])
+            if extras:
                 base["frame_extras"] = extras
             if info.get("done"):
                 done_at = float(info.get("done_at") or 0.0)

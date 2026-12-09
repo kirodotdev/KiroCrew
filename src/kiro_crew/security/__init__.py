@@ -272,6 +272,7 @@ _EXPORTS: dict[str, str] = {
     "is_safe_user_regex": "denied_rules",
     "pinned_builtin_command_ids": "denied_rules",
     "pinned_builtin_command_ids_for_snapshot": "denied_rules",
+    "unloadable_profile_pin_ids": "denied_rules",
     # deny_gate
     "SecurityEventLog": "deny_gate",
     "_FORMAT_SPEC_RE": "deny_gate",
@@ -950,6 +951,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         is_safe_user_regex,
         pinned_builtin_command_ids,
         pinned_builtin_command_ids_for_snapshot,
+        unloadable_profile_pin_ids,
     )
     from kiro_crew.security.deny_gate import (  # noqa: F401
         _FORMAT_SPEC_RE,

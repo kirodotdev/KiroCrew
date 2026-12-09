@@ -133,12 +133,8 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     result, dropped = await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), _verify
     )
-    if not result.history_verifiable:
-        integrity = "unverifiable"
-    elif result.total == result.valid:
-        integrity = "ok"
-    else:
-        integrity = "compromised"
+    status = result.status
+    integrity = {"unverifiable": "unverifiable", "tampered": "compromised"}.get(status, "ok")
     return web.json_response(
         {
             "total": result.total,

@@ -72,6 +72,7 @@ describe("classifyNavigation", () => {
       "vscode-insiders://file/etc/hosts",
       "vscode://vscode-remote/ssh-remote+dev-box.example.com/home/me/a.ts:10",
       "vscode://vscode-remote/ssh-remote+clouddesk/home/me",
+      "vscode://vscode-remote/ssh-remote+my_host/home/me/a.ts:1",
       "vscode://file/C:/Users/me/repo/a.ts",
       "vscode://file/c:/Users/me/repo/a.ts:10",
       "vscode://file/D:/work/x.py:3:2",

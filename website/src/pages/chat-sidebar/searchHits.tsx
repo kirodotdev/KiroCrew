@@ -8,7 +8,7 @@ import { Highlighted } from '../../components/commandPalette/Highlighted'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
 import { ROW_STATUS_CLS } from '../../components/listShell'
-import { substringIndices } from '../../utils/fuzzyMatch'
+import { includesFolded, snippetIndices, substringIndices } from '../../utils/fuzzyMatch'
 import { collectFolderSubtreeIds, folderNameText, orderFoldersWithPaths, type FolderSortMode } from '../../utils/folderTree'
 import { highlightText } from '../../utils/highlightText'
 import type { ChatFolder } from '../../types'
@@ -27,6 +27,8 @@ export interface SidebarSearchView {
   /** The server's snippet for this row's hit, or undefined (no hit, a title-only
    *  hit, or a peer row, whose key is not a local key). Never built client-side. */
   snippetOf: (slot: Slot) => string | undefined
+  /** The spans of that snippet the query matched, when the gateway sent them. */
+  marksOf: (slot: Slot) => ReadonlyArray<readonly [number, number]> | undefined
   /** The row's folder, as its path, or undefined when it is not filed. */
   folderLabelOf: (slot: Slot) => string | undefined
 }
@@ -39,10 +41,12 @@ export function makeSidebarSearchView(
   snippets: ReadonlyMap<string, string> | undefined,
   folderOf: Readonly<Record<string, string>>,
   folderPaths: ReadonlyMap<string, string>,
+  marks?: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>>,
 ): SidebarSearchView {
   return {
     query: query.trim(),
     snippetOf: slot => (isPeerRow(slot) ? undefined : snippets?.get(slot.key)),
+    marksOf: slot => (isPeerRow(slot) ? undefined : marks?.get(slot.key)),
     folderLabelOf: slot => {
       if (isPeerRow(slot)) return undefined
       const id = folderOf[slot.key]
@@ -72,7 +76,7 @@ export function SearchHitTail({ slot, tail, preview, dot }: {
     <div className={`${ROW_STATUS_CLS} text-muted flex items-center gap-1.5 min-w-0${lines.preview > 1 ? ' !items-start' : ''}`}>
       {dot}
       <span className={`${cardLineClass(lines.preview)} min-w-0`} data-session-search-snippet>
-        <Highlighted text={snippet} indices={substringIndices(search.query, snippet)} />
+        <Highlighted text={snippet} indices={snippetIndices(search.query, snippet, search.marksOf(slot))} />
       </span>
     </div>
   )
@@ -131,10 +135,10 @@ export function SearchFolderHits({ folders, sortMode, query, matchIds, isFolderH
   folderOf: (slot: Slot) => string | undefined
   onOpen: (folderId: string) => void
 }) {
-  const q = query.trim().toLowerCase()
+  const q = query.trim()
   if (!matchIds || !q) return null
   const hits = orderFoldersWithPaths(folders, sortMode).filter(({ folder }) =>
-    matchIds.has(folder.id) && !isFolderHidden(folder) && folderNameText(folder).toLowerCase().includes(q))
+    matchIds.has(folder.id) && !isFolderHidden(folder) && includesFolded(folderNameText(folder), q))
   if (hits.length === 0) return null
   return (
     <div className="px-1 pb-1" data-testid="sidebar-search-folder-hits">

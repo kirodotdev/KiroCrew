@@ -146,6 +146,7 @@ def build_message(
     conductor_thread: bool = False,
     sender_tags: bool = False,
     sender_tags_from: int | None = None,
+    auto_approves: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -171,6 +172,12 @@ def build_message(
 
     Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
     guidance then carries that surface's patrol-reply rule.
+
+    Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
+    answers this turn's tool approvals, read from the helpers the tool gate
+    decides by. A turn a person sent then carries the ``[APPROVAL MODE]`` note
+    (``turn.approval_mode_part``), which tells the model not to ask for
+    confirmation in prose. It changes nothing the gate decides.
 
     Set *sender_tags* on any turn of a Crew others can write in: a line of the
     ``[from: ...]`` sender tag's shape in the text a person supplied (from the
@@ -1375,6 +1382,17 @@ def build_message(
         # non-interactive automation and markers split across adjacent
         # sources are covered without relying on per-call-site memory.
         parts[:] = [ctx._neutralize_reply_format_markers("".join(parts))]
+        # Minted after every scrub, like the request header: a copy of the
+        # opener in an untrusted source was turned into ``[marker-removed]``.
+        _approval_note = _turn.approval_mode_part(
+            auto_approves=auto_approves,
+            directive_user_origin=directive_user_origin,
+            interactive=interactive,
+            minimal_context=minimal_context,
+            session_key=session_key,
+        )
+        if _approval_note:
+            parts.append(_approval_note)
         if _guidance_precedes_request and _interactive_guidance:
             parts.append(ctx._REPLY_FORMAT_RULES_MARKER + "\n")
             parts.extend(_interactive_guidance)

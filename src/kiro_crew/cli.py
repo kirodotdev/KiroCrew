@@ -921,7 +921,10 @@ def main() -> None:
                 )
                 sys.exit(_headless_usage)
             sys.exit(_headless_main(args))
-        stray = _headless_stray(args)
+        if args.json and not args.message:
+            print("Error: --json needs -m with a message (or --headless)", file=sys.stderr)
+            sys.exit(_headless_usage)
+        stray = _headless_stray(argparse.Namespace(**{**vars(args), "json": False}))
         if stray:
             print(f"Error: {stray} needs --headless", file=sys.stderr)
             sys.exit(_headless_usage)
@@ -943,7 +946,8 @@ def main() -> None:
             # The runner keeps its own name at its call: the source scans that list
             # every turn start find this one by that name.
             _run_chat = _lazy_command("_run_chat")
-            _run_chat(message, args.model, agent=args.agent, run=run)
+            json_kw = {"json_result": True} if args.json else {}
+            _run_chat(message, args.model, agent=args.agent, run=run, **json_kw)
         except cli_chat_runs.CannotContinue as exc:
             print(f"\nError: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -1578,6 +1582,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
+        _not_a_terminal_notice,
         _own_stream,
         _prune_older_boot_logs,
         _redirect_fds_to,
@@ -1588,6 +1593,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _stop_log_queue_listener,
         drain_log_queue_before_hard_exit,
     )
+    from kiro_crew.config.migration import GATEWAY_LOG_ONLY  # noqa: F401
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
     from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401

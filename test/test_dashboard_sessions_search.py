@@ -15,6 +15,7 @@ def _make_app(log: ConversationLog) -> web.Application:
     # handler depends on; adding a new one will raise a clear AttributeError
     # instead of inheriting real DashboardState behavior via __new__.
     from types import SimpleNamespace
+
     state = SimpleNamespace(conversation_log=log)
     app = web.Application()
     app["state"] = state
@@ -95,3 +96,53 @@ class TestSessionsSearchHandler:
             sessions = (await resp.json())["sessions"]
             assert sessions and sessions[0]["title"].startswith("[REDACTED] ")
             assert calls
+
+
+def _cut(snippet: str, marks: list[list[int]]) -> list[str]:
+    units = snippet.encode("utf-16-le")
+    return [units[2 * a : 2 * b].decode("utf-16-le") for a, b in marks]
+
+
+class TestSessionsSearchMarks:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "text, query, expected",
+        [
+            ("we retry the call because the budget is low", "retry budget", ["retry", "budget"]),
+            ("git push --force to main was rejected", "--force", ["--force"]),
+            ("wir mögen die STRASSE nicht, Straße", "strasse", ["STRASSE", "Straße"]),
+            ("修复了内存问题，另外还有泄漏", "内存泄漏", ["内存", "泄漏"]),
+        ],
+    )
+    async def test_a_row_names_the_spans_of_its_snippet_the_query_matched(
+        self, tmp_path, text, query, expected
+    ):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", text)
+        async with TestClient(TestServer(_make_app(log))) as client:
+            resp = await client.get("/api/sessions/search", params={"q": query})
+            [row] = (await resp.json())["sessions"]
+        assert _cut(row["snippet"], row.get("marks", [])) == expected
+
+    @pytest.mark.asyncio
+    async def test_a_snippet_the_search_declines_to_mark_says_so_with_an_empty_list(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "see #44110 merged")
+        log.append("alpha", "user", "later #4411 landed")
+        async with TestClient(TestServer(_make_app(log))) as client:
+            resp = await client.get("/api/sessions/search", params={"q": "#4411"})
+            [row] = (await resp.json())["sessions"]
+        # The snippet sits on the longer number the gate does not count; the page then
+        # marks nothing instead of falling back to the typed text.
+        assert row["snippet"] == "see #44110 merged"
+        assert row.get("marks") == []
+
+    @pytest.mark.asyncio
+    async def test_a_cut_snippet_never_marks_its_own_ellipsis(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "x" * 120 + " wait... " + "y" * 200)
+        async with TestClient(TestServer(_make_app(log))) as client:
+            resp = await client.get("/api/sessions/search", params={"q": "wait..."})
+            [row] = (await resp.json())["sessions"]
+        assert row["snippet"].startswith("…") and row["snippet"].endswith("…")
+        assert _cut(row["snippet"], row["marks"]) == ["wait..."]

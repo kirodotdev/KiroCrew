@@ -205,9 +205,10 @@ def title_is_denied(title: str, bot_name: str = "") -> bool:
     Exposed for the window-enumeration layer, which must decide WHICH window of a
     multi-window process to surface. Input is delivered per-PID
     (``CGEventPostToPid``), so if any window of a process is our own dashboard the
-    whole process has to refuse — ``apps_macos.list_apps`` therefore prefers a
-    denied title over an innocuous one rather than keeping whichever window the
-    window server happened to list first.
+    whole process has to refuse. ``floors.representative_window``, which every
+    driver that keeps one window per process calls, therefore prefers a denied
+    title over an innocuous one rather than keeping whichever window the window
+    server happened to list first.
 
     Lives here, next to the table it reads, so the enumeration layer cannot drift
     from the policy layer's idea of a denied title. *bot_name* is the same configured
@@ -290,7 +291,8 @@ def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "
 
     pin_only = {rule.id for rule in PIN_ONLY_DENIED_RULES}
     try:
-        pins = set(security.pinned_builtin_command_ids())
+        # A profile that failed to load may have pinned them with its bind lost.
+        pins = security.pinned_builtin_command_ids() | security.unloadable_profile_pin_ids()
         if profiles._on_event_loop():
             pins |= pin_only
         else:

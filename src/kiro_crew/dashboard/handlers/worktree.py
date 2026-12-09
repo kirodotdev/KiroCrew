@@ -225,11 +225,12 @@ def _run_git(
     stdout_decoder: Callable[[bytes | str | None], str] = utf8_stdout,
     env: dict[str, str] | None = None,
     scan_git_stderr: bool = False,
+    stdin: bytes | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an argv list (never a shell) inside ``cwd``, OS-sandboxed.
 
     ``env`` is the environment the credential scrub starts from (default
-    ``os.environ``). The hook-config scan runs under it too, because its git can be
+    ``os.environ``). ``stdin`` is written to git's standard input. The hook-config scan runs under it too, because its git can be
     the one whose error the caller reads. A scan that fails reads as exit 128 with
     the scan's one-line error as stderr; ``scan_git_stderr`` asks instead for the
     scan git's own stderr when that git refused the listing, which is how a caller
@@ -292,6 +293,7 @@ def _run_git(
             argv,
             cwd=cwd,
             env=spawn_env,
+            input=stdin,
             capture_output=True,
             timeout=_GIT_TIMEOUT,
             check=False,

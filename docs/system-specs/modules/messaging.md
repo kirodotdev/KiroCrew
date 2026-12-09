@@ -245,7 +245,7 @@ The dashboard does **not** flow through `TurnDriver`; it remains unchanged as th
 | `EVENT_TOOL_CALL_UPDATE` | `TOOL_TITLE`, only on a backend whose capabilities say `refines_tool_call_titles` (claude, which names a call `Read` or `Terminal` before its input has streamed) and only for a call this turn announced. The title is derived as the call's was (`derive_tool_call_title`, from the update's redacted `tool_input`, never `raw_tool_params`, with the call's own identity, and its kind when the update carries none) and sent, with its `raw_title`, when it differs from the title the call was last sent with. kiro-cli stays out: its closing update names a failed call with the bare tool name. An update of a call never announced, or one that derives the same title, renders nothing |
 | `EVENT_TOOL_RESULT` | `TOOL_RESULT` when the result carries a terminal `tool_status` (`acp.types.TERMINAL_TOOL_STATUSES`) and a `tool_call_id`, carrying that status so a renderer can finalize the call's card honestly; a non-terminal update renders nothing. Also decodes + applies a session-directive marker via the injected `directive_consumer` (inert without one) |
 | `EVENT_PERMISSION_REQUEST` | `PROMPT_CHOICE` (interactive w/ decider only) then approve/reject; the PreToolUse script hooks gate it first (see Script hooks) |
-| `EVENT_COMPACTION_STATUS` | `COMPACTION`; a `completed` status also sets `TurnDriver.compaction_completed` (cleared at the start of each `run()`), which the dispatcher's settle reads to arm the one-shot re-injection flag |
+| `EVENT_COMPACTION_STATUS` | `COMPACTION`, once per compaction: an end (`completed` or `failed`) whose previous compaction status in the turn was `started` is the same compaction and sends nothing, because Telegram and Discord post a notice for each `COMPACTION`; every other status sends one, so an end with no start before it keeps its notice; a `completed` status also sets `TurnDriver.compaction_completed` (cleared at the start of each `run()`), which the dispatcher's settle reads to arm the one-shot re-injection flag |
 | `EVENT_COMPLETE` | `DONE`. A completion that ended the prompt because a call's own silence timer ran out is not the turn's: `run` streams the provider through `acp.timed_out_continuation.continue_timed_out_calls`, which sends the same session the timed-out continuation and goes on with its events, at most `STOP_RECOVERY_MAX_RETRIES` times a turn, so the reply carries the model's answer after the timeout and the `DONE` is the continuation's, its usage summed over both prompts (see [acp-client](acp-client.md), "Per-call silence timer"). When the engine leaves the stall's cancel unanswered the turn ends `stale_recover` instead, with `UNFINISHED_TURN_NOTICE`, and the dispatcher resets the session (see [acp-client](acp-client.md), "The stall end waits for the cancel's answer") |
 
 An optional structured-monitor completion hook is orthogonal to rendering. It
@@ -401,6 +401,7 @@ and the durable write, so neither files an assistant row the other skipped.
 | `error:*`, no tool, no reasoning | `EMPTY_TURN_NOTICE_ERROR` with a label from the closed map `_ERROR_STOP_LABELS` (`tool stall`, `compaction failed`); any other `error:` value — the family is open on the wire and a backend authors it — takes the generic `backend error`, so no wire string is ever interpolated into user-facing copy |
 | `error:*`, after a tool call or reasoning | `EMPTY_TURN_NOTICE_ERROR_AFTER_WORK` — the same label, and the continue remedy: `tool stall` in particular is synthesised only after a tool ran, so its notice can never ask for a resend |
 | stream ended without a terminal | the same flushes the terminal branch runs (the compaction, quoted-marker and steering filters, then the stream redactor — the redactor withholds a whole trailing letter run, so a last chunk of `Done` is still in its buffer) runs first, so the verdict reads the real text and a reply that ended in an exhausted stream is delivered and recorded as a reply; only a genuinely textless exhaustion takes `EMPTY_TURN_NOTICE_UNCLOSED`, or `EMPTY_TURN_NOTICE_UNCLOSED_AFTER_WORK` when the turn did work — no `DONE` reached the renderer, so the dispatcher hands it one (`stop_reason="error"`, the verdict riding it) BEFORE it judges delivery: the bubble carries the same sentence the row records, and `delivery_failed` reads the fate of that send rather than a turn that had not yet tried to say anything |
+| `timeout` or `stale_recover` (the session handle ended a turn the backend never finished), with or without text | `""`; `UNFINISHED_TURN_NOTICE` goes out as the turn's last text instead (`TurnDriver.unfinished_turn`), and Telegram's own turn loop (`telegram/dispatch/turn_engine.py`) appends it to the reply it records, after any text (a whitespace-only partial counts as none), so its transcript never shows a cut-off answer as the whole reply or a cut-off textless turn as an unanswered question; the shared pipeline still records the reply without it (#49523) |
 | `cancelled` | `""` — the cancel is the answer; a notice would contradict it |
 | a terminal directive applied (`TurnDriver.terminal_directive_applied`) | `""` — the quiet end IS the reply. The injected `directive_consumer` answers `True` when the applied directive's structured `DirectiveOutcome.ends_turn` is set (`build_directive_consumer` reads it from `apply_session_directive_outcome`); on an inbound channel turn no directive reaches it: `nothing_to_do` is refused there because the driver cannot tell a human's message from a loop's wake (`producer_is_channel` with no self-wake provenance) — the conservative answer, so an inbound turn gets the pre-existing notice rather than silence. A caller that fires a loop's own wake supplies that provenance with `build_directive_consumer(wake_loop_id=...)` (the Slack thread's monitor and prompt-loop wakes do, as `_fire_dashboard_nudge` marks a dashboard wake), and there the quiet end applies. A consumer that answers anything else (`None` from an older one) leaves the verdict as it was. Only a CLEAN terminal consults the flag: a `refusal` or an `error:`-family terminal after the directive keeps its notice (`_is_fault_terminal`) because that fault is still the user's to hear, and a stream that ended without a terminal still takes the unclosed notice, because that fault is the transport's, not the model's |
 | any text at all | `""`; an `error:*` terminal other than `compaction failed` still appends `EMPTY_TURN_NOTICE_ERROR_AFTER_WORK` after the text (as a `TEXT_CHUNK`, like the request-cap sentence, worded through `Renderer.localize_notice`; the returned text keeps the English sentence), so a partial answer is never read as the whole reply. `compaction failed` is left out because the ACP compaction-status path has already told the user |
@@ -991,7 +992,10 @@ adds the new one. Three tiers decide when a transition reaches the channel.
   "your message arrived", and delaying it defeats the point of it.
 - Everything else is **debounced** by `LadderTimings.debounce`
   (`DEFAULT_DEBOUNCE_SECS`, 0.7s), re-armed on each transition, so a turn that
-  fires five tools in a second costs one visible swap instead of five. Every
+  fires five tools in a second costs one visible swap instead of five. A repeat
+  of the phase already waiting is not a transition and leaves the wait alone:
+  Discord asks for `thinking` on every streamed text chunk, so re-arming on a
+  repeat would hold that phase back for as long as the answer streams. Every
   channel rate-limits reactions, which is what the debounce protects: a tool burst
   must not spend that budget on emoji nobody reads.
 
@@ -3579,11 +3583,12 @@ default install no Slack session was ever LLM-titled.
   gets the transcript title. `conv_log` may be `None`.
 - **`pin` is REQUIRED and comes from the CALLER**, which takes it with
   `pin_record(conv_log, session_key)` before the naming task is fired and, when the
-  caller holds a per-session permit, before that permit is RELEASED. It is a `RecordPin(state, identity)`: the record's existence —
+  caller holds a per-session permit, before that permit is RELEASED. It is a `RecordPin(state, identity, titled)`: the record's existence —
   `RECORD_PRESENT`, `RECORD_ABSENT` or `RECORD_UNKNOWN`, read through
   `get_metadata_status` so an unreadable record is not mistaken for a deleted one
   — paired with the record's creation stamp, because a state alone cannot tell
-  the record apart from a replacement. A channel
+  the record apart from a replacement, and whether that same read found a title
+  on it (the write guard's own `_record_is_untitled` test). A channel
   session key is derived from the THREAD rather than from the record, so a
   deletion plus a re-message landing in either window below mints a NEW record
   under the SAME key, pins the replacement, and writes the deleted conversation's
@@ -3621,7 +3626,9 @@ default install no Slack session was ever LLM-titled.
   exception, and when the durable write is refused AND
   `_key_no_longer_names_our_record` reads the key as gone or replaced. The claim
   is KEPT when a title landed, when a manual rename won while the turn streamed,
-  when the refusal was the record already carrying a name, and whenever the state
+  when the pin found a title on the record — decided before the model turn too,
+  since the write guard would refuse it — when the refusal was the record
+  already carrying a name, and whenever the state
   is UNKNOWN — pinned, or on that recheck — because a record that merely could
   not be read would otherwise bill a fresh naming turn on every following
   exchange for as long as it stays damaged.
@@ -3629,9 +3636,11 @@ default install no Slack session was ever LLM-titled.
   different windows. The in-process one (`TITLE_KIND_MANUAL` recorded on the claim)
   catches a rename that lands while the naming turn streams. The persisted one is
   `ConversationLog.update_metadata_if` with a "the record still carries no title"
-  guard, evaluated under the cross-process lock: after a restart the claim tracker
-  is empty and the claim is taken again, so without it a manual rename made in an
-  earlier process is silently replaced. When that guard refuses, the channel title
+  guard, evaluated under the cross-process lock: the claim tracker never sees a
+  rename made in another process, so without it such a name landing while the
+  turn streams is silently replaced. A name already on the record when the turn
+  is pinned — after a restart the claim tracker is empty and the claim is taken
+  again — is the pin's `titled`, and spends no turn. When that guard refuses, the channel title
   is left alone too — otherwise the two surfaces would disagree about what the
   conversation is.
 - **The turn is tool-free and bounded.** Every `EVENT_PERMISSION_REQUEST` is
@@ -3665,7 +3674,10 @@ default install no Slack session was ever LLM-titled.
   so the model is whatever the shared background session was created with
   (`agent.role_models.background`, default `"auto"`). Spend is labelled
   `bg:{source}_auto_title` so it is attributable per channel.
-- `clean_title` keeps the first line, trims quoting, and drops `<`/`>` — they open
+- `clean_title` keeps the first line, trims quoting (the ASCII, curly and CJK
+  forms of `label_guard.TITLE_WRAP_CHARS`, the set the dashboard title trims, so
+  `“Fix login bug”`, `「…」` and a final `。` come off and a quoted `“SKIP”` is
+  still the verdict), and drops `<`/`>` — they open
   a link in Slack's mrkdwn and a tag in Telegram's HTML, and a title is rendered
   as-is on both. It then runs the two checks every label path shares from
   `kiro_crew.label_guard`: the taught `SKIP` verdict means "no title" alone or
@@ -5797,8 +5809,19 @@ a visible repeat rather than a silent hole.
 
 **Security model.** `authorize` is deny-by-default and owner-only: an empty
 allow-list authorizes nobody, and the only route to "everybody" is the explicit
-`wecom.allow_all_users` opt-in, which still denies a frame with no userid. Two
-further gates run in `receive`, both before a turn is dispatched:
+`wecom.allow_all_users` opt-in, which still denies a frame with no userid. A
+sender admitted ONLY by that opt-in (not the owner, not in `allowed_users`,
+`WeComTransport.is_guest`) is a guest, as is a Weixin sender admitted only by
+`dm_policy="open"` (`WeixinTransport.is_guest`): their turn carries
+`deny_all_tools`, `minimal_context`, INTERACTIVE with no decider and no YOLO
+grant, and their session key is a per-peer bucket under `TOOLLESS_TURN_AGENT`
+(never the operator's `unified` bucket), with `_seed_gen` the max over both
+buckets, as on WhatsApp. `is_guest` reads membership alone, never the open
+toggle, so a reload that closes admission while a guest's message is still
+being ingested cannot hand that message the operator posture. The guest's transcript rows carry `TOOLLESS_TURN_AGENT` as their agent, so
+the dashboard slot surfaced from them after a restart binds the guest key to the
+tool-less agent too. Two further gates run in `receive`, both before a turn
+is dispatched:
 
 - **1:1 chats only.** Group traffic (`chattype` other than `single`) is refused
   and SEL-audited (`denied_group_chat`). A WeCom group is a shared disclosure

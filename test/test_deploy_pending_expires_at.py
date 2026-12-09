@@ -92,3 +92,20 @@ def test_scan_blocked_reply_states_confirm_by_time(monkeypatch):
 def test_tool_description_names_the_window():
     [tool] = [t for t in artifacts.schemas() if t["name"] == "deploy_artifact"]
     assert "expires 1 hour after it is made" in tool["description"]
+
+
+def test_tool_path_trims_edge_whitespace_in_local_dir(monkeypatch):
+    # item_no_sanitize stopped the tool boundary from trimming local_dir, so the
+    # tool trims once itself: otherwise _do_deploy previews the trimmed path while
+    # the pending entry keeps the raw one, and confirm can never find the folder.
+    ManualClock(start=_CREATED).install(monkeypatch, artifacts)
+    with (
+        patch(
+            "kiro_crew.mcp_core._post",
+            return_value={"requires_confirm": True, "public": True, "bytes": 1, "scan": "clean"},
+        ) as post,
+        patch("kiro_crew.deploy.pending.add_pending") as add,
+    ):
+        artifacts.deploy_artifact("deploy_artifact", {"site_id": "s", "local_dir": "/home/u/s \n"})
+    assert post.call_args[0][1]["local_dir"] == "/home/u/s"
+    assert add.call_args[0][0]["local_dir"] == "/home/u/s"

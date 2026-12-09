@@ -538,7 +538,8 @@ def _is_test_module(rel: str) -> bool:
         return True
     if rel.startswith("test/"):
         return not rel.startswith("test/workflows/malicious/")
-    return rel.startswith("src/kiro_crew/apps/builtins/") and ("/tests/" in rel or "_tests/" in rel)
+    in_tree = rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/"))
+    return in_tree and ("/tests/" in rel or "_tests/" in rel)
 
 
 def scan(texts: dict[str, str]) -> Scan:
