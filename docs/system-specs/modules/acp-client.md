@@ -572,9 +572,11 @@ the overlay. The append never leaves the git dir through a link: a linked
 symlink; `platform_compat.is_link_or_junction`) is refused. On POSIX, `exclude`
 is opened with `platform_compat.open_create_or_existing`, `O_NOFOLLOW`, and
 `O_APPEND`, so concurrent external appends cannot be overwritten. On Windows,
-`platform_compat.win_open_no_reparse(..., append=True)` opens `exclude` with
-append-only access and refuses a reparse point at the name, so both platforms
-append atomically. On both platforms, the lines are written only when
+`platform_compat.win_open_no_reparse(..., links_only=True, append=True)` opens
+`exclude` with append-only access and refuses a link or junction at the name (a
+reparse tag with the name-surrogate bit); a regular file that carries a non-link
+reparse tag, such as a cloud-files placeholder or a deduplicated file, is opened
+and appended to, so both platforms append atomically. On both platforms, the lines are written only when
 what was opened is a regular file with a single name, so a hardlinked `exclude`
 is left alone too. A user who links their own `exclude` on purpose therefore
 sees the overlay in `git status` instead. A repository that already tracks
