@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import posixpath
 import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+    from .shell_commands import ShellCommand
 
 # The reader names a test instruments on the facade are reached as attributes of
 # the reader module rather than bound here at import: the facade mirrors a patch
@@ -41,6 +44,7 @@ from .argv_floor_self import (
     _echo_output_words,
     _echo_placements,
     _heredoc_data_view,
+    _is_plain_path,
     _self_frames,
     _static_substitution_output,
 )
@@ -979,6 +983,130 @@ def _ssh_to_self_union(text_lower: str, own_line: bool, raw_text: "str | None") 
     return False
 
 
+#: What a plain arithmetic body may hold: digits, letters, ``_``, blanks, ``( ) [ ]``
+#: and operators that start no redirection, list or substitution in any shell.
+_PLAIN_ARITH_CHARS = frozenset("0123456789abcdefghijklmnopqrstuvwxyz_ \t+-*/%=!^~?:,()[]")
+#: Two operands with only blanks between them: a command and its argument, not math.
+_ARITH_SIDE_BY_SIDE_RE = re.compile(r"[\w\]][ \t]+[\w\[]")
+_ARITH_OPERAND_RE = re.compile(r"[\w\[\]]+")
+
+
+def _plain_arithmetic_end(text: str, at: int) -> "int | None":
+    """Where the plain arithmetic body starting at *at* (just past ``$((``) ends, or None.
+
+    The ``(`` before *at* must close right before the ``)`` that ends ``$(``, as bash
+    requires (``$((a) + (b))`` is a command substitution); the body is plain as
+    :func:`_squeeze_plain_arithmetic` says.
+    """
+    depth = 0
+    for i in range(at, len(text)):
+        ch = text[i]
+        if ch not in _PLAIN_ARITH_CHARS:
+            return None
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                break
+            depth -= 1
+    else:
+        return None
+    body = text[at:i]
+    if not text.startswith(")", i + 1) or _ARITH_SIDE_BY_SIDE_RE.search(body):
+        return None
+    if any(_ssh_family_verbs(word) for word in _ARITH_OPERAND_RE.findall(body)):
+        return None
+    return i
+
+
+def _expanded_dollar_offsets(text: str) -> "frozenset[int]":
+    """Offsets of each ``$`` in *text* that bash expands: unquoted, or a ``$(`` inside
+    double quotes, as :func:`shell_commands.read_commands` reads the line. A ``$`` in
+    single quotes, in ``$'...'``, escaped, in a comment or in a here-document body is
+    text bash keeps as written, so it is not in the set. One body is read as a script
+    of its own, its own quotes counted: a body that ``cat > F`` stores in a plain file
+    (:func:`_body_stored_in_file`), which only a later run of F reads. Any other body
+    can come back as a word (``"$(cat <<'EOF' ...)"``, a pipe into ``xargs``)."""
+    from .shell_commands import SUBST, read_commands
+
+    def _offsets(script: str, base: int) -> "set[int]":
+        found = set()
+        for command in read_commands(script, heredocs=True):
+            found |= {
+                base + step.start
+                for step in command.steps
+                if (step.text == SUBST and step.state == 2)
+                or (step.char == "$" and step.active and step.state == 0)
+            }
+            if base == 0 and _body_stored_in_file(command):
+                doc = command.heredocs[0]
+                found |= _offsets(script[doc.start : doc.end], doc.start)
+        return found
+
+    return frozenset(_offsets(text, 0))
+
+
+def _body_stored_in_file(command: "ShellCommand") -> bool:
+    """True if *command* is ``cat > F <<TAG`` or ``cat >> F <<TAG``, F a plain path
+    outside ``/dev`` and ``/proc``, with no pipe after it: the body goes to F only."""
+    out = [(op.raw, target) for op, target in command.redirects if not op.raw.startswith("<<")]
+    if [word.raw for word in command.argv] != ["cat"] or len(command.redirects) != 2:
+        return False
+    if len(out) != 1 or len(command.heredocs) != 1 or command.separator.startswith("|"):
+        return False
+    op, target = out[0]
+    path = op.lstrip(">") if target is None else (target.raw if op in (">", ">>") else "")
+    device = posixpath.normpath("/" + path.lstrip("/")).startswith(("/dev/", "/proc/"))
+    return op.startswith(">") and _is_plain_path(path) and not device
+
+
+def _squeeze_plain_arithmetic(text_lower: str, raw_text: "str | None") -> "tuple[str, str | None]":
+    """*text_lower* and *raw_text* with the blanks taken out of each plain ``$(( ))`` body.
+
+    bash, zsh, ksh and dash read ``$((X))`` as one word and run no word of *X*, so
+    ``$((CNT * 10))`` multiplies. Split at its blanks, *X* reads as a subshell whose
+    ``*`` is a glob verb and whose ``0`` is the unspecified address. A body is plain
+    when :func:`_plain_arithmetic_end` finds its end, no ``$`` or ``\\`` comes right
+    before the ``$((``, and no operand in it can name an ssh verb. Only a ``$((`` that
+    bash expands is squeezed (:func:`_expanded_dollar_offsets`): bash keeps a quoted
+    ``'$((a * b))'`` as written, the same text as ``\\$\\(\\(a\\ \\*\\ b\\)\\)``, so
+    squeezing one spelling would make two names of one file differ. PowerShell runs a
+    ``$( )`` body as a command, so nothing changes on Windows, nor where *raw_text* is
+    not *text_lower* in another case.
+    """
+    from kiro_crew import platform_compat
+
+    if (
+        "$((" not in text_lower
+        or platform_compat.IS_WINDOWS
+        or (raw_text is not None and raw_text.lower() != text_lower)
+        or (raw_text is not None and len(raw_text) != len(text_lower))
+    ):
+        return text_lower, raw_text
+    cuts: "list[tuple[int, int]]" = []
+    expanded = _expanded_dollar_offsets(text_lower if raw_text is None else raw_text)
+    start = text_lower.find("$((")
+    while start >= 0:
+        escaped = start > 0 and text_lower[start - 1] in "$\\" or start not in expanded
+        end = None if escaped else _plain_arithmetic_end(text_lower, start + 3)
+        if end is None:
+            start = text_lower.find("$((", start + 1)
+            continue
+        cuts.append((start + 3, end))
+        start = text_lower.find("$((", end)
+    if not cuts:
+        return text_lower, raw_text
+
+    def _squeezed(text: str) -> str:
+        out, pos = [], 0
+        for begin, end in cuts:
+            out += [text[pos:begin], text[begin:end].replace(" ", "").replace("\t", "")]
+            pos = end
+        return "".join(out) + text[pos:]
+
+    return _squeezed(text_lower), None if raw_text is None else _squeezed(raw_text)
+
+
 def _judge_ssh_to_self(
     text_lower: str, own_line: bool, raw_text: "str | None" = None, exact_vars: bool = True
 ) -> bool:
@@ -1024,6 +1152,7 @@ def _judge_ssh_to_self(
     # One simple ``gh search`` line runs only gh, which runs none of its words.
     if own_line and raw_text is not None and _argv_rules.is_one_plain_gh_search_line(raw_text):
         return False
+    text_lower, raw_text = _squeeze_plain_arithmetic(text_lower, raw_text)
     # A here-document body that no program on the line runs is data, not argv: the
     # self floor's view blanks it, and the line read that way may allow. The view
     # reads neither a ``\r`` (it drops one from a tag but not from the closing line,
