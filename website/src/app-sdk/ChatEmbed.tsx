@@ -112,6 +112,7 @@ import type { ChatEmbedHideKey } from './chatEmbedHide'
 import type { MessageRenderer } from './messageRenderers'
 import { ProseFencesContext, proseFenceSet } from '../components/codeBlockProse'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
+import { RowDisclosureProvider } from '../pages/chat/rowDisclosure'
 import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from '../components/QueueStack'
 import { hydrateQueuedBubbles, normalizeQueueEntries } from '../store/chatSlice'
 
@@ -316,6 +317,8 @@ interface ChatSlotData {
   /** The session waits on something only the full chat shows or answers: a
    *  change card, a guide offer or a browser ask (the slot list's flag). */
   needs_full_chat?: boolean
+  /** The running turn's reasoning so far; present only while it runs and has some. */
+  thinking?: string
   /** Messages waiting for the running turn: sent from this embed while busy,
    *  or from another surface. Rendered read-only above the composer. */
   queue?: unknown[]
@@ -1644,9 +1647,12 @@ function ChatEmbed({
           allowed to offer the tier (#5434). */}
       {/* A host's own prose fences wrap like the built-in ones (`proseFences`). */}
       <ProseFencesContext.Provider value={proseFenceTags}>
+        {/* A row's open state outlives its remount when a poll regroups the turn. */}
+        <RowDisclosureProvider resetKey={slotKey}>
         <ChatMessageList
           ref={listRef}
           messages={shownMessages}
+          liveThinking={running && !hidden('thinking') ? shown?.thinking : undefined}
           running={running}
           onApprove={approve}
           onApproveBatch={approveBatch}
@@ -1701,6 +1707,7 @@ function ChatEmbed({
             ),
           }}
         />
+        </RowDisclosureProvider>
       </ProseFencesContext.Provider>
       {/* The send-tail row is announced visually by the new-message scroll;
           a screen-reader user would otherwise only notice the button

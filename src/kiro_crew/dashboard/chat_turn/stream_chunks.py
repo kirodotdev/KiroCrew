@@ -10,6 +10,7 @@ from dataclasses import replace as _event_with_text
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.chat_utils import chunk_generation, open_construct_at_end
+from kiro_crew.dashboard.live_thinking import note_live_thinking
 from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
 
 if TYPE_CHECKING:
@@ -328,14 +329,15 @@ async def _on_thinking_chunk(turn: _ChatTurn, event) -> None:
             "chat_thinking",
             {"slot": slot.key, "content": wire},
         )
+        note_live_thinking(slot, wire)
     # Deliberately NOT a turn-emit: do not flip _turn_emitted here.
-    # Thinking is ephemeral, broadcast-only (never persisted to
+    # Thinking is ephemeral, kept only for this turn (never persisted to
     # slot.messages and never an irreversible side effect), so a
     # thinking-only turn that then hits a transient backend 5xx is
     # still safe — and worth — retrying. The only cost of a retry is
     # a cosmetic re-stream of reasoning the user already saw; no
     # answer text is doubled and no tool re-runs. If thinking ever
-    # starts being persisted/accumulated, this must become a
+    # starts being persisted, this must become a
     # turn-emit (set _turn_emitted = True) to avoid a double-emit —
     # pinned by TestRunChatTransientRetry.test_transient_after_thinking_only_retries.
     # It IS model activity though: the backend demonstrably serves

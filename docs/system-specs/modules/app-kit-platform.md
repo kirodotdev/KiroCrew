@@ -56,7 +56,7 @@ raise.
 ## Embedded chat `hide`
 
 `ChatEmbed`'s `hide` prop takes `ChatEmbedHideKey` values (`header`, `attach`,
-`stop`, `queue`, `toolDetails`, `followUps`), a closed union exported from the
+`stop`, `queue`, `toolDetails`, `followUps`, `thinking`), a closed union exported from the
 SDK, so an unknown key is a type error. Each key gates the one place its part
 mounts in `ChatEmbed.tsx`, and a hidden part is not mounted. Hiding only
 removes:
@@ -73,6 +73,8 @@ removes:
 - `header`, `queue` and `followUps` gate their strips; the sent message, the
   queue and the options themselves are unchanged. The sub-agent delivery
   progress line renders inside the queue strip, so `queue` hides it too.
+- `thinking` keeps the slot read's `thinking` out of `ChatMessageList`'s
+  `liveThinking`, so no live reasoning row is drawn; the read is unchanged.
 
 No key grants a capability, and voice stays off. `ChatEmbed.hide.test.tsx`
 checks each key both ways and compiles the union against an unknown key.
@@ -9087,7 +9089,10 @@ level 62 adds the backend SDK's `copy_file_nofollow` (§40);
 level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
 through the Bot editor's Add abilities (§54);
 level 64 adds `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`, a run started only on
-a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`).
+a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`);
+level 65 adds `thinking` to the slot-detail read, the running turn's reasoning. Every
+reader receives the same always-redacted text, which `ChatMessageList` draws as
+`liveThinking` and `ChatEmbed` passes on.
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
