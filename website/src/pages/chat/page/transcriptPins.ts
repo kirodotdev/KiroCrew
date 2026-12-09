@@ -149,8 +149,10 @@ export function useTranscriptPins({
   // Single chat only: split view draws its sessions as panes, a crew window
   // covers this transcript, and an embedded chat is not the page the keyboard
   // drives.
+  // The next-prompt control above the composer shows on the same condition.
+  const turnStepActive = !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot
   const turnStepAnnouncement = useTurnStepper({
-    active: !embedded && !(splitMode && splitFeatureEnabled) && !crewWindow && !isWelcomeState && !!activeSlot,
+    active: turnStepActive,
     turns: chatNav.sections,
     windowed: slotHasMore && cursorIsForActiveSlot,
     scrollerRef,
@@ -472,7 +474,7 @@ export function useTranscriptPins({
   }, [pinStatus, chatPinsError, clearChatPinsError])
 
   return {
-    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
+    messageToDisplayIdx, navigateToTurn, chatNav, turnStepAnnouncement, turnStepActive, chatPins, chatPinsLoading, isPinned, setPendingPinnedJump, handleEditLastRequest, handleJumpToPinnedMessage, handleJumpToQuote,
     handleJumpToPin, handlePutPinInComposer, handleTogglePinForMessage, handleUnpinById, handleShowPins, pinError, pinStatus, dismissPinStatus, quoteJumpFor, quoteMark,
   }
 }

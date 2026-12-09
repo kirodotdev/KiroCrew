@@ -22,7 +22,8 @@ export interface UseTurnStepperOptions {
   flash?: (ts: string) => void
 }
 
-function mountedRows(scroller: HTMLElement): MountedRow[] {
+/** The transcript rows mounted in `scroller`, in order, with their top edges. */
+export function mountedRows(scroller: HTMLElement): MountedRow[] {
   const rows: MountedRow[] = []
   for (const node of scroller.querySelectorAll('[data-display-index]')) {
     if (!isTranscriptRow(node, scroller)) continue
