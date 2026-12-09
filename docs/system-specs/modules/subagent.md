@@ -5315,7 +5315,7 @@ pid `state.json` records through the same guarded kill as step 1 (`_end_orphan_p
 audited `orphan_reconcile_kill`), and `clear_leaked_process` drops the flag, keeping the rest
 of the tombstone, unless the kill `failed`, in which case the next start tries again. A live
 pid the identity check cannot vouch for (`_is_orphan_process` False: no `/proc` on macOS or
-Windows, or a `/proc` entry newer than the recorded spawn) is not signalled; `_end_orphan_process`
+Windows, or a process whose `/proc/<pid>/stat` start time is after the recorded spawn) is not signalled; `_end_orphan_process`
 returns `unverified` for it, never the None that means not running, and the flag is dropped
 with a WARNING naming the pid and saying the process may still be running, because the next
 start would read the same answer. The restart kill therefore signals only where `/proc`
