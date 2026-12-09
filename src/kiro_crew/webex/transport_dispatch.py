@@ -682,6 +682,8 @@ class WebexDispatcher:
                     # Read per request, not captured here, so a grant taken or
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound.person_email),
                     origin_conversation=self._origin_mirror_link(room_id),
                     bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(

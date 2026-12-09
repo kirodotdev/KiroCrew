@@ -1,0 +1,186 @@
+"""A sender who is not the channel owner never rides the owner's auto-approve grants.
+
+Telegram, Teams and Webex admit an allow-list wider than the operator. Under
+``approval_mode = "interactive"`` a non-owner gets no prompt and the tool is denied.
+The process-wide /yolo grant, a trusted session and the ``spawn_run`` hook approve
+ahead of that ladder, so each must skip a non-owner or arming one for the owner
+approves every allow-listed peer's tool calls. Each case drives the real dispatcher, shared pipeline and
+``TurnDriver`` with one scripted permission request.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from telegram_helpers import _drop_live_config_snapshot  # noqa: F401
+from telegram_helpers import FakeProvider, _dispatcher, _dm
+from test_channel_session_trust_parity import (
+    _cfg,
+    _Client,
+    _Ctx,
+    _Provider,
+    _Renderer,
+    _Sessions,
+)
+
+from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
+from kiro_crew.config import live
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.safety_override import safety_override
+
+OWNER = "owner@example.com"
+PEER = "peer@example.com"
+
+
+@pytest.fixture(autouse=True)
+def _no_grant_left_behind() -> Any:
+    yield
+    if safety_override().is_active():
+        safety_override().deactivate("test")
+    live.reset_for_tests()
+
+
+def _prime_channel_roster(channel: str, **owner: Any) -> None:
+    """Publish a live config whose *channel* allow-list holds the owner and a peer."""
+    base = KiroCrewConfig()
+    section = dataclasses.replace(getattr(base, channel), allowed_emails=[OWNER, PEER], **owner)
+    live.reset_for_tests()
+    live.watch().prime(dataclasses.replace(base, **{channel: section}))
+
+
+def _drive_shared_channel(
+    channel: str, monkeypatch: pytest.MonkeyPatch, *, sender: str, grant: bool
+) -> _Provider:
+    monkeypatch.setattr("kiro_crew.teams.approvals.APPROVAL_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr("kiro_crew.messaging.approval.APPROVAL_TIMEOUT_S", 0.01)
+    provider = _Provider()
+    cfg = _cfg(channel)
+    section = getattr(cfg, channel)
+    section.allowed_emails = [OWNER, PEER]
+    if channel == "webex":
+        section.owner_email = OWNER
+        _prime_channel_roster("webex", owner_email=OWNER)
+        from kiro_crew.webex import transport_dispatch as mod
+        from kiro_crew.webex.client import WebexInbound
+
+        d = mod.WebexDispatcher(
+            sessions=_Sessions(provider),
+            ctx_builder=_Ctx(),
+            cfg=cfg,
+            agent=None,
+            conv_log=None,
+            approval_mode="interactive",
+        )
+        inbound = WebexInbound(person_email=sender, room_id="ROOM", text="hi", room_type="direct")
+        renderer_attr = "WebexRenderer"
+    else:
+        section.owner_id = OWNER
+        _prime_channel_roster("teams", owner_id=OWNER)
+        from kiro_crew.teams import transport_dispatch as mod
+        from kiro_crew.teams.client import TeamsInbound
+
+        d = mod.TeamsDispatcher(
+            sessions=_Sessions(provider),
+            ctx_builder=_Ctx(),
+            cfg=cfg,
+            allowed_emails={OWNER, PEER},
+            agent=None,
+            conv_log=None,
+            approval_mode="interactive",
+        )
+        inbound = TeamsInbound(
+            conversation_id="CONV",
+            conversation_type="personal",
+            service_url="https://smba.trafficmanager.net/",
+            text="hi",
+            user_email=sender,
+            activity_id="act-1",
+        )
+        renderer_attr = "TeamsRenderer"
+    d.client = _Client()
+    monkeypatch.setattr(mod, renderer_attr, lambda *a, **kw: _Renderer())
+    if grant:
+        safety_override().activate("test")
+    asyncio.run(d.handle_message(inbound))
+    return provider
+
+
+@pytest.mark.parametrize("channel", ["teams", "webex"])
+def test_a_non_owner_is_denied_while_the_owner_grant_is_armed(
+    channel: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _drive_shared_channel(channel, monkeypatch, sender=PEER, grant=True)
+    assert provider.approved == []
+    assert provider.rejected == ["rq1"]
+
+
+@pytest.mark.parametrize("channel", ["teams", "webex"])
+def test_the_owner_still_rides_the_armed_grant(
+    channel: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _drive_shared_channel(channel, monkeypatch, sender=OWNER, grant=True)
+    assert provider.approved == ["rq1"]
+    assert provider.rejected == []
+
+
+class _PermissionProvider(FakeProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.approved: list[Any] = []
+        self.rejected: list[Any] = []
+
+    async def stream(self, message: str, **kw: Any) -> Any:
+        yield AcpEvent(kind=EVENT_PERMISSION_REQUEST, request_id="rq1", options=[{"id": "approve"}])
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    async def approve_tool(self, request_id: Any, **kw: Any) -> None:
+        self.approved.append(request_id)
+
+    async def reject_tool(self, request_id: Any) -> None:
+        self.rejected.append(request_id)
+
+
+def _drive_telegram(*, sender: int, grant: str) -> _PermissionProvider:
+    d, _cli, sess = _dispatcher({7, 8})
+    d._live_cfg().telegram.owner_user_id = 7
+    d.approval_mode = "interactive"
+    provider = _PermissionProvider()
+    sess._gp = provider
+    real_get = sess.get_or_create
+
+    async def _get(key: str, **kw: Any) -> Any:
+        _p, is_new, resumed = await real_get(key, **kw)
+        return provider, is_new, resumed
+
+    sess.get_or_create = _get  # type: ignore[method-assign]
+    if grant == "yolo":
+        safety_override().activate("test")
+    with contextlib.ExitStack() as stack:
+        if grant == "trusted":
+            stack.enter_context(
+                patch(
+                    "kiro_crew.telegram.dispatch.turn_engine.is_session_trusted",
+                    lambda *a, **kw: True,
+                )
+            )
+        asyncio.run(d.handle_message(_dm("hi", uid=str(sender))))
+    return provider
+
+
+@pytest.mark.parametrize("grant", ["yolo", "trusted"])
+def test_telegram_non_owner_is_denied_under_a_grant(grant: str) -> None:
+    provider = _drive_telegram(sender=8, grant=grant)
+    assert provider.approved == []
+    assert provider.rejected == ["rq1"]
+
+
+@pytest.mark.parametrize("grant", ["yolo", "trusted"])
+def test_telegram_owner_still_rides_the_grant(grant: str) -> None:
+    provider = _drive_telegram(sender=7, grant=grant)
+    assert provider.approved == ["rq1"]
+    assert provider.rejected == []
