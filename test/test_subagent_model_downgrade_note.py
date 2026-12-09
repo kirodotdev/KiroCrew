@@ -83,23 +83,7 @@ class TestTheRunRecordNamesIt:
         info.resolved_model = "claude-opus-5-5[1m]"
         assert info.served_model_downgrade == _QUALIFIER
 
-    def test_the_requested_model_is_redacted(self):
-        secret = "sk-" + "proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90"
-        info = SubagentInfo(id="a1", task="t")
-        info.requested_model = secret
-        info.resolved_model = "claude-opus-5-5[1m]"
-        text = info.served_model_downgrade
-        assert text.startswith("model claude-opus-5-5[1m] (asked for ")
-        assert secret not in text
-
-    def test_the_served_model_is_redacted(self):
-        secret = "sk-" + "proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90"
-        info = SubagentInfo(id="a1", task="t")
-        info.requested_model = "deepseek-3.2"
-        info.resolved_model = secret
-        text = info.served_model_downgrade
-        assert text.endswith(" (asked for deepseek-3.2)")
-        assert secret not in text
+_SECRET = "sk-" + "proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90"
 
 
 class TestTheParentIsToldInTheCompletion:
@@ -131,6 +115,25 @@ class TestTheParentIsToldInTheCompletion:
         info.error = "boom"
         (event,) = await self._harness._deliver([info])
         assert "asked for" not in event
+
+    @pytest.mark.asyncio
+    async def test_a_lone_run_redacts_the_requested_model(self):
+        info = self._info("a1", requested=_SECRET, resolved="claude-opus-5-5[1m]")
+        (event,) = await self._harness._deliver([info])
+        assert "Warning: Agent `a1` ran on model claude-opus-5-5[1m] (asked for " in event
+        assert _SECRET not in event
+
+    @pytest.mark.asyncio
+    async def test_a_wave_line_redacts_both_models(self):
+        wave = {"batch_id": "w", "batch_total": 2}
+        (digest,) = await self._harness._deliver(
+            [
+                self._info("m0", requested=_SECRET, resolved="claude-opus-5-5[1m]", **wave),
+                self._info("m1", requested="deepseek-3.2", resolved=_SECRET, **wave),
+            ]
+        )
+        assert digest.count("asked for") == 2
+        assert _SECRET not in digest
 
     @pytest.mark.asyncio
     async def test_a_wave_names_it_once_on_the_downgraded_members_line(self):
@@ -194,6 +197,12 @@ class TestTheStatusToolsCarryIt:
     async def test_the_spawn_status_api_reports_it_for_a_completed_run(self):
         data = await self._status()
         assert data["served_model_downgrade"] == _QUALIFIER
+
+    @pytest.mark.asyncio
+    async def test_the_spawn_status_api_redacts_the_requested_model(self):
+        data = await self._status(requested_model=_SECRET)
+        assert data["served_model_downgrade"].startswith("model claude-opus-5-5[1m] (asked for ")
+        assert _SECRET not in data["served_model_downgrade"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("fields", [{"error": "boom"}, {"done": False}])

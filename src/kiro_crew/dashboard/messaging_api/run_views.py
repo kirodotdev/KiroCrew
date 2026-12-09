@@ -305,10 +305,11 @@ async def api_spawn_status(request: web.Request) -> web.Response:
             if isinstance(unverified, bool):
                 data["served_model_unverified"] = unverified
             # ``model <served> (asked for <requested>)`` when the backend served
-            # a different model than the pin, already display-redacted.
+            # a different model than the pin. The requested id comes from the
+            # caller, so it is redacted here, at the response.
             downgrade = getattr(info, "served_model_downgrade", "")
             if isinstance(downgrade, str) and downgrade:
-                data["served_model_downgrade"] = downgrade
+                data["served_model_downgrade"] = _redact(downgrade)
         stale = getattr(info, "stale_turn_end_note", "")
         if isinstance(stale, str) and stale:
             data["stale_turn_end"] = stale
