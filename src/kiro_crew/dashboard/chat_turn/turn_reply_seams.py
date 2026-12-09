@@ -34,12 +34,12 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _note_reply_row
     from kiro_crew.dashboard.chat_turn.segment_flush import (
-        _cleared_segment_text,
         _flush_segment,
         _give_back_run,
         _hold_segment_tail,
         _open_segment_with,
         _redact_segment,
+        _reset_segment_text,
         _segment_row_meta,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -523,11 +523,10 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     else:
         row = _flush_segment(state, slot, kept, broadcast=broadcast)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
-    turn.assistant_text = _cleared_segment_text(slot)
     # This cut saved the segment an earlier cut was deferred over, so the
     # deferral ends here: a compaction terminal finalizes the pending text only
     # when it starts with the deferred segment (_on_compaction_status).
-    turn._deferred_cut_text = ""
+    _reset_segment_text(turn)
 
 
 def _drop_wire_tail(turn) -> bool:
@@ -626,11 +625,9 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
         # the empty-response branch and requeue the ORIGINAL prompt —
         # re-running its side effects.
         turn._produced_visible_output = True
-    # The flush consumes the raw copy; a blank segment does not.
-    turn.assistant_text = _cleared_segment_text(slot)
-    # This cut saved the segment an earlier cut was deferred over, so the
-    # deferral ends here too (see _cut_segment).
-    turn._deferred_cut_text = ""
+    # The flush consumes the raw copy; a blank segment does not. This cut saved
+    # the segment an earlier cut was deferred over, so the deferral ends here too.
+    _reset_segment_text(turn)
 
 
 def _emit_stale(
