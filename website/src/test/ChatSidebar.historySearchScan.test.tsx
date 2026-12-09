@@ -178,6 +178,59 @@ describe('ChatSidebar – history search scan-window note', () => {
   })
 })
 
+describe('ChatSidebar – history search by meaning', () => {
+  beforeEach(() => {
+    sessionsSearchMock.mockReset()
+    localStorage.clear()
+  })
+
+  it('labels a meaning row Related with its passage, and a text row not at all', async () => {
+    sessionsSearchMock.mockResolvedValue({
+      sessions: [
+        { key: 'dashboard_chat-8', title: 'Release week', modified: 3_000_000, match: 'meaning', snippet: 'the rollout went through the pipeline' },
+        { key: 'dashboard_chat-9', title: 'Platypus plan', modified: 2_000_000, match: 'text' },
+      ],
+    })
+    renderSidebar()
+    await search('deploy')
+    await screen.findByText('Platypus plan')
+    const chips = screen.getAllByTestId('session-search-related')
+    expect(chips).toHaveLength(1)
+    expect(chips[0]).toHaveTextContent('Related')
+    expect(chips[0].getAttribute('title')).toContain('the rollout went through the pipeline')
+    // The row keeps its meta and title lines: the chip sits on the agent line and the
+    // passage is read out only inside it, never drawn as a line under the title.
+    expect(chips[0].closest('.session-agent-label')).not.toBeNull()
+    const passage = screen.getByTestId('session-search-related-passage')
+    expect(passage).toHaveClass('sr-only')
+    expect(passage).toHaveTextContent('the rollout went through the pipeline')
+    expect(chips[0]).toContainElement(passage)
+  })
+
+  it('says the meaning index is still being built', async () => {
+    sessionsSearchMock.mockResolvedValue({
+      sessions: [{ key: 'dashboard_chat-9', title: 'Platypus plan', modified: 3_000_000 }],
+      semantic: { complete: false },
+    })
+    renderSidebar()
+    await search('platypus')
+    expect(await screen.findByTestId('history-search-semantic-note')).toHaveTextContent(
+      'Meaning search is still indexing some sessions.',
+    )
+  })
+
+  it('says nothing about meaning with meaning search off', async () => {
+    sessionsSearchMock.mockResolvedValue({
+      sessions: [{ key: 'dashboard_chat-9', title: 'Platypus plan', modified: 3_000_000 }],
+    })
+    renderSidebar()
+    await search('platypus')
+    await screen.findByText('Platypus plan')
+    expect(screen.queryByTestId('history-search-semantic-note')).toBeNull()
+    expect(screen.queryByTestId('session-search-related')).toBeNull()
+  })
+})
+
 describe('sessionSearchScan', () => {
   it.each([
     [{ scan: { searched: -1, total: 5 } }],

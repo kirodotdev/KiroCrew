@@ -130,6 +130,8 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     # own tests pin them, and pinning them off here keeps these goldens to the output they
     # were taken from.
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    # The internal-sandbox switch rides the same field and is pinned off the same way.
+    monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
     monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
     # The gateway's start-up-surface files resolve to this machine's venv, so pin them off
     # to keep the golden machine-independent; test_sandbox_startup_surface_seal covers the

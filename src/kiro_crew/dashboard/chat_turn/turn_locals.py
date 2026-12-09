@@ -166,6 +166,8 @@ class _ChatTurn:
     _live_context_reading: "tuple[int, int] | None"
     _live_context_at: "float"
     _crew_log_actor: "str"
+    # No person started this turn: positively known automation (``turn_entry``).
+    _turn_is_automation: "bool"
     _crew_log_error: "str"
     _crew_log_sid: "str"
     _crew_log_step: "int"
@@ -283,6 +285,7 @@ class _ChatTurn:
     _recovering_compaction: "bool"
     _recovering_infra: "bool"
     _recovering_promise: "bool"
+    _queued_own_recovery: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"

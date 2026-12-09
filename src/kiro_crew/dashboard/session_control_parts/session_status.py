@@ -817,7 +817,39 @@ def read_messages(
     # Stop the cursor before the streaming tail (see ``TRANSIENT_ROLES``): those
     # rows are deleted when the segment flushes, so a cursor past them would sit
     # beyond the list that replaces them and never return the finished reply.
-    messages = [m for m in raw_window if m.get("role") not in TRANSIENT_ROLES]
+    # A stop card at the end of the window is not settled either while its
+    # segment can still flush: ``_flush_segment`` walks back over the open run
+    # (chunk rows, tool-group rows, stop cards) and lands the finished reply BEFORE
+    # every stop card in it, so each card moves one place down. A cursor past the
+    # card would then serve it twice and the reply never. The flush runs inside
+    # the turn, and a reply's text can reach it with no chunk row (the redaction
+    # buffer may hold it all), so the window stops at the first card in that run
+    # while the turn still runs or the run holds a chunk. Once the turn is over and
+    # no chunk is left, nothing moves and the card is served.
+    # shortcut: a card served while no turn ran (the end of an earlier turn) still
+    # moves if a later turn starts with no user row and streams straight after it
+    # (an agent-started turn): a read that lands while that reply streams is
+    # refused (409), and otherwise the card is served again and the reply skipped,
+    # as before. Keeping such a card in place is the flush's job, not the read's.
+    # Imported here, as ``deferred_steer`` is below: loading this module pulls in no turn code.
+    # The runner is the one import path for the turn owners' names.
+    from kiro_crew.dashboard.chat_runner import _TOOL_GROUP_ROLES
+    from kiro_crew.dashboard.state import is_stop_event_row
+
+    settled = run_start = len(raw_window)
+    open_reply = bool(getattr(slot, "turn_running", False))
+    for i in range(len(raw_window) - 1, -1, -1):
+        role = raw_window[i].get("role")
+        if role == "chunk":
+            open_reply = True
+        elif role not in _TOOL_GROUP_ROLES and not is_stop_event_row(raw_window[i]):
+            break
+        run_start = i
+    if open_reply:
+        settled = next(
+            (j for j in range(run_start, settled) if is_stop_event_row(raw_window[j])), settled
+        )
+    messages = [m for m in raw_window[:settled] if m.get("role") not in TRANSIENT_ROLES]
     durable_end = len(messages)
     total = base + durable_end
     if since is not None:

@@ -37,6 +37,7 @@ from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
+    from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
@@ -144,7 +145,9 @@ class _ChatSlot:
         "_fork_title_spent",
         "_summary_in_flight",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
+        "_live_thinking",
         "_last_stop_reason",
         "_created_by",
         "_attribution",
@@ -358,6 +361,7 @@ class _ChatSlot:
         "_turn_in_flight_prompt",
         "_restored_turn_marker",
         "_active_turn_session_key",
+        "_active_turn_history_key",
         "_responsive",
         "_side",
         "_acp_client",
@@ -501,7 +505,9 @@ class _ChatSlot:
     _fork_title_spent: bool
     _summary_in_flight: bool
     _detail_render_lock: asyncio.Lock
+    _live_thinking: LiveThinking
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
@@ -691,6 +697,7 @@ class _ChatSlot:
     _file_changes_flush: asyncio.Future[None] | None
     linked_session_key: str
     _active_turn_session_key: str
+    _active_turn_history_key: str
     _responsive: Any
     _side: SideState | None
     _acp_client: None

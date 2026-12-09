@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
@@ -160,6 +161,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._sound_automation is not None
         else _crew_log_actor in TURN_SOUND_AUTOMATION_ACTORS
     )
+    turn._turn_is_automation = _turn_is_automation
     slot._run_automation_started = (
         getattr(slot, "_run_automation_started", True) and _turn_is_automation
     )
@@ -512,8 +514,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # saves the pending segment (_cut_segment) clears it: left set, it would
     # make a compaction reset the text streamed after that cut, which does not
     # start with it.
-    _deferred_cut_text = ""
-    turn._deferred_cut_text = _deferred_cut_text
+    turn._deferred_cut_text = ""
     # Initialized HERE (not with the other turn-state flags below) because
     # _steer_segment_cut writes it from the steer handler's task, and the turn
     # object must hold it before the cut is published on the slot. Nothing touches it
@@ -556,6 +557,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # (thinking is broadcast-only / ephemeral, but still real-time on the WS).
     _thinkred = StreamRedactor()
     turn._thinkred = _thinkred
+    clear_live_thinking(slot)
 
     # Partial-output guard for transient-5xx retry: flipped True once ANY
     # assistant token streams or a tool call fires this turn. A transient
@@ -995,6 +997,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Same un-landed semantics as _recovering_promise.
     _recovering_infra = False
     turn._recovering_infra = _recovering_infra
+    # Set by _queue_recovery: this turn queued its own retry or continuation, whose
+    # reply still belongs to the item a held section marker closes.
+    turn._queued_own_recovery = False
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and

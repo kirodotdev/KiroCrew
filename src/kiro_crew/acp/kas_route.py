@@ -68,6 +68,7 @@ __all__ = [
     "REASON_NO_KIRO_CLI",
     "REASON_SHARING_PREVIEW",
     "KasRoute",
+    "build_default_reason",
     "build_default_selects_bundle",
     "bundle_route_lacks_sign_in",
     "crew_sign_in_lapsed",
@@ -415,6 +416,25 @@ def build_default_selects_bundle(
     return _crew_signed_in() or build_default.engine_has_run()
 
 
+def build_default_reason(*, environ: Mapping[str, str], home: Path) -> str:
+    """The reason rule 1b's bundle route names. Blocking; never raises.
+
+    The build default, except on a host the engine already ran on with no usable
+    Kiro Crew sign-in: that host keeps the engine fixed in place, and its first
+    spawn took the bundle route by rule 3 or 4, so the reason those rules give
+    (``kiro-cli is not installed``) is kept. Otherwise a sign-in reply, ``kirocrew
+    doctor`` and ``kirocrew kas status`` would name another reason once the engine
+    had run once. A failed check names the build default.
+    """
+    if _crew_signed_in():
+        return REASON_BUILD_DEFAULT
+    try:
+        return _relay_unusable_here(environ, home) or REASON_BUILD_DEFAULT
+    except Exception:  # noqa: BLE001 - an unknown keeps the rule's own reason
+        logger.debug("could not tell why the KAS relay cannot run", exc_info=True)
+        return REASON_BUILD_DEFAULT
+
+
 def crew_sign_in_moves_to_bundle(
     *, environ: Mapping[str, str] | None = None, home: Path | None = None
 ) -> bool:
@@ -492,7 +512,7 @@ def resolve_kas_route(
     if sharing_preview_selects_bundle(pin=pin, environ=environ):
         return KasRoute(bundle=True, reason=REASON_SHARING_PREVIEW)
     if build_default_selects_bundle(pin=pin, environ=environ):
-        return KasRoute(bundle=True, reason=REASON_BUILD_DEFAULT)
+        return KasRoute(bundle=True, reason=build_default_reason(environ=environ, home=home))
     if not automatic_switch_allowed(pin):
         return RELAY
     try:
@@ -536,26 +556,31 @@ def relay_can_run(*, environ: Mapping[str, str] | None = None, home: Path | None
     environ = os.environ if environ is None else environ
     home = Path.home() if home is None else home
     try:
-        from kiro_crew.acp.client import _resolve_kiro_bin
-
-        kiro_bin = _resolve_kiro_bin(environ=environ, home=home)
-        vault_identity = False
-        skips_launcher = False
-        if kiro_bin:
-            from kiro_crew.auth.bridge import vault_holds_identity
-
-            vault_identity = vault_holds_identity()
-            skips_launcher = crew_entry_skips_launcher(kiro_bin, environ)
-        return not relay_unusable_reason(
-            kiro_bin=kiro_bin,
-            environ=environ,
-            home=home,
-            vault_identity=vault_identity,
-            crew_entry_skips_launcher=skips_launcher,
-        )
+        return not _relay_unusable_here(environ, home)
     except Exception:  # noqa: BLE001 - an unknown keeps the relay's own error
         logger.debug("could not tell whether the KAS relay can run", exc_info=True)
         return True
+
+
+def _relay_unusable_here(environ: Mapping[str, str], home: Path) -> str:
+    """:func:`relay_unusable_reason` for this host's kiro-cli and vault. Blocking; raises."""
+    from kiro_crew.acp.client import _resolve_kiro_bin
+
+    kiro_bin = _resolve_kiro_bin(environ=environ, home=home)
+    vault_identity = False
+    skips_launcher = False
+    if kiro_bin:
+        from kiro_crew.auth.bridge import vault_holds_identity
+
+        vault_identity = vault_holds_identity()
+        skips_launcher = crew_entry_skips_launcher(kiro_bin, environ)
+    return relay_unusable_reason(
+        kiro_bin=kiro_bin,
+        environ=environ,
+        home=home,
+        vault_identity=vault_identity,
+        crew_entry_skips_launcher=skips_launcher,
+    )
 
 
 def relay_runs_on_kiro_cli_sign_in(*, environ: Mapping[str, str], home: Path) -> bool:

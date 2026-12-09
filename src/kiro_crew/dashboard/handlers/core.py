@@ -424,7 +424,13 @@ async def api_version(request: web.Request) -> web.Response:
     that was not exposed before, and the fingerprint decision at
     :func:`_liveness_payload` stands unchanged.
     """
-    return web.json_response({"version": kiro_crew.__version__})
+    # The pane-relay protocol rides along: a hub relays a pane only to a remote
+    # that enforces the relay marker's restrictions (instance_pane_marker).
+    from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_PROTOCOL
+
+    return web.json_response(
+        {"version": kiro_crew.__version__, "pane_relay_protocol": PANE_RELAY_PROTOCOL}
+    )
 
 
 async def api_live(request: web.Request) -> web.Response:
@@ -754,6 +760,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _check_default_profile_is_saved,
         _ConfigKeyAlreadySet,
         _drop_dangling_default_profile,
+        _drop_retired_keys,
         _keep_omitted_session_environment_keys,
         _keep_saved_profiles,
         _profile_ids,

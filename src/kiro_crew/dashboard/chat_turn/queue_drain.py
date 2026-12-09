@@ -589,6 +589,23 @@ def _record_queued_crew_steers(state: DashboardState, consumed: list[dict]) -> N
             logger.warning("crew steer: a queued steer was not recorded", exc_info=True)
 
 
+def _next_queued_is_recovery_continuation(slot: _ChatSlot) -> bool:
+    """Whether the head of the queue continues THIS turn rather than succeeding it.
+
+    A recovery re-queue (a continuation or a false-tool-blocker replay): the reply
+    it produces is the one a pending boundary CLOSES, not the first row of the next
+    unit of work. Releasing a held marker ahead of it would therefore place the
+    boundary one row too early, and permanently — the row is in the transcript.
+
+    Distinct from the origin-tag withhold beside it, which asks whether the successor
+    is a USER turn. A cron notification IS a successor whose rows a boundary precedes;
+    this one is not a successor at all.
+    """
+    if not slot._queue:
+        return False
+    return is_synthetic_recovery_item(slot._queue[0])
+
+
 async def _start_next_queued_turn(
     state: DashboardState,
     slot: _ChatSlot,
@@ -717,29 +734,6 @@ async def _start_next_queued_turn(
     # the queue is read for dispatch, so a later entry cannot inherit it.
     _forget_swept_replays(slot)
 
-    # Above the dequeue, so a held note's visible line lands before this turn's
-    # user row: its context half drains inside _turn_build_prompt via take_turn_context.
-    # Withheld when the next queued item carries a structural origin tag -- a cron
-    # notification or a runner-injected recovery prompt -- for the same reason
-    # _finish_queue_cycle withholds from synthesis: a note is owed to the next
-    # USER turn, and that cycle's own flush delivers it afterwards.
-    if not (slot._queue and slot._queue[0].get("kind")):
-        try:
-            slot.flush_deferred_notes()
-        except Exception:
-            # Everything below this point is the successor handoff -- the dequeue,
-            # the row append and spawn_guarded_turn. A raise here would return
-            # without dispatching, leaving the queued work stranded, so degrade to
-            # "the held note waits for the next seam" and carry on.
-            logger.warning(
-                "flush_deferred_notes failed before the queue drain for slot %s",
-                slot.key,
-                exc_info=True,
-            )
-
-    if not slot._queue:
-        return False
-
     # The promise-only recovery continuation is queue_insert(0)'d at
     # the promising turn's completion, but a Stop, a queued user follow-up, or a
     # late steer can intervene afterward. `_requeue_unconsumed_steers` degrades an
@@ -767,7 +761,33 @@ async def _start_next_queued_turn(
     # announced action must not be dispatched.
     # Same comparison for the session-scoped count: a stop issued on a linked
     # channel surface moves only that one.
-    if await _purge_superseded_continuations(state, slot):
+    superseded = bool(slot._queue) and await _purge_superseded_continuations(state, slot)
+    # The purge may have dropped that recovery too: the boundary goes before the flush.
+    if (
+        predecessor_actor
+        and not turn_ended
+        and not _is_own_recovery(slot._queue[:1], predecessor_actor, predecessor_turn_id)
+    ):
+        _mark_turn_end(slot)
+        turn_ended = True
+
+    # Above the dequeue, so a held note lands before this turn's user row. Read after the
+    # purge, which can drop a recovery (it continues this turn, so nothing is due before it).
+    held_for_recovery = _next_queued_is_recovery_continuation(slot)
+    if not held_for_recovery:
+        # Notes wait out a tagged successor (cron, runner prompt); a marker is a boundary.
+        structural_next = bool(slot._queue and slot._queue[0].get("kind"))
+        try:
+            slot.flush_deferred_notes(markers_only=structural_next)
+        except Exception:
+            # A raise here would strand the queued work, so the held rows wait instead.
+            logger.warning(
+                "flush_deferred_notes failed before the queue drain for slot %s",
+                slot.key,
+                exc_info=True,
+            )
+
+    if not slot._queue or superseded:
         return False
 
     # The self-queued replays (the model-access swap, the lost-session reconnect,
@@ -1009,6 +1029,18 @@ async def _start_next_queued_turn(
     # retried, so its reply belongs before the boundary.
     if not turn_ended and not _is_own_recovery(consumed, predecessor_actor, predecessor_turn_id):
         _mark_turn_end(slot)
+    if held_for_recovery and not is_recovery:
+        # The recovery held for above was dropped, so the hold is due after the
+        # ending turn's boundary and ahead of the entry that actually runs.
+        dispatched_structural = bool(consumed and consumed[0].get("kind"))
+        try:
+            slot.flush_deferred_notes(markers_only=dispatched_structural)
+        except Exception:
+            logger.warning(
+                "flush_deferred_notes failed before the dispatched turn for slot %s",
+                slot.key,
+                exc_info=True,
+            )
     directive_user_origin = bool(consumed) and all(
         item.get("_directive_user_origin") is True for item in consumed
     )
@@ -1204,11 +1236,11 @@ async def _start_next_queued_turn(
         # names its sender as the stored row and a `chat_message` echo do.
         # Without it a teammate's queued send shows no byline on an open tab
         # until a reload.
-        from kiro_crew.shared_crew.attribution import message_author
+        from kiro_crew.shared_crew.attribution import author_stamp, message_author
         from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 
         if isinstance((item.get("meta") or {}).get(MESSAGE_AUTHOR_META_KEY), dict):
-            _pop_meta[MESSAGE_AUTHOR_META_KEY] = message_author(item["meta"]).to_public_dict()
+            _pop_meta[MESSAGE_AUTHOR_META_KEY] = author_stamp(message_author(item["meta"]))
         # A peer's queued ``session_send`` names its sender (``meta.relay``, set
         # only by the gateway's delivery path; an edit drops it). The rebuilt row
         # is that one entry's text, so its own sender rides its own pop, and the

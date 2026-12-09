@@ -15,7 +15,6 @@
   "get_v1_crew_events": "listEvents",
   "get_v1_crew_approvals": "listApprovals",
   "get_v1_crew_approvals_approval_id": "getApproval",
-  "post_v1_crew_approvals_approval_id_decision": "decideApproval",
   "get_v1_crew_bots": "listBots",
   "get_v1_crew_bots_bot_id_goals": "listBotGoals",
   "get_v1_crew_bots_bot_id_reports": "listBotReports",

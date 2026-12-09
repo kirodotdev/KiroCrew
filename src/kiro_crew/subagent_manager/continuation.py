@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import subagent_persistence as persistence
@@ -11,6 +12,10 @@ from ._component import ManagerComponent
 #: to leave the parent's process before answering ``conversation_busy``: the
 #: run's turn cancel and its ``session/close`` are each bounded at 5 s.
 _SHARED_CLOSE_WAIT_SECS = 15.0
+
+#: Where a pid's start time is read (``_is_orphan_process``); absent, no
+#: recorded pid can be told apart from a later process that reused it.
+_PROC_ROOT = Path("/proc")
 
 
 def _run_silent(original, recorded) -> bool:
@@ -168,11 +173,18 @@ class ContinuationCoordinator(ManagerComponent):
         out of ``_agents`` and an eviction must not release the hold; each
         worker's own done-callback removes that worker, and the id goes with the
         run's LAST live worker, so the hold lasts exactly as long as the danger.
+
+        A FINISHED run whose teardown could not confirm its process stopped
+        (``SubagentInfo.process_stop_unconfirmed``) holds its conversation too: a
+        continuation would start a second process on it. shortcut: the hold ends
+        when the run is evicted from ``_agents``; record it on the manager like
+        ``_abandoned_state_writers`` if evictions are seen releasing a live process.
         """
         for a in self._manager._agents.values():
-            if (a.conversation_key or f"subagent:{a.id}") == conv_key and (
-                not a.done or self._shared_close_pending(a)
-            ):
+            if (
+                (a.conversation_key or f"subagent:{a.id}") == conv_key
+                or (a.done and f"subagent:{a.id}" == conv_key)
+            ) and (not a.done or self._shared_close_pending(a) or a.process_stop_unconfirmed):
                 return a
         for p in self._manager._queue:
             # UNSTARTED entries only, the class every other ``_queue`` scan
@@ -250,6 +262,67 @@ class ContinuationCoordinator(ManagerComponent):
         sid = getattr(getattr(run._shared_provider, "_handle", None), "session_id", None)
         return bool(sid) and sid in getattr(runtime, "_unconfirmed_teardowns", ())
 
+    async def _await_late_kill(self, conv_key: str) -> None:
+        """Wait, up to the teardown's kill bound, for a finished run's kill that runs on.
+
+        The bound let the run's report go while its kill kept signalling. A parent
+        continuing right after that completion waits for the kill here rather than
+        meeting ``conversation_busy`` for a process the kill is about to end. Not an
+        ``_impl``, so it keeps this module's globals: imported here.
+        """
+        import asyncio
+
+        from ..subagent import _TEARDOWN_KILL_TIMEOUT
+
+        pending = [
+            a._late_kill
+            for a in self._manager._agents.values()
+            if a.done
+            and (
+                (a.conversation_key or f"subagent:{a.id}") == conv_key
+                or f"subagent:{a.id}" == conv_key
+            )
+            and a._late_kill is not None
+            and not a._late_kill.done()
+        ]
+        if pending:
+            await asyncio.wait(pending, timeout=_TEARDOWN_KILL_TIMEOUT)
+
+    def _leaked_process_holding(self, conv_key: str) -> str | None:
+        """The run on *conv_key* whose tombstone says its process outlived its kill and still runs.
+
+        ``_kill_unconfirmed`` holds the conversation only in the gateway run whose
+        kill failed; after a restart the record of that is the tombstone's
+        ``leaked_process`` mark (:func:`list_leaked_processes`), which this reads.
+        The recorded process holds the conversation while its pid is alive and not
+        shown to be a later process: the start-time check the startup sweep uses
+        (``_is_orphan_process``), so a reused pid frees it. Without ``/proc`` that
+        check cannot tell the two apart, so a live pid holds; the startup sweep
+        drops such a mark. A mark that names no pid holds nothing, and with
+        ``/proc`` neither does one with no usable time the pid was recorded at.
+        Reads the disk: callers run it off the loop.
+        """
+        verifiable = _PROC_ROOT.is_dir()
+        for state in self._persistence.list_leaked_processes():
+            run_id = str(state.get("id") or "")
+            own_key = f"subagent:{run_id}"
+            if not run_id or conv_key not in (
+                str(state.get("conversation_key") or own_key),
+                own_key,
+            ):
+                continue
+            pid = state.get("pid")
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                continue
+            if not self._manager._is_pid_alive(pid):
+                continue
+            recorded_at = state.get("pid_recorded_at", state.get("started", 0))
+            if isinstance(recorded_at, bool) or not isinstance(recorded_at, (int, float)):
+                recorded_at = 0.0
+            if not verifiable or self._manager._is_orphan_process(pid, recorded_at):
+                return run_id
+        return None
+
     async def _await_shared_close(self, conv_key: str) -> SubagentInfo | None:
         """Wait, bounded, for a finished run's shared session to leave its parent's process.
 
@@ -276,7 +349,10 @@ class ContinuationCoordinator(ManagerComponent):
                     a
                     for a in self._manager._agents.values()
                     if a.done
-                    and (a.conversation_key or f"subagent:{a.id}") == conv_key
+                    and (
+                        (a.conversation_key or f"subagent:{a.id}") == conv_key
+                        or f"subagent:{a.id}" == conv_key
+                    )
                     and (self._shared_close_pending(a) or self._shared_close_unconfirmed(a))
                 ),
                 None,
@@ -616,6 +692,7 @@ class ContinuationCoordinator(ManagerComponent):
         conv_key = f"subagent:{conv_id}"
         busy_key = self._busy_key_for_requested_run(conv_id)
         unconfirmed = await self._await_shared_close(busy_key)
+        await self._await_late_kill(busy_key)
         if self._manager._conversation_busy(busy_key) is not None:
             busy_result = self._manager._continue_prelude(
                 conv_id,
@@ -660,6 +737,13 @@ class ContinuationCoordinator(ManagerComponent):
                     f"conversation_busy: run {queued} is in flight on this "
                     "conversation — use spawn_steer to inject into it, or wait "
                     "for its completion event"
+                )
+        if not busy_error:
+            leaked = await asyncio.to_thread(self._leaked_process_holding, busy_key)
+            if leaked:
+                busy_error = (
+                    f"conversation_busy: run {leaked}'s process was not confirmed "
+                    "stopped and may still hold this conversation — retry shortly"
                 )
         if busy_error:
             return SubagentInfo(
@@ -784,6 +868,11 @@ class ContinuationCoordinator(ManagerComponent):
                 busy_error = (
                     f"conversation_busy: run {busy.id} is still settling a state "
                     "write on this conversation — retry shortly"
+                )
+            elif busy.done and busy.process_stop_unconfirmed:
+                busy_error = (
+                    f"conversation_busy: run {busy.id}'s process was not confirmed "
+                    "stopped and may still hold this conversation — retry shortly"
                 )
             elif busy.done:
                 busy_error = (
@@ -1528,6 +1617,11 @@ class ContinuationCoordinator(ManagerComponent):
                 return (
                     False,
                     f"conversation_busy: run {busy.id} is still settling a state write",
+                )
+            if busy.done and busy.process_stop_unconfirmed:
+                return (
+                    False,
+                    f"conversation_busy: run {busy.id}'s process was not confirmed stopped",
                 )
             if busy.done:
                 return False, f"conversation_busy: run {busy.id} is still closing its session"

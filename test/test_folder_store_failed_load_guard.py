@@ -4,7 +4,8 @@
 BOM loads like plain UTF-8. Any other failed load (a sharing violation on
 Windows, a typo, a non-list root) marks the folder set unknown: the next write
 re-reads the file, takes its rows when the read succeeds, and refuses without
-writing when it does not.
+writing when it does not. The list routes re-read it the same way, and serve the
+list as it stands when the read fails.
 """
 
 from __future__ import annotations
@@ -15,9 +16,9 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from chat_test_helpers import _make_state
+from chat_test_helpers import _make_folder_app, _make_state
 
-from kiro_crew.dashboard.handlers.cron_board import api_cron_folders_create
+from kiro_crew.dashboard.handlers.cron_board import api_cron_folders, api_cron_folders_create
 
 _BOM = b"\xef\xbb\xbf"
 _FOLDERS = [{"id": "f1", "name": "One", "parent_id": ""}, {"id": "f2", "name": "Two"}]
@@ -122,6 +123,22 @@ async def test_folders_still_held_at_write_refuses_and_keeps_bytes(
 
 
 @pytest.mark.asyncio
+async def test_folder_list_after_a_held_load_shows_the_folders_on_disk(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    (cfg / "folders.json").write_text(json.dumps(_FOLDERS), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "folders.json")
+        state.load_folders()
+    async with TestClient(TestServer(_make_folder_app(state))) as client:
+        resp = await client.get("/api/chat/folders")
+        assert resp.status == 200
+        listed = [f["id"] for f in await resp.json()]
+    assert listed == ["f1", "f2"], f"GET /api/chat/folders listed {listed} after a held load"
+
+
+@pytest.mark.asyncio
 async def test_missing_folders_file_still_creates_the_store(cfg, tmp_path) -> None:
     state = _make_state(tmp_path)
     state.load_folders()
@@ -184,6 +201,41 @@ async def test_cron_folder_create_route_answers_500_on_an_unreadable_store(cfg, 
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/cron-folders", json={"name": "New"})
         assert resp.status == 500
+    assert (cfg / "cron_folders.json").read_bytes() == original
+
+
+async def _list_cron_folders(state) -> list[dict]:
+    app = web.Application()
+    app["state"] = state
+    app.router.add_get("/api/cron-folders", api_cron_folders)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/cron-folders")
+        assert resp.status == 200
+        return await resp.json()
+
+
+@pytest.mark.asyncio
+async def test_cron_folder_list_after_a_held_load_shows_the_folders_on_disk(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    (cfg / "cron_folders.json").write_text(json.dumps(_CRON), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "cron_folders.json")
+        state.load_cron_folders()
+    listed = [f["id"] for f in await _list_cron_folders(state)]
+    assert listed == ["c1", "c2"], f"GET /api/cron-folders listed {listed} after a held load"
+
+
+@pytest.mark.asyncio
+async def test_cron_folder_list_on_an_unreadable_store_is_empty_and_keeps_bytes(
+    cfg, tmp_path
+) -> None:
+    original = _unreadable(_CRON)["typo"]
+    (cfg / "cron_folders.json").write_bytes(original)
+    state = _make_state(tmp_path)
+    state.load_cron_folders()
+    assert await _list_cron_folders(state) == []
     assert (cfg / "cron_folders.json").read_bytes() == original
 
 

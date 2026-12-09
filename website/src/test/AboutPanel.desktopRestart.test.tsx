@@ -5,7 +5,7 @@
 // is the card's one restart control. It reads GET /api/restart first, which
 // restarts nothing, so running work gets the same question as everywhere else.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { store } from '../store'
@@ -102,13 +102,28 @@ describe('desktop About: Restart gateway', () => {
     store.dispatch(sseStatus({ ...BLANK_STATUS } as never))
   })
 
+  it('shows no gateway "Last checked" time beside the app\u2019s own Check for updates', async () => {
+    stubFetch()
+    mountDesktop({ status: { update_last_checked_at: 1_700_000_000 } })
+    // On desktop this button runs the app's updater, so the gateway's check
+    // time would describe a check the button never made.
+    expect(await screen.findByTestId('about-check-for-updates')).toBeTruthy()
+    expect(screen.queryByTestId('about-last-checked')).toBeNull()
+  })
+
   it('restarts through the app after the confirm click, never through /api/restart', async () => {
     const posts = stubFetch()
     const bridge = bridgeAnswering(true)
     mountDesktop({ bridge })
 
     const row = await screen.findByTestId('desktop-gateway-restart-row')
-    expect(row.textContent).toContain(i18nT('pages.settings.aboutPanel.desktop_restart_row_note'))
+    // A restart stops replies in progress, so that cost is body text on the
+    // row: not screen-reader-only copy and not behind an info button.
+    const note = within(row).getByTestId('desktop-gateway-restart-row-note')
+    expect(note.textContent).toBe(i18nT('pages.settings.aboutPanel.desktop_restart_row_note'))
+    expect(note.closest('.sr-only')).toBeNull()
+    expect(note.closest('[data-settings-hint]')).toBeNull()
+    expect(within(row).queryByRole('button', { name: i18nT('components.infoTip.more_information') })).toBeNull()
     fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
     expect(bridge.restart).not.toHaveBeenCalled()
     expect(screen.getByTestId('gateway-restart-desktop').textContent).toContain(i18nT('pages.settings.aboutPanel.restart_confirm'))

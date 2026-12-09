@@ -1,8 +1,9 @@
-"""Crew's own KAS bundle starts with a glibc malloc arena cap, unless the operator set one.
+"""Crew's own KAS bundle starts with glibc malloc limits, unless the operator set them.
 
 The engine is a separate Node process, so the gateway's in-process ``mallopt`` cap
-does not reach it; the cap travels as ``MALLOC_ARENA_MAX`` in the spawn env. A
-kiro-cli relay is left alone.
+does not reach it; the arena cap and the mmap threshold travel as
+``MALLOC_ARENA_MAX`` and ``MALLOC_MMAP_THRESHOLD_`` in the spawn env, each on its
+own. A kiro-cli relay is left alone.
 """
 
 from __future__ import annotations
@@ -12,8 +13,10 @@ import pytest
 from kiro_crew import kiro_cli, platform_compat
 from kiro_crew.acp import kas_bundle
 from kiro_crew.acp.harness.kas import KasHarness
+from kiro_crew.platform_compat_metrics import ENGINE_MALLOC_MMAP_THRESHOLD
 
 _ARENA = "MALLOC_ARENA_MAX"
+_MMAP = "MALLOC_MMAP_THRESHOLD_"
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +40,7 @@ def test_bundle_spawn_caps_arenas(tmp_path) -> None:
     env: dict[str, str] = {}
     KasHarness().apply_spawn_env(env, spawned_binary=_bundle_node(tmp_path))
     assert env[_ARENA] == "2"
+    assert env[_MMAP] == str(ENGINE_MALLOC_MMAP_THRESHOLD) == "32768"
 
 
 @pytest.mark.parametrize(
@@ -47,6 +51,18 @@ def test_operator_setting_wins(operator, tmp_path) -> None:
     env = dict(operator)
     KasHarness().apply_spawn_env(env, spawned_binary=_bundle_node(tmp_path))
     assert env.get(_ARENA) == operator.get(_ARENA)
+    assert env[_MMAP] == "32768"
+
+
+@pytest.mark.parametrize(
+    "operator",
+    [{_MMAP: "131072"}, {_MMAP: ""}, {"GLIBC_TUNABLES": "glibc.malloc.mmap_threshold=65536"}],
+)
+def test_operator_mmap_threshold_wins(operator, tmp_path) -> None:
+    env = dict(operator)
+    KasHarness().apply_spawn_env(env, spawned_binary=_bundle_node(tmp_path))
+    assert env.get(_MMAP) == operator.get(_MMAP)
+    assert env[_ARENA] == "2"
 
 
 def test_operator_child_env_default_wins(tmp_path, _floor_monkeypatch) -> None:
@@ -57,6 +73,7 @@ def test_operator_child_env_default_wins(tmp_path, _floor_monkeypatch) -> None:
     env: dict[str, str] = {}
     KasHarness().apply_spawn_env(env, spawned_binary=_bundle_node(tmp_path))
     assert env[_ARENA] == "4"
+    assert env[_MMAP] == "32768"
 
 
 def test_not_linux_sets_nothing(tmp_path, _floor_monkeypatch) -> None:
@@ -64,6 +81,7 @@ def test_not_linux_sets_nothing(tmp_path, _floor_monkeypatch) -> None:
     env: dict[str, str] = {}
     KasHarness().apply_spawn_env(env, spawned_binary=_bundle_node(tmp_path))
     assert _ARENA not in env
+    assert _MMAP not in env
 
 
 @pytest.mark.parametrize("spawned_binary", [None, "relay"])
@@ -72,3 +90,4 @@ def test_relay_spawn_is_left_to_kiro_cli(spawned_binary, tmp_path) -> None:
     env: dict[str, str] = {}
     KasHarness().apply_spawn_env(env, spawned_binary=binary)
     assert _ARENA not in env
+    assert _MMAP not in env

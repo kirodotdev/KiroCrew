@@ -15,7 +15,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Iterable
 
-from kiro_crew.history_search import SearchNeedle, spelling_is_bounded
+from kiro_crew.history_search import (
+    SearchNeedle,
+    parse_search_query,
+    spelling_is_bounded,
+    split_title_scope,
+)
 from kiro_crew.search_fold import fold_clusters
 
 
@@ -24,8 +29,17 @@ def _worth_marking(spelling: str) -> bool:
     return len(spelling) > 1 or (len(spelling) == 1 and not spelling.isascii())
 
 
-def _find(text: str, needles: Iterable[SearchNeedle]) -> list[tuple[int, int]]:
+def _find(
+    text: str,
+    needles: Iterable[SearchNeedle],
+    *,
+    open_start: bool = False,
+    open_end: bool = False,
+) -> list[tuple[int, int]]:
     """The merged ``[start, stop)`` spans of *text* (code points) that hold a needle.
+
+    With *open_start* or *open_end* the text is a cut of a longer one: a digit-bounded
+    spelling that touches a cut edge cannot be judged there, so it is not marked.
 
     A match is found in the fold of *text* and mapped back to the run of source
     characters whose fold holds it, so a ``ß`` that folds to ``ss`` is marked whole.
@@ -42,7 +56,12 @@ def _find(text: str, needles: Iterable[SearchNeedle]) -> list[tuple[int, int]]:
                 continue
             at = folded.find(spelling)
             while at >= 0:
-                if not needle.digit_bounded or spelling_is_bounded(folded, spelling, at):
+                touches_cut = (open_start and at == 0) or (
+                    open_end and at + len(spelling) == len(folded)
+                )
+                if not needle.digit_bounded or (
+                    not touches_cut and spelling_is_bounded(folded, spelling, at)
+                ):
                     first = bisect_right(folded_starts, at) - 1
                     last = bisect_right(folded_starts, at + len(spelling) - 1) - 1
                     stop = source_starts[last + 1] if last + 1 < len(source_starts) else len(text)
@@ -131,3 +150,50 @@ def excerpt(
         if first < stop:
             spans.append((first, stop))
     return shown, _utf16(shown, spans)
+
+
+def content_query(query: str) -> tuple[str, list[SearchNeedle], bool]:
+    """What the content gate reads of *query*: the query without a leading ``title:`` term
+    (that only narrows the ranked chats), its needles, and whether it needs the adjacency
+    floor. A query of only exclusions has no needles: with no term to find, every text
+    without the excluded word would pass."""
+    scope = split_title_scope(query)
+    content_q = scope.rest if scope is not None else query
+    needles, _phrase, adjacency_floor = parse_search_query(content_q)
+    return content_q, ([] if all(n.excluded for n in needles) else needles), adjacency_floor
+
+
+def query_needles(query: str) -> list[SearchNeedle]:
+    """The needles the content gate looks for in *query* (see :func:`content_query`)."""
+    return content_query(query)[1]
+
+
+def snippet_spans(snippet: str, needles: Iterable[SearchNeedle]) -> list[tuple[int, int]]:
+    """The spans of a finished *snippet* that hold one of *needles*, in UTF-16 code units.
+
+    A snippet is a window of a message with an ellipsis where the message goes on. The
+    ellipsis is not message text, so it is never marked, and a digit boundary at a cut
+    edge is not judged (:func:`_find`).
+    """
+    lead = int(snippet.startswith("…"))
+    trail = int(len(snippet) > lead and snippet.endswith("…"))
+    body = snippet[lead : len(snippet) - trail]
+    spans = _find(body, needles, open_start=bool(lead), open_end=bool(trail))
+    return _utf16(snippet, [(start + lead, stop + lead) for start, stop in spans])
+
+
+def mark_rows(rows: Iterable[dict], query: str) -> None:
+    """Give each row with a snippet its ``marks``: the spans of that snippet *query* matched.
+
+    The list is empty when none matched, so a page does not mark the typed words where
+    the search declined to. A row found by meaning has an excerpt that need not hold a
+    needle and gets none. Done on the redacted snippet, from the query, so a peer's
+    spans are never trusted.
+    """
+    needles = query_needles(query)
+    if not needles:
+        return
+    for row in rows:
+        snippet = row.get("snippet")
+        if isinstance(snippet, str) and row.get("match") != "meaning":
+            row["marks"] = [list(span) for span in snippet_spans(snippet, needles)]

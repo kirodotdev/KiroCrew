@@ -14,7 +14,6 @@ Instance fields read: ``_consolidator``, ``_conversation_log``, ``_ctx``, ``_les
 from __future__ import annotations
 
 import asyncio
-import logging
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,15 +30,13 @@ from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.session import BACKGROUND_KEY
 from kiro_crew.task_models import Project, Task
 from kiro_crew.task_reporter import notify
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
 
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 #: ``(task_id, run.error, refusal text)`` of the last planning sandbox refusal in the
 #: running task's context. A context value, not a module cache: a task starts from a copy

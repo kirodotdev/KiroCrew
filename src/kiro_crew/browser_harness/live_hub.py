@@ -23,7 +23,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.browser_harness.budgets import HOLD_TIMEOUT_S, TAKEOVER_IDLE_S
 from kiro_crew.browser_harness.live_hub_wheel import (  # noqa: F401 - live_hub is their import path
@@ -112,7 +112,7 @@ def _set_event() -> asyncio.Event:
 @dataclass
 class Step:
     label: str
-    status: str = "active"  # done | active | pending
+    status: Literal["done", "active", "pending"] = "active"
     #: Reported while a loop op (``reflex``) ran: the card may fold a run of these.
     loop: bool = False
 

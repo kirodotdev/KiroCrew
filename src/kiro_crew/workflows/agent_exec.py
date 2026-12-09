@@ -53,7 +53,15 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
-from kiro_crew.llm_helpers import ToolApprovalPolicy, provider_last_turn_usage, stream_and_collect
+from kiro_crew.llm_helpers import (
+    ToolApprovalPolicy,
+    engine_attributed_model,
+    provider_fallback_active,
+    provider_last_turn_usage,
+    provider_model_pin_partial,
+    provider_model_pin_refused,
+    stream_and_collect,
+)
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
@@ -85,8 +93,9 @@ class StepStopWatch:
 
     Shared by both executors. :meth:`raise_if_interrupted` raises
     :class:`WorkflowStepInterrupted` for an ``_INTERRUPTED_STOP_REASONS`` stop, and a
-    plain ``RuntimeError`` naming the stop for any other failed stop class (a
-    request or output cap, a refusal, the ``error:`` family, an unknown reason, as
+    plain ``RuntimeError`` naming the stop for any other stop that is not a normal
+    end of turn (a request or output cap, a refusal, the ``error:`` family, the
+    tool-stall watchdog's ``stalled`` stop included, an unknown reason, as
     ``classify_stop_reason`` reads them), so the step fails instead of recording
     the cut-off text as its result.
 
@@ -123,7 +132,7 @@ class StepStopWatch:
             raise WorkflowStepInterrupted(
                 f"agent turn was stopped before it finished ({self.stop_reason})"
             )
-        if classify_stop_reason(self.stop_reason).is_terminal_failure:
+        if not classify_stop_reason(self.stop_reason).is_success:
             raise RuntimeError(
                 f"agent turn ended early, its text is incomplete ({self.stop_reason})"
             )
@@ -449,6 +458,12 @@ async def persist_step_usage_row(
     ``wf-pool:`` or ``wf-unpooled:``). ``provider`` doubles as ``model_source`` so
     the writer can name the model that ran when the caller resolved none.
 
+    The row names the step's pin (*model*) only when the session serves it. It
+    names the bare model when a pair pin half applied and the engine's target
+    when the engine moved the prompt; it is blank while a fallback serves the
+    step or when the session refused or withheld the pin, so the writer reads the
+    model that ran from ``model_source``.
+
     Best-effort: it never breaks the run, but each guard is narrow so one failing
     read cannot silently drop the whole row. The import is function-local because
     kiro_crew.dashboard.handlers.usage pulls in the slack handler chain and can
@@ -473,6 +488,22 @@ async def persist_step_usage_row(
     except Exception:
         logger.debug("workflow context-token read failed", exc_info=True)
         _used, _window = 0, 0
+    # Blank while a fallback serves the step or the session refused or withheld
+    # the pin: the pin never ran, and model_source names what did. A
+    # half-applied pair pin bills the bare model that ran, and an engine
+    # fallback the model it moved to. Guarded on its own: a failing read keeps
+    # the caller's model.
+    try:
+        model = (
+            ""
+            if provider_fallback_active(provider)
+            or (model and provider_model_pin_refused(provider))
+            else engine_attributed_model(
+                (model and provider_model_pin_partial(provider)) or model, provider
+            )
+        )
+    except Exception:
+        logger.debug("workflow served-model read failed", exc_info=True)
     # Only the persist stays in a best-effort try: a write failure
     # must not break the workflow run, but nothing else hides here.
     try:

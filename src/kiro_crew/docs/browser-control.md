@@ -150,10 +150,12 @@ on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
 It asks you on its own card in the chat with **Allow** and **Deny** that lists
 every entry, marking a folder or a pattern, even on the default agent, unless you
-trust all tools or YOLO is on. To skip that card on one site, trust reading,
-clicking, typing and uploading there from the **Trust** menu of an approval
-card, which appears when your agent asks before each step (see "Trust one site"
-below); uploads there then run without a card while the tab stays on that site.
+trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
+for this chat: read, click, type, upload and run scripts" on the upload card
+itself, or "Trust reading, clicking, typing and uploading on" that site from the
+**Trust** menu of an approval card when your agent asks before each step (see
+"Trust one site" below). Both store the same grant for the session; uploads
+there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
@@ -305,10 +307,12 @@ the page and stays on unless set with `kirocrew config set`.
 
 The side panel keeps one browser surface of its own: the **Preview** tab, for a
 local dev server the agent started for you. It opens only the origins listed
-under **Local addresses the Preview tab can open** (Settings → Browser → More), and the agent does not drive it; an outside URL
+under **Local addresses for the Preview tab and Kiro’s browser** (Settings → Browser → More), and the agent does not drive it; an outside URL
 there answers "Open this in your Chrome, or ask Kiro". That list is also the only
 way the agent's `browser` tool may open a loopback address, so an origin listed for
-the tab is open to the agent's browser too. Once the chat has browsed,
+the tab is open to the agent's browser too. A dev name you list there, such as
+`myapp.test:80`, is for the agent's browser alone; the tab frames the `localhost`,
+`127.0.0.1` and `[::1]` entries. Once the chat has browsed,
 the tab has two modes, **Agent browser** (the expanded live view and replay) and
 **Local preview**; switching to Local preview brings the live view back to the
 chat.
@@ -319,7 +323,7 @@ chat.
 |---|---|
 | Status card | which browser is connected and its state, Test, Disconnect |
 | Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
-| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses the Preview tab can open**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
+| **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
 | Footer | nothing is uploaded; usage data and the cloud browser are off (not configurable) |
 
 The first visit walks through three steps (install the engine, connect your

@@ -161,6 +161,10 @@ Usage: <credits> credits · <elapsed>
 - `SUBAGENT_COMPLETION_PREFIX = '[Subagent completion event]'` is defined in
   `constants.py` and included in `injected_turns.py`'s `SUBAGENT_COMPLETION_PREFIXES`
   aggregate.
+- Drained on an idle chat it is a `subagent` row that opens its own turn, so
+  Regenerate on its answer refuses (`automated_turn_reply`), as for a cron
+  notification: re-running the request above it would spawn the sub-agent again
+  and remove the result row.
 - The task preview is the redacted task cut to 100 characters by
   `preview_text.clip_preview` (80 on a wave digest line), and it ends in ` …` when
   cut. The cut never splits a link, so it cannot shorten one into a link that
@@ -388,15 +392,35 @@ one remains foreground work unless the same sentence delivers the content after 
 colon.
 
 **A tool deny is explained IN-BAND first, and the injection above is the
-fallback.** ACP's permission response carries only `outcome`/`optionId`, so the
-host cannot attach a reason to a rejection — kiro-cli hands the model the fixed
-tool result `"User denied tool execution"`, which reads as the person having
-clicked No. `chat_turn.deny_chokepoints._steer_policy_notice` therefore steers
-`state.build_refusal_steer_notice`'s body into the turn **before** answering the
-permission request. Holding the unanswered request is what makes that race-free:
-the turn is provably in flight, so the notice is queued and folded in at the next
-model-inference boundary — the one right after the rejected tool resolves — and
-the model adapts inside the SAME turn. It is opt-in by positive capability
+fallback.** On kiro-cli and most harnesses the permission response carries only
+`outcome`/`optionId`, so the host cannot attach a reason to a rejection — kiro-cli
+hands the model the fixed tool result `"User denied tool execution"`, which reads
+as the person having clicked No. `chat_turn.deny_chokepoints._steer_policy_notice`
+therefore steers `state.build_refusal_steer_notice`'s body into the turn **before**
+answering the permission request. Holding the unanswered request is what makes the
+steer land in the right turn: the turn is provably in flight, so the notice is
+queued rather than dropped. When the model reads it is the backend's choice: it is
+folded in where the backend drains its steer queue, and on KAS the model can act
+on the rejection (another tool call) before that.
+
+KAS is the exception to "no reason": its one-time Deny takes
+`_meta.kiro.rejectionReason` and puts it into the tool result after its own
+`The user rejected this tool call:`. So these host refusals on KAS also send
+`deny_notice.host_reject_reason` with the reject (`deny_notice.host_reject_kwargs`):
+the dashboard's `_reject_*` helpers, its host auto-declines, both transports'
+floor and identity refusals (`approve_tool`, `_handle_permission`,
+`_reject_with_host_notice`) and the batch guard. The other surfaces' rejects (the
+headless funnel, Slack, channels, the batch cascade) still send the bare reject
+and rely on the steer alone. The reason is a fixed "Not the user: Kiro Crew
+refused this call itself; it <cause clause>." plus the redacted first line of the
+reason, within `rejection_reason.REJECTION_REASON_MAX_CHARS`. It is sent only when
+the event takes a reason (`AcpEvent.takes_rejection_reason`), never on another
+harness, and never as `_sent_reason`: a person's own typed reason, and what the
+dashboard does with it, are unchanged. The steered notice is still sent and still
+carries the whole reason. Where the reject carries that reason, the notice says the
+tool result names the real cause after the engine's fixed words, instead of calling
+it generic (`build_refusal_steer_notice`'s `reason_sent`, from the same
+`host_reject_kwargs` result the reject sends). It is opt-in by positive capability
 (`supports_refusal_steer`, i.e. `ACP_BACKENDS_STEER`), so a harness without mid-turn
 steer is unchanged, and so is codex: its user steer rides `_session/steering`, but its
 approval answer cancels the turn and drops what was injected into it.
@@ -859,6 +883,10 @@ next turn into the same slot:
 - The slot entry uses role `nudge` with a structured `nudge` meta block (`cycle`,
   `loop_id`), so the dashboard shows a compact cycle chip. The body is deliberately
   not duplicated into meta: a multi-KB payload is stored and broadcast once.
+- A `nudge` row opens the cycle's turn, so Regenerate refuses
+  (`automated_turn_reply`) when one follows the request above the reply: re-running
+  that request would remove every cycle since. A wake steered into a running turn
+  (`meta.steer`) opens no turn and leaves Regenerate as it is.
 - **The visible row and the model's prompt are separate strings, and only an opt-in
   `banner` makes them differ.** With no banner the two carry the same body, so an
   existing loop's transcript is unchanged and `content` is what the model reads. With

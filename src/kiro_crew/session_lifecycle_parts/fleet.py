@@ -269,8 +269,8 @@ async def drain_active_turns(self: SessionLifecycleService, timeout: float | Non
         providers = [session.provider for session in owner._sessions.values()]
     # Already-cancelled turns can report inactive before the native done ack;
     # unfinished is the signal that the native lock may still be held. A turn that
-    # runs on outside this gateway (a Kiro Cloud turn) is not drained; the flag is
-    # read as an exact True so only a provider that declares it counts.
+    # runs on outside this gateway is not drained; the flag is read as an exact
+    # True so only a provider that declares it counts.
     unfinished = [
         provider
         for provider in providers

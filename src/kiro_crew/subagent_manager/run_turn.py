@@ -7,12 +7,13 @@ the retry ladder in its nested ``_stream_with_transient_retry``, answers the chi
 prompts through the run's permission ladder (``RunEventCoordinator._permission_policy``),
 and records the completion. The steps before the prompt that hand back a value and close
 over none of the turn's locals live in ``turn_session`` (the inherited approval policy, the
-session acquisition, the spawn records, the prompt hooks), and so does the restore of a
-continuation's memory mode, which sets it on the run's record. The rest is one function, kept
-whole so its locals and nested closures stay as they are. The per-prompt usage row's body is
-in ``usage_row`` (the nested ``_persist_usage_row`` calls it), which adds the row's task to
-the manager's ``_report_tasks``. How a run ends the prompt it stops at its turn or
-child-escalation limit is in ``limit_bail`` (the nested ``_end_limited_prompt`` calls it).
+session start's kwargs, the session acquisition, the spawn records, the prompt hooks), and
+so does the restore of a continuation's memory mode, which sets it on the run's record. The
+rest is one function, kept whole so its locals and nested closures stay as they are. The
+per-prompt usage row's body is in ``usage_row`` (the nested ``_persist_usage_row`` calls
+it), which adds the row's task to the manager's ``_report_tasks``. How a run ends the prompt
+it stops at its turn or child-escalation limit is in ``limit_bail`` (the nested
+``_end_limited_prompt`` calls it).
 
 A function here whose first parameter is ``self`` is a ``RunEventCoordinator`` member: the
 class binds it under the same name in ``subagent_manager/run.py``. The ``*_impl`` ones are
@@ -24,9 +25,9 @@ The manager fields this module uses. Writes: ``_agents``, ``_conversations``. Re
 ``_append_result_chunk``, ``_clear_tool_dispatch``, ``_completion_keep``,
 ``_completion_keep_chars``, ``_ctx_builder``, ``_effective_turn_limit``, ``_fire_event``,
 ``_leave_startup``, ``_note_tool_dispatch``, ``_note_tool_result``, ``_note_tool_update``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
+``_provider_label_of``, ``_sessions``, ``_shutting_down``,
 ``_start_result_file``, ``_stop_error_text``, ``_stop_recovery_wanted``, ``_touch_activity``,
-``_write_finished_result_off_loop``, ``_write_state_off_loop``, ``_write_tombstone``,
+``_write_finished_result_off_loop``, ``_write_state_off_loop``, ``_write_tombstone_off_loop``,
 ``_yield_for_dependency``, ``_yield_for_infra_retry``, ``_yield_for_stop_recovery``,
 ``arm_report_in_flight``, ``dependency_coordinator_async``, ``hook_store``.
 """
@@ -65,7 +66,6 @@ if TYPE_CHECKING:
         _redact,
         _refused_spawn_pin,
         _resolved_model_of,
-        _route_unpinned_start,
         _RunCreditAccounting,
         _selection_kind,
         _spawning_agents,
@@ -309,83 +309,12 @@ async def _run_inner_impl(
         ),
     )
     turn_execution = replace(execution, template_id=agent)
-    extra_kwargs: dict[str, Any] = {
-        "crew_agent": execution.selection_name if kind == "member" else "",
-    }
-    # The owning app the spawn was vetted for (``_vet_spawn_governance`` above)
-    # is the child session's app too: its provider's ``owning_app`` is what
-    # the child's own governance reads, its git proxy's egress checks among
-    # them, so an app-owned chat's subagent keeps the app's profile. Passed as
-    # ``owning_app``, not ``app_name``: the child keeps the model the spawn
-    # path resolves and reports (``_spawn_effective_model``), not the app's pin.
-    if info.app:
-        extra_kwargs["owning_app"] = info.app
-    # An explicit per-spawn model wins; otherwise fall back to the
-    # configured sub-agent role model (agent.role_models['subagent']). When
-    # that role is unpinned the helper returns "" so we omit the kwarg and
-    # defer to the provider's configured default.
-    #
-    # The one sharing decision (``_sharing_plan``), which admission also read
-    # to price this start: template execution, not ``keep``, the eligibility
-    # predicate, no reasoning-effort pin, and a model only where the parent's
-    # runtime takes one per session.
-    #
-    # An UNPINNED start may take a model from ``model.route``'s derived tiers
-    # (``decisions.model_route_derive``, off by default). Decided before the
-    # sharing plan, which reads the routed model as a pin.
-    await _route_unpinned_start(info, kind, self._manager._sessions)
-    plan = self._manager._sharing_plan(
-        info, child_aws_profile=await self._resolve_child_aws_profile(info)
-    )
-    eff_model = plan.eff_model
-    # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
-    # config pin, via ``_subagent_default_model()``) as the requested side of
-    # the downgrade comparison — keying off the bare per-spawn ``model`` would
-    # miss a config-pinned run served a different model.
-    # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
-    # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
-    # can show a neutral chip instead of nothing at all.
-    info.requested_model = eff_model or "auto"
-    if eff_model:
-        extra_kwargs["model"] = eff_model
-    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
-    # -> chat default). Passed as an override so it wins over the factory's
-    # agent-derived default; "" leaves it to that default.
-    eff_effort = plan.eff_effort
-    if eff_effort:
-        extra_kwargs["reasoning_effort_override"] = eff_effort
-    # The per-spawn backend (spawn_run ``backend``). ``is not None``: ``""``
-    # is a Kiro request and must reach the factory under a non-Kiro default.
-    if info.backend is not None:
-        extra_kwargs["backend_override"] = info.backend
+    extra_kwargs, plan = await _session.start_kwargs(self, info, kind, execution)
     if info.require:
         # A required run is re-checked at EVERY cold start, before any process (H3/H17).
         from kiro_crew.required_harness import cold_start_pick
 
         extra_kwargs["required_pick"] = await cold_start_pick(info, agent)
-    if info.bare:
-        extra_kwargs["bare"] = True
-    if info.allowed_tools:
-        extra_kwargs["allowed_tools"] = info.allowed_tools
-    if info.cwd:
-        extra_kwargs["cwd"] = info.cwd
-    # A run that withholds memory keeps the harness's own memory out too.
-    if not info.include_memory:
-        extra_kwargs["include_memory"] = False
-    # A dedicated process joins its parent's session tree: the parent's
-    # ``$KIROCREW_SCRATCH`` is mounted beside the child's own scratch and is
-    # what the child's ``$KIROCREW_SCRATCH`` names, so a brief the parent
-    # staged there is readable (agent_scratch). Inert on the shared-runtime
-    # arm, where the child already runs in the parent's process; None when
-    # the parent has no live provider or spawned without scratch. Also the
-    # signal that skips the warm pool, whose mounts were fixed at pre-spawn.
-    if info.parent_session_key:
-        resolve_scratch = getattr(self._manager._sessions, "parent_work_scratch_dir", None)
-        shared_scratch = (
-            resolve_scratch(info.parent_session_key) if resolve_scratch is not None else None
-        )
-        if shared_scratch is not None:
-            extra_kwargs["shared_scratch"] = shared_scratch
 
     # ── Session sharing: reuse parent's shared AcpRuntime ──
     # When enabled and eligible, subagents get a session on the parent's
@@ -601,7 +530,10 @@ async def _run_inner_impl(
     # Off the loop: the display path resolves the run directory, a realpath that
     # opens every path part on Windows.
     _run_dir = await asyncio.to_thread(agent_dir_for_display, info.id)
-    info.result_path = str(_run_dir / "result.txt")
+    # Only a persistent run writes result.txt, so only it names one: every
+    # reader (the completion, a wave's line, spawn_status) then points at a
+    # file that exists or at none.
+    info.result_path = str(_run_dir / "result.txt") if info.memory_mode == "persistent" else ""
     # This attempt's first text chunk starts the live partial and
     # result.txt afresh, so they hold this attempt's text alone, never
     # glued to an earlier attempt's: until then that partial stays
@@ -1329,7 +1261,7 @@ async def _run_inner_impl(
                 run_id=info.id,
             )
         finally:
-            self._manager._write_tombstone(info, cause)
+            await self._manager._write_tombstone_off_loop(info, cause)
 
     async for event in _held_stream.pop():
         # Refresh the activity clock for every event kind that BELONGS to
@@ -1993,7 +1925,7 @@ async def _run_inner_impl(
         Stats().inc_subagent_failed()
         _tombstone_cause = "cancelled" if _stop.name == STOP_CLASS_CANCELLED else "error"
         if not self._leave_for_next_start_impl(info, stop_reason=_stop.stop_reason):
-            self._manager._write_tombstone(info, _tombstone_cause)
+            await self._manager._write_tombstone_off_loop(info, _tombstone_cause)
         logger.warning(
             "Subagent %s ended %s (stop_reason=%r, recovery attempts=%d, partial=%s)",
             info.id,

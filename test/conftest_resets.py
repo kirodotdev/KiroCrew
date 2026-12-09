@@ -128,19 +128,6 @@ def _fresh_reexec_environment(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_released_sessions_warning(_floor_monkeypatch):
-    """Start every test with the stranded-records warning not yet given.
-
-    ``released_sessions.sweep`` warns once per process about records that wait on a
-    backend that is not selected, so a test that drives that warning would
-    otherwise silence it for every later test on the same worker.
-    """
-    from kiro_crew import released_sessions
-
-    _floor_monkeypatch.setattr(released_sessions, "_stranded_warned", False)
-
-
-@per_test_guard
 def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
     """Start every test with the skipped-orphan-scan line not yet given.
 
@@ -1315,7 +1302,8 @@ def _reset_builtin_discovery_scan():
 
 @per_test_guard
 def _reset_subagent_not_due_memo():
-    """Start each test with no remembered not-yet-due runs from the tombstone sweep.
+    """Start each test with no remembered not-yet-due runs from the tombstone sweep,
+    and no run whose kept-folder warning was already given.
 
     The memo is keyed by agent id and a tombstone's inode, size and mtime. Tests
     reuse agent ids and temporary paths, so a verdict one test left could let the
@@ -1326,6 +1314,9 @@ def _reset_subagent_not_due_memo():
         module = sys.modules.get("kiro_crew.subagent_persistence")
         if module is not None:
             module._NOT_DUE_MEMO.clear()
+            held = getattr(module, "_BACKFILL_HELD", None)
+            if held is not None:
+                held.clear()
 
     clear()
     try:

@@ -34,12 +34,28 @@ except ImportError:  # pragma: no cover - defensive
 
 
 # --- local_dir input validation (security-controls) ------------
-# local_dir is request-supplied and LLM-influenceable via the chat-native skill,
-# and flows to the filesystem + the `aws s3 sync` subprocess. Validate it with a
-# validation.py schema (type/length/charset) and confine the resolved real path
-# to an allow-listed root before any filesystem/subprocess use.
-_LOCAL_DIR_RE = re.compile(r"^[A-Za-z0-9 _\-./~]+$")
-_LOCAL_DIR_SPEC = FieldSpec(name="local_dir", type=str, max_len=4096, pattern=_LOCAL_DIR_RE)
+# local_dir is request-supplied and LLM-influenceable via the chat-native skill.
+# No reader puts it into a shell, a URL or unescaped HTML: `_do_deploy` resolves
+# it, confines the real path to an allow-listed root and refuses a sensitive path,
+# then copies the tree into a staging folder, and only that copy's path reaches
+# `aws s3 sync`, as an argv element. local_dir names a real directory, so it is
+# validated byte-for-byte (`item_no_sanitize`): the default string pass
+# NFC-normalises and strips hidden characters, which would rewrite a decomposed
+# (NFD) non-ASCII folder name to NFC and stop it matching the directory on disk.
+# The charset refuses control characters (C0, DEL, C1, category Cc) and Unicode
+# surrogates (category Cs). The dashboard file routes' `_FS_PATH_PATTERN` also
+# refuses controls: one truncates at NUL, splits a log line or injects a terminal
+# escape. A format character (category Cf: a bidi override, a zero-width joiner,
+# the BOM) is refused in `_do_deploy` rather than stripped, since stripping would
+# likewise change which folder the path names. Any real folder name passes,
+# `c++-site`, `site (1)`, `café` (NFC or NFD) or `@scope` included, and so does a
+# Windows drive path (`C:\...`), which is not UNC. A UNC-shaped path
+# (`\\host\share`, `//host/share`) is refused on the string before any Path,
+# since resolving it would reach a remote host (SMB) before the containment check.
+_LOCAL_DIR_RE = re.compile(r"^[^\x00-\x1f\x7f-\x9f\ud800-\udfff]+$")
+_LOCAL_DIR_SPEC = FieldSpec(
+    name="local_dir", type=str, max_len=4096, pattern=_LOCAL_DIR_RE, item_no_sanitize=True
+)
 
 
 # artifact_slug is LLM-influenceable (chat-native skill) and is used in a store

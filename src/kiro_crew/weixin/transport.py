@@ -605,6 +605,17 @@ class WeixinTransport(MessagingTransport):
             )
         return allowed
 
+    def is_guest(self, user_id: str) -> bool:
+        """Whether *user_id* lacks the operator posture: not on ``allowed_user_ids``.
+
+        ``open`` lets a stranger CHAT; it does not make them the operator. Read
+        from list membership alone, never from ``dm_policy``: a policy reload
+        that lands while an admitted stranger's message is still being ingested
+        must not hand that message the operator posture. Under ``allowlist``
+        every admitted sender is listed, so nothing changes there.
+        """
+        return user_id not in self._allowed
+
     def _dedup(self, msg_id: str) -> bool:
         """True if already seen within the TTL window (drop duplicates)."""
         now = time.time()

@@ -12,7 +12,7 @@ Pinned:
   (so an operator's values are never captured as "unknown" and dropped);
 * the PATCH route accepts exactly the Settings-contract keys, refuses a value
   outside each closed enum, and holds ``dashboard.browser_local_origins`` to the
-  ``host:port`` loopback shape the Preview tab's allowlist means.
+  ``host:port`` shape the allowlist means (a loopback spelling or a dev name).
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ SETTINGS_CONTRACT_KEYS = (
     "browser.live.quality",
     "browser.live.max_fps",
     "browser.live.mask_passwords",
+    "browser.local_network_access",
     "browser.credentials.enabled",
     "browser.credentials.domains",
     "dashboard.browser_local_origins",
@@ -218,6 +219,7 @@ class TestRoundTrip:
             "choice": "kiro_chromium",
             "isolation": "shared",
             "report_changes": False,
+            "local_network_access": True,
             "live": {"enabled": True, "quality": "medium", "max_fps": 30, "mask_passwords": True},
             # Unset: ``None`` and ``[]`` both mean "follow the edition's default".
             "credentials": {"enabled": None, "domains": []},
@@ -255,17 +257,32 @@ class TestLocalOrigins:
         assert spec["type"] == "str_list"
         assert spec["max_items"] == SB_MAX()
         pattern = spec["item_pattern"]
-        for ok in ("localhost:5173", "127.0.0.1:3000", "[::1]:8080"):
+        for ok in (
+            "localhost:5173",
+            "127.0.0.1:3000",
+            "[::1]:8080",
+            "myapp.test:80",
+            "app.lvh.me:3000",
+            "kubernetes.docker.internal:6443",
+            "devbox:8080",
+        ):
             assert re.fullmatch(pattern, ok), ok
             assert coerce_browser_local_origins([ok]) == [ok]
         for bad in (
             "http://localhost:5173",
             "localhost",
-            "example.com:80",
+            "myapp.test",
+            "*.test:80",
+            "app.localhost:5173",
+            "127.0.0.2:80",
+            "0x7f000001:80",
             "0.0.0.0:80",
             "LOCALHOST:1",
+            "myapp.test:0",
         ):
             assert not re.fullmatch(pattern, bad), bad
+            if bad == bad.lower():  # the coercer folds case; the PATCH refuses it
+                assert coerce_browser_local_origins([bad]) == [], bad
 
 
 def SB_MAX() -> int:
@@ -301,6 +318,7 @@ class TestPatchRoute:
             ("browser.live.quality", "low"),
             ("browser.live.max_fps", 30),
             ("browser.live.mask_passwords", False),
+            ("browser.local_network_access", False),
             ("browser.credentials.enabled", True),
             ("browser.credentials.domains", ["example.com", "intranet.example.org"]),
             ("dashboard.browser_local_origins", ["localhost:5173", "127.0.0.1:3000"]),
@@ -343,7 +361,7 @@ class TestPatchRoute:
             ("browser.live.max_fps", 144),
             ("browser.live.max_fps", "60"),
             ("browser.live.enabled", "yes"),
-            ("dashboard.browser_local_origins", ["example.com:80"]),
+            ("dashboard.browser_local_origins", ["*.example.com:80"]),
             ("dashboard.browser_local_origins", ["http://localhost:5173"]),
             ("dashboard.browser_local_origins", "localhost:5173"),
             ("browser.credentials.enabled", "on"),

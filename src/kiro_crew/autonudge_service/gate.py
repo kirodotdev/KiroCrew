@@ -98,8 +98,12 @@ _IDLE_LEDGER_QUIET_FLOOR = _MAX_QUIET_STREAK
 
 #: Quiet ticks before the floor turn of a pull-request watch that only waits on a
 #: reviewer (:func:`_pr_waits_only_on_review`): four times the shipped floor, since
-#: nothing the owner can do moves it and a floor turn only re-reads the same page.
+#: a floor turn there only re-reads the same page.
 _REVIEW_WAIT_QUIET_FLOOR = 4 * _MAX_QUIET_STREAK
+
+#: The marker a ``gh-pr`` reading puts in its ``unknown`` bucket when a bucket held
+#: more check identities than it keeps (``PrObservation._bounded_buckets``).
+_CLIPPED_CHECKS_MARK = "checks:incomplete"
 
 
 def _quiet_floor(loop: NudgeLoop, monitor: MonitorState) -> int:
@@ -123,12 +127,18 @@ def _pr_waits_only_on_review(monitor: MonitorState, baseline: object = None) -> 
     """Whether a watched pull request has nothing left but a reviewer's approval.
 
     Read whole, open, not a draft, mergeable, every check finished with none failed,
-    and ``REVIEW_REQUIRED``. Nothing the owner can do moves it, so a floor turn
-    every :data:`_MAX_QUIET_STREAK` ticks only re-reads the same page. A review or
-    a comment changes the reading, which the judge and the typed probe still wake
-    on at once; :data:`_REVIEW_WAIT_QUIET_FLOOR` bounds only the silence. A
-    mergeability GitHub is still computing reads as the value the judged *baseline*
-    last settled it on, so a recompute does not cut the wait's floor short.
+    and ``REVIEW_REQUIRED``, or no review decision with the merge ``BLOCKED``: a
+    branch rule that requires no approving review count reports an empty decision
+    while the merge still waits on a maintainer. That reading cannot tell a
+    reviewer wait from a ``BLOCKED`` the owner could clear, and the longer floor is
+    accepted for both. A floor turn every :data:`_MAX_QUIET_STREAK` ticks would only
+    re-read the same page. A review or a comment changes the reading, which the
+    judge and the typed probe still wake on at once; :data:`_REVIEW_WAIT_QUIET_FLOOR`
+    bounds only the silence. A mergeability GitHub is still computing reads as the
+    value the judged *baseline* last settled it on, so a recompute does not cut the
+    wait's floor short. :data:`_CLIPPED_CHECKS_MARK` alone in ``unknown`` on a board
+    read whole means only that the passed list was longer than it keeps, as on a
+    repository whose pull requests carry over a hundred check runs.
     """
     from kiro_crew import autonudge_judge as judge
 
@@ -141,12 +151,24 @@ def _pr_waits_only_on_review(monitor: MonitorState, baseline: object = None) -> 
         facts.get("state") == "OPEN"
         and facts.get("draft") is not True
         and facts.get("mergeability") == "MERGEABLE"
-        and facts.get("review_decision") == "REVIEW_REQUIRED"
+        and _waits_on_a_reviewer(facts)
         and facts.get("checks_complete") is True
         and isinstance(checks, Mapping)
         and bool(checks.get("passed"))
-        and not any(checks.get(bucket) for bucket in judge.NAMED_CHECK_BUCKETS)
+        and not any(
+            checks.get(bucket)
+            for bucket in judge.NAMED_CHECK_BUCKETS
+            if not (bucket == "unknown" and checks.get(bucket) == [_CLIPPED_CHECKS_MARK])
+        )
     )
+
+
+def _waits_on_a_reviewer(facts: Mapping[str, object]) -> bool:
+    """Whether the review decision leaves the merge to a reviewer."""
+    decision = facts.get("review_decision")
+    if decision == "REVIEW_REQUIRED":
+        return True
+    return not decision and facts.get("merge_state") == "BLOCKED"
 
 
 def _note_ledger_revision(monitor: MonitorState, probe: object) -> None:

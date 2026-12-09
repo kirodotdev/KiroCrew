@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         QueuedReadUnavailable,
         QueuedRun,
         QueuedRunListing,
+        _continue_on_loop,
         _record_isolation_denial,
         _redact,
         _run_belongs_to_caller,
@@ -736,8 +737,9 @@ async def api_spawn_retry(request: web.Request) -> web.Response:
     agents are retryable (never running ones — that would double the work —
     and never user-stopped ones — the user killed that work on purpose).
     Spawns a fresh agent with the original task/agent/parent (new id; the old
-    terminal card stays for history). Batch identity is NOT carried over: the
-    retry is a standalone spawn, so a wave's digest accounting (already
+    terminal card stays for history); a failed follow-up is sent again as a
+    follow-up of the conversation it ran in. Batch identity is NOT carried over:
+    the retry is a standalone spawn, so a wave's digest accounting (already
     completed) is never reopened.
     """
     state: DashboardState = request.app["state"]
@@ -830,7 +832,7 @@ async def _retry_failed_run(
     *admission* is the retry's Shared Crew child admission: attached to the
     replacement run when one starts, given back otherwise.
     """
-    started: list[str] = []
+    started: list[tuple[str, str]] = []
 
     async def _start() -> web.Response:
         assert state.subagents is not None
@@ -850,6 +852,14 @@ async def _retry_failed_run(
         isolate = str(getattr(old, "isolate", "") or "")
         worktree = getattr(old, "worktree", None)
         retry_cwd = worktree.source_cwd if isolate and worktree is not None else old.cwd
+        # A follow-up's task was written for its conversation, so it is retried as a
+        # follow-up of the conversation it ran in, starting where one would start.
+        from kiro_crew.subagent_persistence import subagent_id_from_conversation_key
+
+        owner = subagent_id_from_conversation_key(str(getattr(old, "conversation_key", "") or ""))
+        owner = "" if owner in (None, old.id) else owner
+        if owner:
+            retry_cwd = await asyncio.to_thread(state.subagents.recorded_cwd, old.id)
         # Same validated warm as the primary spawn handler. That cwd was validated
         # at the ORIGINAL spawn, but the allowlist may have changed since (and a
         # gateway restart leaves the cache cold), so it is re-checked against the
@@ -863,48 +873,66 @@ async def _retry_failed_run(
         if run_id is None:
             # Nothing started: the caller's ``finally`` releases the retry claim.
             return Admission(None, "rejected", store_unavailable=True).refusal_response()
-        start = _spawn_on_loop(
-            state,
-            old._raw_task or old.task,
-            parent_session_key=old.parent_session_key,
-            agent=old.agent,
-            max_turns=old.max_turns,
-            cwd=retry_cwd,
-            **({"isolate": isolate} if isolate else {}),
-            model=old.model or None,
-            # Like model and the context groups: a retry must run at the SAME
-            # effort as the run it replaces, or it is a different experiment.
-            reasoning_effort=old.reasoning_effort,
-            # And on the same backend: a retry on the default harness would be a
-            # different experiment, and a quiet one.
-            backend=getattr(old, "backend", None),
-            # And under the same guarantees: a required run (``require``) retried
-            # without them would start unchecked and could take a failover hop.
-            # The retry's cold start re-checks the harness (``required_harness``).
-            **({"require": list(old.require)} if getattr(old, "require", ()) else {}),
-            approval_mode=old.approval_mode or None,
-            silent=old.silent,
-            # A retry must see the SAME context scope as the run it replaces —
-            # otherwise the retried agent is a different experiment.
-            delegation=dict(old.delegation),
-            include_memory=old.include_memory,
-            **({"memory_shadow": True} if getattr(old, "memory_shadow", False) else {}),
-            include_lessons=old.include_lessons,
-            include_project=old.include_project,
-            # Same scope the original ran under. Omitting it makes a retry widen to
-            # the global store, so the failure mode is "retrying a delegation leaks
-            # it" -- and a retry is exactly when nobody re-reads the scope.
-            memory_store=old.memory_store,
-            crew=old.crew,
-            app=execution.app,
-            _memory_mode=execution.memory_mode,
-            _execution_context=execution.to_record(),
-            # The replacement keeps its tree position and root chat's panel even when
-            # the parent's record is gone and admission cannot read it.
-            _depth=getattr(old, "depth", None),
-            _root_session_key=getattr(old, "root_session_key", None),
-            **({"_preassigned_id": run_id} if run_id else {}),
-        )
+        if owner:
+            # Every other setting (model, effort, backend, scope, depth) comes from
+            # the failed run's own record.
+            start = _continue_on_loop(
+                state,
+                owner,
+                old._raw_task or old.task,
+                parent_session_key=old.parent_session_key,
+                agent=old.agent,
+                max_turns=old.max_turns,
+                cwd=retry_cwd,
+                approval_mode=old.approval_mode or None,
+                silent=old.silent,
+                _memory_mode=execution.memory_mode,
+                _settings_from=old.id,
+                **({"_preassigned_id": run_id} if run_id else {}),
+            )
+        else:
+            start = _spawn_on_loop(
+                state,
+                old._raw_task or old.task,
+                parent_session_key=old.parent_session_key,
+                agent=old.agent,
+                max_turns=old.max_turns,
+                cwd=retry_cwd,
+                **({"isolate": isolate} if isolate else {}),
+                model=old.model or None,
+                # Like model and the context groups: a retry must run at the SAME
+                # effort as the run it replaces, or it is a different experiment.
+                reasoning_effort=old.reasoning_effort,
+                # And on the same backend: a retry on the default harness would be a
+                # different experiment, and a quiet one.
+                backend=getattr(old, "backend", None),
+                # And under the same guarantees: a required run (``require``) retried
+                # without them would start unchecked and could take a failover hop.
+                # The retry's cold start re-checks the harness (``required_harness``).
+                **({"require": list(old.require)} if getattr(old, "require", ()) else {}),
+                approval_mode=old.approval_mode or None,
+                silent=old.silent,
+                # A retry must see the SAME context scope as the run it replaces —
+                # otherwise the retried agent is a different experiment.
+                delegation=dict(old.delegation),
+                include_memory=old.include_memory,
+                **({"memory_shadow": True} if getattr(old, "memory_shadow", False) else {}),
+                include_lessons=old.include_lessons,
+                include_project=old.include_project,
+                # Same scope the original ran under. Omitting it makes a retry widen to
+                # the global store, so the failure mode is "retrying a delegation leaks
+                # it" -- and a retry is exactly when nobody re-reads the scope.
+                memory_store=old.memory_store,
+                crew=old.crew,
+                app=execution.app,
+                _memory_mode=execution.memory_mode,
+                _execution_context=execution.to_record(),
+                # The replacement keeps its tree position and root chat's panel even when
+                # the parent's record is gone and admission cannot read it.
+                _depth=getattr(old, "depth", None),
+                _root_session_key=getattr(old, "root_session_key", None),
+                **({"_preassigned_id": run_id} if run_id else {}),
+            )
         import contextlib
 
         from kiro_crew.shared_crew.admission_entry import admitted_scope
@@ -931,7 +959,7 @@ async def _retry_failed_run(
             return stopped
         state.subagents.settle_retry(old, info.id)
         logger.info("Subagent %s retried as %s (POST /api/spawn/{id}/retry)", agent_id, info.id)
-        started.append(info.id)
+        started.append((info.id, getattr(info, "conversation_key", "") or f"subagent:{info.id}"))
         return web.json_response({"id": info.id, "retried_from": agent_id, "status": "spawned"})
 
     try:
@@ -942,7 +970,9 @@ async def _retry_failed_run(
         raise
     if admission is not None:
         if started:
-            await admission.attach_child(started[0], session_key=f"subagent:{started[0]}")
+            run, key = started[0]
+            # A follow-up runs on its conversation's key, the one its nested spawns name.
+            await admission.attach_child(run, session_key=key, also=(f"subagent:{run}",))
         else:
             await admission.abandon()
     return response

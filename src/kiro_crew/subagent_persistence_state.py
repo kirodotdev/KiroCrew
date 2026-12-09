@@ -156,7 +156,18 @@ def create_agent_folder(
         _LIVE_RUN_STATES[_live_run_key(agent_id)] = state
     else:
         ensure_directory(d)
-        _atomic_write(d / "state.json", state)
+        # The spawn hands this call to a worker thread (``_log_spawned``), where
+        # it takes the per-agent lock like every off-loop writer: retention
+        # promotion's on-loop probe then reads ``RETRYABLE`` instead of writing
+        # beside it. A caller on the loop has none to wait on (``update_state``).
+        holder = None if _on_event_loop() else _lock_for_agent(agent_id)
+        if holder is not None:
+            holder.lock.acquire()
+        try:
+            _atomic_write(d / "state.json", state)
+        finally:
+            if holder is not None:
+                holder.lock.release()
     return d
 
 
@@ -212,9 +223,9 @@ def update_execution_context(agent_id: str, execution, *, expected=...) -> None:
 
     Unlike :func:`update_state`, the per-agent lock is held unconditionally,
     across the admission checks, the read and the write: session binding, mode
-    tightening and the pre-run write reach this from pool threads. The one
-    on-loop caller, :func:`create_agent_folder`, runs on the spawn path, not per
-    turn, so the blocking acquire is affordable there.
+    tightening and the pre-run write reach this from pool threads, and so does
+    :func:`create_agent_folder`: the spawn hands it to one (``_log_spawned``).
+    No event-loop caller waits on the lock.
 
     A non-persistent owner keeps this turn's body out of the durable file: only
     identity and mode metadata are tightened on disk, and the live record carries
@@ -341,9 +352,10 @@ def read_tombstone(agent_id: str) -> dict | None:
 #: on a pool thread's fsync would block the event loop. Retention promotion probes
 #: the same lock non-blocking and returns RETRYABLE when busy, so no older pool
 #: writer can overwrite its ``keep`` write. See :func:`update_state` for the
-#: remaining on-loop limitation. The ordinary acquire is unbounded because its
-#: only on-loop caller, ``create_agent_folder``, runs on the spawn path, not per
-#: turn.
+#: remaining on-loop limitation. The ordinary acquire is unbounded because no
+#: event-loop caller reaches it: the spawn hands ``create_agent_folder`` to a
+#: worker thread (``_log_spawned``), and only a caller with no running loop --
+#: one with no loop to hold -- calls it inline.
 #:
 #: In-process only, like ``learn._lock_for``, ``artifacts._lock_for_root`` and
 #: ``history.ConversationLog._file_locks``: every ``update_state`` caller lives in

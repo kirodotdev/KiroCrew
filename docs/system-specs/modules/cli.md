@@ -359,6 +359,7 @@ choice blob makes the usage line unreadable.
 |---------|-------------|
 | `kirocrew chat -m "msg"` | Send a single message (`--message`), print streaming response. On a harness other than kiro-cli and KAS the message opens a new session, so it carries Kiro Crew's session context (see [Session context](#session-context)) |
 | `kirocrew chat -m -` | Read that single message from stdin to end of file (`cli_chat_stdin.py`), e.g. `git diff \| kirocrew chat -m -`, so a long prompt needs no shell quoting and stays out of the process list. The turn is the same non-interactive `-m` turn. Refused with one stderr line and exit 1, before any backend starts: a terminal stdin (it never waits on a keyboard), an empty or whitespace-only stdin, more than 1 MiB, and bytes that are not UTF-8. Not read under `--headless`, which takes `--message-file`: `--headless -m -` exits 2 before any run starts, rather than seeding the run with `-` |
+| `kirocrew chat -m "msg" --json` | The same turn, with nothing printed on stdout while it streams; after the backend is shut down, one ASCII-only JSON line (`cli_chat_result.py`, decision [2026-11-14](../../decisions/2026-11-14-kirocrew-chat-m-json-prints-one-result-object.md)): `schema` (1; an added field keeps it), `ok`, `text` (the reply chunks as plain mode prints them, without its final newline; on a failure the chunks that arrived before it), `model` (what the session reports it served, after an engine fallback the model it moved to; `null` when it reports none or the failure came before the turn; never `--model`), `usage` (the last completion's `input_tokens`, `output_tokens`, `cache_creation_tokens`, `cache_read_tokens`, `credits`, `cost_usd`, `duration_ms`, `num_turns`; zeros when none arrived, `null` for a value that is not finite) and `error` (`null`, or `{kind, message}`). `ok` is true exactly when the completion's stop reason classifies as succeeded (`classify_stop_reason`) and it is neither synthetic nor after the interrupted-tool-use marker; a denied permission request does not decide it. `kind` is where the failure happened: `timeout` (the prompt timeout, an unfinished-turn or synthetic completion, a stream with no completion), `sandbox` (either sandbox refusal), `backend` (everything else the command handles: the interrupted marker, a stop reason that is not a success, a backend that does not start or times out starting, an unusable `--agent` memory store, a refused `--model` pin); a caller treats an unknown kind as a failure. `text` and `message` pass `redact_via_context`. Notices stay on stderr. Ctrl-C prints no object (`Bye!` on stderr, exit 0), a crash keeps its traceback, and the refusals before the command runs (stdin, `--continue`, usage) are unchanged, so empty stdout is a failure. Without `--headless`, `--json` with no `-m` or an empty one exits 2; the other headless-only flags still need `--headless` |
 | `kirocrew chat` | Interactive chat mode (readline, exit with Ctrl+D). On a harness other than kiro-cli and KAS the first message of each session carries Kiro Crew's session context (see [Session context](#session-context)) |
 | `kirocrew chat --model X` | Override model for this session. With a named model, a pin the session refuses at start (its `model_pin_refused`: the `--model` value, or an agent's own pin that outranks it) is printed as not offered, pointing to `kirocrew models`, and the command exits 1 before any turn is sent; `--model auto` pins nothing and is not judged. |
 | `kirocrew chat --list` | Print the recorded terminal chats (see [Recorded terminal chats](#recorded-terminal-chats)), newest first: session id, last message time, the directory the command was started in, `--agent <name>` when one was given, and the first prompt line. Starts no backend |
@@ -1628,6 +1629,7 @@ exit code unchanged (see [acp-client](acp-client.md), "Per-call silence timer").
 When the engine leaves the stall's cancel unanswered the turn ends `stale_recover`
 instead and exits 1 as above (see [acp-client](acp-client.md), "The stall end
 waits for the cancel's answer").
+With `-m ... --json` the exit code is the printed object's: 0 exactly when `ok` is true, else 1.
 
 Every decision is written to the SEL log **before** the matching
 `approve_tool`/`reject_tool`, so a transport failure cannot erase a decision
@@ -4409,11 +4411,12 @@ git config that names a command git would run, each with the checkout untouched
 - Topbar shows a `📦 v<version>` badge (the live `__version__`) — click to check and view changelog
 - If newer version found: badge turns into "📦 Update Available"
 - Clicking opens a dismissible changelog modal with rendered markdown and the
-  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). When a policy
-  command owns updates (`update_managed_by == "command"`, which the gateway
-  publishes on every provider check, "already latest" included), the modal shows
-  the policy note above the rows. The gateway switch reads the saved value each
-  time the modal opens.
+  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). The modal draws
+  only those switches, with no policy note: when a policy command owns updates
+  (`update_managed_by == "command"`, which the gateway publishes on every
+  provider check, "already latest" included), Settings → About explains the
+  update policy, where the update itself is offered. The gateway switch reads
+  the saved value each time the modal opens.
 - "Update Now" button: `POST /api/update` arms the update, which the next start
   applies before it serves anything. A 409 renders inline in the modal through
   `ErrorNotice`; on a voluntary update the notice offers "Ask the agent" (the

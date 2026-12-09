@@ -50,6 +50,30 @@ too.
 
 ## Common Issues
 
+### Codex replies in chat, but shell commands fail under WSL
+
+Codex can reply in chat even when shell commands fail. Look for this notice:
+
+> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
+
+A command may report `bwrap: Failed to make / …: Operation not permitted`
+when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+may then ask to run the command outside its own sandbox; Crew asks you first,
+and the command still runs inside Crew's sandbox.
+
+Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
+the `codex-acp:` row for the adapter Crew actually finds. Crew checks
+`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
+`command -v codex-acp` checks only `PATH` and can report a different copy.
+
+If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
+installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+run `kirocrew doctor` again and verify that the row shows a Linux path.
+
+If the Linux adapter still shows the notice, keep Crew's sandbox enabled
+and use another backend for tasks that need shell commands. Track
+[external sandbox support in codex-acp](https://github.com/agentclientprotocol/codex-acp/pull/732).
+
 ### Claude models missing on Windows when using a proxy
 
 On Windows, Kiro Crew may show fewer models than Kiro IDE or
@@ -718,7 +742,19 @@ directory out of `.quarantine` before that date (copying files out of it does
 not delay the delete), or commit and push it from there; to restore it for its
 session, move it back beside the others under its original name.
 
-One directory does not: the background runtime's tree is shared by every
+Git records a linked worktree (one made with `git worktree add`) and its
+repository by their full paths, so moving the directory breaks that link. Git
+fails with `fatal: not a git repository` in a worktree whose repository moved
+with it, and in a worktree elsewhere whose repository is in it; a worktree in
+it whose repository is elsewhere still works, but that repository lists it as
+`prunable`, and a `git worktree prune` there drops it. Before you commit or
+push from such a worktree, in `.quarantine` or after you move the directory
+out, run `git -C <repository> worktree repair <worktree>` with the paths they
+have now, once for each worktree; the move line in the gateway log names this
+command. A directory moved back under its original name needs no repair,
+unless you already ran the repair in `.quarantine`: then run it again.
+
+One directory is never reclaimed this way: the background runtime's tree is shared by every
 dashboard session and is handed on from one runtime to its replacement, so it
 lives as long as the gateway does and is never pruned while a session might
 still need it. It is usually the oldest and largest directory there, and its

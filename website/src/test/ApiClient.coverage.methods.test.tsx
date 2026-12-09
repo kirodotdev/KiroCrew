@@ -689,6 +689,8 @@ describe('every api method issues one well-formed /api request', () => {
     chatHistoryAround: ['sw-1', 0, 20, CALLER_SIGNAL, 'sw-2'],
     // `chatHistoryCounts(slot, params, signal)`: the query string is built from `params`.
     chatHistoryCounts: ['sw-1', { q: 'sw-2', since: 1, until: 2 }, CALLER_SIGNAL],
+    // `chatHistoryPrompts(slot, limit, signal)`: `limit` is a count.
+    chatHistoryPrompts: ['sw-1', 20, CALLER_SIGNAL],
     spawnStatus: ['sw-1', { signal: CALLER_SIGNAL }],
     fileSearch: ['sw-1', 'sw-2', CALLER_SIGNAL],
     pathComplete: ['sw-1', 'sw-2', 'sw-3', CALLER_SIGNAL],

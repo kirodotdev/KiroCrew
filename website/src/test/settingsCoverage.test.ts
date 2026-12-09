@@ -311,6 +311,16 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
       'indexed for search yet',
   },
+  'KiroCrewCfgTab.tsx': {
+    counts: { Input: 1, SimpleSelect: 1, input: 4 },
+    reason:
+      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the max-turns and ' +
+      'max-concurrent fields and the CfgNumber and CfgSelect rows (manual: agent.max-turns-per-subagent, ' +
+      'agent.max-concurrent-subagents, agent.kept-ready, agent.uses-bot, agent.retire-after; the same ' +
+      'two row components also draw Developer > Config\'s rows, which are not indexed for search yet); the ' +
+      'auto-size ceiling field, drawn only while concurrency is 0 (auto) and not indexed for search ' +
+      'yet; and the workspace row\'s directory edit box, which edits one workspace record, not a setting',
+  },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
     reason:
@@ -512,8 +522,8 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'per provider (and one for Google), and that highlight opens the card first',
   },
   'SessionEnvironmentsCard.tsx': {
-    count: 8,
-    reason: 'Coder, Sprites, boxd and Kiro Cloud per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
+    count: 6,
+    reason: 'Coder, Sprites and boxd per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
   },
   'BotChannelPanel.tsx': {
     count: 17,

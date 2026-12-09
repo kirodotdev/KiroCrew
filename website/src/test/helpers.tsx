@@ -12,6 +12,7 @@ import instancesReducer from '../store/instancesSlice'
 import type { RootState } from '../store'
 import { ThemeProvider } from '../hooks/useTheme'
 import { TAB_ID_ATTR } from '../hooks/useRevealActiveTab'
+import { InAppLinksProvider } from '../components/InAppLinks'
 
 /** Create a fresh Redux store, optionally with preloaded state. */
 export function createTestStore(preloadedState?: Partial<RootState>) {
@@ -60,6 +61,12 @@ interface WrapperOptions extends Omit<RenderOptions, 'wrapper'> {
    * on an entry being considered fresh.
    */
   queryDefaults?: Record<string, unknown>
+  /**
+   * Render as a screen drawn before the app (the prerequisite gate, Harness
+   * setup), which is outside `InAppLinksProvider`: no in-app recovery links.
+   * Default false, since most components live inside the app.
+   */
+  outsideApp?: boolean
 }
 
 /** Render with Redux Provider + MemoryRouter + ThemeProvider. */
@@ -69,6 +76,7 @@ export function renderWithProviders(
     store = createTestStore(),
     route = '/',
     queryDefaults,
+    outsideApp = false,
     ...renderOptions
   }: WrapperOptions = {},
 ) {
@@ -80,7 +88,9 @@ export function renderWithProviders(
       <QueryClientProvider client={queryClient}>
         <Provider store={store}>
           <ThemeProvider>
-            <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+            <MemoryRouter initialEntries={[route]}>
+              {outsideApp ? children : <InAppLinksProvider>{children}</InAppLinksProvider>}
+            </MemoryRouter>
           </ThemeProvider>
         </Provider>
       </QueryClientProvider>

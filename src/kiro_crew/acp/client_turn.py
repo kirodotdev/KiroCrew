@@ -23,7 +23,8 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
 ``_last_activity``, ``_liveness_oracle``, ``_model``, ``_permission_gate_events``, ``_pid``,
-``_process``, ``_registered_session``, ``_resolved_model_id``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
+``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
 ``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
@@ -131,6 +132,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.tracing import turn_anomalies
 from kiro_crew.tracing import turns as trace_turns
@@ -515,7 +517,13 @@ async def _prompt_loop(
                 # reasoning step, burning ~_STALE_TURN_TIMEOUT s per turn and
                 # reaping long subagent runs at the timeout.
                 last_seen = max(last_data_ts, self._last_activity)
-                if self._stale_eligible:
+                # A retryable provider error the backend logged since the last
+                # frame arms the cutoff before any text too, and ends the turn
+                # with that error instead of an empty success.
+                provider_line = self._retryable_stderr_line
+                if provider_line is not None and provider_line[0] <= last_data_ts:
+                    provider_line = None
+                if self._stale_eligible or provider_line is not None:
                     # Consult the liveness oracle on EVERY silent read once
                     # text has streamed — not only at the timeout. The oracle
                     # needs a prior sample to compute a movement delta (its
@@ -606,6 +614,23 @@ async def _prompt_loop(
                                 evidence,
                             )
                         else:
+                            if provider_line is not None:
+                                logged = redact_log_via_context(provider_line[1])
+                                logger.warning(
+                                    "Stale turn for req %d on session %s — no data for %.0fs "
+                                    "after the backend logged a retryable provider error: %s. "
+                                    "Cancelling it and raising that error.",
+                                    req_id,
+                                    self._session_key,
+                                    _idle_secs,
+                                    logged,
+                                )
+                                await self.cancel_session()
+                                _raise_acp_error(
+                                    {"message": provider_line[1], "data": provider_line[1]},
+                                    self._advertised_model_ids(),
+                                    backend=self.backend,
+                                )
                             logger.warning(
                                 "Stale turn detected for req %d on session %s — no data for %.0fs "
                                 "after text was streamed (liveness=%s: %s). Treating as complete.",

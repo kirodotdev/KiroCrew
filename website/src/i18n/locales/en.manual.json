@@ -1,7 +1,6 @@
 {
   "commandCenter": {
     "automatic_cards": "Automatic cards for all sessions",
-    "card_limits": "Off by default. Uses the background model, one call at a time. At most one attempt per session every {{minutes}} minutes and {{hourly}} attempts per hour shared by all sessions, including failures. Live status and decisions do not use the model.",
     "card_disabled": "Automatic content is off. Live status and native decisions remain available.",
     "card_settings_error": "Could not load or save the card setting. Try again.",
     "card_content_published": "Content published {{time}}",
@@ -17,7 +16,6 @@
     "purpose_missing": "The agent did not provide a reason for this request.",
     "reject_help": "Reject once refuses this request. Permission mode stays the same.",
     "shared_request_help": "Responding here resolves this request. Other views show the result when refreshed.",
-    "card_benefit": "Summaries of each session’s recent work and next steps, shown on the All Dashboards page, which the Sessions list’s ⋮ menu opens. A model call writes each one, so they use model credits.",
     "from_session": "From session: {{name}}",
     "session_label": "Session {{number}}",
     "worker_label": "Worker task {{number}}",
@@ -141,7 +139,8 @@
     "worker_reopen_failed": "Could not reopen that session. Try again.",
     "crew_approval_waiting": "Crew members waiting for a tool decision: {{count}}",
     "crew_approval_on_card": "Decide it on the approval card in {{name}}.",
-    "open_approval_card": "Open the approval card"
+    "open_approval_card": "Open the approval card",
+    "card_hint": "Writes each session's recent work and next steps for the All Dashboards page. At most one attempt per session every {{minutes}} minutes, and {{hourly}} an hour across all sessions."
   },
   "terminalTab": {
     "rename": "Rename",
@@ -192,6 +191,13 @@
       "subagents_still_running_or_queued": "Still running or queued: {{list}}.",
       "subagents_could_not_be_checked": "Some sub-agents could not be checked.",
       "file_pending_review": "This settings file was changed outside {{productName}}, so this save was not made. Review the change in Settings → Security first (Apply or Discard), then try again.",
+      "config_unreadable": "Failed to save. config.json can't be read.",
+      "config_unreadable_answers": "config.json can't be read, so your answers weren't saved. Press Continue to retry, or Skip all to continue without saving.",
+      "config_unreadable_setup": "config.json can't be read, so setup couldn't be marked done.",
+      "config_unreadable_outside_app": "Failed to save. {{path}} has a JSON error at line {{line}}, column {{column}} ({{reason}}). Fix it, then try again.",
+      "config_unreadable_outside_app_path": "Failed to save. {{productName}} can't read {{path}}. Fix it, then try again.",
+      "file_pending_review_outside_app": "Failed to save. This settings file was changed outside {{productName}}.",
+      "file_pending_review_outside_app_exit": "Failed to save. This settings file was changed outside {{productName}}. Press {{control}}, review the change in Settings → Security, then try again.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Run kirocrew token in a terminal, then paste the sign-in URL below and press Enter.",
       "session_expired": "Session expired.",
@@ -827,7 +833,8 @@
       "hidden_attachments_one": "+{{count}} attachment",
       "hidden_attachments_other": "+{{count}} attachments",
       "hidden_lines_one": "+{{count}} line",
-      "hidden_lines_other": "+{{count}} lines"
+      "hidden_lines_other": "+{{count}} lines",
+      "edit_paste_files_refused": "Files can't be added to a queued message, so the pasted file was not added. To send it, paste it in the message box."
     },
     "voicePlaybackNotice": {
       "failed": "{{speak}} failed. Check the Text-to-speech settings and try again.",
@@ -1096,7 +1103,6 @@
     "agentImportFlow": {
       "choose_sources": "Choose sources",
       "could_not_save_onboarding_state": "Could not save onboarding state.",
-      "config_unreadable_onboarding_state": "{{productName}} can't read its config.json (in ~/.kiro/crew by default), so setup can't be marked done. Your imported items were not affected. Close setup for now, and ask the agent to repair the file.",
       "close_setup_for_now": "Close setup for now",
       "close_setup_for_now_hint": "Your imported items are kept. Setup opens again next time.",
       "import_all_your_supported_work_or_handpick_what": "Import all your supported work or handpick what to bring over.",
@@ -1556,6 +1562,8 @@
       "terminal_main_window": "Open this session in the main window to run terminal commands.",
       "terminal_remote": "Terminal commands are unavailable for sessions on another server. Remove the leading ! to return to chat.",
       "terminal_attachments": "Remove attachments before running a terminal command.",
+      "paste_files_refused_on_crew": "Files can't be attached in this window. To share the file, paste it on the crew's own dashboard.",
+      "paste_files_refused": "Files can't be attached in this chat, so the pasted file was not added.",
       "terminal_folder_attachments": "Remove folder attachments before running. Removing a folder also removes its {{folderRef}} reference from the command.",
       "terminal_empty": "Type a command after !. You'll review it before it runs.",
       "terminal_review": "Review and run in terminal",
@@ -1608,6 +1616,7 @@
       "failed_retry": "Failed — retry",
       "invalid_cwd_message": "The terminal working directory “{{cwd}}” is unavailable. Restore it and reconnect, or use the terminal’s starting directory.",
       "at_limit_message": "This terminal wasn't opened: the server is at its terminal limit. Close another terminal, then reconnect.",
+      "unavailable_in_relayed_pane": "The terminal isn't available while this crew is opened from another address. To use it, open the dashboard on the computer this crew runs on.",
       "wrong_machine_message": "This terminal wasn't opened: its chat runs in a remote workspace, not on this machine. Close this tab and open a new terminal.",
       "reconnect": "Reconnect",
       "reconnecting": "Reconnecting…",
@@ -1968,8 +1977,18 @@
       "connection_error": "Connection error",
       "disconnected": "Disconnected",
       "pane_failed_to_load": "Pane failed to load",
-      "pane_needs_loopback_origin": "This pane needs a local dashboard address",
-      "pane_needs_loopback_origin_how": "Remote crew panes embed only when the dashboard is open on localhost. Open the dashboard there to use this pane.",
+      "pane_needs_loopback_origin": "Allow opening remote crews from this address",
+      "pane_relay_enable_what": "You can chat with them; their terminal and settings stay closed.",
+      "pane_relay_enable_step_run": "On the computer where you started {{productName}}, open a terminal and run the command below. It lets remote crews open here, on this address.",
+      "pane_relay_enable_step_reload": "Reload this page.",
+      "relay_pane_remote_version": "The remote crew runs a different version of {{productName}}. Update {{productName}} on both computers to the same version, then select Retry.",
+      "relay_pane_expired": "The connection to this crew expired",
+      "relay_pane_expired_how": "A connection ends one hour after it opens. Reconnecting reloads this crew's screen, and text you have not sent comes back.",
+      "relay_pane_expired_hide": "Hide details",
+      "relay_pane_expired_show": "Show details",
+      "relay_pane_reconnect": "Reconnect",
+      "relay_pane_retry": "Retry",
+      "relay_pane_unavailable": "Couldn't open this crew's chat from this address.",
       "pane_port_unreachable": "This browser cannot reach port {{port}}. Most likely the browser and the gateway are different machines: forward that port too ({{command}}), or open the dashboard on the gateway host. If they are the same machine, the crew's dashboard may be restarting; retry."
     },
     "instanceTabBar": {
@@ -2482,7 +2501,9 @@
       "expand": "Expand",
       "expand_app": "Expand app",
       "full_screen": "Full screen",
-      "open_app_full_screen": "Open app full screen"
+      "open_app_full_screen": "Open app full screen",
+      "relay_load_failed": "This app couldn't load here, because this crew is opened from another address.",
+      "relay_load_retry": "Retry"
     },
     "mcpBrowserModal": {
       "retry": "Retry",
@@ -3351,7 +3372,8 @@
     },
     "errorNotice": {
       "dismiss": "Dismiss",
-      "review_pending_change": "Review the change"
+      "review_pending_change": "Review the change",
+      "open_config_note": "Open the note in Notifications"
     },
     "reportProblemModal": {
       "report_a_problem": "Report a Problem",
@@ -4803,6 +4825,9 @@
       "previous_terminal": "Previous terminal",
       "next_terminal": "Next terminal",
       "stop_reply": "Stop the reply",
+      "recent_filter_day": "Recent filter: last day",
+      "recent_filter_week": "Recent filter: last 7 days",
+      "recent_filter_off": "Recent filter: off",
       "clear_terminal": "Clear terminal",
       "toggle_dictation_mute": "Mute or unmute dictation"
     },
@@ -5449,6 +5474,7 @@
         "err_full": "Crew has saved the most folder choices it can, so this one was not saved. Remove old entries from project_hooks_consent.json, then try again.",
         "err_write": "Crew could not save your choice for this folder. Check the gateway log, then try again.",
         "err_folder": "Crew could not find this folder, so your choice was not saved. Reload the page, then try again.",
+        "err_changed": "This folder's hooks changed after this list was shown, so they were not turned on. Send a message to see the new list.",
         "err_other": "Crew did not save your choice. Reload the page, then try again.",
         "read_failed": "Crew could not check whether project hooks are on. Reload the page to see their current state.",
         "details": "Details",
@@ -5970,7 +5996,8 @@
         "refresh": "Refresh",
         "retry": "Retry",
         "title": "Files",
-        "tree_error": "Couldn't load the file tree"
+        "tree_error": "Couldn't load the file tree",
+        "tree_timed_out": "Loading the file tree timed out. A git repository or a smaller folder loads faster"
       },
       "subagentRunCard": {
         "agent_finished_one": "{{count}} agent finished",
@@ -6417,6 +6444,7 @@
         "approval_hint": "Approve runs this one command. Reject skips it; the agent continues without it.",
         "override_hint": "A security rule blocked this command. Reject it here, or allow it on {{name}}'s own dashboard.",
         "file_on_crew": "The agent on {{name}} sent {{file}}. The file stays on {{name}}.",
+        "drop_files_refused": "Files can't be attached in this window. To share the file, drop it on the crew's own dashboard.",
         "retry": "Retry",
         "running_on_header": "On {{name}}",
         "unreachable": "Couldn't reach {{name}}. Try again once it is back online.",
@@ -6799,6 +6827,7 @@
       "filter_hide_named": "Hide sessions matching {{filter}}",
       "filter_unhide_named": "Stop hiding {{filter}} sessions",
       "hiding_named_filter": "Hiding {{filter}}",
+      "filter_paused_while_searching": "Paused while searching",
       "sort_newest": "Newest",
       "sort_oldest": "Oldest",
       "sort_created_newest": "Created (Newest)",
@@ -6968,7 +6997,13 @@
       "show_linked_items_failed_one": "Show {{count}} linked item, a check failed",
       "show_linked_items_failed_other": "Show {{count}} linked items, a check failed",
       "recently_closed": "Recently closed",
-      "no_recently_closed": "No recently closed sessions"
+      "no_recently_closed": "No recently closed sessions",
+      "search_in_folder": "Search in this folder",
+      "search_scope_chip": "In: {{folder}}",
+      "clear_search_scope": "Search all folders instead of {{folder}}",
+      "search_in_folder_placeholder": "Search in {{folder}}…",
+      "no_sessions_in_folder_match": "No sessions in {{folder}} match",
+      "search_scan_cut_short_folder": "Searched the {{searched}} most recent of {{total}} sessions in {{folder}}; older sessions there were not searched."
     },
     "connectionsPage": {
       "action_failed": "Action failed: {{error}}",
@@ -7012,6 +7047,8 @@
       "mint_failure_grant_unproven": "The saved sign-in could not be confirmed. Try connecting again.",
       "mint_failure_process_gone": "The authorization process stopped before approval finished. Try connecting again.",
       "mint_failure_kiro_cli_missing": "Connect needs kiro-cli installed and signed in on this machine. Install kiro-cli, run kiro-cli login, then try connecting again.",
+      "mint_failure_no_sign_in_request": "{{provider}} did not ask for a sign-in, so nothing was connected. Connecting again won't change that here.",
+      "mint_failure_no_sign_in_request_kas": "{{provider}} did not ask for a sign-in, so nothing was connected. Turn on MCP sign-in by {{productName}} to connect it.",
       "mint_failure_server_absent": "The MCP server entry disappeared before authorization could start. Try connecting again.",
       "mint_failure_sign_in_rejected": "The provider did not accept the sign-in. Connect again.",
       "mint_failure_sign_in_timed_out": "Sign-in timed out. Connect again.",
@@ -7435,8 +7472,8 @@
       "discard_also_crew_edits": "The crew's other unsaved edits are thrown away with it.",
       "editor_options_load_failed": "Couldn't load the crew editor's workspace, template, and memory store options.",
       "private_memory_owned": "This bot has its own memory.",
-      "memory_binding_mismatch_diagnostic": "This member’s configured memory store belongs to another member. It cannot be used here. Inspect the cause on the gateway: {{command}}",
-      "memory_binding_unavailable_diagnostic": "This member’s configured memory store is unavailable. Inspect the cause on the gateway: {{command}}",
+      "memory_binding_mismatch_diagnostic": "This bot’s configured memory store belongs to another bot. It cannot be used here. To see why, run {{command}} on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.",
+      "memory_binding_unavailable_diagnostic": "This bot’s configured memory store is unavailable. To see why, run {{command}} on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.",
       "memory_binding_unavailable": "This private memory is unavailable.",
       "open_crew_manager": "Open crew manager",
       "uses_global_memory_v1": "Uses Global memory",
@@ -7853,7 +7890,8 @@
       "retry": "Retry"
     },
     "notificationsPage": {
-      "click_a_notification_to_view_details_jump_to_the": "Click a notification to view details. Jump to the source chat or job from the detail panel."
+      "click_a_notification_to_view_details_jump_to_the": "Click a notification to view details. Jump to the source chat or job from the detail panel.",
+      "note_key_missing": "That note isn't in Notifications now."
     },
     "overview": {
       "kiroPowersTab": {
@@ -7923,22 +7961,20 @@
       "kiroCrewCfgTab": {
         "inherited_provider": "inherited ({{provider}})",
         "ceiling_on_the_auto_sized_concurrent_subagent_co": "Ceiling on the auto-sized concurrent subagent count (only applies when Max Concurrent Subagents = 0). The host memory/CPU formula never exceeds this. Range 3–64. Default: 32.",
-        "controls_how_many_subagents_can_run_concurrently": "Controls how many subagents can run concurrently and how many tool calls each subagent is allowed. Changes take effect on the next subagent spawn.",
+        "controls_how_many_subagents_can_run_concurrently": "Sets how many subagents can run at once and how many tool calls each one gets. Press Save. Changes apply to the next subagent.",
         "default_agent": "default agent",
         "maximum_subagents_running_at_once": "Maximum subagents running at once. 0 = auto-size from host memory/CPU (capped at {{cap}}). A fixed value must be 3 or more (up to {{cap}}). Default: 0 (auto).",
         "named_agent_definitions": "Named bots that bind a custom agent, workspace, and memory store together. Edit config.json to add or modify bots.",
         "named_memory_stores_with_optional_per_store_embe": "Named memory stores with optional per-store embedding overrides. Unset fields inherit from the top-level memory section.",
         "named_workspace_directories_each_agent_binds_to": "Named workspace directories. Each agent binds to one workspace.",
         "save": "Save",
-        "subagent_save_note": "Helpers an agent starts for side tasks. Changes apply when you press Save.",
         "saving": "Saving…",
         "tool_call_budget_per_subagent_1_1000_default_100": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000.",
         "max_age_for_pooled_processes_0_disables_expiry": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it.",
         "number_of_pre_spawned_processes_0_disables": "How many agents to keep started and waiting. 0 turns this off.",
         "agent_for_pool_processes_empty_uses_default_agent": "Which bot the waiting agents start as. Empty uses the default bot.",
         "pool_agent_default_option": "Default bot ({{name}})",
-        "warm_pool_description": "Keep a few agents started in the background, so a new chat opens right away.",
-        "warm_pool_save_note": "Keeps agents started so new chats open at once. Changes save right away, and you can change them back.",
+        "warm_pool_description": "Keeps a few agents started so a new chat opens at once. Changes save right away.",
         "default_crewmate": "Default bot",
         "default_crewmate_failed": "Could not change the default bot",
         "default_crewmate_hint_badge": "Which bot gets the Default badge on the Bots page and can't be deleted. It does not pick what a new chat runs; the agent picker's “Set … as the default for new sessions” does that.",
@@ -8012,6 +8048,11 @@
         "signed_in_help": "Kiro CLI holds a sign-in for {{provider}}. The probe runs without that token, so {{productName}} cannot confirm the sign-in is still valid.",
         "probe_failing": "Quarantined",
         "probe_failing_help": "{{failures}} probes in a row failed, so {{productName}} stopped probing this server. A restart does not undo this. Chat sessions can still use it. Fix the cause first.",
+        "last_failed": "Last failed {{when}}",
+        "last_error_hint_command_not_found": "Install the command or fix its name or PATH, then test it again.",
+        "last_error_hint_auth_rejected": "The server refused the credentials. Check the key or token it uses, then test it again.",
+        "last_error_hint_env_missing": "The server needs an environment variable it does not have. Add it to this server's env, then test it again.",
+        "last_error_hint_timeout": "The server did not answer in time. Check that it starts on this computer, then test it again.",
         "agent_dropped_not_found": "The program '{{command}}' wasn't found on this computer, so your agent can't use this server's tools.",
         "agent_dropped_fix": "Install it, or set the full path to the program as this server's command in {{page}}. Then restart the gateway (Settings → About → Restart gateway).",
         "own_entry_unused": "Your own server under this name in {{file}} ('{{command}}') isn't used: {{productName}} comes with a server of the same name, and your agent gets that one.",
@@ -8060,11 +8101,17 @@
       "memoryGraphTab": {
         "updated_ago": "Updated {{ago}}",
         "canvas_unavailable": "This browser can't draw the graph. Search and the Memories tab still work.",
+        "refresh_failed": "Press Retry to bring the graph up to date.",
+        "read_failed": "Press Retry to load what is missing.",
         "fit_view": "Fit to view",
+        "select_area": "Select an area",
+        "select_drag_hint": "Drag to select an area",
         "keyboard_hint": "Arrow keys move between memories. Enter opens one.",
-        "hold_space_to_pan": "Hold Space to pan",
         "build_title_one": "Laying out {{formatted}} memory",
         "build_title_other": "Laying out {{formatted}} memories",
+        "catch_up_placing_one": "Placing {{formatted}} new memory",
+        "catch_up_placing_other": "Placing {{formatted}} new memories",
+        "catch_up_placing_unknown": "Placing new memories",
         "build_phase_load": "Loading secret rules",
         "build_phase_read": "Reading memories",
         "build_phase_group": "Grouping into topics",
@@ -8856,9 +8903,9 @@
         "update_check_image_release_notes": "Release notes",
         "not_checked_yet": "Not checked yet",
         "auto_update_notify_only_on_this_install": "This install cannot apply updates itself, so it only notifies.",
-        "auto_update_notify_manual_apply": "Updates are not installed automatically here. When one is available, use Update to install it.",
+        "auto_update_notify_manual_apply": "Not installed automatically here. Use Update when one is ready.",
         "install_app_updates_automatically": "Install app updates automatically",
-        "install_app_updates_automatically_hint": "Downloads new versions in the background and installs them the next time you quit the app.",
+        "install_app_updates_automatically_hint": "Downloads in the background and installs when you quit the app.",
         "remind_me_about_updates": "Remind me about updates",
         "remind_me_about_updates_hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
         "update_reminders_setting_unavailable": "Couldn't load the update reminders setting. Until it loads, the switch shows the default: on.",
@@ -8866,7 +8913,7 @@
         "automatic_updates": "Update the gateway automatically",
         "gateway_auto_update_unknown_hint": "Whether this switch applies here is known after the first update check, shortly after startup.",
         "gateway_auto_update_mandatory_note": "A policy requires a newer version than this one; when one is available it is prepared whatever this switch says, and starts the next time you restart the gateway.",
-        "gateway_auto_update_description": "Updates are downloaded automatically and take effect the next time you restart {{productName}}. Nothing restarts by itself. When off, it stays on its current version.",
+        "gateway_auto_update_description": "Downloads updates. They take effect when you restart {{productName}}.",
         "gateway_updates_heading": "Gateway updates",
         "gateway_auto_update_desktop_context": "Your agents and chats run in a background program called the gateway, installed separately from {{productName}}. This switch keeps the gateway up to date, not this app. The gateway never restarts by itself.",
         "nightly": "Nightly",
@@ -8878,8 +8925,9 @@
         "restart_failed": "Restart failed",
         "restart_after_installer_note": "Already ran it? Restart to load the new version — active sessions briefly disconnect.",
         "restart_confirm": "Click again to restart",
-        "restart_row_note": "Restart the gateway without updating. On macOS and Linux it starts fresh in the same process, so its process ID stays the same. Active sessions briefly disconnect.",
-        "desktop_restart_row_note": "Restart the gateway this app runs on this computer, without updating. Replies in progress stop, and the app reconnects when the gateway is back.",
+        "restart_row_note": "Restarts without updating. Sessions briefly disconnect. On macOS and Linux the process ID stays the same.",
+        "restart_row_consequence": "Restarts without updating. Sessions briefly disconnect.",
+        "desktop_restart_row_note": "Restarts this app's gateway without updating. Replies in progress stop.",
         "desktop_restart_unavailable": "The app can't restart its gateway right now. Wait for it to finish connecting, then try again.",
         "upcoming_update_title": "Upcoming update",
         "upcoming_update_announced": "Announced",
@@ -8911,7 +8959,7 @@
         "auto_download_refresh_failed": "Couldn't refresh the automatic download setting, so this shows the last value read.",
         "auto_download_unreadable": "Couldn't read whether app updates download automatically.",
         "auto_update_save_failed": "Couldn't save the automatic updates setting.",
-        "auto_update_pinned_user": "config.local.json sets auto_update, which overrides this switch. To change it here, remove that entry, then apply the edit in Settings → Security if it asks you to.",
+        "auto_update_pinned_user": "Set by auto_update in config.local.json. To change this, remove that entry, then apply the edit in Settings → Security if it asks you to.",
         "auto_update_pinned_policy": "{{label}} decides this setting on this install, so it cannot be changed here. {{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "Copy failed. Select the command and copy it manually.",
         "update_info_unavailable": "Couldn't read this build's version and update channel from the app.",
@@ -8953,19 +9001,19 @@
       },
       "defaultMcpGrantsSection": {
         "title": "Agent MCP servers",
-        "intro": "Give the default agent two optional {{productName}} tool sets. No tool runs without your approval. Open chats get a change right away, and a chat that cannot load it live restarts. Worker sessions never get these sets.",
+        "intro": "No tool in these sets runs without your approval. Open chats that can't load a change restart.",
         "dashboard_label": "Dashboard control tools",
         "dashboard_desc": "kirocrew-dashboard: organize sidebar folders and tags, and open, read, send to or stop your other sessions.",
         "debug_label": "Gateway debug tools",
         "debug_desc": "kirocrew-debug: read which code the gateway runs, why a call was refused, and its process and recorded host state.",
-        "session_control_off": "Session Control is off, so the session tools in this set refuse every call. Folder and tag tools still work. Session Control is the agent.session_control setting in config.json.",
+        "session_control_off": "Session Control is off, so this set's session tools refuse every call.",
         "failed_to_load": "Couldn't load the agent MCP settings.",
         "failed_to_load_session_control": "Couldn't load the Session Control setting, so this page can't tell whether the session tools in this set work.",
         "retry": "Retry",
         "state_mounted": "On the default agent",
         "state_not_mounted": "Not on the default agent",
         "state_by_hand": "Added by hand. Remove it in the agent config.",
-        "add_button": "Add dashboard and debug MCPs to the default agent",
+        "add_button": "Add to default agent",
         "remove_button": "Remove dashboard and debug MCPs",
         "remove_confirm_title": "Remove both MCP sets?",
         "remove_confirm_body": "This takes both tool sets off the default agent, including a set you approved from a chat. Open chats lose these tools, and a chat that cannot drop them live restarts. A server you added to the agent config by hand stays.",
@@ -8978,8 +9026,7 @@
       "sessionControlSection": {
         "title": "Session control",
         "session_control_tools": "Let agents control your other sessions",
-        "session_control_tools_desc": "When off, agents can no longer open, message, stop or close your other sessions. A change applies at once, even to sessions already running.",
-        "session_control_tools_hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
+        "session_control_tools_hint": "When on, an agent with the dashboard tools can open sessions, and read, message, stop or close your other sessions in this workspace. A change applies at once, also to running sessions. Turning it off stops none of your sessions, and your bots and Conductor can still drive the sessions they started.",
         "failed_to_save": "Couldn't save the session control setting. Try again.",
         "failed_to_save_overlay": "Couldn't save the session control setting",
         "failed_to_load": "Couldn't load the session control setting.",
@@ -8987,13 +9034,13 @@
       },
       "developerPanel": {
         "feature_previews": "Feature Previews",
-        "feature_previews_intro": "Unfinished features. Turn one on to try it.",
         "group_crew_and_bots": "Crew and bots",
         "group_chats_and_dashboards": "Chats and Dashboards",
         "group_engines_and_workspaces": "Engines and Workspaces",
         "group_publishing_and_sign_in": "Publishing and Sign-in",
         "feature_previews_save_denied": "Only the owner of this {{productName}} can change feature previews, so “{{name}}” was switched back.",
-        "feature_previews_save_failed": "Couldn’t save “{{name}}”, so it was switched back. Try again."
+        "feature_previews_save_failed": "Couldn’t save “{{name}}”, so it was switched back. Try again.",
+        "uses_model_credits": "Uses model credits."
       },
       "computerUsePanel": {
         "computer_use_lets_the_agent_read_any_app_window": "The agent can read any app window and click and type in it. It can move your real pointer when a target needs it. It never reads password fields.",
@@ -9739,6 +9786,8 @@
         "notify_min_turn_description": "Skips the notification for a turn that finishes faster than this, so quick replies do not ping you. A turn that stops to ask you something or fails still notifies.",
         "notify_min_turn_every": "Every turn",
         "notify_min_turn_longer_than": "Longer than {{duration}}",
+        "quiet_worker_chats": "Silence chats opened by Bots and scheduled jobs",
+        "quiet_worker_chats_description": "Chats that Bots and scheduled jobs open make no sound and raise no desktop notification in this browser. They still show in the bell and the in-app banner. A question, a failed turn or a tool approval from one still alerts you. Push notifications are not affected.",
         "transport_unavailable": "unavailable",
         "unread_only_when_done_or_waiting": "Mark sessions unread only when they need you",
         "unread_only_when_done_or_waiting_description": "A background session is marked unread when its agent finishes or waits on your answer, instead of on every new message.",
@@ -10176,6 +10225,15 @@
           "read_failed": "Could not read the safety switches.",
           "write_failed": "Could not save the change, so the switch is unchanged."
         },
+        "browserSection": {
+          "section_title": "Browser",
+          "local_network_label": "Let the agent’s browser reach your local network",
+          "local_network_desc": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+          "local_network_off": "Applies the next time the agent’s browser starts.",
+          "local_network_hint": "When on, any page the agent opens can reach devices and services on your network, including services on this computer that listen on a network address, with the browser’s cookies for them. Services that listen only on this computer’s loopback (such as {{productName}} itself) and cloud metadata services stay blocked. Your own Chrome or Edge is not changed.",
+          "read_failed": "Could not read the browser setting.",
+          "write_failed": "Could not save the browser setting."
+        },
         "credential_redaction_section": "Credential redaction",
         "credential_redaction_toggle": "Redact credentials",
         "credential_redaction_toggle_help": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs.",
@@ -10603,7 +10661,7 @@
       },
       "reportProblemCard": {
         "support": "Support",
-        "blurb": "Something not working? Send us a diagnostics report — logs are scrubbed of secrets first.",
+        "blurb": "Sends a diagnostics report. Secrets are removed from logs first.",
         "report_a_problem": "Report a Problem"
       },
       "browserPanel": {
@@ -10645,11 +10703,11 @@
         "max_fps_label": "Max frame rate",
         "max_fps_desc": "Nothing is sent while the card is off screen.",
         "fps_value": "{{fps}} fps",
-        "origins_label": "Local addresses the Preview tab can open",
-        "origins_desc": "For previewing your own dev server. Kiro’s browser can open these addresses too, but Kiro never drives this tab.",
+        "origins_label": "Local addresses for the Preview tab and Kiro’s browser",
+        "origins_desc": "For previewing your own dev server: the Preview tab opens the localhost, 127.0.0.1 and [::1] entries. Kiro’s browser can open these addresses too, and also a dev name such as myapp.test:80, but Kiro never drives this tab.",
         "add_origin": "Add address",
         "remove_origin": "Remove {{origin}}",
-        "origin_invalid": "Use host:port with host localhost, 127.0.0.1 or [::1], such as localhost:5173.",
+        "origin_invalid": "Use host:port with host localhost, 127.0.0.1, [::1] or a dev name, such as localhost:5173 or myapp.test:80.",
         "origins_full": "At most {{count}} addresses. Remove one to add another.",
         "choice_label": "Which browser",
         "choice_desc": "Automatic tries your Chrome, then Edge on Windows, then Kiro’s Chromium. A hand pick skips that order.",
@@ -10764,7 +10822,7 @@
       "appUpdates": {
         "title": "Installed app updates",
         "mode_label": "Update apps automatically",
-        "mode_hint": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
+        "mode_hint": "Checks every 6 hours and updates idle apps. Updates that need new permissions wait for you.",
         "save_failed": "Couldn't save the app update setting.",
         "load_failed": "Couldn't load the app update settings."
       },
@@ -10787,8 +10845,7 @@
     "developer": {
       "featurePreviewsTab": {
         "chat_on_a_crew": "Chat on a crew",
-        "chat_on_a_crew_desc": "Adds “New chat on crew” to the create menu, which starts a session on a remote crew — another machine you have connected under Settings > Remote Crew — and shows each connected crew’s sessions in their own group in the Sessions list. Unfinished.",
-        "chat_on_a_crew_desc_summary": "Starts chats on a connected remote crew.",
+        "chat_on_a_crew_desc": "Adds “New chat on crew” to the create menu. It starts a chat on another machine you connected under Settings → Remote Crew. Each crew's sessions get their own group in the Sessions list.",
         "intro": {
           "webhooks_summary": "Another system can start your agent for you — CI, a review bot, a deploy pipeline — by sending a message with an access token you create on the Webhooks page.",
           "webhooks_where": "A new Webhooks page opens from the “Open Webhooks” link that appears on this card in Settings once this is on; it stays out of the sidebar until the page is finished. Turning it off only hides the page again; tokens you created are kept.",
@@ -10953,74 +11010,54 @@
         "decisions_runtime_error": "The model could not be started.",
         "decisions_runtime_retry": "Try again",
         "folder_conductor": "Folder conductor",
-        "folder_conductor_desc": "Lifts the chat that started a folder's other chats to the top of that folder: an accent bar down its left edge and a small conductor tag beside the agent name. This changes the order of the Sessions list, so the list stays as it is until you turn it on. The folder menu's chat item is always there.",
-        "folder_conductor_desc_summary": "Moves the chat that started a folder's chats to the top.",
+        "folder_conductor_desc": "Moves the chat that started a folder's other chats to the top of that folder, with a conductor tag.",
         "dashboard_stale_fields": "Mark out-of-date Dashboard fields",
-        "dashboard_stale_fields_desc": "When a bot has not rewritten a field it writes on its Dashboard page for a day (or the field's own limit), the page marks that field with how long ago it was updated, and the bot is reminded to write it again in its next turn and check-in.",
-        "dashboard_stale_fields_desc_summary": "Marks bot-written Dashboard fields that are out of date.",
+        "dashboard_stale_fields_desc": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
         "session_harness": "Agent Harness for worker chats",
-        "session_harness_desc": "A main chat can start each worker chat on a different Agent Harness, such as Claude or Codex, instead of the one set in Settings > Agent Harness. A bot's own Agent Harness setting keeps working either way.",
-        "session_harness_desc_summary": "Lets a main chat run its worker chats on a different Agent Harness, such as Claude or Codex.",
+        "session_harness_desc": "A main chat can run each worker chat on a different Agent Harness, such as Claude or Codex.",
         "dashboard_stale_wake": "Wake bots to update out-of-date fields",
-        "dashboard_stale_wake_desc": "When a field a bot writes on its Dashboard page goes out of date, {{productName}} starts one short turn in that bot's chat asking it to write the field again, even with no check-in on. At most one such turn per bot every 30 minutes, and each one uses credits.",
-        "dashboard_stale_wake_desc_summary": "Asks a bot to update its out-of-date fields.",
+        "dashboard_stale_wake_desc": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
         "bridge_approvals": "Send pending approvals to chat apps",
-        "bridge_approvals_desc": "When a tool approval opens or an agent asks you a question, {{productName}} sends a note about it to the chat apps the notification bridge delivers to. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply to the note: approve or deny an approval, or send the number of an answer the note lists. Answer anything else in the dashboard.",
-        "bridge_approvals_desc_summary": "Tells a connected chat app when a tool needs approval.",
+        "bridge_approvals_desc": "Sends a note to your notification bridge's chat apps when a tool needs approval or an agent asks a question. The dashboard bell does not ring for it. On Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply approve, deny or the number of an answer. Answer anything else in the dashboard.",
         "chat_runtime_sharing": "ACP runtime sharing",
-        "chat_runtime_sharing_desc": "Chats whose harness switch below is on share one background program and reply at the same time, so a long reply in one chat never makes the others wait. If the shared program stops, every chat in it restarts. Chats never see each other's messages. One program runs up to 10 chats by default. Kiro CLI chats, KAS chats on an older engine, and chats whose switch is off keep a program each. Applies to chats you start after changing it. Turned off, each new chat starts its own program, which uses more memory.",
+        "chat_runtime_sharing_desc": "New chats on a harness that is on below share one background program to save memory. They reply at the same time and can't see each other's messages. If the program stops, all its chats restart.",
         "chat_runtime_sharing_harness_kas": "Chats using Kiro Agent",
-        "chat_runtime_sharing_harness_kas_desc": "On: new chats on this harness share one background program and use less memory. Off: each chat runs its own program.",
         "chat_runtime_sharing_harness_codex": "Chats using OpenAI Codex",
-        "chat_runtime_sharing_harness_codex_desc": "On: new chats on this harness share one background program and use less memory. Off: each chat runs its own program.",
         "chat_runtime_sharing_harness_claude": "Chats using Claude Code",
-        "chat_runtime_sharing_harness_claude_desc": "On: new chats on this harness share one background program and use less memory. Off: each chat runs its own program.",
         "chat_runtime_sharing_harness_goose": "Chats using Goose",
-        "chat_runtime_sharing_harness_goose_desc": "On: new chats on this harness share one background program and use less memory. Off: each chat runs its own program.",
         "chat_runtime_sharing_harness_deepseek": "Chats using DeepSeek Harness",
-        "chat_runtime_sharing_harness_deepseek_desc": "On: new chats on this harness share one background program and use less memory. Off: each chat runs its own program.",
         "chat_runtime_sharing_harness_save_failed": "Couldn't save the switch. Try again.",
         "chat_runtime_sharing_harness_load_failed": "Couldn't load these switches.",
-        "chat_runtime_sharing_desc_summary": "Saves computer memory by running several chats in one background program. You choose which kinds of chat share it. They reply at the same time and can't see each other's messages. Turn it off and each new chat gets its own program again.",
         "kas_subagents": "KAS sub-agents",
-        "kas_subagents_desc": "On, in KAS chats: the default agent hands quick tasks to its built-in helper or to up to 8 of your own agents inside its turn, held to the chat agent's rules and stopped with the turn; a sub-agent that spawn_run starts on another agent runs without asking only what the chat that started it runs without asking; a denyByDefault command list holds even when the agent pre-approves the shell; and an agent that excludes the sub-agent tool, or uses one of three deniedCommands forms, is read as kiro-cli reads it, which the chat says when it starts. Off: {{productName}} starts the default agent's sub-agents as sessions of their own that you can open and stop in the Subagents panel.",
-        "kas_subagents_desc_summary": "On KAS, the default agent runs quick sub-agents inside the engine, and some agent permissions are read the way kiro-cli reads them, in chats and sub-agents started after you switch this.",
+        "kas_subagents_desc": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
         "pod_host_sign_in": "Let Dev Fleet test machines use this computer's sign-in",
-        "pod_host_sign_in_desc": "Dev Fleet is the app that starts test copies of {{productName}}. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
-        "pod_host_sign_in_desc_summary": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
+        "pod_host_sign_in_desc": "Your long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own sign-in keep signing in on their own. Dev Fleet never uses a company sign-in.",
+        "pod_host_sign_in_desc_summary": "Dev Fleet test machines sign in as you, unless they have their own sign-in. Their chats count against your plan.",
         "visual_refresh": "Visual refresh",
-        "visual_refresh_desc": "Turns on the in-progress restyle of the dashboard. Nothing is restyled yet: pieces appear as they land, and may look unfinished or change between updates. Turn it off to go back to the current look.",
-        "visual_refresh_desc_summary": "A new look for the dashboard. Nothing changes yet.",
+        "visual_refresh_desc": "An in-progress new look for the dashboard. Nothing is restyled yet.",
         "worker_grill": "Quick worker check before a hard choice",
-        "worker_grill_desc": "When a conductor meets a choice with two paths and a wrong pick is hard to undo, it offers to let two or three workers talk it through first, instead of a 45-minute debate. They check the facts themselves and finish with a short brief: the answer, why, and what they picked for you. Not happy with it? Start another one.",
-        "worker_grill_desc_summary": "Two or three workers test a high-stakes choice and hand you a short brief.",
+        "worker_grill_desc": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
         "crew_client": "Kiro Managed Environments",
-        "crew_client_desc": "The machines use your company sign-in. While you're signed in with it, you can't chat with the agent on this computer, and the sign-in form says so first. To chat here again, sign in with another account.",
-        "crew_client_desc_summary": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. Turning this on opens none until you launch one.",
+        "crew_client_desc": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. While you use their company sign-in, you can't chat with the agent on this computer.",
         "app_browser_sdk": "App browser access",
-        "app_browser_sdk_desc": "An app that asks for browser access can show the live browser of its own chats on its page, read those pages, and click and type there. Each part waits for your approval on the app's page. While this is off, no app gets any of it, even one you approved.",
-        "app_browser_sdk_desc_summary": "Apps can show, read and use the browser tabs of their own chats once you approve it.",
+        "app_browser_sdk_desc": "Approve each part on the app's page: showing, reading, or clicking and typing in its own chats' browser tabs. While this is off, no app gets browser access, even an app you approved.",
         "widgets": "Phone widgets",
-        "widgets_desc": "Your Bots learn to save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet: this Crew doesn't serve widgets to a phone. While this is off, Bots aren't told about widgets and can't save them.",
-        "widgets_desc_summary": "Lets your Bots prepare home-screen widgets for the Kiro Mobile app. Nothing reaches your phone yet.",
+        "widgets_desc": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
         "crew_oauth": "MCP sign-in by {{productName}}",
-        "crew_oauth_desc": "{{productName}} signs in to MCP servers itself and passes the sign-in to chats on a harness it supports, such as Kiro Agent, Claude or Codex. kiro-cli chats sign in as before. Disconnect a server on Connections to remove access.",
-        "crew_oauth_desc_summary": "Lets chats use MCP servers that {{productName}} signs in to, such as GitHub, Asana, Google and servers you add. Turn it on, then connect them in Settings > Connections.",
+        "crew_oauth_desc": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that {{productName}} signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
         "explore": "Explore",
         "explore_desc": "Adds Explore to the top bar: features to try, your progress, and a Try today card on a new chat.",
-        "explore_desc_summary": "Features to try, in the top bar.",
         "remote_dispatch": "Remote dispatch",
         "remote_dispatch_desc": "Lets conductor mode chats run tasks on machines you've connected under Remote Crew.",
-        "remote_dispatch_desc_summary": "Runs conductor mode tasks on connected machines.",
         "remote_dispatch_save_failed": "Could not save remote dispatch. Try again.",
         "remote_dispatch_load_failed": "Could not read the remote dispatch setting.",
         "remote_dispatch_connect": "Connect machines in <0>Settings › Remote Crew</0>.",
         "bot_chat_app_tools": "App tools in bot chats",
-        "bot_chat_app_tools_desc": "To stop one bot, untick it on the app's page.",
-        "bot_chat_app_tools_desc_summary": "Lets apps you allow add their tools to a bot's chat. Each call follows the bot's own approval setting.",
+        "bot_chat_app_tools_desc": "Apps you allow add their tools to a bot's chat, and each call follows the bot's approval setting. Untick a bot on the app's page to stop it.",
         "crew_reply_status": "Worker status under the reply",
-        "crew_reply_status_desc": "Under a conductor's latest finished reply, one line says how many of its workers need you, have stalled, are running or are waiting. Click it to open Workers in the side panel. Useful when the sidebar is closed, on a phone, or in split view. Older replies show nothing, and the line goes away when no worker is busy.",
-        "crew_reply_status_desc_summary": "A conductor's latest reply says what its workers are doing."
+        "crew_reply_status_desc": "One line under a conductor's latest reply says what its workers are doing. Click it to open Workers.",
+        "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
+        "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved."
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",
@@ -11062,7 +11099,7 @@
         "change_profile_effect": "A chat that runs on this sign-in starts a new agent on the new profile before its next turn. Credits are then read from the new profile.",
         "sign_out": "Sign out",
         "could_not_sign_out": "Could not sign out",
-        "signed_in_body_no_refresh": "Agents run as this Kiro account. This sign-in has no refresh token, so it cannot renew itself — sign in again before it expires.",
+        "signed_in_body_no_refresh": "Agents run as this Kiro account. This sign-in can't renew itself, so sign in again before it expires.",
         "search_label": "Sign out or switch Kiro account",
         "search_description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
         "api_key_ignored": "KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set <settingRef/> to true and restart {{productName}}.",
@@ -11276,7 +11313,6 @@
     "kiroTelemetryTitle": "Kiro telemetry",
     "kiroTelemetryBody": "Only while Record metrics is on: a reviewed list of product usage metrics, tagged with a one-way hash of the installation ID. No account, email or user ID is sent.",
     "payloadFields": "Random installation ID · app version · Python minor version · install channel · first-run flag",
-    "settingsDescription": "Telemetry, local data, and privacy controls",
     "settingsLabel": "Privacy",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -11399,77 +11435,59 @@
         "label": "About"
       },
       "agent": {
-        "description": "Which agent new sessions start",
         "label": "Agent Harness"
       },
       "browser": {
-        "description": "Which browser Kiro drives, how it connects, and the live view in chat",
         "label": "Browser"
       },
       "channels": {
-        "description": "Chat platforms the agent can send and receive on",
         "label": "Messaging Channels"
       },
       "chat": {
-        "description": "Message behavior, history, timestamps, and context",
         "label": "Chat"
       },
       "computerUse": {
-        "description": "Let the agent read and drive desktop app windows through accessibility",
         "label": "Computer Use"
       },
       "developer": {
-        "description": "Feature previews, logs, system metrics, and diagnostics",
         "label": "Developer"
       },
       "display": {
-        "description": "Zoom, font, and color theme preferences",
         "label": "Display"
       },
       "kiroAccount": {
-        "description": "Sign in to Kiro, switch account or sign out",
         "go_to": "Go to Kiro account",
         "label": "Kiro account"
       },
       "instances": {
-        "description": "Manage remote crews over SSH or AWS Session Manager; switch between them from the top header",
         "label": "Remote Crew"
       },
       "memory": {
-        "description": "Global memory and each bot's memory: facts, lessons and experiences",
         "label": "Memory"
       },
       "notifications": {
-        "description": "Sound effects and per-source alert preferences",
         "label": "Notifications"
       },
       "usage": {
-        "label": "Usage",
-        "description": "Sessions, messages and coding time"
+        "label": "Usage"
       },
       "general": {
-        "label": "General",
-        "description": "Language, shortcuts, import and export"
+        "label": "General"
       },
       "security": {
-        "description": "Security posture, defense layers, and certifications",
         "label": "Security"
       },
       "shortcuts": {
-        "description": "Keyboard shortcuts reference and preferences",
         "label": "Shortcuts"
       },
       "skills": {
-        "description": "Automatic skill generation from sessions and the approval gate",
         "label": "Skills"
       },
       "voice": {
-        "description": "Text-to-speech and speech-to-text (dictation) settings",
         "label": "Voice"
       },
       "connections": {
-        "label": "Connections",
-        "description": "Connect official services and set up their OAuth apps"
+        "label": "Connections"
       }
     }
   },
@@ -12152,7 +12170,6 @@
     "coderSetup2": "Prepare a Linux template with the Kiro runtime and development tools. Verify workspace creation and CLI access outside Crew.",
     "coderSetup3": "Save the deployment URL, template and working folder below. Do not enter credentials. File persistence depends on the template.",
     "managementHint": "Archiving a chat stops its workspace and deletes it 7 days later.",
-    "settingsDescription": "Run chats on remote Coder workspaces",
     "globalDefaults": "Global defaults",
     "defaultEnabled": "Start new chats on a profile",
     "defaultEnabledHint": "On: new dashboard chats start on the profile chosen below. Off: they run on this machine.",
@@ -12161,8 +12178,7 @@
     "defaultMoved": "Now {{name}}: the default profile was removed. Discard changes to undo.",
     "defaultProfile": "Default for new chats",
     "defaultProfileHint": "New chats you start in the dashboard run here unless you pick another profile in the “Run this chat on” menu before the first message. Existing chats, scheduled jobs and channel conversations keep running where they do now.",
-    "description": "Shows the Session Environments settings. Existing chats stay on this machine; a chat moves only if you pick a profile for it before its first message.",
-    "description_summary": "Runs a chat in its own remote workspace.",
+    "description": "Shows the Session Environments settings. To run a chat remotely, pick a profile before its first message. Existing chats stay on this machine.",
     "url": "Coder URL",
     "urlHint": "Use the deployment URL without credentials, query parameters, or fragments, for example https://coder.example.com.",
     "profiles": "Profiles",
@@ -12213,7 +12229,6 @@
       "choicesUnreadable": "Couldn't load your profiles. Open the menu again to retry.",
       "unknownProfile": "That profile is no longer set up in Settings.",
       "environmentLocked": "A chat's environment is fixed once its first message is sent.",
-      "privateChat": "Kiro Cloud Sessions aren't available in incognito or temporary chats.",
       "appliesNext": "Fixed once you send the first message. To run somewhere else, start a new chat.",
       "stage": {
         "checking": "Checking profile",
@@ -12249,8 +12264,6 @@
       "conflict": "The file changed in the workspace, so it was not saved. Your edits are still here: copy them if you want to keep them, then load the new version.",
       "rootChanged": "This profile's working folder changed since you opened this file, so it was not saved. Your edits are still here: copy them if you want to keep them.",
       "openTerminal": "Open a terminal in this workspace",
-      "cloudSandbox": "This chat runs in a Kiro Cloud Sessions sandbox, so its files and Git can't be shown here.",
-      "cloudSandboxRefused": "Couldn't open this chat's files: it runs in a Kiro Cloud Sessions sandbox, which only its own agent can reach.",
       "copyEdits": "Copy my edits",
       "discardEdits": "Discard my edits",
       "discardWhich": "Your unsaved edits to {{path}} will be lost.",
@@ -12404,24 +12417,7 @@
     "verifyHintBoxd": "Checks that the boxd CLI on this machine is installed and signed in, and which git hosts this machine is signed in to. No boxd machine is created or woken.",
     "managementHintSprites": "Each chat gets its own sprite, which keeps its files and hibernates when idle. If you archive the chat, the sprite and its files are removed 7 days later.",
     "managementHintBoxd": "Each chat gets its own boxd machine, which keeps its files and hibernates when idle. If you archive the chat, the machine hibernates, and 7 days later the machine and its files are removed.",
-    "managementHintKiroCloud": "Each chat gets its own Kiro Cloud Sessions sandbox, listed in Kiro Web (app.kiro.dev) rather than here. Archiving or deleting the chat leaves its sandbox there.",
     "computeSurvivesStopMicroVm": "Not sure? Leave it on unless this template's files are lost when a workspace stops.",
-    "kiroCloud": {
-      "replayed": "Couldn't reopen the cloud session, so a new cloud session started with this conversation carried over. Files and changes from the earlier session aren't in it. The earlier session wasn't deleted and is still listed in Kiro Web (app.kiro.dev).",
-      "replaced": "This chat now runs on a new Kiro Cloud Sessions sandbox. Files and changes from the earlier sandbox aren't in it. The earlier sandbox wasn't deleted and is still listed in Kiro Web (app.kiro.dev).",
-      "title": "Kiro Cloud Sessions",
-      "profilesHint": "Profiles that run the whole session in a Kiro Cloud Sessions sandbox: the agent, its files and its commands. Choose one for a session from the environment menu beside the message box.",
-      "notVerified": "These profiles aren't checked ahead of time. If a cloud chat can't start, the chat explains why.",
-      "setup1": "In Settings → {{tab}}, choose the {{backend}} backend and sign in to Kiro with an account that has Kiro Cloud Sessions.",
-      "setup2": "List the repositories the sandbox should open, as owner/name. An empty list opens an empty workspace.",
-      "repositories": "Repositories",
-      "repositoriesHint": "Repositories on the source provider (such as GitHub) connected to your Kiro account, comma-separated as owner/name (e.g. acme/web), at most {{max}}. Leave it empty for an empty workspace.",
-      "emptyWorkspace": "Empty workspace",
-      "profiles": "Kiro Cloud Sessions profiles",
-      "limits": "The cloud agent runs commands without asking you first, and can't use the tools and connections you set up in {{productName}}.",
-      "add": "Add Kiro Cloud Sessions profile",
-      "remove": "Remove Kiro Cloud Sessions profile"
-    },
     "checkCoderLogin": "To sign in, run <code>coder login</code> in a terminal on this machine."
   },
   "crewEditorNext": {

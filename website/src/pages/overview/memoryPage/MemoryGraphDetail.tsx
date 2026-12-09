@@ -19,15 +19,17 @@ import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecor
 import { MemoryRecordDetail } from './MemoryRecordDetail'
 
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
-const PANEL_PX = 360
+export const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClose, onEdited, onForgotten, onEditing }: {
+export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
   /** Its topic on the graph and how many memories that holds: a touch screen has no hover line to say it. */
   topic?: string | null
   phone: boolean
+  /** A wide screen's panel top, in px from the graph area's, when notices stand above it; else 12. */
+  top?: number
   onClose: () => void
   /** An edit applied: the graph reads that one memory's row again. */
   onEdited?: () => void
@@ -106,7 +108,7 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClos
   return <>
     {/* A phone's detail is its own sheet (MemoryRecordDetail opens a Modal); a wide
         screen's sits over the graph's right edge, scrolling on its own. */}
-    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div data-testid="memory-graph-detail" className="absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain" style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)' }}>{notice}{readError}{content}</div>}
+    {phone ? <>{notice && <div className="absolute inset-x-3 top-3 z-10">{notice}</div>}{readError}{content}</> : (content || readError || notice) && <div data-testid="memory-graph-detail" className="absolute bottom-3 right-3 top-3 z-10 overflow-y-auto overscroll-contain" style={{ width: PANEL_PX, maxWidth: 'calc(100% - 24px)', ...(top != null ? { top } : {}) }}>{notice}{readError}{content}</div>}
     {edit.dialog}
   </>
 }

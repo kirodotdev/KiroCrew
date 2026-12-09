@@ -52,8 +52,8 @@ is defined in an owner module beside it. Import and patch every one as
     leader, its process group, whether this process has a supervisor's child's
     shape, and its thread count, answered without a signal that acts on it;
   - `platform_compat_identity`: who a process is: its parent, image, command line and
-    argv match, start identity and start time, owning user, Linux namespaces and
-    cgroups, and macOS sandbox;
+    argv match, start identity and start time, owning user, the user at the other end
+    of a unix socket, Linux namespaces and cgroups, and macOS sandbox;
   - `platform_compat_ports`: which process is behind a TCP endpoint: the peer of a
     loopback connection and the listeners on a port;
   - `platform_compat_descendants`: a process's descendants, walked from one snapshot of
@@ -147,6 +147,7 @@ produces exactly those silent failures, which is why the helper is named per cal
 | Compare process cgroups | `process_cgroups_match(pid, reference_pid)`; compares stable unified cgroup v2 membership and returns `None` off Linux, on cgroup v1, on unreadable/changing membership, or when identity is otherwise inconclusive. Fixture tests may pass `proc_root=`. | comparing one `/proc/<pid>/cgroup` read without stability rechecks |
 | Process start time (PID-reuse guard) | `process_start_time(pid)` | `/proc/<pid>/stat` / `ps -o lstart=` (both answer `None` on Windows, so the guard silently never confirms) |
 | This process's effective uid, to derive a per-user path from (`/run/user/<uid>/bus`) | `effective_uid()`: `os.geteuid()` on POSIX, `None` on Windows, which has no uid; a caller reads `None` as "no such path on this platform" (`github_runner._user_bus_socket_candidates` then offers no uid-derived candidate and the provider CLI child gets no `DBUS_SESSION_BUS_ADDRESS` at all; `unchanged_file.already_holds` compares it with a file's owner and reads `None` as "not this user's file", so the write goes ahead) | `os.geteuid()` / `os.getuid()` reached directly (neither exists on Windows, so the import-time or call-time `AttributeError` takes the whole builder down); formatting a guessed uid into the path |
+| The uid at the other end of a connected unix socket, before anything is sent to a socket whose name any local user could have bound (an abstract name) | `unix_socket_peer_uid(sock)`: the effective uid `SO_PEERCRED` reports on Linux, recorded by the kernel when the peer connected or listened; `None` on every other platform and on a read that fails or comes back short. The caller decides what `None` means: `dbus_client.connect` keeps an abstract listener it cannot read | `getsockopt(SOL_SOCKET, SO_PEERCRED)` unpacked at a new call site (OpenBSD defines `SO_PEERCRED` with another struct layout, so the option existing does not make the layout Linux's). `mcp_gateway.socketsec` keeps its own read: the gateway's admission also needs the peer pid and macOS's `LOCAL_PEERCRED` |
 | Is this pid a PROCESS rather than a thread | `is_thread_group_leader(pid)` for one pid; `live_thread_group_leaders()` once for a whole sweep | `pid_exists(pid)` alone (Linux numbers threads from the pid space and POSIX permits signalling a tid, so a pid recycled as a THREAD of an unrelated process reads as alive forever). Both answer `None`, never `False`, when unknowable — treat `None` as "retain", never as licence to act |
 | Signals | `platform_compat.SIGKILL` / `SIGTERM` | `signal.SIGKILL` (undefined on Windows) |
 | Spawn isolation | `start_new_session=IS_POSIX` + `creationflags=CREATE_NEW_PROCESS_GROUP` | bare `start_new_session=True` |
@@ -692,7 +693,11 @@ with their queue, apart from their pool, as the stdlib records its own, so a poo
 already shut down without `wait` and dropped (the default executor after
 `loop.close()`, the per-pass memory-preparation pool) still has its running work
 joined. A pool first built while the hook runs takes no work, so its idle daemon
-threads end with the interpreter. Those hooks run in reverse order of registration and
+threads end with the interpreter. A pool built with `join_at_exit=False` is left out
+of the join: computer use's dispatch pool (`computer_use/dispatch_pool.py`), whose
+calls wait on another program that may never answer. It refuses new work from then on
+like every other pool, and its daemon workers end with the interpreter, so a call
+still stuck there cannot hold the exit. Those hooks run in reverse order of registration and
 this module registers after `concurrent.futures.thread`, so this hook runs just before
 the stdlib's, while stdlib pools still accept work, and both run before the non-daemon
 threads are joined and before `atexit`. `shutdown_maintenance_executor()`, the
@@ -723,7 +728,9 @@ leaves the call to the running worker; a spawn whose pool cannot be built raises
 start error; cap, results and errors; cancel and shutdown; a worker counts as idle
 once; a dropped pool's threads stop; at a normal interpreter exit a running call and a
 queued call on a live pool, and a running call on a pool shut down without `wait` and
-dropped, all finish, and a pool built while the hook runs refuses its submit).
+dropped, all finish, a pool built while the hook runs and a `join_at_exit=False` pool
+both refuse their submit, and the process still exits while that pool holds a call
+that never returns; one child interpreter checks all of it).
 
 ## Windows session-tree teardown
 
@@ -1092,7 +1099,7 @@ runs on a darwin-sensitive path, on the `ci:macos` label, on a 1-in-50 SHA sampl
 `*.py`/`*.sh` line uses a Linux-only primitive such as `/proc/` or GNU `stat -c`; the path, sample and
 content switches are refused while the lane already holds `LANE_MAX_LIVE_RUNS` live runs of the hosted
 macOS pool (the ceiling moves with the shard count, so the value lives in the workflow), the
-label never is) and the static side of
+label never is, and a `darwin_uncapped` path such as `.github/scripts/*.sh` queues instead) and the static side of
 this table. A shard passing is still not
 evidence that a gateway starts: files listed in
 `test/windows-collect-ignore.txt` are excluded on Windows, with further node ids in

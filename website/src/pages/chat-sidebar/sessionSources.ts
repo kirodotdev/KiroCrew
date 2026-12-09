@@ -16,13 +16,15 @@ import type { Slot } from './types'
 import { sessionRowIdentity } from './rowIdentity'
 
 /** Every row this sidebar may show, and the federated Older Sessions search. */
-export function useSessionSources({ historyFilter, slotTitleDigest, localSlots }: {
+export function useSessionSources({ historyFilter, slotTitleDigest, localSlots, searchScopeId = null }: {
   historyFilter: string
   slotTitleDigest: string
   localSlots: Slot[]
+  /** The sidebar search's folder scope, or null: the history search keeps to it too. */
+  searchScopeId?: string | null
 }) {
-  // The Older Sessions pane renders `history`, so `slotTitleDigest` (slots-derived) is a
-  // proxy: it moves for every rename reachable today, all of which start on a live row.
+  // The Older Sessions pane renders `history`, so the digest refreshes it for
+  // every live-row rename and, while scoped, for folder-subtree changes.
   // Federated when any remote instance holds a live connection: the endpoint
   // then also covers every connected instance's sessions (rows tagged with
   // instance_id/_name render a badge and activate that instance's pane).
@@ -37,13 +39,15 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots }
   // "New chat on crew": a chat started on a crew must have a group to return to.
   const instanceSessionsEnabled = useRemoteCrewChat()
   const { result: historySearch, failed: historySearchFailed } = useDebouncedSessionSearchState(
-    historyFilter, (rows, scan) => ({ rows, scan }), slotTitleDigest, hasWarmInstances,
+    historyFilter, (rows, scan, semantic) => ({ rows, scan, semantic }), slotTitleDigest, hasWarmInstances, searchScopeId,
   )
   // Both are fields of one state value, so each keeps its identity until the
   // next response lands: no memo needed for downstream dependency arrays.
   const historySearchResults = historySearch?.rows ?? null
   // Set only when THIS machine's scan window left older sessions out of the search.
   const historySearchScan = historySearch?.scan ?? null
+  // Set only while the meaning index behind the search is still being built.
+  const historySearchSemantic = historySearch?.semantic ?? null
   // Shared ['instances'] cache + shared select-and-maybe-reconnect semantics for
   // activating a remote row. THE ONLY `['instances']` observer in this component:
   // the merged-sessions hook takes this list as a parameter rather than opening a
@@ -186,7 +190,7 @@ export function useSessionSources({ historyFilter, slotTitleDigest, localSlots }
   // adopt (see `adoptPeerSession` in ChatSidebar).
   const { selectInstance } = useSelectInstance(instancesList)
   return {
-    historySearchResults, historySearchFailed, historySearchScan, instancesList, instanceSessions, remoteSessionsError,
+    historySearchResults, historySearchFailed, historySearchScan, historySearchSemantic, instancesList, instanceSessions, remoteSessionsError,
     allRows, allLiveSlots, selectInstance, crewGroups,
   }
 }

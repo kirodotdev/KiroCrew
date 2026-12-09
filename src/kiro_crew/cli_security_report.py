@@ -82,10 +82,9 @@ def _audit_chain() -> dict[str, Any]:
     from kiro_crew.sel import sel
 
     result = sel().verify_integrity(detailed=True)
-    total, valid, verifiable = result.total, result.valid, result.history_verifiable
-    state = "empty" if not total else "intact" if total == valid else "tampered"
-    fact: dict[str, Any] = {"state": state if verifiable else "unverifiable", "valid": valid}
-    fact.update(entries=total, history_verifiable=verifiable)
+    verifiable = result.history_verifiable
+    fact: dict[str, Any] = {"state": result.status, "valid": result.valid}
+    fact.update(entries=result.total, history_verifiable=verifiable)
     if not verifiable:
         fact["reason"] = str(result.reason)[:200]
     return fact
@@ -93,14 +92,12 @@ def _audit_chain() -> dict[str, Any]:
 
 def _denied_rules() -> dict[str, Any]:
     from kiro_crew.dashboard.handlers import security as panel
-    from kiro_crew.security import pinned_builtin_command_ids
 
     snapshot = panel.build_denied_commands_snapshot()
     rules, user_rules = snapshot["builtins"], snapshot["user_added"]
-    # Settings locks a rule any profile pins; the gate keeps it on only for sessions bound to it.
-    state, ceiling = panel._denied_state(panel._read_denied_data()), pinned_builtin_command_ids()
-    off = {r["id"] for r in rules} if state["disable_all"] else set(state["disabled_ids"])
-    profile_only = [r for r in rules if r["lock_reason"] == "policy" and r["id"] in off - ceiling]
+    profile_only = panel.profile_only_rule_ids(
+        rules, panel._denied_state(panel._read_denied_data())
+    )
     return {
         "builtin_total": sum(1 for r in rules if r["source"] == "builtin"),
         "edition_total": sum(1 for r in rules if r["source"] != "builtin"),

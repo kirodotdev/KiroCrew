@@ -3424,22 +3424,10 @@ Jev decision seam's paid external egress — the consent PUT plus the gate's own
 keystone read, every layer honoured; see below), and
 `capabilities.decisions_local` (a local decision-model preset, which only narrows
 `capabilities.decisions`; see [the Jev decision seam](#the-jev-decision-seam--capabilitiesdecisions)), and
-`capabilities.kiro_cloud_sessions` (opt-in, `capability_default=False`: a session
-on Kiro Agent's Kiro Cloud Sessions feature runs its agent and tools in Kiro's cloud, outside every scope of
-this ceiling. `coder.session_launch.kiro_cloud_governance_refusal` refuses
-the start with `SessionEnvironmentUnavailable` when the policy or the session's
-profile governs any scope other than this row (no second scope list, so a
-scope added to the catalog later is covered), unless the POLICY enables this
-row and no profile withdraws it; a profile alone
-cannot grant it. Resolution receives the provider's execution agent and the
-app that owns the chat (the chat slot's own `slot._app`, the one the tool gate
-passes, carried by session allocation onto the provider as `owning_app`; never
-read from transcript metadata), so an app-bound profile applies first, then
-an agent-bound task profile, then the surface binding. A policy or profile
-denial of this capability refuses even on an otherwise ungoverned host, and
-an unreadable ceiling or profile fails closed. Every grant, denial and evaluation
-error is emitted through `sel().log_governance_decision`, including the session,
-agent, capability and reason; audit failures never change the permission result),
+`capabilities.kiro_cloud_sessions` (retired: the Kiro Cloud Sessions provider it
+gated was removed, so nothing reads it. The catalog and baseline rows stay as
+inert data so a policy that names it still parses, since an unknown governed key
+fails the whole policy closed and the row has no `RETIRED_SCOPES` successor),
 and `capabilities.credential_redaction_off` (opt-in, `capability_default=False`; it is the one
 credential-redaction row, whatever path the setting reaches: on a host whose policy governs any
 scope, credential redaction is ON, whatever the owner stored and whatever the default, unless the
@@ -3480,8 +3468,12 @@ an allow-mode `commands` allowlist is a deny-by-default gate enforced solely by
 Because `security_policy.json` is on the `_SENSITIVE_HOME_DIRS` keystone (the
 agent cannot write it — `assert_governance_paths_protected`), a pin is
 un-opt-out-able by construction. NOTE: the governance `command` matcher is
-case-sensitive `fnmatchcase` while the security union matches case-insensitively;
-a pin is an independent ceiling that *covers the same command*, not literally the
+case-sensitive `fnmatchcase` while the security union matches case-insensitively.
+For the pin-only ADA print row, deny-mode command matching resolves the persisted
+pattern to its built-in id and uses the same argv predicate as the security gate.
+This preserves profile-scoped pins without changing other patterns or allow-mode
+matching; unpinned profiles still permit the command.
+A pin is an independent ceiling that *covers the same command*, not literally the
 same rule string. Double coverage (gate + security union) is intended and
 harmless — both only deny. New public surface (reflected in `__all__`):
 `COMMANDS_SCOPE`, `resolve_pinned_commands`; purely additive — no new

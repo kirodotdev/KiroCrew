@@ -406,7 +406,12 @@ def snapshot_slot(
         snap.last_message_ts = str(messages[-1].get("ts") or "") if n_messages else ""
     except Exception:
         n_messages = 0
-    handle = _getattr_soft(slot, "_acp_client", None)
+    client = _getattr_soft(slot, "_acp_client", None)
+    # On the runtime path (kiro-cli, KAS, codex) the slot holds the turn's
+    # AcpSessionProvider; the turn's facts live on the AcpSessionHandle behind it.
+    handle = _getattr_soft(client, "_handle", None)
+    if handle is None:
+        handle = client
     ingress = None
     text_chunks = None
     dispatch_ts = None

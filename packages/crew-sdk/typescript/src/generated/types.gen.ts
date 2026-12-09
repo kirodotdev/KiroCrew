@@ -314,7 +314,7 @@ export type ChatInstance = {
 };
 
 /**
- * The whole filtered list, newest first by default. Paging is not supported in this version; has_more is always false. first_id and last_id name the first and last returned chats, or null for an empty list.
+ * The filtered list, newest first by default. first_id and last_id name the first and last returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after, limit); without limit the page runs to the end of the list.
  */
 export type ChatList = {
     data: Array<ChatSummary>;
@@ -688,7 +688,7 @@ export type Grant = {
      */
     ent_mode?: 'reviewed' | 'testing';
     /**
-     * The entitlements on the app's registration record (read only). An app registered with Kiro gets them through publication review (a restricted entitlement needs one more request with a reason); for a local-development app the owner grants them on this crew.
+     * The entitlements on the app's registration record (read only). An app registered with Kiro gets them through publication review (a restricted entitlement needs one more request with a reason). For a grant made through local authorization they are those the owner gave in the decision and has not taken back with PATCH (proposed amendment, 2026-12-07).
      */
     entitlements?: Array<Entitlement>;
     /**
@@ -815,6 +815,10 @@ export type GrantRequest = {
      */
     granted_chat_titles?: boolean | null;
     /**
+     * Only when approved; the entitlements the owner gave, which may be none (proposed amendment, 2026-12-07).
+     */
+    granted_entitlements?: Array<Entitlement>;
+    /**
      * Only when approved; the memory setting given with bots:chat, null when that scope was not given (amendment, accepted by a maintainer on 2026-12-03)
      */
     granted_memory?: 'read' | 'read_write' | 'none';
@@ -836,6 +840,10 @@ export type GrantRequest = {
      * The Bot names the app sends as the repeated bots query parameter of GET /oauth/authorize, one Bot per occurrence, without splitting; empty when omitted. The app is expected to send the exact model id from GET /v1/models. Names follow kiro_crew.members.is_dispatchable_member_name with the MEMBER_NAME_MAX_CHARS length limit; duplicates are refused. Asking checks format, never existence. Malformed bots gives 400 invalid_request even with an invalid scope. Asking again requires the same bots values in the same order. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The request must fit aiohttp's 8190-byte request line. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list.
      */
     requested_bots?: Array<string>;
+    /**
+     * The entitlements the app asked for in the space-separated entitlements parameter of GET /oauth/authorize; empty when it sent none. A scope that needs an entitlement may be asked only together with it, and memory.global and quota.elevated are refused when asked, with error=invalid_scope on the redirect (proposed amendment, 2026-12-07).
+     */
+    requested_entitlements?: Array<Entitlement>;
     requested_scopes: Array<string>;
     /**
      * Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed).
@@ -868,6 +876,10 @@ export type GrantRequestDecision = {
      */
     chat_titles?: boolean;
     decision: 'approve' | 'deny';
+    /**
+     * Only with approve: the entitlements to give, a subset of requested_entitlements with no repeat. Left out: none, because an entitlement is never given by default. One the app did not ask for is 422 entitlement_not_requested. A scope that needs an entitlement is given only with it: scopes naming one without it is 400 invalid_scope, and scopes left out leaves out each such scope whose entitlement is not given (proposed amendment, 2026-12-07).
+     */
+    entitlements?: Array<Entitlement>;
     /**
      * Only with approve: the memory setting of a grant that is given bots:chat. Left out: read. Kept only with bots:chat. Any other value is 400 invalid_request (amendment, accepted by a maintainer on 2026-12-03).
      */
@@ -1345,6 +1357,10 @@ export type UpdateGrantRequest = {
          */
         ids: Array<string>;
     };
+    /**
+     * The new full list; it may only drop entitlements the grant holds. Naming one the grant does not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it unlocks: the app's next call that needs it is 403 entitlement_required (proposed amendment, 2026-12-07).
+     */
+    entitlements?: Array<Entitlement>;
     monitor?: {
         sensitivity?: 'relaxed' | 'standard' | 'strict';
     };
@@ -2748,18 +2764,18 @@ export type ListChatsData = {
          */
         'X-Request-Id'?: string;
         /**
-         * The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+         * The ETag of an earlier answer. It covers the whole list the caller may see, whatever page is asked; while that list is unchanged the answer is 304 with no body, so the copy of the page the client holds is current. Send it only with a page you hold.
          */
         'If-None-Match'?: string;
     };
     path?: never;
     query?: {
         /**
-         * Not supported in this version. Supplying after returns 400 invalid_request.
+         * A chat id from an earlier page. The page starts past the place where this gateway last served that chat, so a chat that closed since does not end the read, else past its place in the list. Any other id, such as one no longer listed after a gateway restart, is 400 invalid_request.
          */
         after?: string;
         /**
-         * Not supported in this version. The whole list is returned; supplying limit returns 400 invalid_request.
+         * 1 to 100, with no default. Without limit the page runs to the end of the list, so a request with neither after nor limit gets the whole list.
          */
         limit?: number;
         /**
@@ -3377,7 +3393,7 @@ export type DecideOwnerGrantRequestData = {
 
 export type DecideOwnerGrantRequestErrors = {
     /**
-     * invalid_request: a malformed body or field, or bots of an approval that are not a subset of the requested Bots or name a Bot this Kiro Crew does not have. invalid_scope: the scopes of an approval are empty, repeat a scope, or name a scope the app did not ask for
+     * invalid_request: a malformed body or field, or bots of an approval that are not a subset of the requested Bots or name a Bot this Kiro Crew does not have. invalid_scope: the scopes of an approval are empty, repeat a scope, or name a scope the app did not ask for, or give a scope without the entitlement it needs (proposed amendment, 2026-12-07)
      */
     400: Error;
     /**
@@ -3396,6 +3412,10 @@ export type DecideOwnerGrantRequestErrors = {
      * grant_request_already_resolved: the request was already answered
      */
     409: Error;
+    /**
+     * entitlement_not_requested: the entitlements of an approval name one the app did not ask for, or repeat one; nothing is recorded (proposed amendment, 2026-12-07)
+     */
+    422: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */

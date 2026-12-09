@@ -26,6 +26,7 @@ import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
 import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
+import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
@@ -148,6 +149,9 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // value to mint a new key. This also covers external/CLI config writes.
   { queryKey: ['resolved-model'] },
   { queryKey: ['agent-resolved-model'] },
+  // A failed chat Connect card's status row follows the agent backend and the
+  // MCP sign-in by Kiro Crew preview; every refresh frame re-reads it (`ConnectionNoSignInNotice`).
+  { queryKey: ['connections-status', 'crew-sign-in-row'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -391,6 +395,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
   queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
+  // A Do Not Disturb change made while the socket was down has no frame replay.
+  queryClient.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY })
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /
@@ -539,6 +545,9 @@ export function handleArtifactUpdate(queryClient: QueryClient, data: FrameData):
       emitArtifactDeleted(slug)
       // The folder cards' counts come from the folder list.
       queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+      // An open file panel reads its "In Artifacts" state under this key, by
+      // file path. The frame names only the slug, so re-read every path.
+      queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] })
     } else if (isArtifactEditing(slug)) {
       // A human has an unsaved buffer open on this artifact. Refetching
       // would move the editor's baseline while the buffer keeps the older
