@@ -8904,7 +8904,11 @@ The read-intent allowlists (`_CONTENT_READ_TOOLS`, `_SHELL_READ_VERBS`) encode
 the provider's current tool spellings, so a rename would silently undercount
 those reads. A call whose arguments clearly name a `SKILL.md` yet
 yields no candidate is therefore logged at debug — the one signal that separates
-tool-name drift from a legitimately non-reading call.
+tool-name drift from a legitimately non-reading call. A shell verb is read as
+Windows runs it (`program_name.windows_program_name`: case-folded, its directory
+and a `.exe`/`.com` suffix dropped), and `cmd /c` or `/k`
+(`argv_rules._cmd_line_args`) hands the test to the line it runs, so PowerShell's
+`Get-Content`/`gc`, `cmd /c type` and `C:\Windows\System32\more.com` count as reads.
 
 `SkillReadTracker.note` resolves at the tool call and **offloads to a thread** —
 resolution resolves every served skill, which on the event loop would stall every

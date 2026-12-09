@@ -220,7 +220,11 @@ _SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
 #: merely names a path — ``rm``, ``mv``, ``wc``, ``chmod`` — earns nothing, and
 #: neither does ``grep``, which emits matching lines rather than the body.
 #: ``head``/``tail`` deliver a prefix, which is still a body the model read.
-_SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "view", "type"})
+#: PowerShell's ``Get-Content`` and its ``gc`` alias print the file too; names
+#: are compared lower-case.
+_SHELL_READ_VERBS = frozenset(
+    {"cat", "bat", "head", "tail", "less", "more", "view", "type", "get-content", "gc"}
+)
 
 #: Tools whose result hands the model a file's content. ``grep``/``glob`` are
 #: read-KIND but return matches and names, not bodies, so they are excluded for

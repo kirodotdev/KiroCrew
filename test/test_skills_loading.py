@@ -181,8 +181,57 @@ class TestNoteToolRead:
     def test_read_verb_variants_are_credited(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
         p = shell_quoted(skills_dir / "beta" / "SKILL.md")
-        for cmd in (f"head -20 {p}", f"tail -5 {p}", f"/bin/cat {p}", f"LC_ALL=C cat {p}"):
+        for cmd in (
+            f"head -20 {p}",
+            f"tail -5 {p}",
+            f"/bin/cat {p}",
+            f"LC_ALL=C cat {p}",
+            f'c"at" {p}',
+            f"/bin/'cat' {p}",
+            f"c\\at {p}",
+        ):
             assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+
+    def test_windows_read_spellings_are_credited(self, tmp_path):
+        # PowerShell's Get-Content and gc, cmd's type and a full path to more.com
+        # print the file, as cat does; a Windows shell reads a verb in any case.
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"Get-Content '{p}' -Raw",
+            f"Get-Content -Path '{p}' -Raw",
+            f"get-content {p}",
+            f"gc {p}",
+            f'cmd /c type "{p}"',
+            f'CMD.EXE /K TYPE "{p}"',
+            f'cmd /s/c type "{p}"',
+            f"C:\\Windows\\System32\\more.com {p}",
+            f"CAT {p}",
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
+
+    def test_windows_non_read_commands_are_not_credited(self, tmp_path):
+        loader, skills_dir = self._loader(tmp_path)
+        p = (skills_dir / "beta" / "SKILL.md").as_posix()
+        for cmd in (
+            f"Remove-Item '{p}'",
+            f"Select-String x '{p}'",
+            f'cmd /c del "{p}"',
+            f'cmd type "{p}"',
+            "Get-Content " + (tmp_path / "notes.md").as_posix(),
+        ):
+            assert loader.resolve_tool_read_keys(command=cmd) == [], cmd
+
+    def test_windows_paths_in_a_get_content_read_are_candidates(self):
+        from kiro_crew.skill_runtime.read_credit import _tool_read_path_candidates
+
+        for cmd in (
+            "Get-Content -Path 'D:\\skills\\beta\\SKILL.md' -Raw",
+            "gc D:\\skills\\beta\\SKILL.md",
+            'cmd /c type "D:\\skills\\beta\\SKILL.md"',
+            "C:\\Windows\\System32\\more.com D:\\skills\\beta\\SKILL.md",
+        ):
+            assert "D:\\skills\\beta\\SKILL.md" in _tool_read_path_candidates("", None, cmd), cmd
 
     def test_non_read_tool_name_is_not_credited(self, tmp_path):
         # Structured tools are allowlisted: an edit/write tool carrying a path
