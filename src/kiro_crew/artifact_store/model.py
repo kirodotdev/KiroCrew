@@ -13,9 +13,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from typing import List as _List
+from typing import Literal
 
 from kiro_crew.deploy.webapp_types import WebAppMetadata
-from kiro_crew.publish_provider import DEFAULT_PROVIDER
+from kiro_crew.publish_provider import DEFAULT_PROVIDER, CommentStatus
+
+CommentScope = Literal["private", "shared"]
+CommentSyncState = Literal["local_only", "pending_push", "synced", "push_failed"]
 
 
 class ArtifactError(Exception):
@@ -219,7 +223,7 @@ class ArtifactComment:
     id: str  # local uuid
     origin: str = "local"  # "local" | "<provider>:<remote_id>"
     provider: str | None = None  # "<provider>" | None (for local)
-    scope: str = "private"  # "private" | "shared"
+    scope: CommentScope = "private"
     author: str = ""  # author user alias
     is_agent: bool = False  # authored by an AI agent
     body: str = ""
@@ -231,10 +235,10 @@ class ArtifactComment:
     anchor_version: int | None = None
     thread_id: str = ""  # root comment id (self for roots)
     parent_id: str | None = None  # parent comment id
-    status: str = "open"  # "open" | "review" | "resolved"
+    status: CommentStatus = "open"
     target_provider: str | None = None  # which publication to sync to
     target_external_id: str | None = None
-    sync_state: str = "local_only"  # local_only|pending_push|synced|push_failed
+    sync_state: CommentSyncState = "local_only"
     #: True when ``anchor_quote`` is not found in the content. The store's
     #: anchor rescan sets and clears it on every content write. It is not a
     #: ``sync_state`` value because that field tracks provider push status, and a

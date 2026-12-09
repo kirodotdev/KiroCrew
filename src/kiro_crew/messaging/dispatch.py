@@ -692,6 +692,7 @@ class ChannelTurns:
         minimal_context: bool,
         deny_all_tools: bool,
         directive_consumer: DirectiveConsumer | None,
+        honor_auto_approve: bool = True,
         prepare: Callable[[Any, str], Awaitable[str]] | None = None,
         bind: Callable[[Any], None] | None = None,
         is_muted: Callable[[], bool] | None = None,
@@ -1294,9 +1295,11 @@ class ChannelTurns:
                     retry_guard if retry_guard is not None else renderer,
                     approval_mode=approval_mode,
                     decider=decider,
-                    auto_approve_session=auto_approve_session,
+                    auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     deny_all_tools=deny_all_tools,
-                    auto_approve_tool=build_auto_approve(ctx_builder),
+                    auto_approve_tool=(
+                        build_auto_approve(ctx_builder) if honor_auto_approve else None
+                    ),
                     tool_gate=tool_gate,
                     directive_consumer=directive_consumer,
                     audit_session_key=session_key,
@@ -1338,6 +1341,26 @@ class ChannelTurns:
                         return self._outcome(verdict, monitor, acquired=True)
                     # The replay's own completion supersedes the one the guard held.
                     retry_guard.drop_held()
+                elif (
+                    monitor is None
+                    and session_stop_generation(sessions, session_key) != stop_gen_at_entry
+                ):
+                    # A Stop while the prompt was being built had no provider turn
+                    # to cancel, and a turn without script hooks (a group, a guest)
+                    # has nothing else that reads the count before the prompt goes
+                    # out. Ended like a Stop during ``prepare``, giving back the
+                    # first turn the claim took and the stopped turn the restore
+                    # took. A monitor wake keeps its own handling: an abandoned
+                    # wake retires its monitor.
+                    rearm_first_turn(
+                        sessions, session_key, provider, is_new=is_new, resumed=resumed
+                    )
+                    bracket.rearm_cancelled_turn()
+                    await renderer.dispatch(
+                        OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                    )
+                    verdict = Verdict.ABANDONED
+                    return self._outcome(verdict, monitor, acquired=True)
                 accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
@@ -1768,6 +1791,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         minimal_context=turn.minimal_context,
         deny_all_tools=turn.deny_all_tools,
         directive_consumer=turn.directive_consumer,
+        honor_auto_approve=turn.honor_auto_approve,
         prepare=turn.prepare,
         bind=turn.bind_provider,
         is_muted=lambda: conversation_is_muted(sessions, turn),

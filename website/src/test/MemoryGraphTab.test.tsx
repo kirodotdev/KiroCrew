@@ -149,6 +149,8 @@ import { NodeCache, PAGE_ROWS } from '../pages/overview/memoryGraph/nodeCache'
 import { dotPxAt, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, topicColors } from '../pages/overview/memoryGraph/graphColors'
 import { SELECT_GIVE_UP_MS } from '../pages/overview/memoryGraph/graphTabConfig'
+/** A mouse draws a box only with the select switch on: press it unless it is on already. */
+const armBox = () => { const b = screen.getByRole('button', { name: 'Select an area' }); if (b.getAttribute('aria-pressed') !== 'true') fireEvent.click(b) }
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -330,7 +332,7 @@ describe('the memory graph over every memory', () => {
       expect(g.motion).not.toBeNull()
       const canvas = screen.getByTestId('memory-graph-canvas')
       const drag = () => {
-        pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+        armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
         pointer('pointermove', window, { clientX: 450, clientY: 300 })
         pointer('pointerup', window, { clientX: 450, clientY: 300 })
       }
@@ -371,7 +373,7 @@ describe('the memory graph over every memory', () => {
         await waitFor(() => expect(begin === 'reduced' ? g.positions[0] !== was : g.renders.includes(900)).toBe(true), LAZY_INIT)
       }
       if (begin === 'during') await swap()
-      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 200, clientY: 150 })
       if (begin !== 'during') await swap()
       await waitFor(() => expect(g.motion).toBeNull(), { timeout: 3000 })
@@ -381,7 +383,7 @@ describe('the memory graph over every memory', () => {
       expect(api.memoryGraphSelect).not.toHaveBeenCalled()
       expect(screen.queryByTestId('memory-graph-box')).toBeNull()
       // A drag begun once the marks rest is counted.
-      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 450, clientY: 300 })
       pointer('pointerup', window, { clientX: 450, clientY: 300 })
       await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
@@ -396,17 +398,21 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     // The one disc is fitted in the middle of a wide canvas: a box in its corner meets none.
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 20, clientY: 20 })
     pointer('pointerup', window, { clientX: 20, clientY: 20 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
-    // Nothing is pending: Escape has nothing left to clear, so the tab leaves the press alone.
+    // Nothing is pending: a box over nothing leaves the switch on, so Escape turns it
+    // off, and then has nothing left to clear, so the tab leaves the press alone.
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Select an area' }).getAttribute('aria-pressed')).toBe('true')
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false)
+    expect(screen.getByRole('button', { name: 'Select an area' }).getAttribute('aria-pressed')).toBe('false')
     expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true)
   })
 
@@ -420,7 +426,7 @@ describe('the memory graph over every memory', () => {
       vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 9 } as never)
       await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
       const canvas = screen.getByTestId('memory-graph-canvas')
-      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 450, clientY: 300 })
       pointer('pointerup', window, { clientX: 450, clientY: 300 })
       await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
@@ -873,20 +879,18 @@ describe('the memory graph over every memory', () => {
     expect(screen.getByTestId('memory-graph-canvas')).toBeTruthy()
   })
 
-  it('tells a mouse user to hold Space to pan', async () => {
+  it.each([false, true])('shows no pan hint (touch screen: %s): a plain drag pans', async touchy => {
+    if (touchy) {
+      const was = window.matchMedia
+      window.matchMedia = ((q: string) => ({ matches: q === '(pointer: coarse)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+      onTestFinished(() => { window.matchMedia = was })
+    }
     renderTab()
     await drawn()
-    expect(screen.getByTestId('memory-graph-pan-hint').textContent).toBe('Hold Space to pan')
-  })
-
-  it('shows no Space hint on a touch screen, which has no Space key', async () => {
-    const was = window.matchMedia
-    window.matchMedia = ((q: string) => ({ matches: q === '(pointer: coarse)', media: q, addEventListener() {}, removeEventListener() {} })) as never
-    try {
-      renderTab()
-      await drawn()
-      expect(screen.queryByTestId('memory-graph-pan-hint')).toBeNull()
-    } finally { window.matchMedia = was }
+    // The touch layout is the one drawn on a touch screen: the controls sit in its row.
+    expect(screen.getByRole('button', { name: 'Fit to view' }).className.includes('h-10')).toBe(touchy)
+    expect(screen.queryByTestId('memory-graph-pan-hint')).toBeNull()
+    expect(screen.queryByText('Hold Space to pan')).toBeNull()
   })
 
   it('joins neighbouring topics, not memories, with the whole store in view', async () => {
@@ -1185,7 +1189,7 @@ describe('the memory graph over every memory', () => {
       vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L2', nodes: NODES, cursor: null } as never)
       vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L2', count: 1 } as never)
       const canvas = screen.getByTestId('memory-graph-canvas')
-      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 450, clientY: 300 })
       pointer('pointerup', window, { clientX: 450, clientY: 300 })
       await clock.frame(250)
@@ -1226,7 +1230,7 @@ describe('the memory graph over every memory', () => {
     const jump = renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalled())
@@ -1246,7 +1250,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalled())
@@ -1276,7 +1280,7 @@ describe('the memory graph over every memory', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     expect((await screen.findByTestId('memory-graph-lit')).textContent).toBe('1 found')
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 200, clientY: 150 })
     pointer('pointerup', window, { clientX: 200, clientY: 150 })
     const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
@@ -1297,7 +1301,7 @@ describe('the memory graph over every memory', () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+      armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
       pointer('pointermove', window, { clientX: 450, clientY: 300 })
       pointer('pointerup', window, { clientX: 450, clientY: 300 })
       await act(async () => { await vi.advanceTimersByTimeAsync(0) })
@@ -1320,7 +1324,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     // No blank, no old number and no copy of the header's stage: the box's own state.
@@ -1341,7 +1345,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     const status = (await screen.findByText(/7 selected/)).closest('[role="status"]') as HTMLElement
@@ -1366,7 +1370,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(await screen.findByRole('status')).toBeTruthy()
@@ -1379,7 +1383,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     expect(screen.getByTestId('memory-graph-box')).toBeTruthy()
     fireEvent.keyDown(target === 'page' ? document.body : canvas, { key: 'Escape' })
@@ -1548,7 +1552,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     const notice = await screen.findByTestId('memory-graph-read-error')
@@ -1562,7 +1566,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     const notice = await screen.findByTestId('memory-graph-read-error')
@@ -1596,7 +1600,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalled())
@@ -1610,7 +1614,7 @@ describe('the memory graph over every memory', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     const notice = await screen.findByTestId('memory-graph-read-error')
@@ -1683,7 +1687,7 @@ describe('the memory graph over every memory', () => {
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', nodes: moved, cursor: null, layout: 'L2' } as never)
     vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', count: 77, layout: 'L2' } as never)
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(screen.getByTestId('memory-graph-refresh').dataset.due).toBe('true'), LAZY_INIT)

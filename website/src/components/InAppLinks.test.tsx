@@ -23,9 +23,9 @@ describe('in-app recovery links', () => {
     expect(screen.getByRole('link', { name: 'Review the change' })).toHaveAttribute('href', FILE_PENDING_REVIEW_URL)
   })
 
-  it('by default (a screen drawn before the app) there is no link and the sentence says what to do', () => {
+  it('by default (a screen drawn before the app) there is no link, only the sentence', () => {
     const { container } = render(<p>{withOriginLink(configUnreadableMessage())}</p>)
     expect(container.querySelector('a')).toBeNull()
-    expect(container).toHaveTextContent("config.json can't be read, so nothing was saved. Fix the file, then try again.")
+    expect(container).toHaveTextContent("Failed to save. config.json can't be read.")
   })
 })

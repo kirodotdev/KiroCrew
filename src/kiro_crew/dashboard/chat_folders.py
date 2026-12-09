@@ -1353,6 +1353,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CHAT_FOLDER_PENDING_ICON_TASKS,
         _FOLDER_COLOR_PALETTE,
         _FOLDER_ICON_MODEL,
+        _KEYCAP_BASES,
+        _NON_SYMBOL_EMOJI,
         MAX_ICON_PREVIEW_AVOID,
         _bump_icon_epoch,
         _folder_icon_lock,

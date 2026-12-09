@@ -1007,7 +1007,11 @@ async def _deliver_send_message_fallback(
     # and not held by Do Not Disturb.
     publisher = None if options else attribution_session or None
     # The link back to the sender stays even then: a question is where it is needed most.
-    session_meta = _publishing_session_meta(state, attribution_session)
+    session_meta: dict[str, Any] | None = _publishing_session_meta(state, attribution_session)
+    # Marked for the dashboard too, so its own quieting of worker chats keeps
+    # this note audible as the publisher mute above does.
+    if options:
+        session_meta = {**(session_meta or {}), "asks_user": True}
     # Two grammars, one call: a Slack-bound ``text`` is written in Slack mrkdwn,
     # while the bell renders Markdown, so Slack links (``<url|label>``) and
     # emphasis arrive broken in the bell. Convert the BELL's copy only — the

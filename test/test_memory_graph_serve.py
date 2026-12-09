@@ -153,6 +153,18 @@ def _name_topics(graph, label: str) -> None:
     db.close()
 
 
+def _named_after(db: sqlite3.Connection, row: str, label: str) -> int:
+    """Name the topic of *row* *label*, made from that row alone, as a build that
+    took the name from its words records it (``name_parts``, ``name_rows``)."""
+    (cluster,) = db.execute("SELECT cluster FROM nodes WHERE id = ?", (row,)).fetchone()
+    db.execute("UPDATE clusters SET label = ? WHERE id = ?", (label, cluster))
+    db.execute("DELETE FROM name_rows WHERE cluster = ?", (cluster,))
+    db.execute("DELETE FROM name_parts WHERE cluster = ?", (cluster,))
+    db.execute("INSERT INTO name_parts VALUES (?, 0)", (cluster,))
+    db.execute("INSERT INTO name_rows VALUES (?, 0, ?)", (cluster, row))
+    return cluster
+
+
 def _in_topics(tier, keys: list[str]) -> None:
     """Vectors in two directions, so the memories sit in two topics (not on the
     no-topic band)."""
@@ -376,9 +388,8 @@ async def test_a_forgotten_memorys_text_comes_back_in_no_reply(env, monkeypatch,
     opaque = api._graph_id(raw, graph.sidecar.id_salt())
     # Its words name its topic, and it has a link to a memory that stays.
     db = sqlite3.connect(graph.sidecar.path)
-    (cluster,) = db.execute("SELECT cluster FROM nodes WHERE id = ?", (raw,)).fetchone()
+    cluster = _named_after(db, raw, "Walrus ledger")
     x, y = db.execute("SELECT x, y FROM nodes WHERE id = ?", (raw,)).fetchone()
-    db.execute("UPDATE clusters SET label = 'Walrus ledger' WHERE id = ?", (cluster,))
     db.execute("INSERT OR REPLACE INTO links VALUES ('user.n1', ?, 0.9)", (raw,))
     db.commit()
     db.close()
@@ -486,10 +497,7 @@ async def test_a_store_written_all_the_time_keeps_its_names_and_refresh_ends(
     _name_topics(graph, "Zebra notes")
     # The topic of one memory is named after its words.
     db = sqlite3.connect(graph.sidecar.path)
-    db.execute(
-        "UPDATE clusters SET label = 'Walrus ledger' WHERE id = "
-        "(SELECT cluster FROM nodes WHERE id = 'user.walrus')"
-    )
+    _named_after(db, "user.walrus", "Walrus ledger")
     db.commit()
     db.close()
     passes = _passes(monkeypatch)
@@ -1081,8 +1089,7 @@ async def test_a_pass_that_ends_between_two_reads_of_a_reply_leaks_nothing(env, 
     graph = memory_graph_service.graph_for(Path(tier._db_path))
     opaque = api._graph_id(raw, graph.sidecar.id_salt())
     db = sqlite3.connect(graph.sidecar.path)
-    (cluster,) = db.execute("SELECT cluster FROM nodes WHERE id = ?", (raw,)).fetchone()
-    db.execute("UPDATE clusters SET label = 'Walrus ledger' WHERE id = ?", (cluster,))
+    _named_after(db, raw, "Walrus ledger")
     db.commit()
     db.close()
     tier.delete_semantic(raw, "user_explicit")

@@ -2330,16 +2330,18 @@ sideways, the height in view less a margin, never under 240 px, so the count chi
 at the canvas's top and the controls at its bottom show together: `canvasFloor`)
 and re-fits on resize. On desktop it follows the
 Figma model: wheel or two-finger swipe pans, pinch or Ctrl/Cmd + wheel zooms at
-the pointer, drag on empty canvas selects, Space + drag or middle-drag pans
-(Space is taken only while focus is on the page body or inside the graph, so a
-focused control elsewhere keeps it), and one line at the graph's bottom left says
-"Hold Space to pan" (kept clear of labels; not shown on a touch screen, which has
-no Space key, `useIsTouchDevice`); touch pans with one finger and pinches with
-two (`memoryGraphGestures.ts`). A finger cannot both pan and draw a box, so on a
-touch screen a switch sits beside the fit and zoom buttons (`GraphViewControls`, named
-"Select an area", `aria-pressed`): while it is on, one finger draws the box, two
-fingers still zoom and move the map, and a second finger drops a box being drawn.
-It turns itself off when the finger lifts from a box that took a drawn memory
+the pointer, a mouse drag or a middle-button drag pans (a press on a memory stays
+its click, and a plain click on empty canvas clears the selection), and Space has
+no meaning there; touch pans with one finger and pinches with two
+(`memoryGraphGestures.ts`). A box is drawn through one switch, the same with a
+mouse and on a touch screen: it sits with the fit and zoom buttons
+(`GraphViewControls`, named "Select an area", `aria-pressed`; with a mouse it shares
+a group with Fit, at the usual size). While it is on, a mouse drag or one finger
+draws the box, over a memory too; two fingers still zoom and move the map, and a
+second finger drops a box being drawn. While it is on, one line at the graph's bottom left (on a touch screen, above the controls) says
+"Drag to select an area" (`select_drag_hint`; it takes no pointer, describes the switch through
+`aria-describedby`, and the names keep clear of its corner), and it goes when the switch goes off.
+It turns itself off when a box that took a drawn memory is lifted (a mouse or a finger)
 (`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
 lit), since the next move is a pan or a tap on the count's actions. That is
 decided in the lift's own handler, never by the count, which takes a few tenths
@@ -2348,15 +2350,17 @@ the switch; no reply does (a count, a recount, a search's lit set, a new picture
 A count the picture did not show leaves it on with the selection standing, and
 the person presses it to pan; a box the count finds empty after the lift took
 something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
-Pressing it again or Escape also turns it off. While it is
+Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection, and it turns the switch off whichever Escape layer answers, so the next drag pans. While it is
 on the button is filled and the canvas border takes the accent colour, both with
 no transition on a touch screen, so the switch reads off in the frame the finger
-lifts; it adds no text. On a touch screen the four buttons are one column of 44 px targets
-(switch, fit, zoom in, zoom out, top to bottom; `CONTROLS_BOX` keeps a 70 x 202 px
-corner clear of labels for it) that touch each other, so a
-tap between two buttons lands on one, and nothing outside the group's border
-takes a touch; the glyphs keep their mouse size. With a mouse there is no switch,
-and fit sits above a vertical zoom group at the usual size.
+lifts; it adds no text. On a touch screen the four buttons are one row of two groups
+8 px in from the canvas's lower right and 8 px apart: [switch, fit] and [zoom out,
+zoom in], left to right, 40 px targets with 18 px glyphs (`CONTROLS_BOX` keeps a
+186 x 56 px corner clear of labels for it). The two in a group touch each other, so a
+tap between them lands on one; two to a group keeps the row within the two-buttons rule. There the "Drag to select an area" hint sits 8 px above
+the row, right-aligned with it, with the canvas's width less 16 px, so it reads on one
+line at 390 px wide and no word sits under a button. With a mouse the switch and fit
+share one group above a vertical zoom group, at the usual size.
 The selection's count chip ends with a close button ("Clear selection"),
 the way to drop a selection where no empty canvas is left to tap. The close stands
 in its own region behind a thin divider at the chip's right end
@@ -2538,7 +2542,8 @@ on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), whi
 joins its thread; no pass starts after it. While a pass runs, the overview carries
 `catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
 Topic names come from the layout file as it is; the pass that removes a forgotten
-row clears the names of the topics it was in. Until that pass, a topic that still
+row clears the name of a topic it was in only when the name came from forgotten
+rows alone (see below). Until that pass, a topic that still
 holds a row the store forgot goes unnamed in every overview, a poll's too
 (`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
 file attached), since its name may be made of that memory's words. Which rows the
@@ -2706,12 +2711,19 @@ first and never twice: a taken name falls to the next term alone, then to the
 title of a row near the centre. A name is one to three title-case words
 (`topic_name`), a phrase alone ("PR Review"), within 30 characters with an "&",
 acronyms in capitals and small words lower case inside it ("Drive to Green").
-A name comes from the rows' own text, so forgetting a memory clears the name of
-the topic it was in (`LayoutSidecar.remove`) and counts toward `REBUILD_DRIFT`,
-and a row that moves to another topic clears the name of the one it left
-(`LayoutSidecar.place`);
-the topic draws no name until the next build names it from the rows left, and
-its hover text is its count. A file built before this (no `forget_clears_names`
+A name comes from the rows' own text, so the build records the rows each name
+came from (`name_parts`, `name_rows`, meta `name_rows`): one part per term of the
+name, holding the topic's rows that carry the term, or the one row whose title
+it is. Forgetting a memory (`LayoutSidecar.remove`) drops it from those rows and
+counts toward `REBUILD_DRIFT`; a row that moves to another topic
+(`LayoutSidecar.place`) leaves the rows of the one it left. A topic's name is
+cleared only when one of its parts has no row left (`_unname`), so no name
+carries words that came only from forgotten rows, and a name the remaining rows
+still give stays; a topic whose rows are all forgotten loses it. A cleared
+topic draws no name until the next build names it from the rows left, and its
+hover text is its count. A file built before the names recorded their rows (no
+`name_rows` in its meta) clears the name of every topic a forget or move
+touches. A file built before this (no `forget_clears_names`
 in its meta) is rebuilt once, in the background, while it keeps serving with
 its topics unnamed (`LayoutSidecar.clusters`).
 The build puts each full source text, tag and dot-separated fact-key namespace

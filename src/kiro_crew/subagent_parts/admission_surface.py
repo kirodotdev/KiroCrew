@@ -513,7 +513,23 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     ``spawn`` start the run with ``_store_accepted=True`` -- the SQLite
     lock wait never blocks the loop, and the caller is still acked only
     once the row exists. Without a durable store this is plain ``spawn``.
+
+    The same holds for the run's folder. A start that ``spawn`` confirmed
+    hands its ``state.json`` write to a worker thread (``_log_spawned``), and
+    this call answers only once that write has landed and its outcome is on
+    the record: the caller reads a seeded run, or ``memory_unavailable`` on
+    ``info.error``.
     """
+    info = await self._spawn_async_start(task, **kwargs)
+    if info is not None:
+        await self._await_spawn_record(info)
+    return info
+
+
+async def _spawn_async_start(
+    self: SubagentManager, task: str, **kwargs: Any
+) -> SubagentInfo | None:
+    """:func:`spawn_async` up to the started (or queued, or refused) run."""
     # Snapshot loop-owned policy inputs before reading a missing durable
     # carrier. The admission gate below still runs on-loop after the await.
     if (

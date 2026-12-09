@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import os
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Optional
@@ -53,6 +52,7 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _is_success_response,
 )
 from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD, _is_heartbeat_id
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
     _JSONRPC_SERVER_ERROR,
@@ -71,9 +71,6 @@ from kiro_crew.mcp_gateway.spill import maybe_spill_response
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # --- Per-request latency metrics ----------------------------------------

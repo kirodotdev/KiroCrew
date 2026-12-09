@@ -317,6 +317,13 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
   // Memory page's Failures tab; `focus` opens that tab.
   'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
+  // Settings > Agent's Subagent Settings and Pre-started Sessions cards
+  // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
+  // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
+  // extractable primitive; mapped so their hand-written search entries
+  // (`agent.max-turns-per-subagent` and the rest in settingsManual.ts) stay
+  // anchored to their source.
+  'KiroCrewCfgTab.tsx': 'agent',
   'OrchestratorMemoryToggle.tsx': 'agent',
   // The Strands setup card, which the Agent tab's Strands row mounts from
   // pages/developer. Its Provider and Model labels read as generic words in a
@@ -633,6 +640,7 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'KiroCrewCfgTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'OrchestratorMemoryToggle.tsx' },
