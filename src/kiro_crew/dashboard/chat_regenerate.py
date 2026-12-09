@@ -331,6 +331,21 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
             )
 
+        # The rewind route's Kiro Workflows guard, on this sibling door: the re-run
+        # retires every row after the request, and the request can start a second
+        # run, so a live run launched from it on is refused. After the refusals
+        # that hold on every press, so stopping the run is the last thing asked.
+        kas_refusal = kas_chat.rewind_refusal(slot.key, msgs[u_idx].get("ts"))
+        if kas_refusal is not None:
+            return web.json_response(
+                {
+                    "error": kas_refusal["error"],
+                    "code": kas_chat.REWIND_REFUSED_CODE,
+                    "runs": kas_refusal["runs"],
+                },
+                status=409,
+            )
+
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]

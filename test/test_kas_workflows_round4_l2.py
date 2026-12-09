@@ -460,7 +460,7 @@ class _UnreadableRouter:
 
 
 class TestTheGuardHasNoOpenDoor:
-    """The rewind guard fails closed and covers edit-resend too."""
+    """The rewind guard fails closed and covers edit-resend and regenerate too."""
 
     def test_an_unreadable_router_refuses_rather_than_allows(self, monkeypatch) -> None:
         from kiro_crew.kas_workflows import router as router_mod
@@ -537,6 +537,53 @@ class TestTheGuardHasNoOpenDoor:
             raw = await resp.text()
         # Then: the token appears nowhere in the refusal
         assert token not in raw
+
+    @pytest.mark.asyncio
+    async def test_regenerate_refuses_a_live_run_since_the_request(
+        self, tmp_path, router, monkeypatch
+    ) -> None:
+        # Given: a chat whose last request started a run that is still live
+        run_chat = AsyncMock(return_value=None)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", run_chat)
+        router([_row("running", "2026-05-21T16:00:02.500Z")])
+        state = _make_state(tmp_path)
+        slot = _populate(state)
+        # When: the person presses Regenerate on the last reply
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/src/regenerate")
+            assert resp.status == 409
+            body = await resp.json()
+        # Then: the refusal names the run, no turn starts and the reply stays
+        assert body["code"] == kas_chat.REWIND_REFUSED_CODE
+        assert body["runs"] == [{"workflowId": "wf_1", "name": "build"}]
+        run_chat.assert_not_called()
+        assert slot.task is None
+        assert slot._regenerate_target is None
+        assert slot._pending_variants == []
+        assert [m["content"] for m in slot.messages] == ["first", "a1", "second", "a2"]
+
+    @pytest.mark.asyncio
+    async def test_regenerate_past_an_ended_or_older_run_goes_ahead(
+        self, tmp_path, router, monkeypatch
+    ) -> None:
+        # Given: a run that ended after the request and a live one from before it
+        run_chat = AsyncMock(return_value=None)
+        monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", run_chat)
+        router(
+            [
+                _row("completed", "2026-05-21T16:00:02.500Z", wid="ended"),
+                _row("running", "2026-05-21T16:00:01.500Z", wid="older"),
+            ]
+        )
+        state = _make_state(tmp_path)
+        slot = _populate(state)
+        # When: the person presses Regenerate on the last reply
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/src/regenerate")
+            assert resp.status == 200
+            await slot.task
+        # Then: the request re-runs
+        assert [call.args[2] for call in run_chat.call_args_list] == ["second"]
 
     @pytest.mark.asyncio
     async def test_rewind_refuses_when_the_router_is_unreadable(
