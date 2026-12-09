@@ -87,6 +87,8 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
                 ("browser.choice", "auto", "headless", "tighten"),
                 ("browser.live.mask_passwords", True, False, "widen"),
+                ("browser.local_network_access", False, True, "widen"),
+                ("browser.local_network_access", True, False, "tighten"),
                 ("browser.credentials.enabled", False, True, "widen"),
                 ("browser.credentials.enabled", True, False, "tighten"),
                 ("browser.live.max_fps", 60, 15, "normal"),

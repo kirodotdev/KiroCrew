@@ -18250,6 +18250,15 @@
           "read_failed": "Die Sicherheitsschalter konnten nicht gelesen werden.",
           "write_failed": "Die Änderung konnte nicht gespeichert werden. Der Schalter ist unverändert."
         },
+        "browserSection": {
+          "section_title": "Browser",
+          "local_network_label": "Den Browser des Agenten dein lokales Netzwerk erreichen lassen",
+          "local_network_desc": "Schalte das aus, wenn der Agent Websites besucht, denen du nicht vertraust. Interne Websites, die Daten aus deinem Netzwerk laden, laden dann nicht mehr.",
+          "local_network_off": "Gilt ab dem nächsten Start des Browsers des Agenten.",
+          "local_network_hint": "Wenn an, kann jede Seite, die der Agent öffnet, Geräte und Dienste in deinem Netzwerk erreichen, auch Dienste auf diesem Computer, die auf einer Netzwerkadresse lauschen, mit den Cookies des Browsers für sie. Dienste, die nur auf dem Loopback dieses Computers lauschen (etwa {{productName}} selbst), und Cloud-Metadatendienste bleiben blockiert. Dein eigenes Chrome oder Edge wird nicht geändert.",
+          "read_failed": "Die Browser-Einstellung konnte nicht gelesen werden.",
+          "write_failed": "Die Browser-Einstellung konnte nicht gespeichert werden."
+        },
         "credential_redaction_section": "Schwärzung von Zugangsdaten",
         "credential_redaction_toggle": "Zugangsdaten schwärzen",
         "credential_redaction_toggle_help": "Schwärzt Schlüssel, Tokens und Passwörter in Chat, Nachrichtenkanälen, dem Prompt des Agenten, Dateien und Protokollen.",

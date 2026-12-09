@@ -18710,6 +18710,15 @@
           "read_failed": "Impossible de lire les interrupteurs de sécurité.",
           "write_failed": "Impossible d'enregistrer la modification, l'interrupteur n'a pas changé."
         },
+        "browserSection": {
+          "section_title": "Navigateur",
+          "local_network_label": "Laisser le navigateur de l’agent joindre ton réseau local",
+          "local_network_desc": "Désactive-le si l’agent visite des sites auxquels tu ne fais pas confiance. Les sites internes qui chargent des données depuis ton réseau ne se chargeront plus.",
+          "local_network_off": "S’applique au prochain démarrage du navigateur de l’agent.",
+          "local_network_hint": "Activé, toute page ouverte par l’agent peut atteindre les appareils et services de ton réseau, y compris les services de cet ordinateur qui écoutent sur une adresse réseau, avec les cookies du navigateur pour eux. Les services qui n’écoutent que sur le loopback de cet ordinateur (comme {{productName}} lui-même) et les services de métadonnées cloud restent bloqués. Ton propre Chrome ou Edge n’est pas modifié.",
+          "read_failed": "Impossible de lire le réglage du navigateur.",
+          "write_failed": "Impossible d’enregistrer le réglage du navigateur."
+        },
         "credential_redaction_section": "Masquage des identifiants",
         "credential_redaction_toggle": "Masquer les identifiants",
         "credential_redaction_toggle_help": "Masque les clés, jetons et mots de passe dans le chat, les canaux de messagerie, le prompt de l’agent, les fichiers et les journaux.",

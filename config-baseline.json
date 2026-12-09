@@ -7314,6 +7314,7 @@
         "choice": "auto",
         "isolation": "shared",
         "report_changes": false,
+        "local_network_access": true,
         "live": {
           "enabled": true,
           "quality": "auto",
@@ -7385,6 +7386,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "browser.local_network_access",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Let the agent's browser reach your local network",
+      "help": "Kiro's Chromium lets every page it opens send requests to private-network addresses this machine can reach (such as 10.x or 192.168.x), which some internal sites need to load, including services on this machine that listen on a network address. Loopback (127.0.0.1, localhost) and the cloud metadata services (such as 169.254.169.254) stay blocked either way. Off leaves Chromium's own default: blocked when it runs with no window, a prompt when it has one. Takes effect the next time the browser starts.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "browser.live",

@@ -18710,6 +18710,15 @@
           "read_failed": "Impossibile leggere gli interruttori di sicurezza.",
           "write_failed": "Impossibile salvare la modifica, quindi l'interruttore non è cambiato."
         },
+        "browserSection": {
+          "section_title": "Browser",
+          "local_network_label": "Consenti al browser dell’agente di raggiungere la tua rete locale",
+          "local_network_desc": "Disattivalo se l’agente visita siti di cui non ti fidi. I siti interni che caricano dati dalla tua rete smetteranno di caricarsi.",
+          "local_network_off": "Si applica al prossimo avvio del browser dell’agente.",
+          "local_network_hint": "Se attivo, qualsiasi pagina aperta dall’agente può raggiungere dispositivi e servizi della tua rete, compresi i servizi di questo computer in ascolto su un indirizzo di rete, con i cookie del browser per essi. I servizi in ascolto solo sul loopback di questo computer (come {{productName}} stesso) e i servizi di metadati del cloud restano bloccati. Il tuo Chrome o Edge non cambia.",
+          "read_failed": "Impossibile leggere l’impostazione del browser.",
+          "write_failed": "Impossibile salvare l’impostazione del browser."
+        },
         "credential_redaction_section": "Oscuramento delle credenziali",
         "credential_redaction_toggle": "Oscura le credenziali",
         "credential_redaction_toggle_help": "Oscura chiavi, token e password nella chat, nei canali di messaggistica, nel prompt dell’agente, nei file e nei log.",
