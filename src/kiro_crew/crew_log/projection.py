@@ -205,6 +205,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _panel_step,
         _panel_text,
         custom_max_age_ok,
+        custom_record_bytes,
         custom_record_depth,
         custom_record_fits,
         custom_type_name_ok,

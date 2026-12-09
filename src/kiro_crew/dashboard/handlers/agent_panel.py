@@ -255,6 +255,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.crew_log.projection_dashboard import (  # noqa: F401
         custom_max_age_ok,
+        custom_record_bytes,
         custom_record_depth,
         custom_record_fits,
         custom_type_name_ok,
