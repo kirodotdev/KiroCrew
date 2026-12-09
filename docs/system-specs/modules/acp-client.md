@@ -6774,7 +6774,10 @@ package swaps the engine with it; a version override is never the packaged pin,
 so it resolves below), then under the data home's `engines/kas`, then under the desktop app's staged
 copy when the Electron shell exported one (`KIROCREW_BUNDLED_KAS_DIR`, set by
 `gateway-env.js` only when the build staged the pin for this architecture,
-without running it at boot; `packaging/build-desktop.sh`, `BUNDLE_KAS`), or that
+without running it at boot; `packaging/build-desktop.sh`, `BUNDLE_KAS`; a backend
+started from the bundle without the shell, such as a headless Windows gateway run
+through the bundled `kirocrew.cmd`, sets it at its own entry point when the build
+wrote `BUNDLED-VERSION` beside its interpreter: `desktop_kas_root.py`), or that
 the Docker image names as an `ENV` (`docker/Dockerfile` points it at
 `/usr/local/share/kirocrew/kas` on every build and, with `--build-arg
 BUNDLE_KAS=1`, stages the pin there with the same installer; off by default while

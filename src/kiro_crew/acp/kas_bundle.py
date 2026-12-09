@@ -140,7 +140,8 @@ KAS_BUNDLE_ENGINES_LEAF = "engines"
 # seal the directory) names the desktop app's staged engine root: set by the Electron
 # shell only when the build staged the engine for this architecture
 # (``packaging/build-desktop.sh``, ``BUNDLE_KAS``; ``gateway-env.js``,
-# ``bundledKasEnvironment``). Like ``KIROCREW_BUNDLED_KIRO_DIR``, and read
+# ``bundledKasEnvironment``), and by the entry point of a backend started from the
+# bundle without the shell (``desktop_kas_root``). Like ``KIROCREW_BUNDLED_KIRO_DIR``, and read
 # as a SECOND root after the data home's ``engines/kas``: an operator's own
 # ``kirocrew kas install`` (or a ``--unpinned`` test install) wins over the copy the
 # app was built with, exactly as ``KIROCREW_KIRO_BIN`` wins over the bundled kiro-cli.

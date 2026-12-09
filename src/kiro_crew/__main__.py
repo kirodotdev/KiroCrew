@@ -25,6 +25,7 @@ import sys
 from kiro_crew import platform_compat, version_line
 from kiro_crew._llama_lib_path import drop_inherited_lib_path
 from kiro_crew._ssl_compat import _ensure_ssl_certs
+from kiro_crew.desktop_kas_root import export_staged_kas_root
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
 from kiro_crew.inherited_signal_ignores import release_inherited_ignores
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
@@ -41,6 +42,11 @@ if __name__ == "__main__":
     # Before anything below can spawn: a SIGTERM ignore this process inherited
     # must not reach its children.
     release_inherited_ignores()
+    # Before anything below can spawn as well: a desktop bundle started without
+    # the app (the bundled kirocrew.cmd, the macOS launcher) names its staged KAS
+    # engine here, the way the shell does for the gateway it spawns, so this
+    # process and its children find it (no-op anywhere else).
+    export_staged_kas_root()
 
     # BEFORE the `--version` fast-path, not after: a stdlib shadowed from the
     # launch directory has already been imported by `kiro_crew.__init__`

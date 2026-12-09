@@ -207,7 +207,8 @@ Current status:
   pointed at, that a Start Menu shortcut targets the executable THIS install
   wrote, that the bundled CLI runs, that the staged KAS engine root is in the
   installed tree and the installed `kirocrew kas status` reports it `(built
-  into the app)` when `KIROCREW_BUNDLED_KAS_DIR` names it, that the installed
+  into the app)` with `KIROCREW_BUNDLED_KAS_DIR` unset, as a gateway run without
+  the desktop app has it, that the installed
   gateway answers `/api/health`, and that a silent uninstall removes the
   registration, the install-info key and the tree. `build-windows.yml` is `workflow_call`-only from `nightly.yml` and
   `release.yml` plus a `workflow_dispatch` packaging probe, so this leg costs a
