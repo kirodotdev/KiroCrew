@@ -109,12 +109,18 @@ chat's model). A line over `NODE_BYTES` is asked
 for again, showing where it must end, up to `SUMMARY_TRIES` times, and the
 shortest is kept; a reply that is empty is replaced by the clipped source. A call
 that fails gives its job back to the tree and the summarizer retries after
-`SUMMARY_RETRY_SECS`, so an outage only delays a node. A failure counts against
-a node only while the backend answers: another summary came back since the call
-began, or one small call made to see does (one per round of failures). After
-`SUMMARY_FAILURES` such failures in a row its clipped source is stored instead,
-so a message the model never takes stops costing a call a minute, and a backend
-that is down, signed out or held by the memory gate never clips a line. Each job carries the tree's
+`SUMMARY_RETRY_SECS`, so calls that fail for a while only delay a node. A leaf's
+prompt holds at most `SUMMARY_SOURCE_BYTES` of its message (a longer one as its
+two ends around a note of what is left out; `zoom` still gives it whole), so no
+message is too large for the summary model. A failure counts against a node
+only when another summary about as large (half its prompt or more) answered
+since the node's last failure: that separates the source from the backend, with
+no call of its own. After `SUMMARY_FAILURES` such failures its clipped source is
+stored instead, so a source the backend refuses every time stops costing a call
+a minute once the chat's other summaries go on beside it. A backend that is
+down, signed out, held by the memory gate, or that times out or refuses summary
+calls under load answers nothing that large meanwhile and never clips a line; a
+refused source with no summary beside it waits the same way. Each job carries the tree's
 generation, which **Clear memory** moves on: a summary written for the cleared
 tree is dropped when it returns.
 
@@ -136,12 +142,16 @@ tree is dropped when it returns.
 - **A stopped turn is kept.** When the person sends a new message after stopping
   a turn, the stopped message is written to the tree first, then the new one
   takes its place; neither is lost. The same message sent again by the runner
-  itself (the agent process died, a model swap), alone or after the notices its
-  first try carried, stays remembered and lands once.
+  itself (the agent process died, a model swap) stays remembered and lands once.
+  A message that ends with the stopped one after a blank line is either that
+  replay with the runner's notices in front or the person's own new words above
+  the stopped ones; the two read alike, so the longer text is remembered in
+  place of the stopped one and lands once, as the person's message.
 - **Clear memory.** `service.forget` (Clear memory, Remove with "forget") clears
   the tree and all that could bring a message back: the remembered message in
   memory and in `pending.json`, the `.cut-*` side files, and the landing of a
-  turn that was under way.
+  turn that was under way or of a recovery that continues it. That mark is in
+  memory only and goes when a turn lands or the person starts one.
 - **Kinds.** A message automation wrote (a cron notification, a subagent report,
   a monitor wake, an auto-nudge) is recorded as `event`, never as `user`.
 - **Privacy.** An incognito or temporary slot's turns are never written to the

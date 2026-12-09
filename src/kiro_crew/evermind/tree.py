@@ -32,6 +32,7 @@ from kiro_crew.evermind.constants import (
     RECENT_BYTES,
     RECENT_MESSAGES,
     SEEN_HIGH_BYTES,
+    SUMMARY_SOURCE_BYTES,
     VIEW_HIGH_BYTES,
     VIEW_MAX_BYTES,
     VIEW_WINDOW_SHARE,
@@ -78,6 +79,18 @@ def utf8_len(text: str) -> int:
 def clip(text: str, limit: int = NODE_BYTES) -> str:
     """The longest prefix of *text* within *limit* UTF-8 bytes."""
     return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+
+
+def two_ends(text: str, limit: int = SUMMARY_SOURCE_BYTES) -> str:
+    """*text*, or its first and last bytes around a note of what is left out
+    when it is over *limit* UTF-8 bytes."""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    half = limit // 2
+    head = raw[:half].decode("utf-8", errors="ignore")
+    tail = raw[len(raw) - half :].decode("utf-8", errors="ignore")
+    return f"{head}\n[... {len(raw) - 2 * half} bytes of the message are left out here ...]\n{tail}"
 
 
 def flat(text: str) -> str:
@@ -291,6 +304,7 @@ class MemoryTree:
         n = (1 << part[0]) // 2
         if part[0] == 0:
             task = LEAF_TASK.format(id=first)
+            text = two_ends(text)  # a message of any size fits the summary model
         else:
             task = MERGE_TASK.format(a=f"{first}+{n}", b=f"{first + n}+{n}", id=first, end=last)
         upto = min(context_end(part), first_unbuilt)

@@ -378,7 +378,7 @@ def test_an_outage_only_delays_summaries_and_clips_none(tmp_path):
 
         async def backend(prompt: str) -> str:
             nonlocal failed
-            if down:  # every call fails: summaries and the check of the backend
+            if down:  # every call fails, whatever it holds
                 failed += 1
                 raise RuntimeError("signed out")
             return "written by the model"
@@ -436,9 +436,98 @@ def test_a_call_that_fails_and_then_works_is_written_by_the_model(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("others", [0, 3], ids=["alone", "beside-working-calls"])
-def test_a_message_the_model_never_takes_stops_being_retried(tmp_path, others):
+def _is_summary(prompt: str) -> bool:
+    return "<input>" in prompt  # every summary task ends with its source in these tags
+
+
+@pytest.mark.parametrize("messages", [1, 12], ids=["one-message", "twelve"])
+def test_summary_calls_that_fail_while_small_calls_answer_clip_none(tmp_path, messages):
     async def scenario() -> None:
+        worker = TreeWorker(tmp_path / "t")
+        slow = True
+        timed_out = 0
+
+        async def backend(prompt: str) -> str:
+            nonlocal timed_out
+            if _is_summary(prompt):
+                if slow:  # under load: a summary call times out or is refused
+                    timed_out += 1
+                    raise TimeoutError("the summary call timed out")
+                return "written by the model"
+            return "ok"  # while a call of a few words is answered
+
+        summarizer = Summarizer(worker, backend, retry_secs=0.002)
+        try:
+            for i in range(messages):
+                await worker.run(lambda t, i=i: t.append(KIND_USER, f"{LONG} fact {i}"))
+            summarizer.kick()
+            deadline = time.monotonic() + 30
+            while timed_out < 40 * min(messages, 4):  # forty retry rounds
+                assert time.monotonic() < deadline, f"only {timed_out} failed calls"
+                stored = await worker.run(lambda t: [t.node((0, i)) for i in range(messages)])
+                assert stored == [None] * messages, "a line was stored clipped under load"
+                await asyncio.sleep(0.005)
+            slow = False  # the load is over
+            while not all(await worker.run(lambda t: [t.built((0, i)) for i in range(messages)])):
+                assert time.monotonic() < deadline, "summaries never came back"
+                await asyncio.sleep(0.005)
+            leaves = await worker.run(lambda t: [t.node((0, i)) for i in range(messages)])
+            assert leaves == ["written by the model"] * messages  # none stored clipped
+        finally:
+            await summarizer.close()
+            worker.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_a_source_the_backend_always_refuses_stops_being_retried_beside_working_ones(tmp_path):
+    from kiro_crew.evermind.constants import SUMMARY_FAILURES
+
+    async def scenario() -> None:
+        worker = TreeWorker(tmp_path / "t")
+        refused = 0
+        other: list[str] = []
+
+        async def backend(prompt: str) -> str:
+            nonlocal refused
+            if not _is_summary(prompt):
+                other.append(prompt)
+            if "NEVER-TAKEN" in prompt:
+                refused += 1
+                raise RuntimeError("refused by the backend")
+            return "written by the model"
+
+        summarizer = Summarizer(worker, backend, retry_secs=0.002)
+        try:
+            await worker.run(lambda t: t.append(KIND_USER, LONG + " NEVER-TAKEN"))
+            for i in range(3 * SUMMARY_FAILURES):
+                await worker.run(lambda t, i=i: t.append(KIND_USER, f"{LONG} fact {i}"))
+            summarizer.kick()
+            deadline = time.monotonic() + 30
+            while not await worker.run(lambda t: t.built((0, 0))):
+                assert time.monotonic() < deadline, f"still retried after {refused} calls"
+                await asyncio.sleep(0.005)
+            assert refused >= SUMMARY_FAILURES
+            assert (await worker.run(lambda t: t.node((0, 0)))).startswith("user: xxx")
+            assert await worker.run(lambda t: t.node((0, 1))) == "written by the model"
+            asked = refused
+            await asyncio.sleep(0.05)  # and it is not asked again
+            assert refused == asked
+            assert other == []  # no call but summaries was made to find that out
+        finally:
+            await summarizer.close()
+            worker.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_a_source_refused_with_no_summary_beside_it_waits_for_one(tmp_path):
+    """Alone it reads like summary calls failing for now, so it is not clipped
+    on that; once summaries about as large answer beside it, it is."""
+
+    async def scenario() -> None:
+        from kiro_crew.evermind.constants import SUMMARY_FAILURES
+
         worker = TreeWorker(tmp_path / "t")
         refused = 0
 
@@ -446,25 +535,90 @@ def test_a_message_the_model_never_takes_stops_being_retried(tmp_path, others):
             nonlocal refused
             if "NEVER-TAKEN" in prompt:
                 refused += 1
+                raise RuntimeError("refused by the backend")
+            return "written by the model" if _is_summary(prompt) else "ok"
+
+        summarizer = Summarizer(worker, backend, retry_secs=0.002)
+        try:
+            await worker.run(lambda t: t.append(KIND_USER, LONG + " NEVER-TAKEN"))
+            summarizer.kick()
+            deadline = time.monotonic() + 30
+            while refused < 30:
+                assert time.monotonic() < deadline, f"only {refused} failed calls"
+                assert await worker.run(lambda t: t.node((0, 0))) is None, "clipped while alone"
+                await asyncio.sleep(0.005)
+            for i in range(3 * SUMMARY_FAILURES):  # the chat goes on
+                await worker.run(lambda t, i=i: t.append(KIND_USER, f"{LONG} fact {i}"))
+            summarizer.kick()
+            while not await worker.run(lambda t: t.built((0, 0))):
+                assert time.monotonic() < deadline, f"still retried after {refused} calls"
+                await asyncio.sleep(0.005)
+            assert (await worker.run(lambda t: t.node((0, 0)))).startswith("user: xxx")
+        finally:
+            await summarizer.close()
+            worker.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_a_message_too_large_for_the_model_is_summarized_from_its_two_ends(tmp_path):
+    async def scenario() -> None:
+        worker = TreeWorker(tmp_path / "t")
+        seen: list[str] = []
+
+        async def backend(prompt: str) -> str:
+            seen.append(prompt)
+            if len(prompt.encode()) > 100_000:
                 raise RuntimeError("too large for the model")
             return "written by the model"
 
         summarizer = Summarizer(worker, backend, retry_secs=0.002)
         try:
-            await worker.run(lambda t: t.append(KIND_USER, LONG + " NEVER-TAKEN"))
-            for i in range(others):
-                await worker.run(lambda t, i=i: t.append(KIND_USER, f"{LONG} fact {i}"))
+            huge = "FIRST-WORDS " + "é" * 200_000 + " LAST-WORDS"  # about 400 KB
+            await worker.run(lambda t: t.append(KIND_USER, huge))
+            await worker.run(lambda t: t.append(KIND_USER, LONG + " at the edge"))
             summarizer.kick()
             deadline = time.monotonic() + 30
-            while not await worker.run(lambda t: t.built((0, 0))):
-                assert time.monotonic() < deadline, f"still retried after {refused} calls"
+            while not all(await worker.run(lambda t: [t.built((0, 0)), t.built((0, 1))])):
+                assert time.monotonic() < deadline, f"not summarized after {len(seen)} calls"
                 await asyncio.sleep(0.005)
-            from kiro_crew.evermind.constants import SUMMARY_FAILURES
+            assert await worker.run(lambda t: t.node((0, 0))) == "written by the model"
+            first = next(p for p in seen if "FIRST-WORDS" in p)
+            assert "LAST-WORDS\n</input>" in first and "bytes of the message are left out" in first
+            assert all(len(p.encode()) <= 100_000 for p in seen)  # no call was refused
+            edge = next(p for p in seen if "at the edge" in p)
+            assert LONG + " at the edge\n</input>" in edge  # a message that fits is whole
+            assert (await worker.run(lambda t: t.zoom(0, 1))).count("é") > 0  # zoom has it whole
+        finally:
+            await summarizer.close()
+            worker.shutdown()
 
-            assert refused == SUMMARY_FAILURES
-            assert (await worker.run(lambda t: t.node((0, 0)))).startswith("user: xxx")
-            await asyncio.sleep(0.05)  # and it is not asked again
-            assert refused == SUMMARY_FAILURES
+    asyncio.run(scenario())
+
+
+def test_calls_that_fail_at_random_clip_no_line(tmp_path):
+    async def scenario() -> None:
+        worker = TreeWorker(tmp_path / "t")
+        dice = random.Random(7)
+
+        async def backend(prompt: str) -> str:
+            if not _is_summary(prompt):
+                return "ok"  # any other call is answered
+            if dice.random() < 0.5:
+                raise RuntimeError("a passing error")
+            return "written by the model"
+
+        summarizer = Summarizer(worker, backend, retry_secs=0.002)
+        try:
+            for i in range(200):
+                await worker.run(lambda t, i=i: t.append(KIND_USER, f"{LONG} fact {i}"))
+            summarizer.kick()
+            deadline = time.monotonic() + 60
+            while await worker.run(lambda t: t.pending()):
+                assert time.monotonic() < deadline, "summaries never settled"
+                await asyncio.sleep(0.01)
+            leaves = await worker.run(lambda t: [t.node((0, i)) for i in range(200)])
+            assert [i for i, line in enumerate(leaves) if line != "written by the model"] == []
         finally:
             await summarizer.close()
             worker.shutdown()
@@ -648,6 +802,29 @@ def test_a_turn_running_at_clear_memory_writes_nothing(mids):
     _run(scenario)
 
 
+@pytest.mark.parametrize("tries", [1, 2], ids=["first-recovery", "second-recovery"])
+def test_a_recovery_that_lands_after_clear_memory_writes_nothing(mids, tries):
+    async def scenario(held):
+        state = _state()
+        held.append(state)
+        slot = _slot()
+        await service.turn_prefix(state, slot, "asked before the clear", synthetic=False)
+        await _post(routes.api_evermind_clear, state, "/api/evermind/clear")
+        mm_slot.turn_ended(state, slot, "dashboard:evermind")  # it stalled: no landing
+        for _ in range(tries - 1):  # a recovery that stalls too
+            await _turn(state, slot, "[recover]", [], synthetic=True, land=False)
+        answer = _reply("r1", "RECOVERED answer to the cleared request")
+        await _turn(state, slot, "[recover]", [answer], synthetic=True)
+        assert await _records(state) == []
+        await _turn(state, slot, "the next message", [_reply("r2", "ok")])
+        assert await _records(state) == [(KIND_USER, "the next message"), (KIND_AGENT, "ok")]
+        # A synthesis after that landed turn has no message of its own; its reply is kept.
+        await _turn(state, slot, "[synthesis]", [_reply("r3", "and the report")], synthetic=True)
+        assert (await _records(state))[-1] == (KIND_AGENT, "and the report")
+
+    _run(scenario)
+
+
 def test_remove_with_forget_brings_nothing_back_after_a_restart(mids):
     async def scenario(held):
         before = _state()
@@ -689,9 +866,12 @@ def test_remove_without_forget_keeps_the_memory_and_the_stopped_turn(mids):
 # A message the runner sends again by itself lands once
 
 
+_NOTICE = "[Subagent delivery failed] see the file"
+
+
 @pytest.mark.parametrize(
     "again",
-    ["Ship the build", "[Subagent delivery failed] see the file\n\nShip the build"],
+    ["Ship the build", _NOTICE + "\n\nShip the build"],
     ids=["the-same-words", "after-a-notice"],
 )
 def test_a_message_the_runner_sends_again_lands_once(mids, again):
@@ -701,7 +881,63 @@ def test_a_message_the_runner_sends_again_lands_once(mids, again):
         slot = _slot()
         await _turn(state, slot, "Ship the build", [], land=False)  # the agent process died
         await _turn(state, slot, again, [_reply("r1", "Shipped.")])  # the runner's own retry
-        assert await _records(state) == [(KIND_USER, "Ship the build"), (KIND_AGENT, "Shipped.")]
+        # One user line. A notice in front cannot be told from the person's own
+        # words above the stopped ones, so it is kept with the message.
+        assert await _records(state) == [(KIND_USER, again), (KIND_AGENT, "Shipped.")]
+
+    _run(scenario)
+
+
+# The person's new words above the stopped message are kept
+
+
+@pytest.mark.parametrize(
+    "stops",
+    [["continue"], ["continue", "continue"]],
+    ids=["stopped-once", "stopped-and-replayed"],
+)
+def test_new_words_above_the_stopped_message_are_kept(mids, stops):
+    async def scenario(held):
+        state = _state()
+        held.append(state)
+        slot = _slot()
+        for text in stops:
+            await _turn(state, slot, text, [], land=False)
+        new = "Use the STAGING bucket, not prod.\n\ncontinue"
+        await _turn(state, slot, new, [_reply("r1", "Done on staging.")])
+        assert await _records(state) == [(KIND_USER, new), (KIND_AGENT, "Done on staging.")]
+
+    _run(scenario)
+
+
+def test_words_that_only_end_like_the_stopped_message_are_a_new_message(mids):
+    async def scenario(held):
+        state = _state()
+        held.append(state)
+        slot = _slot()
+        await _turn(state, slot, "continue", [], land=False)
+        await _turn(state, slot, "Do not continue", [_reply("r1", "Stopped.")])
+        assert await _records(state) == [
+            (KIND_USER, "continue"),
+            (KIND_USER, "Do not continue"),
+            (KIND_AGENT, "Stopped."),
+        ]
+
+    _run(scenario)
+
+
+def test_a_replay_behind_an_automation_notice_stays_the_persons_message(mids):
+    from kiro_crew.dashboard.state import SUBAGENT_COMPLETION_PREFIXES
+
+    async def scenario(held):
+        state = _state()
+        held.append(state)
+        slot = _slot()
+        await _turn(state, slot, "Ship the build", [], land=False)
+        again = f"{SUBAGENT_COMPLETION_PREFIXES[0]} a report\n\nShip the build"
+        assert service.message_kind(again) != KIND_USER  # alone it would read as an event
+        await _turn(state, slot, again, [_reply("r1", "Shipped.")])
+        assert await _records(state) == [(KIND_USER, again), (KIND_AGENT, "Shipped.")]
 
     _run(scenario)
 

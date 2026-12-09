@@ -44,11 +44,17 @@ MAX_PARALLEL_SUMMARIES = 4
 #: kept.
 SUMMARY_TRIES = 5
 
-#: Failed calls in a row at one summary, each while the backend answered other
-#: calls, before its source is stored clipped instead (a message the model
-#: never takes would otherwise cost a call a minute for good). A failure while
-#: the backend does not answer is an outage and is never counted.
-SUMMARY_FAILURES = 5
+#: The most of a message a summary call reads, in UTF-8 bytes: a longer one is
+#: shown as its two ends, so no message is too large for the summary model.
+SUMMARY_SOURCE_BYTES = 64_000
+
+#: Failed calls in a row at one summary before its source is stored clipped
+#: instead (a source the backend refuses every time would otherwise cost a call
+#: a minute for good). A failure counts only when another summary about as
+#: large answered since this one's last failure: that separates the source
+#: from the backend. Calls that fail for a while whatever they hold (backend
+#: down, signed out, time-outs under load) are never counted.
+SUMMARY_FAILURES = 20
 
 #: Seconds before a summary whose call failed (backend down, signed out) is
 #: asked again. The tree only waits on it; nothing is lost.

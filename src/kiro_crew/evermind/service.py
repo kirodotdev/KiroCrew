@@ -66,12 +66,12 @@ class EvermindService:
         self.landed: set[str] = set()
         self._writes: set[asyncio.Task[None]] = set()
         # Slots whose turn under way began before :meth:`forget`: its landing
-        # writes nothing. A turn's start and end take the slot out again.
+        # writes nothing, and neither does the landing of a recovery that
+        # continues it. The mark goes when a turn lands or the person starts one.
         self._void: set[str] = set()
 
     def end_turn(self, slot_key: str) -> bool:
         """The turn of *slot_key* ended: whether it landed (and so owes a discard)."""
-        self._void.discard(slot_key)
         if slot_key in self.landed:
             self.landed.discard(slot_key)
             return True
@@ -231,7 +231,10 @@ async def turn_prefix(
     service = service_for(state)
     await service.load_pending()
     service.slash.discard(slot.key)
-    service._void.discard(slot.key)
+    if not synthetic:
+        # A turn the person starts is after any clear; a recovery or synthesis
+        # continues the turn before it, cleared or not.
+        service._void.discard(slot.key)
     stopped = service.pending.get(slot.key)
     if slot.is_restricted:
         # A private turn is never written. A message remembered before it (a
@@ -243,12 +246,21 @@ async def turn_prefix(
     elif not synthetic:
         if stopped is None:
             service.remember(slot.key, (message_kind(text), text))
-        elif not _replays(stopped[1], text):
+        elif text == stopped[1]:
+            # The runner sent the same message again by itself (the agent
+            # process died, a model swap): it stays remembered, to land once.
+            pass
+        elif text.endswith("\n\n" + stopped[1]):
+            # The stopped words after a blank line: a replay with the runner's
+            # notices in front, or the person's own new words above them. The
+            # two read alike, so the longer text is kept, once.
+            kinds = (stopped[0], message_kind(text))
+            kind = KIND_USER if KIND_USER in kinds else KIND_EVENT
+            service.remember(slot.key, (kind, text))
+        else:
             # A turn the person stopped is kept, not replaced by the next one.
             await service.write_now([stopped])
             service.remember(slot.key, (message_kind(text), text))
-        # Else the runner sent the same message again by itself (the agent
-        # process died, a model swap): it stays remembered, to land once.
     if slot.blocks_reads:
         return ""
     high = view_high_for(window_tokens)
@@ -259,12 +271,6 @@ async def turn_prefix(
 
     view, recent = await service.worker.run(read)
     return VIEW_GUIDE + "\n\n" + view + ("\n" + recent if recent else "") + "\n\n"
-
-
-def _replays(remembered: str, text: str) -> bool:
-    """Whether *text* is *remembered* sent again: the same words, alone or after
-    the notices the first try had put before them."""
-    return text == remembered or text.endswith("\n\n" + remembered)
 
 
 def turn_landed(state: Any, slot: Any, reply_mids: list[str]) -> None:
@@ -279,6 +285,7 @@ def turn_landed(state: Any, slot: Any, reply_mids: list[str]) -> None:
             return
         if slot.is_restricted or slot.key in service._void:
             # Private, or begun before the memory was cleared: nothing is kept.
+            service._void.discard(slot.key)
             service.remember(slot.key, None)
             return
         pending = service.pending.get(slot.key)
