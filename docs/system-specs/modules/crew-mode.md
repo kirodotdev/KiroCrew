@@ -6181,9 +6181,32 @@ things here and leaves every other git step to the worker's prompt
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository
-   discovery still finds the repo. Recording a new root removes nothing: a worktree
-   the worker moved off (a workspace rebind), like one a crash between a close and
-   its cleanup left behind, stays until Bot deletion sweeps it.
+   discovery still finds the repo. Recording a new root removes nothing, since
+   the saved project may still name the folder the worker moved off until the slot
+   is saved: that folder (a workspace rebind) joins the worker's prior roots in the
+   same metadata write (`worker_wt_prior`, compared as real paths, so the same
+   folder reached through a link is no prior root; at most 8). The worker's close
+   cleanup removes each prior root the same way before its own folder (a
+   crash-orphan sweep finds the worker by that folder, so it goes last)
+   (`_release_prior_roots`: on the worker's branch, only what
+   `is_provably_disposable` clears), keeping one that its recorded workspace
+   leads somewhere else by then, that the folder it runs in now is, or that the project it
+   closed on or the transcript's saved project lies in; a root that still stands
+   stays recorded for the next cleanup. A close cleanup
+   that finds a folder of its own records in the transcript that it is under way
+   (`worker_cleanup_pending`, with its session key) before it waits for anything,
+   and drops the record once its removal has returned; a turn of the worker, or a
+   start that settles its project, drops it too, since the worker runs again. So a gateway stopped in between leaves a
+   record, and the next close cleanup of another worker of the same Bot finishes
+   that cleanup once its own key is given up (`_sweep_crash_orphans`): it lists
+   the worker folders beside its own, takes only a worker whose transcript holds
+   the record naming that worker and facts naming that very folder (an
+   idle-archived or never-closed worker holds none), reads that worker's
+   liveness on the loop in the step that takes its key (an open slot, a running
+   start, a held or queued key skips it and keeps the record), and runs the
+   close's own move-then-remove holding that key, so a resume meanwhile waits and
+   then starts back in its own worktree. Until then such a worktree stays; Bot
+   deletion sweeps it when it sits in the Bot's current workspace.
    When the saved
    project sits in one of the worker's worktrees it is rewritten to the same
    folder in the repository's checkout FIRST (only while the saved project is
