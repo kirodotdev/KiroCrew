@@ -864,6 +864,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   sockets as a coalesced `kas_workflow_revision` frame on `/api/ws`, so a client
   reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
   [learn-cron-dashboard.md](learn-cron-dashboard.md)).
+  A frame also pushes the chat list (`push_slots_update`) when the chats that need a
+  person changed since the last push, the one thing a chat's row reads from the router
+  (`slot_projection.kas_slots_needing_person`); a run's progress pushes none.
   No read sends a turn or decides a held approval. `POST .../slots/{slot}/reconnect`
   sends a chat its reconnect turn at once and resets its automatic tries. For a
   chat Pause all holds it answers 409 `crew_paused` with the send's text,
