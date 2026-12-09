@@ -223,6 +223,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("GET", "/v1/crew/chats"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
+        ("GET", "/v1/crew/events"),
         ("GET", "/v1/crew/artifacts"),
         ("POST", "/v1/crew/artifacts"),
         ("GET", "/v1/crew/artifacts/{artifact_id}"),
@@ -234,7 +235,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
-    assert crew_api_auth.app_owner_only_routes() == {"/v1/crew/events"}
+    assert crew_api_auth.app_owner_only_routes() == set()
 
 
 @pytest.mark.asyncio
@@ -302,16 +303,6 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
             "insufficient_scope",
             "insufficient_scope",
             "needs bots:wake",
-        ),
-        # A route that serves the owner alone today is refused by tier, whatever
-        # the row would admit.
-        (
-            "GET",
-            "/v1/crew/events",
-            "conversations:read",
-            "owner_only",
-            "owner_only",
-            crew_api_auth.APP_CREDENTIAL_REFUSED,
         ),
         (
             "POST",

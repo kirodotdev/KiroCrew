@@ -1458,7 +1458,9 @@ paths:
       - bots:wake
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1481,9 +1483,11 @@ paths:
         the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation
         deletes its responses and events. When since is older than the oldest retained event, 410 resync_required
         with oldest_seq and latest_seq in the body. The instance stream is numbered separately for each grant.
-        Served so far, to the machine owner: the conversation stream as paged JSON, with `since`, `limit` and
+        Served so far: the conversation stream as paged JSON, with `since`, `limit` and
         `wait`, and as SSE, with `since` and `Last-Event-ID`, and the events turn.started, message.created,
-        approval.requested, approval.decided and turn.completed; and the instance stream, in both forms, with
+        approval.requested, approval.decided and turn.completed, to the machine owner and to a local app
+        credential, each for the conversations it started itself (an app: the ones its grant opened; any other
+        conversation is 404); and the instance stream, in both forms, to the machine owner alone, with
         the events conversation.created, conversation.deleted and grant.revoked. Not served yet: an app''s own
         instance stream; the `bot` parameter is not read; the other event types are not sent; the event
         retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
@@ -1499,8 +1503,8 @@ paths:
         once the approval is stored, so the Owner approval routes read the same id; an approval that cannot be
         stored is not announced and leaves the stream broken, as in (5). approval.decided carries `approval_id`,
         `state` and, when `state` is expired, `expired_reason`, as the approval reads them: a Stop pressed while
-        it waited reads denied, a turn cancelled while it waited reads expired with timeout, turn_cancelled is
-        never sent, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
+        it waited reads denied, a turn cancelled while it waited reads expired with turn_cancelled, and
+        approval.decided carries that reason, and there is no `decided_by`. It is sent once the ending of the approval is stored; an
         ending that cannot be stored is not announced and leaves the stream broken, as in (5). No
         approval.decided is sent after its turn''s turn.completed, nor for an approval the
         gateway''s stop cut, which also reads expired with reason gateway_restart after the restart.
@@ -1538,7 +1542,8 @@ paths:
         SSE stream ends when the client leaves, when the gateway stops, when its conversation is deleted (a
         reconnect is then 404), when the client stops reading for 120 seconds (the gateway''s deadline for any
         SSE write), and when the credential it was opened with is no longer valid (signed out, expired or
-        revoked). That credential is checked again no later than 15 seconds (the keepalive interval) after the
+        revoked) or, for an app credential, when the owner has paused its grant. No frame is sent after the
+        check fails, and the reconnect is 401, or 403 grant_paused for a paused grant. That credential is checked again no later than 15 seconds (the keepalive interval) after the
         last check, except while one write is blocked on a client that reads slowly, which can last up to 120
         seconds, or one read of the stream''s record is in progress; so such a stream ends at most 15 seconds after
         the write or read in progress ends, and sends no frame after the check fails, and the reconnect is 401. A
@@ -1555,8 +1560,8 @@ paths:
         amendments, 2026-12-04, proposed: (1) The instance stream (a request with no `conversation`) is served to
         the machine owner alone. The owner''s instance stream is numbered from 1 on its own and holds every
         instance event of this Kiro Crew, whichever grant or conversation it is about. A grant''s own instance
-        stream, numbered for that grant alone, is not served yet: an app credential is refused on this operation
-        as before. (2) The instance stream holds conversation.created when a conversation is made, by `POST
+        stream, numbered for that grant alone, is not served yet: an app credential that sends no `conversation`
+        is answered 403 owner_only before anything is read. (2) The instance stream holds conversation.created when a conversation is made, by `POST
         /v1/conversations` or by a `POST /v1/responses` turn that starts one; conversation.deleted when
         `DELETE /v1/conversations/{conversation_id}` removes one; and grant.revoked when a grant made through
         local authorization is revoked, by the owner, by the app at `/oauth/revoke`, or by the gateway when an
@@ -1588,7 +1593,13 @@ paths:
         continue from `latest_seq`. (6) The instance stream is served as paged JSON and as SSE with the same
         parameters, cursor rules and ending as a conversation stream, except that no conversation can be
         deleted under it. Instance streams count toward the same 10 as conversation streams and `wait`
-        requests.'
+        requests. Amendments, 2026-12-09, proposed: (1) The 10 of (8) and of the 2026-12-04 amendment (6) are
+        counted for each caller on its own: the machine owner, and each grant, whichever of its tokens it
+        uses. One caller''s streams and waits never make another''s request 429. The instance ceiling is not
+        built. (2) A `wait` request of an app credential checks the credential again before it answers. A
+        grant revoked, expired or paused while it waited gets the 401 or 403 it would get now, and no events.
+        (3) A conversation stream needs conversations:read: a credential without it is 403 insufficient_scope
+        there, whatever other scope it holds.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals

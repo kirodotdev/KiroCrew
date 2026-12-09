@@ -1,0 +1,545 @@
+"""``GET /v1/crew/events`` for an app credential of local authorization: an app reads
+the event stream of the conversations its own grant opened, and of no other.
+
+The turns run through ``POST /v1/responses`` on ``test_crew_api_grant_turn``'s harness,
+whose middleware sets what token auth sets for a verified credential, so each
+conversation names the grant that opened it. The grant store of that harness answers
+what local authorization answers when the credential is judged again, so a test
+pauses or revokes the grant by changing that answer. What token auth itself decides
+(the route is served to apps, a paused grant) is checked through the real middleware
+at the end, and the second judgement is checked against a real grant record.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from aiohttp.test_utils import make_mocked_request
+from test_crew_api_app_credential import _bearer, _error, _grant, _send
+from test_crew_api_app_credential import audit as _audit_fixture
+from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
+from test_crew_api_app_credential import clock as _clock_fixture
+from test_crew_api_app_credential import store as _store_fixture
+from test_crew_api_approvals import _native
+from test_crew_api_events_sse import SSE, _Stream
+from test_crew_api_grant_turn import (  # noqa: F401 -- the autouse fixture registers by import
+    AS_OWNER,
+    GRANT,
+    OTHER_GRANT,
+    _as_grant,
+    _contract_error,
+    _hermetic_home,
+)
+from test_crew_api_grant_turn import client as _grant_turn_client
+from test_crew_api_grant_turn import grants as _grants_fixture
+from test_crew_api_response_cancel_app import _cancel, _Held
+
+from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard import crew_api_conversations as conversations
+from kiro_crew.dashboard import crew_api_event_records as event_records
+from kiro_crew.dashboard import crew_api_events as events
+from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.local_authorization import LocalCredential
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+audit = _audit_fixture
+clear_nonces = _clear_nonces_fixture
+clock = _clock_fixture
+store = _store_fixture
+client = _grant_turn_client  # the route fixture of the grant turn tests
+grants = _grants_fixture
+
+PATH = events.PATH
+READER = "responses:write bots:chat conversations:read"
+AS_APP = _as_grant(scopes=READER)
+AS_OTHER_APP = _as_grant(OTHER_GRANT, READER)
+RESP = "resp_" + "3" * 32
+#: Scopes the route's row admits and that name no conversation stream.
+OTHER_CLASSES = ["instance:read", "bots:wake", "instance:read bots:wake"]
+
+
+def _credential(grant_id: str = GRANT, paused: bool = False) -> LocalCredential:
+    return LocalCredential(
+        client_id="notely-desktop",
+        grant_id=grant_id,
+        scopes=frozenset(READER.split()),
+        namespace="default",
+        paused=paused,
+    )
+
+
+@pytest.fixture(autouse=True)
+def judged_again(grants) -> dict[str, Any]:
+    """What local authorization answers when an open request's credential is judged
+    again: ``found`` is ``verify``'s answer, ``reason`` what ``refused_as`` names."""
+    answer: dict[str, Any] = {"found": _credential(), "reason": ""}
+    grants.verify = lambda _token: answer["found"]
+    grants.refused_as = lambda _token: (answer["reason"], GRANT)
+    return answer
+
+
+def _log(client) -> event_records.EventLog:
+    return client.app[CONVERSATIONS_KEY].events
+
+
+async def _get(client, headers: dict[str, str], **query: Any):
+    response = await client.get(
+        PATH, params={name: str(value) for name, value in query.items()}, headers=headers
+    )
+    return response, await response.json()
+
+
+async def _open(client, conversation_id: str, headers: dict[str, str], **query: Any) -> _Stream:
+    response = await client.get(
+        PATH,
+        params={"conversation": conversation_id, **{k: str(v) for k, v in query.items()}},
+        headers={**headers, **SSE},
+    )
+    assert response.status == 200, await response.text()
+    return _Stream(response)
+
+
+async def _turn(client, headers: dict[str, str]) -> str:
+    """Run one turn as *headers*' caller to its end: the conversation it opened."""
+    held = _Held(client)
+    response_id = await held.start(headers)
+    conversation = held.live[response_id]["response"]["conversation"]["id"]
+    await held.end()
+    return conversation
+
+
+def _same(body: dict[str, Any]) -> dict[str, Any]:
+    """An error body without the one field that differs between two requests."""
+    return {name: value for name, value in body["error"].items() if name != "request_id"}
+
+
+# -- its own conversation -------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_app_reads_the_events_of_its_own_conversation(client) -> None:
+    conversation = await _turn(client, AS_APP)
+
+    response, page = await _get(client, AS_APP, conversation=conversation, since=0)
+    assert response.status == 200, page
+    kinds = [event["type"] for event in page["events"]]
+    assert (kinds[0], kinds[-1]) == ("turn.started", "turn.completed")
+    assert {event["conversation"] for event in page["events"]} == {conversation}
+    latest = page["latest_seq"]
+    assert [event["seq"] for event in page["events"]] == list(range(1, latest + 1))
+
+    _response, first = await _get(client, AS_APP, conversation=conversation, since=0, limit=1)
+    assert (first["events"], first["has_more"]) == (page["events"][:1], True)
+    _response, rest = await _get(client, AS_APP, conversation=conversation, since=1)
+    assert rest["events"] == page["events"][1:]
+    _response, none = await _get(client, AS_APP, conversation=conversation, since=0, limit=0)
+    assert (none["events"], none["latest_seq"]) == ([], latest)
+
+
+@pytest.mark.asyncio
+async def test_an_apps_wait_is_answered_at_its_conversations_next_event(client) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    waiting = asyncio.ensure_future(
+        _get(client, AS_APP, conversation=conversation, since=latest, wait=30)
+    )
+    await async_wait_until(lambda: log.waits == {GRANT: 1})
+    log.append(conversation, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
+    response, page = await await_until(waiting, what="the waiting request")
+    assert response.status == 200
+    assert [(e["seq"], e["type"]) for e in page["events"]] == [(latest + 1, "message.created")]
+    assert log.waits == {}
+
+
+@pytest.mark.asyncio
+async def test_an_app_follows_its_conversation_as_sse_and_resumes(client) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+
+    stream = await _open(client, conversation, AS_APP, since=0)
+    assert await stream.frame() == "id: 0"
+    sent = await stream.events(latest)
+    assert [event["seq"] for event in sent] == list(range(1, latest + 1))
+    log.append(conversation, event_records.MESSAGE_CREATED, RESP, item_id="msg_1")
+    assert (await stream.event())["seq"] == latest + 1
+    stream.response.close()
+
+    # The reconnect names the last id it read, and nothing before it is sent again.
+    log.append(conversation, event_records.MESSAGE_CREATED, RESP, item_id="msg_2")
+    resumed = await _open(
+        client, conversation, {**AS_APP, "Last-Event-ID": str(latest + 1)}, since=0
+    )
+    assert await resumed.frame() == f"id: {latest + 1}"
+    event = await resumed.event()
+    assert (event["seq"], event["data"]) == (latest + 2, {"item_id": "msg_2"})
+    resumed.response.close()
+
+
+@pytest.mark.asyncio
+async def test_an_app_sees_its_cancelled_turns_approval_end_in_its_stream(client) -> None:
+    held = _Held(client)
+    mine = await held.start(AS_APP)
+    slot = held.live[mine]["slot"]
+    conversation = held.live[mine]["response"]["conversation"]["id"]
+    _native(client.state, "rid-" + mine, slot_key=slot.key)
+    stream = await _open(client, conversation, AS_APP, since=0)
+    assert await stream.frame() == "id: 0"
+    assert (await stream.event())["type"] == "turn.started"
+    asked = await stream.event()
+    assert (asked["type"], list(asked["data"])) == ("approval.requested", ["approval_id"])
+
+    response, body = await _cancel(client, mine, AS_APP)
+    assert (response.status, body["status"]) == (200, "cancelled")
+    await held.end()
+    decided = await stream.event()
+    assert decided["type"] == "approval.decided"
+    assert decided["data"] == {
+        "approval_id": asked["data"]["approval_id"],
+        "state": "expired",
+        "expired_reason": "turn_cancelled",
+    }
+    ended = await stream.event()
+    while ended["type"] != "turn.completed":
+        assert ended["type"] == "message.created" and list(ended["data"]) == ["item_id"]
+        ended = await stream.event()
+    assert ended["data"] == {"result": "cancelled"}
+    stream.response.close()
+
+
+# -- nobody else's --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_another_callers_conversation_is_not_found_in_every_form(client) -> None:
+    mine = await _turn(client, AS_APP)
+    others = await _turn(client, AS_OTHER_APP)
+    owners = await _turn(client, AS_OWNER)
+    unknown = "conv_" + "0" * 32
+    wanted = _same((await _get(client, AS_APP, conversation=unknown))[1])
+    assert wanted["code"] == "not_found"
+
+    for conversation in (others, owners, unknown):
+        for query, headers in (
+            ({}, AS_APP),
+            ({"since": 0}, AS_APP),
+            # Past the newest event: 410 with latest_seq on a conversation of its own.
+            ({"since": 999}, AS_APP),
+            ({"since": 0, "wait": 1}, AS_APP),
+            ({"since": 0}, {**AS_APP, **SSE}),
+            ({}, {**AS_APP, **SSE, "Last-Event-ID": "999"}),
+        ):
+            response, body = await _get(client, headers, conversation=conversation, **query)
+            assert response.status == 404, (conversation, query)
+            assert _same(body) == wanted
+    # The same cursor on its own conversation is the 410 that names the newest event.
+    response, body = await _get(client, AS_APP, conversation=mine, since=999)
+    assert (response.status, body["error"]["code"]) == (410, "resync_required")
+    assert _log(client).waits == {}
+
+    # Neither does the owner read an app's stream on this route.
+    for headers in (AS_OWNER, {**AS_OWNER, **SSE}):
+        response, body = await _get(client, headers, conversation=mine, since=0)
+        assert response.status == 404 and _same(body) == wanted
+
+
+@pytest.mark.parametrize("scopes", OTHER_CLASSES)
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.asyncio
+async def test_a_conversation_stream_needs_conversations_read(
+    client, monkeypatch, scopes, sse
+) -> None:
+    conversation = await _turn(client, AS_APP)
+    conversations = client.app[CONVERSATIONS_KEY]
+
+    def _no_read(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a refused caller must not reach the records or wait")
+
+    monkeypatch.setattr(conversations, "load", _no_read)
+    monkeypatch.setattr(conversations.events, "listen", _no_read)
+    monkeypatch.setattr(events, "_instance_stream", _no_read)
+    asking = {**_as_grant(scopes=scopes), **sse}
+    # Its own grant's conversation, with a wait and a cursor: still nothing is read.
+    response, body = await _get(client, asking, conversation=conversation, since=0, wait=30)
+    error = _contract_error(response, body, 403, "insufficient_scope")
+    assert error["message"] == "needs conversations:read"
+    assert conversations.events.waits == {}
+
+
+@pytest.mark.parametrize("scopes", [READER, *OTHER_CLASSES])
+@pytest.mark.parametrize("sse", [{}, SSE])
+@pytest.mark.asyncio
+async def test_an_app_is_refused_the_instance_stream(client, monkeypatch, scopes, sse) -> None:
+    conversations = client.app[CONVERSATIONS_KEY]
+
+    def _no_read(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a refused caller must not reach the instance stream")
+
+    monkeypatch.setattr(events, "_instance_stream", _no_read)
+    response, body = await _get(client, {**_as_grant(scopes=scopes), **sse}, since=0, wait=30)
+    _contract_error(response, body, 403, "owner_only")
+    assert conversations.events.waits == {}
+
+
+# -- each caller's own count ----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_one_apps_streams_never_refuse_another_caller(client, monkeypatch) -> None:
+    assert events.MAX_WAITING == 10
+    monkeypatch.setattr(events, "MAX_WAITING", 2)
+    mine = await _turn(client, AS_APP)
+    others = await _turn(client, AS_OTHER_APP)
+    owners = await _turn(client, AS_OWNER)
+    log = _log(client)
+
+    held = [await _open(client, mine, AS_APP) for _ in range(2)]
+    assert log.waits == {GRANT: 2}
+    for headers, query in ((AS_APP, {"since": 99, "wait": 30}), ({**AS_APP, **SSE}, {})):
+        response, body = await _get(client, headers, conversation=mine, **query)
+        if "wait" in query:
+            # A cursor that cannot be continued from is answered before any count.
+            assert response.status == 410
+            latest = body["error"]["latest_seq"]
+            response, body = await _get(client, AS_APP, conversation=mine, since=latest, wait=30)
+        error = _contract_error(response, body, 429, "concurrency_limit")
+        assert (error["limit"], response.headers["Retry-After"]) == ("event_streams", "1")
+
+    theirs = await _open(client, others, AS_OTHER_APP)
+    owner = await _open(client, owners, AS_OWNER)
+    assert log.waits == {GRANT: 2, OTHER_GRANT: 1, events.OWNER_COUNT: 1}
+    for stream in (*held, theirs, owner):
+        stream.response.close()
+    await async_wait_until(lambda: log.waits == {})
+
+
+# -- a grant paused or revoked while the request is open --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("found", "reason"), [(_credential(paused=True), ""), (None, la.REVOKED), (None, la.EXPIRED)]
+)
+@pytest.mark.asyncio
+async def test_an_open_stream_ends_and_sends_nothing_written_after(
+    client, judged_again, found, reason
+) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    stream = await _open(client, conversation, AS_APP, since=latest)
+    assert await stream.frame() == f"id: {latest}"
+
+    judged_again.update(found=found, reason=reason)
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    # Checked before the batch: the event written after the pause is never a frame.
+    await stream.ended()
+    await async_wait_until(lambda: log.waits == {})
+
+
+@pytest.mark.asyncio
+async def test_an_open_stream_ends_for_a_token_another_grant_answers(client, judged_again) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    stream = await _open(client, conversation, AS_APP)
+    await stream.frame()
+    judged_again["found"] = _credential(OTHER_GRANT)
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    await stream.ended()
+
+
+@pytest.mark.parametrize(
+    ("found", "reason", "status", "code"),
+    [
+        (_credential(paused=True), "", 403, "grant_paused"),
+        (None, la.REVOKED, 401, "token_revoked"),
+        (None, la.EXPIRED, 401, "invalid_token"),
+        (None, "", 401, "invalid_token"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_wait_answers_what_the_credential_gets_now(
+    client, judged_again, found, reason, status, code
+) -> None:
+    conversation = await _turn(client, AS_APP)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    waiting = asyncio.ensure_future(
+        _get(client, AS_APP, conversation=conversation, since=latest, wait=30)
+    )
+    await async_wait_until(lambda: log.waits == {GRANT: 1})
+    judged_again.update(found=found, reason=reason)
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    response, body = await await_until(waiting, what="the waiting request")
+    assert (response.status, body["error"]["code"]) == (status, code)
+    assert "events" not in body and log.waits == {}
+
+
+@pytest.mark.asyncio
+async def test_the_owners_wait_is_not_judged_as_an_app(client, judged_again) -> None:
+    conversation = await _turn(client, AS_OWNER)
+    log = _log(client)
+    latest = log.events_after(conversation, None, 0)["latest_seq"]
+    judged_again.update(found=None, reason=la.REVOKED)
+    waiting = asyncio.ensure_future(
+        _get(client, AS_OWNER, conversation=conversation, since=latest, wait=30)
+    )
+    await async_wait_until(lambda: log.waits == {events.OWNER_COUNT: 1})
+    log.append(conversation, event_records.TURN_COMPLETED, RESP, result="completed")
+    response, page = await await_until(waiting, what="the waiting request")
+    assert response.status == 200 and len(page["events"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_handlers_audit_row_names_ids_only(client, monkeypatch) -> None:
+    conversation = await _turn(client, AS_APP)
+    trail = Mock(spec=["log_api_access"])
+    monkeypatch.setattr(conversations, "sel", lambda: trail)
+    monkeypatch.setattr(events, "sel", lambda: trail)
+    rows = trail.log_api_access
+    response, _page = await _get(client, AS_APP, conversation=conversation, since=0)
+    assert response.status == 200
+    (row,) = [c.kwargs for c in rows.call_args_list if c.kwargs["operation"] == events.OPERATION]
+    assert row["caller"] == f"app:{GRANT}"
+    assert row["resources"] == f"conversation={conversation} found=yes"
+    rows.reset_mock()
+    response, _body = await _get(client, _as_grant(scopes="bots:wake"), conversation=conversation)
+    assert response.status == 403
+    (row,) = [c.kwargs for c in rows.call_args_list if c.kwargs["operation"] == events.OPERATION]
+    assert (row["outcome"], row["resources"], row["error"]) == (
+        "denied",
+        "stream=conversation",
+        "insufficient_scope",
+    )
+
+
+# -- the second judgement, against a real grant record ----------------------------------
+
+
+def _admitted(store, token: str):
+    request = make_mocked_request("GET", PATH, headers=_bearer(token))
+    request[CREDENTIAL_KEY] = store.verify(token)
+    assert request[CREDENTIAL_KEY] is not None
+    return request
+
+
+@pytest.fixture
+def direct(monkeypatch) -> None:
+    monkeypatch.setattr(crew_api_auth, "is_direct_local_request", lambda _request: True)
+    monkeypatch.setattr(crew_api_auth, "published_relay_caller", lambda _request: None)
+
+
+@pytest.mark.asyncio
+async def test_a_credential_that_still_holds_is_not_refused(store, clock, audit, direct) -> None:
+    tokens = _grant(store, clock, scope="conversations:read")
+    request = _admitted(store, tokens["access_token"])
+    assert await crew_api_auth.app_credential_refusal_now(request) is None
+    # A request with no app credential is its own admission's to judge.
+    assert await crew_api_auth.app_credential_refusal_now(make_mocked_request("GET", PATH)) is None
+
+
+@pytest.mark.asyncio
+async def test_a_paused_then_resumed_grant_is_judged_as_it_is_now(
+    store, clock, audit, direct
+) -> None:
+    tokens = _grant(store, clock, scope="conversations:read")
+    request = _admitted(store, tokens["access_token"])
+    assert store.update(tokens["grant_id"], pause=True, bots=None, caller="U_HOST_OWNER")
+    refused = await crew_api_auth.app_credential_refusal_now(request)
+    assert refused is not None and (refused.status, _error(refused)["code"]) == (
+        403,
+        "grant_paused",
+    )
+    audit.log_api_access.assert_called_once_with(
+        caller=f"app:{tokens['grant_id']}",
+        operation=crew_api_auth.APP_CREDENTIAL_OPERATION,
+        outcome="denied",
+        source="token_auth",
+        resources=PATH,
+        error="grant_paused",
+        forwarded=False,
+    )
+    assert store.resume(tokens["grant_id"], caller="U_HOST_OWNER")
+    assert await crew_api_auth.app_credential_refusal_now(request) is None
+
+
+@pytest.mark.parametrize("found", [None, _credential(OTHER_GRANT)])
+@pytest.mark.asyncio
+async def test_an_invalid_rechecked_credential_is_refused_and_audited(
+    store, clock, audit, direct, monkeypatch, found
+) -> None:
+    tokens = _grant(store, clock, scope="conversations:read")
+    request = _admitted(store, tokens["access_token"])
+    monkeypatch.setattr(store, "verify", lambda _token: found)
+    monkeypatch.setattr(store, "refused_as", lambda _token: ("", ""))
+
+    refused = await crew_api_auth.app_credential_refusal_now(request)
+    assert refused is not None and (refused.status, _error(refused)["code"]) == (
+        401,
+        "invalid_token",
+    )
+    assert refused.headers["X-Auth-Required"] == "true"
+    audit.log_api_access.assert_called_once_with(
+        caller=f"app:{tokens['grant_id']}",
+        operation=crew_api_auth.APP_CREDENTIAL_OPERATION,
+        outcome="denied",
+        source="token_auth",
+        resources=PATH,
+        error="token-invalid",
+        forwarded=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_grant_and_an_expired_token_are_401(store, clock, audit, direct) -> None:
+    tokens = _grant(store, clock, scope="conversations:read")
+    request = _admitted(store, tokens["access_token"])
+    clock.now += la.ACCESS_TTL_SECS + 1
+    refused = await crew_api_auth.app_credential_refusal_now(request)
+    assert refused is not None and (refused.status, _error(refused)["code"]) == (
+        401,
+        "invalid_token",
+    )
+
+    tokens = _grant(store, clock, client_id="other-desktop", scope="conversations:read")
+    request = _admitted(store, tokens["access_token"])
+    assert store.revoke_grant(tokens["grant_id"], caller="U_HOST_OWNER")
+    refused = await crew_api_auth.app_credential_refusal_now(request)
+    assert refused is not None and (refused.status, _error(refused)["code"]) == (
+        401,
+        "token_revoked",
+    )
+
+
+# -- through token auth ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("scope", ["conversations:read", "instance:read", "bots:wake"])
+@pytest.mark.asyncio
+async def test_token_auth_lets_an_app_credential_through_to_the_events(
+    store, clock, audit, scope
+) -> None:
+    token = _grant(store, clock, scope=scope)["access_token"]
+    resp, _request, ran = await _send(path=PATH, headers=_bearer(token))
+    assert (resp.status, ran) == (200, True)
+    assert audit.log_api_access.call_args.kwargs["outcome"] == "allowed"
+
+
+@pytest.mark.asyncio
+async def test_token_auth_refuses_a_credential_with_none_of_the_scopes(store, clock, audit) -> None:
+    token = _grant(store, clock, scope="responses:write")["access_token"]
+    resp, _request, ran = await _send(path=PATH, headers=_bearer(token))
+    assert (resp.status, ran, _error(resp)["code"]) == (403, False, "insufficient_scope")
+
+
+@pytest.mark.asyncio
+async def test_a_paused_grant_is_refused_on_the_events(store, clock, audit) -> None:
+    tokens = _grant(store, clock, scope="conversations:read")
+    assert store.update(tokens["grant_id"], pause=True, bots=None, caller="U_HOST_OWNER")
+    resp, _request, ran = await _send(path=PATH, headers=_bearer(tokens["access_token"]))
+    assert (resp.status, ran, _error(resp)["code"]) == (403, False, "grant_paused")
