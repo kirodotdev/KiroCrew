@@ -752,7 +752,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
         print("      git stash")
         print(f"      {rerun}")
         print("      git stash pop")
-        resp = input("  Discard these changes and update anyway? [y/N] ").strip().lower()
+        try:
+            resp = input("  Discard these changes and update anyway? [y/N] ").strip().lower()
+        except EOFError:
+            # No terminal to answer on (piped or closed stdin) reads as N.
+            print()
+            resp = ""
         if resp != "y":
             print("  Aborted. Your changes were kept; nothing was updated.")
             sys.exit(0)
@@ -885,6 +890,14 @@ def _update(force: bool = False, release: str | None = None) -> None:
                 "kiro-cli update timed out after %ss; skipping (best-effort)", exc.timeout
             )
             print("  ⚠️  kiro-cli update timed out — run manually: kiro-cli update")
+        except OSError as exc:
+            # A kiro-cli file that cannot start (truncated, wrong architecture, a
+            # script whose interpreter is gone). The checkout has already moved,
+            # so the install and the dashboard build below must still run.
+            logging.getLogger("kiro_crew.cli_server").warning(
+                "kiro-cli update could not run (%s); skipping (best-effort)", exc
+            )
+            print(f"  ⚠️  kiro-cli update could not run ({exc}) — run manually: kiro-cli update")
 
     # Ensure a supported Node.js for frontend builds
     from kiro_crew.cli import _ensure_node  # circular import: cli -> cli_server -> cli
@@ -1015,8 +1028,9 @@ def _refresh_agent_config(proj: str) -> None:
       so any prompt it asks is invisible — and with an inherited terminal it
       would block silently until the timeout. EOF on stdin makes a prompt
       return immediately instead of hanging (``_input_or_skip`` takes its
-      ``_SetupAborted`` path, which setup treats as a clean skip; a bare
-      ``input()`` gets ``EOFError``), structurally, without relying on every
+      ``_SetupAborted`` path, which exits 1 and lands on the failed-refresh
+      warning below; a bare ``input()`` gets ``EOFError``), structurally,
+      without relying on every
       prompt in setup to guard itself with an isatty check.
     * ``TimeoutExpired`` is caught. It is raised, not returned, so without a
       handler a slow refresh would traceback out of ``kirocrew update`` right

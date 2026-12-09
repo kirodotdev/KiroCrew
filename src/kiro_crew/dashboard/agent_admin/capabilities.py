@@ -39,7 +39,7 @@ def _is_valid_capability_package(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_CAPABILITY_PACKAGE_RE.match(name))
+    return bool(_VALID_CAPABILITY_PACKAGE_RE.fullmatch(name))
 
 
 def _audit_capability(operation: str, outcome: str, resource: str) -> None:

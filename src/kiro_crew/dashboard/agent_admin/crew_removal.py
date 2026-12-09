@@ -359,6 +359,8 @@ async def _remove_member_leftovers(
     crons: Any,
     actor: str,
     sessions: Any = None,
+    *,
+    state: Any = None,
 ) -> list[tuple[str, str, str]]:
     """Remove what a deleted crewmate leaves outside its config record. Never raises.
 
@@ -370,7 +372,9 @@ async def _remove_member_leftovers(
     state in memory may rewrite them), the git
     worktrees its workers ran in, and its private template copy. *cfg* is the config
     captured while the record was still in it and *bound_template* the binding
-    read inside the delete's critical section, as each step documents.
+    read inside the delete's critical section, as each step documents. *state* is
+    the gateway's dashboard state, read for which workers may still be working in
+    their own worktrees; without it (the CLI) every worker's own worktree is kept.
 
     Every step runs whatever the one before it did. Returns one
     ``(outcome, kind, detail)`` per thing touched: *outcome* is ``"removed"``,
@@ -439,7 +443,13 @@ async def _remove_member_leftovers(
     # Worktrees sit under the slug, so a slug another live crew still derives
     # keeps them, as it keeps the goal check-ins.
     from kiro_crew.crewmate_worktree import remove_for_member
+    from kiro_crew.dashboard.crewmate_worktree_scope import live_worker_keys, remove_for_deleted_bot
     from kiro_crew.members import member_slug
+
+    # Read on the loop just before the removal: a worker whose turn or start is
+    # still working in its worktree keeps it, clean or not.
+    live = None if state is None else live_worker_keys(state)
+    log = None if state is None else getattr(state, "conversation_log", None)
 
     def _trees() -> tuple[list[str], list[str]] | None:
         try:
@@ -447,7 +457,11 @@ async def _remove_member_leftovers(
         except Exception:
             logger.warning("crew delete: could not resolve the slug of %r", name, exc_info=True)
             return None
-        return ([], []) if claimed else remove_for_member(name, cfg)
+        if claimed:
+            return [], []
+        if live is None:
+            return remove_for_member(name, cfg, live)
+        return remove_for_deleted_bot(log, name, cfg, live)
 
     trees = await _drained_to_thread(_trees)
     if trees is None:
@@ -467,6 +481,36 @@ async def _remove_member_leftovers(
     elif outcome == "error":
         report.append(("failed", "private template copy", ""))
     return report
+
+
+async def _close_member_thread_workers(state: Any, name: str, cfg: KiroCrewConfig) -> None:
+    """Close the open sessions a removed Bot's threads still manage. Never raises.
+
+    The managed close the person's own close of the thread tab runs
+    (``api_chat_slot_delete``), for ``member-<slug>`` and every open
+    ``member-<slug>.memory-<store>`` thread, under the live-crew condition the other
+    leftovers use. The thread slot itself stays: a same-name adopt retires it with
+    its grant (``retire_stale_member_slot``). *state* without a slot table (the CLI,
+    ``None``) closes nothing.
+    """
+    if state is None or not hasattr(state, "_slots"):
+        return
+    try:
+        from kiro_crew.dashboard.chat_handlers import _close_managed, _conductor_line
+        from kiro_crew.members import MEMORY_STORE_SLOT_SUFFIX, member_slot_key, member_slug
+
+        slug = member_slug(name, cfg)
+        if await asyncio.to_thread(_member_slug_is_claimed, slug):
+            return
+        prefix = member_slot_key(slug) + MEMORY_STORE_SLOT_SUFFIX
+        keys = [member_slot_key(slug)]
+        keys += sorted(k for k in list(state._slots) if k.startswith(prefix))
+        for key in keys:
+            line = _conductor_line(state, key)
+            if line:
+                await _close_managed(state, key, line)
+    except Exception:
+        logger.warning("could not close the workers of removed Bot %r", name, exc_info=True)
 
 
 async def _delete_crew_member(
@@ -643,6 +687,7 @@ async def _delete_crew_member(
             getattr(state, "crons", None),
             source,
             getattr(state, "sessions", None),
+            state=state,
         )
         if ("removed", "private template copy", bound_template) in leftovers:
             clear_list_agents_cache()
@@ -650,6 +695,7 @@ async def _delete_crew_member(
                 from kiro_crew.dashboard import agent_folders
 
                 await agent_folders.announce_written(state)
+    await _close_member_thread_workers(state, name, cfg)
     return "deleted"
 
 

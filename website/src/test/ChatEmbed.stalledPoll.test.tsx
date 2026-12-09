@@ -39,12 +39,38 @@ vi.mock('../app-sdk/ChatMessageList', () => ({
   }),
 }))
 
-import ChatEmbed, { EMBED_STALL_MS, EMBED_STALL_POLL_MAX_MS, embedMissingOutageMs, embedOutageMs, embedPollInterval } from '../app-sdk/ChatEmbed'
+import ChatEmbed, {
+  EMBED_MISSING_RECHECK_MS,
+  EMBED_STALL_MS,
+  EMBED_STALL_POLL_MAX_MS,
+  embedMissingOutageMs,
+  embedOutageMs,
+  embedPollInterval,
+} from '../app-sdk/ChatEmbed'
 import { ApiError } from '../api/apiError'
 
 /** What the app API client throws for the slot route's 404 and a 500. */
 const slotNotFound = () => new ApiError(404, 'API 404: {"error":"slot not found","code":"slot_not_found"}')
 const serverError = () => new ApiError(500, 'API 500: {"error":"internal error"}')
+
+/** The poll's own delay for a healthy page (running or idle). */
+const cadence = (running: boolean) =>
+  embedPollInterval({ status: 'success', data: { running }, dataUpdatedAt: 0, errorUpdatedAt: 0 }, 0) as number
+
+/** Timed reads a running page's poll makes after the 404 stall until it
+ *  stops, from its own schedule (the mocks answer at once). Bounded by the
+ *  span the test advances, so a poll that never stops counts wrong instead of
+ *  spinning. */
+function recheckReads(): number {
+  const missing = { status: 'error', data: { running: true }, error: slotNotFound(), dataUpdatedAt: 0, errorUpdatedAt: 0 }
+  let reads = 0
+  const end = EMBED_MISSING_RECHECK_MS + EMBED_STALL_POLL_MAX_MS
+  for (let t = EMBED_STALL_MS, wait = embedPollInterval(missing, t, false, t); wait !== false && t + wait <= end; wait = embedPollInterval(missing, t, false, t)) {
+    t += wait
+    reads++
+  }
+  return reads
+}
 
 const RUNNING_PAGE = {
   messages: [{ role: 'user', content: 'hi', ts: 1 }],
@@ -224,22 +250,48 @@ describe('ChatEmbed stalled poll', () => {
     expect(screen.getByTestId('chat-message-list').dataset.announcement).toBe('You: are you there')
   })
 
-  it('stops the timed poll of a slot that answers 404 once the stall is reported', async () => {
+  it('re-checks a slot that answers 404 slowly once the stall is reported, then stops when the re-check window ends', async () => {
     mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockRejectedValue(slotNotFound())
     await mount()
     // Up to the stall point, counted from the first 404 a second in, the run
     // keeps the running cadence...
     await advance(EMBED_STALL_MS)
-    // One read a second from mount: the page, then a 404 each second after.
-    expect(mockGet.mock.calls.length).toBe(EMBED_STALL_MS / 1000 + 1)
+    // One read per running cadence from mount: the page, then a 404 each tick after.
+    expect(mockGet.mock.calls.length).toBe(EMBED_STALL_MS / cadence(true) + 1)
     expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
     await advance(2000)
     expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
-    // ...then no timed read follows, over several back-off ceilings.
+    // ...then it re-checks on its back-off until the re-check window ends...
     const atStall = mockGet.mock.calls.length
+    await advance(EMBED_MISSING_RECHECK_MS + EMBED_STALL_POLL_MAX_MS)
+    const atEnd = mockGet.mock.calls.length
+    expect(atEnd - atStall).toBe(recheckReads())
+    // ...and once the window ends no timed read follows, over several ceilings.
     await advance(EMBED_STALL_POLL_MAX_MS * 5)
-    expect(mockGet.mock.calls.length).toBe(atStall)
+    expect(mockGet.mock.calls.length).toBe(atEnd)
     expect(screen.getByTestId('chat-embed-stalled')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['9 s of 404', 0, 9000],
+    ['12 s of 404', 0, 12_000],
+    ['10 s of failed fetches, then 12 s of 404', 10_000, 12_000],
+  ])('reads the slot again and clears the notice once it answers after %s (a tab restored late)', async (_, offlineMs, missingMs) => {
+    const start = Date.now()
+    mockGet.mockResolvedValueOnce(RUNNING_PAGE).mockImplementation(() => {
+      const t = Date.now() - start
+      if (t < offlineMs) return Promise.reject(new TypeError('Failed to fetch'))
+      if (t < offlineMs + missingMs) return Promise.reject(slotNotFound())
+      return Promise.resolve(RUNNING_PAGE)
+    })
+    await mount()
+    await advance(offlineMs + missingMs + EMBED_STALL_POLL_MAX_MS * 2)
+    expect(screen.queryByTestId('chat-embed-stalled')).toBeNull()
+    expect(screen.getByText('streaming')).toBeInTheDocument()
+    // Back on the running cadence.
+    const back = mockGet.mock.calls.length
+    await advance(cadence(true) * 10)
+    expect(mockGet.mock.calls.length).toBe(back + 10)
   })
 
   it('keeps backing a 500 run off up to the ceiling, without stopping', async () => {
@@ -293,13 +345,17 @@ describe('embedPollInterval', () => {
     expect(embedPollInterval(failing, 600_000)).toBe(EMBED_STALL_POLL_MAX_MS)
   })
 
-  it('stops for a 404 when its stop clock reaches the stall, without changing the cadence clock', () => {
+  it('backs a 404 off on its stop clock from the stall, and stops when the re-check window ends', () => {
     const missing = { ...failing, error: slotNotFound() }
     expect(embedPollInterval(missing, 0)).toBe(1000)
     expect(embedPollInterval(missing, EMBED_STALL_MS - 1)).toBe(1000)
-    expect(embedPollInterval(missing, 0, false, EMBED_STALL_MS)).toBe(false)
-    expect(embedPollInterval(missing, 0, true, EMBED_STALL_MS)).toBe(false)
-    expect(embedPollInterval({ ...missing, data: undefined }, 0, false, EMBED_STALL_MS)).toBe(false)
+    expect(embedPollInterval(missing, 0, false, EMBED_STALL_MS)).toBe(EMBED_STALL_MS)
+    expect(embedPollInterval(missing, 0, true, EMBED_STALL_MS)).toBe(EMBED_STALL_MS)
+    expect(embedPollInterval({ ...missing, data: undefined }, 0, false, EMBED_STALL_MS)).toBe(EMBED_STALL_MS)
+    expect(embedPollInterval(missing, 0, false, EMBED_MISSING_RECHECK_MS - 1)).toBe(EMBED_STALL_POLL_MAX_MS)
+    expect(embedPollInterval(missing, 0, false, EMBED_MISSING_RECHECK_MS)).toBe(false)
+    expect(embedPollInterval(missing, 0, true, EMBED_MISSING_RECHECK_MS)).toBe(false)
+    expect(embedPollInterval({ ...missing, data: undefined }, 0, false, EMBED_MISSING_RECHECK_MS)).toBe(false)
   })
 
   it('backs a 500 off past the stall as before, and a success after a 404 polls again', () => {

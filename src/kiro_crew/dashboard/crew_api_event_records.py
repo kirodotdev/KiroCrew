@@ -155,7 +155,7 @@ def _checked(raw: Any, conversation_id: str, after: int) -> dict[str, Any]:
 def _number_named(text: bytes) -> int:
     try:
         line = json.loads(text)
-        number = line[_GAP] if _GAP in line else line["seq"]
+        number = _number(line)
     except (ValueError, RecursionError, KeyError, TypeError):
         return 0
     return number if _is_int(number) else 0
@@ -208,8 +208,8 @@ class EventLog:
     _promised: set[str] = field(default_factory=set)
     #: The newest number and the size of each stream file as this process last wrote it.
     _ends: dict[str, tuple[int, int]] = field(default_factory=dict)
-    #: How many requests are held open for an event now; the route counts them.
-    waits: int = 0
+    #: How many requests each caller holds open for an event now; the route counts them.
+    waits: dict[str, int] = field(default_factory=dict)
     #: What ends at the next event of a conversation, by conversation. Event-loop only.
     _waiting: dict[str, set[asyncio.Future[None]]] = field(default_factory=dict)
     _loop: asyncio.AbstractEventLoop | None = None

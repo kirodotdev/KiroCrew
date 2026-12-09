@@ -9,6 +9,7 @@ cherry count for that reason; this covers the fleet row.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from unittest.mock import AsyncMock
@@ -17,9 +18,10 @@ import pytest
 from test_dev_fleet_app_context import _fleet_with
 
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REAL_PR_STATUS_CACHED = fleet_state._pr_status_cached
-MERGED = {"number": 7, "state": "MERGED", "url": "u", "title": "T"}
+MERGED = {"number": 7, "state": "MERGED", "url": "u", "title": "T", "_base": repository.BASE_BRANCH}
 OPEN = {"number": 7, "state": "OPEN", "url": "u", "title": "T"}
 WORKTREES = [
     {"path": "/repo", "branch": "main", "is_main": True},
@@ -52,6 +54,7 @@ def _git(cwd, *args):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -168,3 +171,54 @@ class TestShippedFlag:
         contained.assert_awaited_once_with("/repo", GINFO["head_oid"], "b" * 40)
         assert row["pr"] is None
         assert row["shipped"] is False
+
+
+class TestShippedNeedsTheDefaultBase:
+    """A PR merged into another branch has not put its work on the default branch."""
+
+    @staticmethod
+    def _gh_pr_list(base):
+        row = {
+            "number": 7,
+            "state": "MERGED",
+            "url": "u",
+            "isDraft": False,
+            "title": "T",
+            "body": "",
+            "headRefOid": GINFO["head_oid"],
+            "baseRefName": base,
+        }
+
+        async def run_cmd(cmd, **_kwargs):
+            if cmd[:3] != ["gh", "pr", "list"]:
+                return 1, "", ""
+            fields = cmd[cmd.index("--json") + 1].split(",")
+            return 0, json.dumps([{k: row[k] for k in fields if k in row}]), ""
+
+        return run_cmd
+
+    async def _row_from_gh(self, monkeypatch, base):
+        monkeypatch.setattr(fleet_state, "_PR_CACHE", {})
+        monkeypatch.setattr(fleet_state, "_get_owner_repo", AsyncMock(return_value="o/r"))
+        monkeypatch.setattr(repository, "_FALLBACK_REPOS", [])
+        monkeypatch.setattr(runtime, "_run_cmd", self._gh_pr_list(base))
+        return await _row(
+            _pr_status_cached=REAL_PR_STATUS_CACHED,
+            _git_ahead=AsyncMock(return_value=2),
+            _git_info=AsyncMock(return_value=GINFO),
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_pr_merged_into_the_default_branch_is_shipped(self, monkeypatch):
+        row = await self._row_from_gh(monkeypatch, repository.BASE_BRANCH)
+        assert row["pr"]["state"] == "MERGED"
+        assert row["shipped"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_pr_merged_into_another_branch_is_not_shipped(self, monkeypatch):
+        row = await self._row_from_gh(monkeypatch, repository.BASE_BRANCH + "-release")
+        assert row["pr"]["state"] == "MERGED"
+        assert row["shipped"] is False
+
+    def test_the_prune_batch_asks_for_the_base_branch(self):
+        assert "baseRefName" in fleet_state._PR_BATCH_FIELD.split()

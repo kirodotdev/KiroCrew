@@ -72,6 +72,7 @@ import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
 import { useUpdateFlow } from './updates/updateFlow'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
+import { useUpdateRemindersMirror, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
@@ -989,7 +990,16 @@ export function useAppShell() {
   const [topbarSearchSetting] = usePersistedBool('mc-topbar-search', true)
   const paletteChordLive = usePaletteShortcutsEnabled()
   const topbarSearch = topbarSearchSetting || !paletteChordLive
-  const metrics = useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)
+  // "Remind me about updates" (Settings > About). Both readers sit below the
+  // shell's own switch reads, so they join that `['kirocrewConfig']` request
+  // and the boot order keeps its place for it.
+  // Whether the top bar draws the update pill, and so makes room for it: an
+  // update exists and the switch has not hidden it. The nav dot and the update
+  // dialogs keep reading `updateAvailable`.
+  const updatePillShown = useUpdateRemindersShown() && updateAvailable
+  // Hand the desktop shell the switch, so its system notification follows it.
+  useUpdateRemindersMirror()
+  const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
 
   // Guide facts the shell knows: the gate a guide pauses on (it never flips
@@ -1152,7 +1162,7 @@ export function useAppShell() {
 
   return {
     tabTitle,
-    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, settingsDotLabel, authRequired, terminalEnabled,
+    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, updatePillShown, settingsDotLabel, authRequired, terminalEnabled,
     gatewayStatusMsg, gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, relayRetrying, offlineCoverKind,
     focusModeChord, focusModeExitMsg, focusModeExitMsgVisible, focusChromeInert,
     terminalPoppedOut, bottomTerminalOpen, mobileConnect, mobileConnectOpen, setMobileConnectOpen,

@@ -15,9 +15,7 @@ from kiro_crew.skill_usage import SkillUsageLedger
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
 from kiro_crew.testing.wait import wait_until
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 def _make_skill(tmp_path: Path, key: str, body: str = "# Skill\nHello") -> Path:
@@ -46,9 +44,7 @@ def _make_ledger(tmp_path: Path, keys: dict[str, tuple[int, float]]) -> SkillUsa
     return SkillUsageLedger(path)
 
 
-# ---------------------------------------------------------------------------
 # Tests
-# ---------------------------------------------------------------------------
 
 
 class TestAliasFold:

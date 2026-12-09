@@ -25,6 +25,7 @@ const untrustApp = vi.fn()
 vi.mock('../api/client', () => ({
   api: {
     getApp: (...a: unknown[]) => getApp(...a),
+    listApps: async () => [],
     // The browsing sites card reads its own list; an empty one draws nothing.
     getAppBrowserSites: () => Promise.resolve({ sites: [], active: [] }),
     listRegistry: (...a: unknown[]) => listRegistry(...a),

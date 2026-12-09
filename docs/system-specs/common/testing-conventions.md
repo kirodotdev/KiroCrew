@@ -11,7 +11,7 @@
 ## File Layout
 
 Backend tests live under the roots `setup.cfg` pins in `testpaths`
-(`test` plus `src/kiro_crew/apps/builtins`): pytest recurses into
+(`test`, `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`): pytest recurses into
 `test`, so nested `test/<pkg>/test_*.py` files are collected too (for
 example `test/metrics/`, `test/e2e/`, `test/integration/`), alongside
 helper subdirectories that hold shared fixtures rather than tests (for
@@ -164,6 +164,21 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, a
   module-level `None` a function fills through `global`, or a module-level empty dict
   a function stores keys into, in `src/kiro_crew` that no floor resets).
+  A cache keyed by a path under `tmp_path` is not isolated by that key: with
+  `tmp_path_retention_policy = failed` pytest removes a passing test's `tmp_path`, and
+  it names that directory from the first 30 characters of the test's node name, so a
+  later test sharing that prefix (a parametrized sibling of a long-named test) gets the
+  same path back and reads the entry the earlier one wrote. A change that makes
+  production code READ a cache still listed in `test/process_cache_floor_baseline.txt`
+  ships its floor reset and deletes that line in the same commit: a listed cache has
+  no reset, so each new reader turns an earlier test's entry into a later test's
+  answer. Wrong: `auth.store` starts
+  answering from `_REFUSED_IN_PROCESS[(str(kas_dir), slot)]` while the name is still a
+  baseline row, so a `refused` case of a parametrized test makes the next case, given
+  the same `tmp_path`, read `sign_in_expired` with no issuer call. Right: the same diff
+  adds a `@per_test_guard` reset (`test/conftest_resets_kas_auth.py` clears it through
+  `sys.modules.get("kiro_crew.auth.store")` before and after each test) and drops the
+  baseline row.
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
@@ -501,11 +516,11 @@ Three forms satisfy the rule, and the tree has a worked example of each.
   through `coordinator.recovered`, so the parked state is one the test reads rather than
   one it must catch.
 - **Observe at the seam, so the state cannot become visible unobserved.**
-  `ops_mission_control/tests/test_policy_store.py::TestConcurrentWritesCannotRestoreAStaleCeiling::test_the_two_halves_of_the_ceiling_commit_together`
-  wraps the publish primitive and asserts every state `set_ceiling` publishes is
-  coherent. Because `atomic_write` publishes by rename, a published state is the only
-  thing an unsynchronised reader can ever see, so this proves the property for every
-  schedule instead of sampling schedules -- and needs no concurrency at all.
+  `test/test_acp_seed_provenance.py::TestProvenanceRecord::test_the_publish_happens_under_the_record_lock`
+  wraps the publish primitive and asserts every publish `record` makes happens under
+  the record lock. Because `atomic_write` publishes by rename, a published state is the
+  only thing an unsynchronised reader can ever see, so this proves the property for
+  every schedule instead of sampling schedules -- and needs no concurrency at all.
 - **Wait for a handshake the production path raises, then act.** The two cancellation
   cases above.
 
@@ -745,6 +760,19 @@ shards run it on BSD tools. This covers a workflow step the test extracts, since
 Actions runs that step on Linux but the test does not. A shell script outside
 `.github/` uses the portable form. `test/test_gnu_only_shell_usage.py` enforces both
 and holds the reviewed exceptions.
+
+A shell pipe that reads raw bytes (a blob, an image, a `head -c` slice) through
+`tr`, `sed`, `grep`, `awk`, `cut` or `wc -m` runs that tool under `LC_ALL=C`.
+GNU tools read bytes in any locale, so Linux CI is green. The macOS tools read
+input as the locale's charset, and the macOS runners use `en_US.UTF-8`. At the
+first byte that is not valid UTF-8 (a PNG's leading `0x89`), macOS `tr` prints
+`Illegal byte sequence` and stops. An `|| true` or an unchecked pipe then turns
+that into an empty result. `added-text-lines.sh` counted NUL bytes this way, so
+on macOS every binary read as text and four tests in
+`test/test_added_text_lines.py` failed on every PR the macOS suite ran on
+(#48253, fixed in #48597). A test for such a script also runs it under a UTF-8
+locale with a stand-in that fails like the BSD tool, so Linux CI catches the
+missing `LC_ALL=C` too.
 
 ### Shell stand-ins that trap a group signal
 
@@ -1052,7 +1080,7 @@ def test_the_ssh_floor_refuses_at_its_reading_bound():
 `is_denied` returns a verdict or `None`, so the plain call is the "no exception"
 check: pytest fails the test on anything it raises. Do not wrap it in a
 `try`/`except` that turns an exception into a pass. Review flags this through
-`tests-are-deterministic` item 16 in `AUTOSDE.yaml`.
+`tests-are-deterministic` item 17 in `AUTOSDE.yaml`.
 
 ### No change-detector tests
 
@@ -1205,6 +1233,26 @@ over budget.
   regenerate the snapshot and let CI run again before merging. When that window was
   missed, the late members get the real fix (a label, a rule), not a baseline row
   ([route access § The baseline](../modules/route-access.md#the-baseline)).
+- **A change to what a generator reads regenerates on current `main` right before
+  it merges.** A settings control, a route, a UI location or anything else
+  `website/scripts/gen-settings-registry.mjs` or `website/scripts/gen-ui-index.mjs`
+  reads moves a committed file (`src/kiro_crew/docs/settings-registry.generated.json`,
+  `src/kiro_crew/docs/ui-index.generated.json`, `website/src/**/*.gen.ts`). The same
+  holds for a reader an inventory test counts (`test/test_typed_words_readers.py`).
+  `main` has no merge queue and does not require a branch to be up to date, so a
+  `--check` that passed on a base from days ago still merges. Before merging, rebase
+  onto the latest `main`, run `npm run gen:settings` then `npm run gen:ui` in
+  `website/`, commit what changed, and let CI run again. In the week of 2026-11-30
+  this broke `main` three times:
+  [#42608](https://github.com/kirodotdev/KiroCrew/pull/42608) and
+  [#37658](https://github.com/kirodotdev/KiroCrew/pull/37658) were cut before
+  [#47580](https://github.com/kirodotdev/KiroCrew/pull/47580) added a field to every
+  setting, and each left the settings registry stale (fixed in
+  [#47844](https://github.com/kirodotdev/KiroCrew/pull/47844) and
+  [#48059](https://github.com/kirodotdev/KiroCrew/pull/48059)); the typed-words
+  inventory landed while a change adding three readers was open (fixed in
+  [cf5a3845d5](https://github.com/kirodotdev/KiroCrew/commit/cf5a3845d5036b6d7a932dc58dccfac63622afc1)).
+  Review notes it through AutoSDE `a-cross-file-check-reruns-on-latest-main`.
 - **Prove it with a two-branch merge.** In a scratch clone, cut two branches from one
   base, make one change of the counted class on each (different files) and update the
   record exactly as the failure message says, then merge both and run the test. It is
@@ -1444,15 +1492,15 @@ that opened it, and list the ones still open when the worker ends. A run with
 
 ## Which conftest you are standing on
 
-There are **two** testpaths (`setup.cfg`'s `testpaths = test
-src/kiro_crew/apps/builtins`) and they do **not** get the same fixtures. Know which
+There are **three** testpaths (`setup.cfg`'s `testpaths = test
+src/kiro_crew/apps/builtins src/kiro_crew/crew_image`) and they do **not** get the same fixtures. Know which
 floor is under your file before you decide what to isolate yourself:
 
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
 | `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
-| `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
+| `src/kiro_crew/crew_image/runtime/container_tests/` | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
 developer's machine rather than the correctness of one suite, so it holds for all
@@ -2168,7 +2216,7 @@ measures, never above.
   home, which the teardown floor then reports against the test (#43833, one CI run in
   ~40k tests; forced every run with a thread listing in a loop). In a
   `unittest.TestCase`, the same pin is `pytest.MonkeyPatch()` with its `undo` in
-  `addCleanup` (`test_agent_api_tool._pin_home`); it restores with one write.
+  `addCleanup`; it restores with one write.
   When you see a per-test directory appear with no test writing it, list the threads
   first: `threading.enumerate()` names the lazy resolver, the filesystem never will.
 
@@ -2261,7 +2309,7 @@ measures, never above.
 - Tests MUST NOT reconfigure or restart a real host service. This is enforced,
   not just asked for: the **rootdir** `conftest.py` (distinct from
   `test/conftest.py`, which only applies to `test/` — `testpaths` also collects
-  `src/kiro_crew/apps/builtins`) pins `$XDG_CONFIG_HOME` to a tmp
+  `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`) pins `$XDG_CONFIG_HOME` to a tmp
   dir so `dev_fleet._dropin_path()` cannot name the operator's real
   `~/.config/systemd/user/kirocrew.service.d/` (or `kirocrew-gateway.service.d/`
   on a host whose live unit has that name), and traps every stdlib
@@ -3228,6 +3276,14 @@ about the code. Each is a hermeticity gap, and each has one fix:
   made-up names for every test; a test about particular names pins its own on top, and
   the lookup's own test captures the real function at import (`_REAL_HOST_NAMES` in
   `test_slack_code_channel_board.py`).
+- **The ssh floor asks DNS whether a host name is this machine.** A name in an ssh
+  target position that the textual layers cannot place goes to
+  `argv_floor._resolved_host_verdict`, whose worker runs `getaddrinfo` on it and caches
+  the answer for the process. `_pin_host_verdicts_not_self`
+  (`test/conftest_floor_seams.py`) answers "not self" for every test, which is what DNS
+  says for a made-up name; a test of the verdict layer binds the real function back
+  (`_REAL_RESOLVED_HOST_VERDICT` in `test/denied_commands_security_helpers.py`) and
+  stubs the resolver under it.
 - **A live ssh-agent is the operator's, not the test's.** A registry git network step
   that keeps the ssh agent repairs a stale `SSH_AUTH_SOCK` from the agent sockets on the
   host (`subprocess_env._git_network_step_env`), so on a developer host with a live
@@ -5536,6 +5592,36 @@ Two rules close it:
   `Backend Tests (Windows)` shards of its own round. A recorder or spy that asserts it
   saw a call is the shape to watch for: on a host that refuses early it sees nothing.
 
+### A path a Windows helper hands to a fake
+
+On Windows `platform_compat.rmtree_force` calls `shutil.rmtree`, and the `os` calls
+its error hook makes, with the extended-length spelling of the tree
+(`\\?\C:\...`), and `Path.resolve()` can return that spelling too. A fake or an
+assert that compares such a path with `==`, `in` or `startswith` against a plain
+path never matches it. The fake then does nothing, and the test fails on the
+Windows shards alone. `test/test_snapshot_replace_db_sidecars.py` reddened main
+that way ([#48088](https://github.com/kirodotdev/KiroCrew/pull/48088)).
+
+Compare a path a fake receives, or one the code under test recorded, with
+`same_path(a, b)` from `test/path_identity.py`. On Windows it folds the `\\?\` and
+`\\?\UNC\` prefixes, then compares as `Path` does (case-insensitive there); on
+POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
+place with `platform_compat.strip_extended_length_prefix(str(path))` instead,
+which the ratchet below accepts too. Inside product code the rule is
+`strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
+`shutil` is one module for the whole process, so a fake installed for a plain
+`shutil.rmtree` caller is also what `rmtree_force` reaches: fold in every `rmtree`
+fake, not only in the ones whose caller uses `rmtree_force` today.
+
+`test/test_rmtree_fake_path_fold_ratchet.py` fails on a function installed as
+`rmtree` (`monkeypatch.setattr`, `mock.patch`, `mock.patch.object`) that compares
+its path argument without `same_path` or `strip_extended_length_prefix`. A
+comparison that cannot meet the prefix says so with `# path-fold-ok: <reason>` on
+one of its lines. The ratchet reads only the fake's own body: a path the fake
+records and the test asserts afterwards (`seen == [tree]`), a fake bound through
+`functools.partial` and a module swapped whole (`SimpleNamespace(rmtree=f)`) are
+held to this rule by review.
+
 ### A fixture written as text and compared as bytes
 
 `Path.write_text` (and `open(..., "w")`) turns every `\n` into `\r\n` on Windows. A
@@ -5853,11 +5939,12 @@ summed test seconds come out even, and a file with no weight keeps its hash
 owner. A pin only changes which shard owns a file, so a new or renamed file is
 still collected, on its hash shard. `scripts/ci_file_shard_pins.py --every-file`
 regenerates the pin file from the `linux-pytest-progress-<N>` artifacts of
-several green runs. `shard-pin-refresh.yml` does that every Monday
-(`scripts/ci_file_shard_pins_refresh.py`): from the 20 newest green full-suite
-same-repository pull-request runs on the fleet runners, it plans pins from 15
-and replays them and the checked-in pins on the 5 newest, and it pushes a branch
-for a person to merge only when the checked-in pins leave the heaviest shard over
+several green runs. `shard-pin-refresh.yml` does that every Monday for Linux
+and for Windows (`scripts/ci_file_shard_pins_refresh.py --platform`): from the
+20 newest green full-suite same-repository pull-request runs on the fleet
+runners, it plans pins from 15 and replays them and the checked-in pins on the 5
+newest, and it rewrites the platform's pin and weights files, on a branch for a
+person to merge, only when the checked-in pins leave the heaviest shard over
 1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
@@ -5871,7 +5958,8 @@ runs, the Windows pins by 20%. The Windows file stays at the 800 heaviest
 (1.06x held out, against 1.02x with every file) because the Windows leaf scope
 in `ci.yml` reads that file as its list of heavy files (`WINDOWS_LEAF_MAX_PINNED`);
 listing every file there would send any leaf diff of five or more files to the
-full suite. Regenerate the Windows file when its shards drift apart: on 10 green
+full suite, so the weekly refresh plans the 800 heaviest there too. The Windows
+file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
@@ -5888,7 +5976,8 @@ shard computes the same placement from the list, the shard count and the
 platform's weights file: `scripts/ci_file_shard_weights.txt`, or
 `scripts/ci_file_shard_weights_windows.txt` on Windows. Each holds a file's
 measured test seconds, written by `scripts/ci_file_shard_pins.py` in the same run
-as the pin file (`--weights-out` writes it alone, beside a trial `--out`). A
+as the pin file (`--weights-out` writes it alone, beside a trial `--out`), and by
+the weekly refresh whenever it rewrites the pin file. A
 listed file with no weight gets the file's median, so new files spread too. The
 weights only move a listed file between shards; a stale one costs balance, never
 a test.

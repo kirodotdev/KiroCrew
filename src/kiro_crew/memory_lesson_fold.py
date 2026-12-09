@@ -122,57 +122,79 @@ def _item(row: dict, value: object, space: Hashable | None, dim: int) -> Item | 
     )
 
 
-class _Leaders:
-    """The leaders kept so far, grouped by scope and tier, with their vectors stacked.
+#: Rules per block of the visit order; a block's rules of one scope and tier are
+#: scored against that group's kept leaders in one matrix product.
+_BLOCK = 256
 
-    :meth:`first` answers what ``leader_of(item, leaders)`` answers. One matrix
-    product per row picks the leaders whose cosine could reach the bar, and
-    :func:`same_item` still decides each of them in leader order, so a store of
-    a few hundred rules folds in milliseconds rather than one Python call per pair.
+
+class _Leaders:
+    """The leaders kept so far in one scope and tier, with their vectors stacked.
+
+    :meth:`first` answers what ``leader_of(item, leaders)`` answers. :meth:`score`
+    compares a block of rules with every leader kept before it in one matrix
+    product, so each leader's vector is read once per block rather than once per
+    rule; a leader kept inside the block is compared with one small product per
+    rule. The products only nominate: :func:`same_item` still decides each
+    candidate, in leader order. A rule whose vector cannot be compared can only
+    match a leader's text, so that leader is looked up rather than scanned for.
     """
 
-    def __init__(self, dim: int) -> None:
+    def __init__(self, size: int, dim: int, space: Hashable | None) -> None:
         self._dim = dim
-        self._groups: dict[tuple[str | None, str], dict[str, Any]] = {}
+        self._items: list[Item] = []
+        self._texts: dict[str, list[int]] = {}
+        # Vectors of an unrecorded space never compare (memory_item_identity.cosine).
+        stacked = _np is not None and dim > 0 and space is not None
+        self._matrix: Any = _np.zeros((size, dim)) if stacked else None
+        self._sims: Any = None
+        self._before = 0
 
-    def first(self, item: Item) -> Item | None:
+    def _usable(self, vector: Any) -> bool:
+        return (
+            self._matrix is not None
+            and isinstance(vector, _np.ndarray)
+            and len(vector) == self._dim
+        )
+
+    def score(self, block: Sequence[Item]) -> None:
+        """Compare *block*'s vectors with the leaders kept so far."""
+        self._before = len(self._items)
+        if self._matrix is None:
+            return
+        rows = _np.zeros((len(block), self._dim))
+        for row, item in enumerate(block):
+            if self._usable(item.vector):
+                rows[row] = item.vector
+        self._sims = rows @ self._matrix[: self._before].T
+
+    def first(self, item: Item, row: int) -> Item | None:
+        """The leader of *item*, the *row*-th rule of the last :meth:`score` block."""
         if item.user_taught:
             return None
-        group = self._groups.get((item.scope, item.tier))
-        if group is None:
-            return None
-        kept: list[Item] = group["items"]
-        vector = item.vector
-        if _np is None or not isinstance(vector, _np.ndarray) or len(vector) != self._dim:
-            return leader_of(item, kept)
-        candidates = set(group["texts"].get(item.normalized, ())) if item.normalized else set()
+        if _np is None:  # pragma: no cover - numpy is a declared dependency
+            return leader_of(item, self._items)
+        texts = self._texts.get(item.normalized, ()) if item.normalized else ()
+        if not self._usable(item.vector):
+            return self._items[texts[0]] if texts else None
+        candidates = set(texts)
         # The margin keeps a pair the matrix product rounds just under the bar;
         # same_item below is what decides it.
-        sims = group["matrix"][: len(kept)] @ vector
-        candidates.update(int(i) for i in _np.nonzero(sims >= SAME_ITEM_COSINE - 1e-6)[0])
+        bar = SAME_ITEM_COSINE - 1e-6
+        candidates.update(int(i) for i in _np.nonzero(self._sims[row] >= bar)[0])
+        if len(self._items) > self._before:
+            later = self._matrix[self._before : len(self._items)] @ item.vector
+            candidates.update(self._before + int(i) for i in _np.nonzero(later >= bar)[0])
         for index in sorted(candidates):
-            if same_item(item, kept[index]):
-                return kept[index]
+            if same_item(item, self._items[index]):
+                return self._items[index]
         return None
 
     def add(self, item: Item) -> None:
-        key = (item.scope, item.tier)
-        group = self._groups.get(key)
-        if group is None:
-            matrix = _np.zeros((16, self._dim)) if _np is not None and self._dim > 0 else None
-            group = self._groups[key] = {"items": [], "texts": {}, "matrix": matrix}
-        index = len(group["items"])
-        group["items"].append(item)
-        group["texts"].setdefault(item.normalized, []).append(index)
-        matrix = group["matrix"]
-        if matrix is None:
-            return
-        if index == len(matrix):
-            # Doubling keeps the copies linear in the number of leaders.
-            matrix = group["matrix"] = _np.concatenate([matrix, _np.zeros_like(matrix)])
-        vector = item.vector
-        if isinstance(vector, _np.ndarray) and len(vector) == self._dim:
-            matrix[index] = vector
+        index = len(self._items)
+        self._items.append(item)
+        self._texts.setdefault(item.normalized, []).append(index)
+        if self._usable(item.vector):
+            self._matrix[index] = item.vector
 
 
 def fold_pairs(
@@ -193,9 +215,8 @@ def fold_pairs(
     visit = sorted(
         entries, key=lambda entry: (authority(entry[0]), position.get(id(entry[0]), len(position)))
     )
-    leaders = _Leaders(dim)
-    values: dict[str, Any] = {}
-    pairs: list[tuple[str, str]] = []
+    rows: list[tuple[Item, Any]] = []
+    sizes: dict[tuple[str | None, str], int] = {}
     for row, _ in visit:
         try:
             value = json.loads(row["value_json"])
@@ -204,11 +225,31 @@ def fold_pairs(
         item = _item(row, value, space, dim)
         if item is None or not item.key:
             continue
-        leader = leaders.first(item)
-        clause = _clause(value, item.key)
-        if leader is None or clause not in ("", _clause(values[leader.key], leader.key)):
-            leaders.add(item)
-            values[item.key] = value
-            continue
-        pairs.append((leader.key, item.key))
+        rows.append((item, value))
+        sizes[(item.scope, item.tier)] = sizes.get((item.scope, item.tier), 0) + 1
+    # A row is only ever folded into a leader of its own scope and tier.
+    leaders = {group: _Leaders(size, dim, space) for group, size in sizes.items()}
+    values: dict[str, Any] = {}
+    pairs: list[tuple[str, str]] = []
+    for start in range(0, len(rows), _BLOCK):
+        block = rows[start : start + _BLOCK]
+        # Each group's rules in the block are scored together before any is decided;
+        # they are then decided one at a time, in visit order.
+        members: dict[tuple[str | None, str], list[Item]] = {}
+        slots: list[int] = []
+        for item, _ in block:
+            group = members.setdefault((item.scope, item.tier), [])
+            slots.append(len(group))
+            group.append(item)
+        for key, items in members.items():
+            leaders[key].score(items)
+        for (item, value), slot in zip(block, slots, strict=True):
+            kept = leaders[(item.scope, item.tier)]
+            leader = kept.first(item, slot)
+            clause = _clause(value, item.key)
+            if leader is None or clause not in ("", _clause(values[leader.key], leader.key)):
+                kept.add(item)
+                values[item.key] = value
+                continue
+            pairs.append((leader.key, item.key))
     return pairs

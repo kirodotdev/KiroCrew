@@ -35,6 +35,7 @@ from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew import sandbox
 from kiro_crew.mcp_gateway import claim as claim_mod
+from kiro_crew.mcp_gateway import control_proof
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import launch_approval, runtime_confinement
 from kiro_crew.mcp_gateway.daemon import control, session_describe
@@ -109,7 +110,9 @@ def _claim(pid: int = RUNTIME_PID, token: str = TOKEN, confined: bool = True) ->
     frame["pid_start_id"] = None
     if confined:
         frame["confined"] = True
-    return frame
+    # Signed again over the edited fields, as a local CLI's own frame would be.
+    frame.pop(control_proof.PROOF_FIELD, None)
+    return control_proof.sign(frame)
 
 
 def _not_the_owner(monkeypatch) -> None:

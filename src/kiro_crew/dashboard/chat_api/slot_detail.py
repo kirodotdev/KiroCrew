@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         _slots_serialization_note,
         carry_provenance,
         chunk_generation,
+        default_row_cls,
         deny_app_slot_access,
         effective_session_key,
         folder_principal,
@@ -952,7 +953,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                         fresh = disk_msgs[len(current_mem) :]
                         for msg in fresh:
                             role = msg.get("role", "assistant")
-                            cls = msg.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
+                            cls = msg.get("cls") or default_row_cls(role)
                             content = msg.get("content", "")
                             if role != "user":
                                 content, _ = redact_exfiltration_urls(content)
@@ -1349,6 +1350,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     key = slot.key
     workspace = slot.workspace
     turn_running = slot.turn_running
+    # ``turn_running``, not ``running``: a turn still waiting for admission has none.
+    live_thinking = ""
+    if turn_running:
+        live_thinking = slot._live_thinking.text
     verdict_key = slot_history_key(slot)
     running = slot.running
     from kiro_crew.shared_crew.admission_entry import admission_pending
@@ -1396,6 +1401,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     # three restore marks because it reads them for `restored` and `held`
     # (`is_held_queue_entry`).
     from kiro_crew.dashboard.slot_queue_repository import (
+        PUT_BACK_KEY,
         RESTORED_BOOT_ACCEPTED_KEY,
         RESTORED_QUEUE_KEY,
         RESTORED_SEND_CHOSEN_KEY,
@@ -1412,6 +1418,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
             RESTORED_QUEUE_KEY: q.get(RESTORED_QUEUE_KEY, False),
             RESTORED_SEND_CHOSEN_KEY: q.get(RESTORED_SEND_CHOSEN_KEY, False),
             RESTORED_BOOT_ACCEPTED_KEY: q.get(RESTORED_BOOT_ACCEPTED_KEY, False),
+            PUT_BACK_KEY: q.get(PUT_BACK_KEY),
             **({"edit_rev": q["edit_rev"]} if isinstance(q.get("edit_rev"), int) else {}),
         }
         for q in slot._queue
@@ -1552,6 +1559,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
                 "activity": activity,
+                **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
             }
         )
         tail = json.dumps(

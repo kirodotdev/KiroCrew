@@ -316,10 +316,7 @@ def _container_env_names() -> set[str]:
         pathlib.Path(__file__).resolve().parents[1]
         / "src"
         / "kiro_crew"
-        / "apps"
-        / "builtins"
-        / "aws_control"
-        / "crew"
+        / "crew_image"
         / "runtime"
         / "container"
         / "common"

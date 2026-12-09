@@ -325,12 +325,22 @@ it as a user alias. A `gh` verb outside gh's list is not refused yet. The repo's
 `is_sensitive_bash_command` does not cover this — it allows `gh pr merge`.
 
 **What that leaves un-confined, stated plainly.** The denylist gates the command a request
-ASKS for, not what that command then does, so it is a first barrier and not a boundary:
+ASKS for, not what that command then does, so it is a first barrier and not a boundary. It
+reads the wrappers it knows, including `script -c` and every unique prefix of `script
+--command` (`--comm=`, `--c`), but a nested interpreter (`python3 -c`, a script file), a
+command name held in a variable (`G=gh; $G …`) or `find -exec` still runs a denied command
+past it. Those are known bypasses, not gaps to close here:
 
-* **Credentials ARE confined.** Under `sandboxed_spawn_argv(mode="strict")` a NESTED process
+* **Credentials are confined only on the subprocess fallback.** Under
+  `sandboxed_spawn_argv(mode="strict")` (the `AgentRunner` fallback) a NESTED process
   sees `~/.aws`, `~/.config/gh` and `~/.docker` as empty on a host where they are populated,
   and `~/.ssh` exposes only `known_hosts` (host-key verification needs it) while `id_rsa` and
   `*.key` stay hidden. A nested `gh auth status` reports "not logged into any GitHub hosts".
+  Nothing selects that fallback. The runner runs through `SessionAgentRunner` and is
+  built only under an effective `strict` sandbox or with `acceptUnsandboxedAgentRisk`
+  (D-137). A watcher also runs through `SessionAgentRunner`, needs `gh` to read PR state,
+  and gets the owner's sandbox tier; on the default `standard` tier `~/.config/gh` is
+  visible to it, which `watcherAcceptEgressRisk` acknowledges.
 * **Network egress is NOT confined.** The sandbox never enters a network namespace —
   `CLONE_NEWNET` appears nowhere in `sandbox.py`, and its own docstring explains that agentic
   commands need reachable networking. `curl`/`wget`/`nc` are denied, but `python helper.py` is
@@ -1090,7 +1100,7 @@ path separators before the key is ever sent, so the two gates agree.
 
 **Pinned invariants.**
 
-- `GET /findings/{fp}` joins evidence by the target's BASENAME slug (`mod_py_Sym`, matching `proposer._short`), so a nested target like `src/pkg/sub/mod.py::Sym` shows its `signature`/`hypothesis`. (D-1)
+- `GET /findings/{fp}` joins evidence by the target's BASENAME slug (`mod_py_Sym`, matching `proposer._short`), so a nested target like `src/pkg/sub/mod.py::Sym` shows its `signature`/`hypothesis`. An id that ends in the proposer's digest of a target the finding's history names is its own, however the slug spells the name; any other id joins by the slug only when it predates the digest, so `util.py::parse` never shows `util.py::parse_url`'s evidence and a bug finding on `a/util.py::f` never shows a perf finding's on `b/util.py::f` (one kind on one basename and symbol is one finding). The progress chart's pull request link joins the same way. (D-1)
 - The direct-commit queue copy writes `<fp>.pr.md`, the name every reader opens; a structural test pins that no non-test source writes `.cr.md`. (D-24)
 - `results.tsv` cells collapse tab, CR and LF to a space (`_cell`); the unaltered value is kept in `candidates.jsonl`. (D-35)
 - Workspace keys include a digest of the repository identity, so repositories that slug alike (`owner/a-b`, `owner/a_b`) get distinct workspaces, while `origin/main` and `main` still share one. (D-85)
@@ -1113,18 +1123,28 @@ Three tiers, each where it fits:
    each with its own immutable member ID and empty V2 memory store. The app keeps
    the role-to-ID mapping at `<home>/apps/auto-improvement/data/crew.json`;
    re-enabling preserves owner edits, rules and memory, and follows member renames.
-   A missing recorded member or store, an occupied foreign name or an incompatible
-   template refuses initialization.
+   A role whose recorded member is no longer in config (the owner deleted it, or a
+   config rewrite lost its row) is provisioned afresh on the next start or run, as
+   on the first enable, and only that role's mapping is rewritten; the healthy role
+   keeps its ID, and one warning names the re-created role. Refusing instead would
+   fail `on_startup` on every retry until the mapping was edited by hand. A load that
+   dropped an `agents` entry or could not read a whole config file is not proof of a
+   deletion, so it still refuses. A recorded member whose store is missing or whose
+   owner or template changed, and a foreign Bot under a canonical name, refuse
+   initialization.
    Disable and uninstall retain the members and their history.
    [Owner recovery](../../../src/kiro_crew/apps/builtins/auto_improvement/docs/MANUAL.md#recover-a-missing-or-changed-member)
    restores an intact member's template through the existing editor, retaining its
-   identity. Fresh replacement requires a stopped gateway and backups of `config.json`
-   and `crew.json`: the owner frees any canonical-name collision by renaming the
-   `agents` key and its store's descriptive `owner_member` label, preserving the
-   existing IDs and store binding, then removes only the broken role mapping.
-   Re-enabling provisions that role afresh while preserving the healthy role's ID
-   and renamed label. Retained memory, manual documents and transcripts remain
-   associated with the old identity and are never transferred to the replacement.
+   identity. Replacing a member whose store is missing requires a stopped gateway and
+   backups of `config.json` and `crew.json`: the owner frees any canonical-name
+   collision by renaming the `agents` key and its store's descriptive `owner_member`
+   label, preserving the existing IDs and store binding, then removes only the
+   broken role mapping. Re-enabling provisions that role afresh while preserving the
+   healthy role's ID and renamed label. Either way, retained memory, manual
+   documents and transcripts remain associated with the old identity and are never
+   transferred to the replacement: the old store is never bound to the new member,
+   and while its record is kept it reserves the old ID, so the new member gets
+   another.
    `backend/crew.py` owns provisioning and binds the gateway session runtime.
    `spine/crew_runner.py` assigns discovery to the Scout and bug/performance
    authoring to the Engineer. Each member is governed under its own member alias,
@@ -1439,8 +1459,8 @@ app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 2, the level of the
-`ctx.lifecycle` admission its run start uses, so a host whose record is builtin-owned
+`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 36, the level of the
+`permissions.members` grant its `app.json` declares, so a host whose record is builtin-owned
 swaps it in place onto that tree at a restart, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`; the rail keeps `/auto-improvement` and the `Brain` glyph.
 The repository's `app.json` declares the same `permissions`, `agents` and `skills` as the

@@ -377,8 +377,7 @@ are the EARLIEST dispatches and the omitted ones are the newest. That is why the
 children on a long session are the omitted ones, and why a surface saying which rows it has
 must say the first ones, not the most recent. Evicting a closed row to admit a new dispatch
 would keep the table nearer the children a reader can still act on; it is deliberately not
-done here, because it changes what the stored state means and every other cap in this module
-refuses rather than evicts.
+done here, because it changes what the stored state means.
 
 **A closer with no row still bills into the totals.** `subagent/completed` and
 `subagent/failed` move `totals.<outcome>` whether or not a row exists for their `agent_id`,
@@ -429,8 +428,8 @@ reopened.
 | `objects` | The newest `object/observed` record per subject and producer, so the conductor Board draws a pull request's state with its read time and no network read: `latest` (`{target: {producer: {kind, facts, observed_at}}}`) and `omitted` (subjects evicted). It keeps up to `OBJECTS_TARGET_LIMIT` subjects, the least recently observed evicted first, re-clamps every cell, and drops facts wider than `OBJECTS_FACTS_BYTES` whole (`crew_log/projection_objects.py`). Read over the slot's units in succession, like `goal`. |
 | `worker` | INTERNAL, bound by no page and served by no route: one worker's `row` and the `parent` its first opener named, folded over that worker's own units (`worker_units`); the per-worker part `workers` merges. Lazy. |
 | `waiting` | What a Bot waits on the person for, from the newest `dashboard/waiting_changed` snapshot: `items` (newest first), `count` (how many wait in all, from the snapshot's `total`), `omitted` (how many the list cut; each item's `options_omitted` likewise for its choices), `newest` (the newest item's text, `""` when nothing waits) and `changes`. It keeps up to `CREWMATE_WAITING_LIMIT` items, the same bound the producer cuts at, and `CREWMATE_OPTION_LIMIT` choices each. |
-| `workers` | The worker sessions a Bot created with `session_create`, newest first: `items` (each with `slot`, `task` -- from the FIRST user message only, `""` when that message carries `chunks` instead of `text`; the line of what it was given that names the ask: a `TASK:` or `GOAL:` heading, else the first line past the relay's provenance line and a leading `You are ...` role preamble --, `state`, `agent`, `started_at`, `last_activity_at`, `last_said` -- the last line of its newest reply, `""` when that reply was too long for one entry and carries `chunks` instead of `text` --, `report` and `report_status` from its own work report, `turns`, `stop_reason`, `closed_reason`), `counts` per state, `total` and `omitted`. Two folds merged at read (`read_slot_projection` → `_read_workers` → `merge_render`): `workers` reads `session/spawned` in the Bot's OWN units (its creates, under the cap), and the internal `worker`, one slot-memo cell per child, reads that child's own units in `previous_sid` succession order (`units_in_succession`), its first unit (which holds the task) and its newest `WORKERS_UNITS_PER_CHILD` while its creator still holds it and every unit once the session tree's current parent is not its creator -- released, or released and then adopted (`worker_units`, `_let_go`) -- so one worker writing continues its own cell, the others answer warm, and a released worker stays `released`. The merged revision is minted fresh whenever any part's moves, and one Bot's whole merged read, parts and revision, runs under its own lock (`_WORKERS_READ_LOCKS`), so a read that captured older parts never gets the higher revision. Until the session tree is seeded for the current store (`tree_seeded`), it names no children and no creator, and the read is served at revision 0, so the provisional value never outranks the one read after the seed. A worker's own `progress` report after a `done` or `blocked` one puts the row back to what its turns say. The children are the newest `2 * WORKERS_LIMIT` the session tree's creation records name, and a worker is drawn when the Bot's log holds its create or its own `session/opened` names the Bot as `parent`. From the worker's log: `turn/started`, `turn/completed`, `message/received`, `message/sent`, `work/recorded` (actor `worker`), `session/closed`, `session/released` and `session/adopted` (one naming a parent other than the worker's creator reads `released`, released first or not). Task, reply, report and close lines keep up to `WORKERS_TEXT_LIMIT` characters and end in "…" when cut. States: `starting`, `running`, `idle` (between turns), `done` and `blocked` (only from the worker's own report), `failed` (a `stop_reason` that `metrics.turns.turn_outcome` classifies as anything but `ok`, `cancelled`, `tool_stall` or `stale_recover` -- a timeout, an error, an interrupt; those four leave it `idle`), `closed`, `released`. Whether a worker FINISHED its task is not in the log without a `done` report, so such a worker reads `idle`. The eager path routes a worker's entry to its creator's cell (`eager._creator_slot`). It keeps up to `WORKERS_LIMIT` rows and `WORKERS_TEXT_LIMIT` characters per cell. |
-| `workstreams` | The project report: every board this slot's own log holds (its own and the sub-boards relayed into it), keyed by `(slot, generation)`, each task costed by the credits of the worker session bound to it. It reads `work/recorded`, `work/charged`, `session/opened` and the three turn closers, and counts board, task and spender overflow rather than dropping it silently. A board's `needs_you` and each task row's `awaits_person` use the Board's own rule (`awaits_person`): an open item the conductor asked the person about after its last report (the fold's `asked`; a baseline reads it from the record's `written_at`), with no `decide` or `steer` after that `ask`, whatever the report said. The fold has no live session state, so a worker mid-turn still counts here. |
+| `workers` | The worker sessions a Bot created with `session_create`, newest first: `items` (each with `slot`, `task` -- from the FIRST user message only, `""` when that message carries `chunks` instead of `text`; the line of what it was given that names the ask: a `TASK:` or `GOAL:` heading, else the first line past the relay's provenance line and a leading `You are ...` role preamble --, `state`, `agent`, `started_at`, `last_activity_at`, `last_said` -- the last line of its newest reply, `""` when that reply was too long for one entry and carries `chunks` instead of `text` --, `report` and `report_status` from its own work report, `turns`, `stop_reason`, `closed_reason`), `counts` per state, `total` and `omitted`. Two folds merged at read (`read_slot_projection` → `_read_workers` → `merge_render`): `workers` reads `session/spawned` in the Bot's OWN units (its creates, under the cap), and the internal `worker`, one slot-memo cell per child, reads that child's own units in `previous_sid` succession order (`units_in_succession`), its first unit (which holds the task) and its newest `WORKERS_UNITS_PER_CHILD` while its creator still holds it and every unit once the session tree's current parent is not its creator -- released, or released and then adopted (`worker_units`, `_let_go`) -- so one worker writing continues its own cell, the others answer warm, and a released worker stays `released`. The merged revision is minted fresh whenever any part's moves, and one Bot's whole merged read, parts and revision, runs under its own lock (`_WORKERS_READ_LOCKS`), so a read that captured older parts never gets the higher revision. Until the session tree is seeded for the current store (`tree_seeded`), it names no children and no creator, and the read is served at revision 0, so the provisional value never outranks the one read after the seed. A worker's own `progress` report after a `done` or `blocked` one puts the row back to what its turns say. The children are the newest `2 * WORKERS_LIMIT` the session tree's creation records name, and a worker is drawn when the Bot's log holds its create or its own `session/opened` names the Bot as `parent`. From the worker's log: `turn/started`, `turn/completed`, `message/received`, `message/sent`, `work/recorded` (actor `worker`), `session/closed`, `session/released` and `session/adopted` (one naming a parent other than the worker's creator reads `released`, released first or not). A `session/closed` with reason `reset` between turns is the process recycle `SessionManager.reset` makes while the session goes on (the idle sweep, a provider reload, a model switch), so it leaves the row, and its `last_activity_at`, as its turns and reports put it; one that cuts a running turn short, and every other reason, reads `closed`. Task, reply, report and close lines keep up to `WORKERS_TEXT_LIMIT` characters and end in "…" when cut. States: `starting`, `running`, `idle` (between turns), `done` and `blocked` (only from the worker's own report), `failed` (a `stop_reason` that `metrics.turns.turn_outcome` classifies as anything but `ok`, `cancelled`, `tool_stall` or `stale_recover` -- a timeout, an error, an interrupt; those four leave it `idle`), `closed`, `released`. Whether a worker FINISHED its task is not in the log without a `done` report, so such a worker reads `idle`. The eager path routes a worker's entry to its creator's cell (`eager._creator_slot`). It keeps up to `WORKERS_LIMIT` rows and `WORKERS_TEXT_LIMIT` characters per cell. |
+| `workstreams` | The project report: every board this slot's own log holds (its own and the sub-boards relayed into it), keyed by `(slot, generation)`, each task costed by the credits of the worker session bound to it. It reads `work/recorded`, `work/charged`, `session/opened` and the three turn closers, and counts board, task and spender overflow rather than dropping it silently. At `WORKSTREAMS_SPENDER_LIMIT` spend rows, a newly bound worker takes the place of the first-stored row no held task is bound to; a worker no task is bound to, or one that finds every row bound, is refused. Each dropped row and each refused charge adds one to `spenders_omitted`. A board's `needs_you` and each task row's `awaits_person` use the Board's own rule (`awaits_person`): an open item the conductor asked the person about after its last report (the fold's `asked`; a baseline reads it from the record's `written_at`), with no `decide` or `steer` after that `ask`, whatever the report said. The fold has no live session state, so a worker mid-turn still counts here. |
 
 No fold interprets `card/*` or `guide/*`. They are declared in the type registry, so
 every fold's `known=` vocabulary includes them and a log holding them folds as
@@ -561,7 +560,11 @@ them, with the same ordinal bases, so a long-lived slot does not refold its whol
 history on every rollover. With no warm cell, the savepoint beside the newest unit is
 tried first, then the one beside the newest OLDER unit that has one (a restart after a
 rollover): it is admitted on the unit list it was written for and carried over the
-later units the same way. Any other change to the unit list, a unit whose seq went
+later units the same way. Only the `OLDER_SAVEPOINT_PROBES` (8) units before the newest
+are looked beside, by this read and by the shared prime's start: every unit keeps its own
+savepoint, and when none admits (a fold whose stored shape changed refuses them all) a
+slot that ran under 115 sessions read 115 files per fold per pass. That was most of a
+24 s cold Dashboard read of such a slot on a gateway; with the bound the read took 4 s. Any other change to the unit list, a unit whose seq went
 backwards, growth in any unit but the held newest, a cut count that moved, a prefix that
 hashes differently, or a cold memo each force a full refold, because each would
 otherwise be a wrong answer rather than a slow one.
@@ -1137,7 +1140,7 @@ decide which unit applies last. A wake enqueued first can be folded on the other
 while this unit is still unordered -- and the `panel` fold takes the newest entry whole, so
 it would serve a retired session's panel as the current one.
 
-**A full queue DROPS and counts (`eager_dropped`), and never waits.** Same posture the
+**A full queue DROPS and counts (`dropped_wakes`), and never waits.** Same posture the
 emitter takes about its own buffer: a slow consumer must cost currency, not turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,
@@ -1417,8 +1420,20 @@ cell that is warm, resumed beside an older unit, or alone in its group takes its
 pass, and its lock is released before the walk. Every cell the walk holds is marked cold
 while held, so a `cold=False` read of it answers "not ready" at once. If the shared walk
 raises, nothing is installed and each cell folds alone. While the backfill child is
-usable (the gateway default), only the resumed cells share; the cold cells are left to
-the child, which still folds one cell per run.
+usable (the gateway default), the resumed cells share that walk in the gateway, and the
+cells still cold after it go to ONE child together (`slot_backfill_child.backfill_group`),
+which folds them over one walk and stages a savepoint for each. A cell is handed to a
+shared child once per prime run; a cell whose file that child did not stage takes its own
+child, as a lone cold cell does.
+
+Siblings are queued in time for this because one reader's subscriptions are scheduled as
+one batch: `DashboardFeed.subscribe` runs its baseline subscriptions inside
+`slot_prime.batched()`, which marks each cold cell running at once and submits the primes
+only when the block ends. Without it the prime thread started the first cell while the page
+was still subscribing the rest, so a page binding `work`, `workstreams` and `agentic` paid
+three walks (and, in the gateway, two children and a third cold fold on the request thread).
+`member_dashboard.read_fields` subscribes the `agentic` fold with the rest when the page has
+agentic fields, so it is primed in the same batch.
 
 The dashboard's `CrewLogPublisher` holds `FOLD_ADVANCED` scoped to `session`, an
 unfiltered `TREE_ADVANCED`, and its slot subscriptions (`sync_slot_subscriptions`): one
@@ -2312,7 +2327,10 @@ now, exactly as for a savepoint the gateway wrote. A refused file is a refused s
 the read goes on as before. A unit being removed refuses the lease and the staged file is
 deleted; a staged file never admitted is deleted after `STALE_STAGED_SECS` (1 h) by the
 next backfill. At most one child runs per process; three failures in a row turn it off for
-the process with one WARNING; `KIROCREW_SLOT_BACKFILL_CHILD=0` keeps it off.
+the process with one WARNING; `KIROCREW_SLOT_BACKFILL_CHILD=0` keeps it off. The request on
+the child's stdin is `{"home", "slot", "folds"}`: with more than one fold the child primes
+them together (`prime_slot_projections`) before reading each, so one child start, one
+listing of the session units and one walk serve every fold it was asked for.
 
 **Beside the session folds' `projections/`, never inside it.** The kernel store derives a
 file name from the fold name alone, and `tools` is read both as a session fold and as a

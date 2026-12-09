@@ -80,6 +80,8 @@ from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.acp.client import AcpError, AcpProcessDied
 from kiro_crew.agent_sdk import AgentTurnUsage
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_CLASS_CANCELLED,
+    STOP_CLASS_STALLED,
     STOP_REASON_MAX_TOKENS,
     STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
@@ -148,7 +150,7 @@ from kiro_crew.constants import (
     UNVERIFIED_MODEL_NOTE,
 )
 from kiro_crew.context import ContextBuilder, session_store_for_turn
-from kiro_crew.context_management import summarize_result
+from kiro_crew.context_management import kept_answer, summarize_result
 from kiro_crew.cron import (
     _AUTO_PAUSE_THRESHOLD,
     _SUBPROC_CLEANUP_ALLOWANCE_SECS,
@@ -600,6 +602,7 @@ from kiro_crew.slack.gateway_runtime.nudge_channel_fire import (
     _NUDGE_TURN_TIMEOUT,
     _delivery_result,
     _DmDispatchAdapter,
+    _error_after_text_notice,
 )
 from kiro_crew.slack.gateway_runtime.process_entry import (
     _SIGNING_KEY_PREFLIGHT_TIMEOUT_SECS,

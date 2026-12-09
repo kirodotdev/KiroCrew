@@ -293,8 +293,13 @@ def _dir_fingerprint(directory: Path) -> Tuple:
     return tuple(sig)
 
 
-def _fallback_profile(name: str) -> Profile:
-    """The profile substituted for a stem whose FILE is unusable.
+def _unusable(path: Path, cause: str) -> str:
+    """The ``fallback_reason`` for the profile file at *path*, unusable because of *cause*."""
+    return f"profile {path.stem!r} is unusable: {cause}, so this is denied until {path} is fixed"
+
+
+def _fallback_profile(name: str, why: str = "") -> Profile:
+    """The profile substituted for a stem whose FILE is unusable; *why* is its ``fallback_reason``.
 
     Defaults to the most-restrictive :func:`deny_all_profile` (Validation rule 5):
     an unreadable / unparseable / broken-``extends`` profile denies its surface
@@ -321,10 +326,10 @@ def _fallback_profile(name: str) -> Profile:
         ceiling = getattr(current_context(), "governance", None)
         declared = getattr(ceiling, "fallback_profile", None) if ceiling is not None else None
         if declared is not None:
-            return replace(declared, name=name)
+            return replace(declared, name=name, fallback_reason=why)
     except Exception:
         logger.debug("fallback profile lookup unavailable; using deny-all", exc_info=True)
-    return deny_all_profile(name)
+    return replace(deny_all_profile(name), fallback_reason=why)
 
 
 # Monotonic counter of profile-layer RECOMPOSES, bumped by ``ProfileStore._ensure_fresh``
@@ -788,7 +793,7 @@ class ProfileStore:
                 #     fleet boot-aborts via assert_profiles_within_ceiling; a
                 #     standalone host tolerates it (lenient, no crash).
                 prior = prior_by_name.get(stem)
-                fallback = _fallback_profile(stem)
+                fallback = _fallback_profile(stem, _unusable(path, "the file could not be read"))
                 if prior is not None and prior.bind is not None:
                     logger.warning(
                         "profile %s is present but unreadable; denying its surface "
@@ -833,7 +838,7 @@ class ProfileStore:
                 # else the prior entry's bind. Only when NEITHER yields a bind is it an
                 # UNBOUND deny-all recorded as unrecoverable (governed fleet
                 # boot-aborts; standalone tolerates).
-                fallback = _fallback_profile(stem)
+                fallback = _fallback_profile(stem, _unusable(path, "it is not a valid profile"))
                 salvaged = _salvage_bind(data)
                 if salvaged is None:
                     prior = prior_by_name.get(stem)
@@ -874,7 +879,19 @@ class ProfileStore:
                     # the gate would fall through to the policy ceiling ALONE —
                     # bypassing the operator's narrowing (fail-OPEN).  Mirrors the
                     # Pass-1 parse-error branch's ``_salvage_bind`` invariant.
-                    fallback = _fallback_profile(name)
+                    which = (
+                        "does not exist"
+                        if parent is None
+                        else "extends a profile itself (a profile can only extend one that "
+                        "extends nothing)"
+                    )
+                    fallback = _fallback_profile(
+                        name,
+                        _unusable(
+                            directory / f"{name}.json",
+                            f"it extends {profile.extends!r}, which {which}",
+                        ),
+                    )
                     if profile.bind is not None:
                         fallback = replace(fallback, bind=profile.bind)
                     by_name[name] = fallback
@@ -1082,6 +1099,22 @@ def fallback_profile_names() -> "frozenset[str]":
     if not _store().resolved():
         return frozenset()
     return _store().snapshot().fallback_profiles
+
+
+def profile_load_failed() -> bool:
+    """Whether a present profile, or the profiles dir, could not be loaded.
+
+    True for any fallback substitution or unrecoverable file, including one whose
+    bind was lost with it, so no surface resolves to it and its pins are unknown.
+    Off the event loop the store is refreshed first, as ``resolve_active_scope``
+    does, and a store that cannot be resolved counts as failed. On the loop only
+    the published snapshot is read, so the loop never walks the profiles dir.
+    """
+    store = _store()
+    if not _on_event_loop() and not store.resolved():
+        return True
+    snap = store.snapshot()
+    return bool(snap.fallback_profiles or snap.unrecoverable)
 
 
 def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":

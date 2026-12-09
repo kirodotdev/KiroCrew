@@ -538,7 +538,8 @@ def _is_test_module(rel: str) -> bool:
         return True
     if rel.startswith("test/"):
         return not rel.startswith("test/workflows/malicious/")
-    return rel.startswith("src/kiro_crew/apps/builtins/") and ("/tests/" in rel or "_tests/" in rel)
+    in_tree = rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/"))
+    return in_tree and ("/tests/" in rel or "_tests/" in rel)
 
 
 def scan(texts: dict[str, str]) -> Scan:
@@ -602,9 +603,7 @@ def tree_texts() -> dict[str, str]:
     return texts
 
 
-# ---------------------------------------------------------------------------
 # the rule, on planted modules: every way in, and the shapes that are not one
-# ---------------------------------------------------------------------------
 
 _HELPERS = textwrap.dedent("""
     import functools
@@ -814,9 +813,7 @@ def test_a_fixture_from_either_of_two_modules_of_one_name_is_read(holder: str) -
     assert len(scan(texts).offenders()) == 1
 
 
-# ---------------------------------------------------------------------------
 # the tree
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")

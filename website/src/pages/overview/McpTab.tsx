@@ -15,6 +15,7 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import McpSwitchAllMenu from './McpSwitchAllMenu'
+import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
 import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
@@ -33,8 +34,10 @@ import SortableHeader from '../../components/SortableHeader'
 import { connectionProviderForServer, providerOwningRow, vendorPendingProviderForServer } from '../connections/registry'
 import { settingsPath } from '../../components/settingsPath'
 import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
-import McpRowSignIn, { CrewSignInSettingLink, type McpSignInTarget } from './McpRowSignIn'
-import McpToolsPanel from './McpToolsPanel'
+import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
+import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
+import McpLastFailure from './McpLastFailure'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 
 import { i18nT } from '../../i18n/t'
@@ -823,10 +826,12 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     setApplyMsg('')
   }
 
+  const probeRound = useMcpProbeRound(queryClient)
   const probe = useMutation({
     mutationFn: () => api.mcpProbe(),
+    onMutate: probeRound.start,
     onSuccess: (data) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], data)
+      probeRound.writeRound(data)
       // These rows are a fresh check, so a Retry server failure notice that
       // said "the status shown is from the last check" is no longer true.
       // Only a FAILED Retry is reset: resetting one still running would detach
@@ -846,12 +851,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   const resetFailures = useMutation({
     mutationFn: async (name: string) => {
       await api.mcpResetProbeFailures(name)
-      return api.mcpProbeOne(name)
+      const round = probeRound.current()
+      return { row: await api.mcpProbeOne(name), round }
     },
-    onSuccess: (row) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
-    },
+    onSuccess: ({ row, round }) => probeRound.writeOne(row, round),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
     },
@@ -861,11 +864,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // row, so the other rows keep the state the user is looking at.
   const testOne = useMutation({
     mutationFn: (name: string) => api.mcpProbeOne(name),
-    onSuccess: (row) => {
-      // The row is fully annotated server-side, so it replaces the old one: a merge
-      // would keep a stale failing badge or sign-in note the response no longer carries.
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
+    onMutate: probeRound.current,
+    onSuccess: (row, _name, round) => {
+      probeRound.writeOne(row, round)
       // A fresh check of the row a Retry server failure was about makes that
       // notice untrue; one about another row stays.
       if (resetFailures.isError && resetFailures.variables === row.name) resetFailures.reset()
@@ -1301,6 +1302,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </button>
                     </div>
                   )}
+                  <McpLastFailure row={s} />
                   {!!s.probedAt && (                    /* nowrap: the column is narrow enough that "Last probed: 7:47 PM"
                        wraps to three lines and triples every row's height.
                        The title carries the FULL date+time, so the hover earns
@@ -1457,7 +1459,6 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       <KasSignInUnsupported vendor={vendorPending} />
                     ) : signInTarget ? (
                       <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
-
                     ) : signInNotice ? (
                       signInNotice
                     ) : s.connectionNeedsApp === true && providerOwningRow(s) ? (
@@ -1513,7 +1514,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       {i18nT('pages.overview.mcpTab.signed_in_no_row_sign_in', { name: s.name })}
                     </span>
                   ) : toolsListed && s.tools ? (<div>
-                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && (s.disabledTools?.length || 0) > 0 && <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count: s.disabledTools!.length })}</span>}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
+                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && <McpToolsOffCount tools={s.tools} disabledTools={s.disabledTools} />}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
                   </div>) : disabledInConfig || notProbedReason ? null : '—'}
                 </td>
                 {/* Pinned like the header cell, on an OPAQUE `bg-card`. The row

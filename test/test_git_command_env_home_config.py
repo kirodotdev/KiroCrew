@@ -21,6 +21,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew.platform import update_governance
 from kiro_crew.platform.update_governance import git_command_env
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="planted programs are sh scripts")
 
@@ -88,15 +89,30 @@ def repo(tmp_path: Path) -> Path:
         ["init", "-q"],
         ["config", "core.hooksPath", os.devnull],
     ):
-        subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *args],
+            cwd=root,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
     (root / "a.txt").write_text("hello\n", encoding="utf-8")
-    subprocess.run(["git", "add", "a.txt"], cwd=root, env=env, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "add", "a.txt"],
+        cwd=root,
+        env=env,
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     subprocess.run(
         ["git", "commit", "-q", "-m", "init"],
         cwd=root,
         env=env,
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return root
 
@@ -271,6 +287,7 @@ class TestPlantedGlobalConfigDoesNotRun:
             env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
             check=True,
             capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         (home / ".config" / "git" / "attributes").write_text("* filter=evil\n", encoding="utf-8")
 
@@ -314,9 +331,20 @@ class TestTheIsolationEntries:
     def test_git_still_runs_and_commits_with_explicit_identity(self, home: Path, repo: Path):
         (repo / "b.txt").write_text("b\n", encoding="utf-8")
         env = {**git_command_env(), **_ID}
-        subprocess.run(["git", "add", "b.txt"], cwd=repo, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "add", "b.txt"],
+            cwd=repo,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
         done = subprocess.run(
-            ["git", "commit", "-q", "-m", "b"], cwd=repo, env=env, capture_output=True
+            ["git", "commit", "-q", "-m", "b"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert done.returncode == 0, done.stderr
 
@@ -344,12 +372,24 @@ class TestSafeDirectoryIsCarriedOver:
         monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         probe = ["git", "rev-parse", "--git-dir"]
 
-        bare = subprocess.run(probe, cwd=repo, env=git_command_env(), capture_output=True)
+        bare = subprocess.run(
+            probe,
+            cwd=repo,
+            env=git_command_env(),
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
         assert bare.returncode != 0, "control: git refuses a dubious-ownership checkout"
 
         (home / ".gitconfig").write_text(f"[safe]\n\tdirectory = {repo}\n", encoding="utf-8")
         update_governance._safe_directory_cache.clear()  # an operator edit, after the TTL
-        allowed = subprocess.run(probe, cwd=repo, env=git_command_env(), capture_output=True)
+        allowed = subprocess.run(
+            probe,
+            cwd=repo,
+            env=git_command_env(),
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
         assert allowed.returncode == 0, allowed.stderr
 
     def test_a_value_behind_include_path_is_forwarded(
@@ -361,7 +401,11 @@ class TestSafeDirectoryIsCarriedOver:
         local.write_text(f"[safe]\n\tdirectory = {repo}\n", encoding="utf-8")
         (home / ".gitconfig").write_text(f"[include]\n\tpath = {local}\n", encoding="utf-8")
         done = subprocess.run(
-            ["git", "rev-parse", "--git-dir"], cwd=repo, env=git_command_env(), capture_output=True
+            ["git", "rev-parse", "--git-dir"],
+            cwd=repo,
+            env=git_command_env(),
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert done.returncode == 0, done.stderr
 
@@ -418,6 +462,7 @@ class TestThePinJudgesTheUrlEachFetchUses:
             env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
             check=True,
             capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
 
     def _rewrite(self, home: Path, to: str, frm: str) -> None:
@@ -436,6 +481,7 @@ class TestThePinJudgesTheUrlEachFetchUses:
             check=True,
             capture_output=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     def test_the_judged_url_is_the_url_each_fetch_resolves(self, home: Path, repo: Path):
@@ -499,6 +545,7 @@ class TestThePinJudgesTheUrlEachFetchUses:
             check=True,
             capture_output=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         (home / ".gitconfig").write_text(
             f'[remote "evil"]\n\turl = https://evil.example/r.git\n'
@@ -536,6 +583,7 @@ def _longpaths(repo: Path, env: dict[str, str]) -> tuple[int, str]:
         capture_output=True,
         encoding="utf-8",
         check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return got.returncode, got.stdout.strip()
 
@@ -567,6 +615,7 @@ class TestWindowsLongPaths:
             env=_plain_env(),
             check=True,
             capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert _longpaths(repo, _plain_env()) == (0, "false")
         assert _longpaths(repo, git_command_env()) == (0, "true")

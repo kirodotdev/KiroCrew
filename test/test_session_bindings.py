@@ -316,7 +316,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "release_subagent_runtime": ("function", True, "0f7ee42764e5", "runtimes"),
     "reload_provider_factory": ("function", True, "98b850ffe958", "config_apply"),
     "remember_agent_spawn_context": ("function", False, "6caa5d6e7378", "turn_context"),
-    "remove": ("function", True, "958babeb61c8", "teardown"),
+    "remove": ("function", True, "654d7fbe52bc", "teardown"),
     "remove_if_unclaimed": ("function", True, "1eda252b53bd", "teardown"),
     "replace_mirror_link_if": ("function", False, "7cf643151494", "links"),
     "reserve_generation": ("function", False, "57eca86d38c3", "links"),

@@ -1262,7 +1262,8 @@ jobs:
             #     a-module-level-cache-ships-its-per-test-reset,
             #     a-wheel-install-job-pins-its-python,
             #     a-route-declares-its-action-and-tier,
-            #     a-cross-file-check-reruns-on-latest-main, and the
+            #     a-cross-file-check-reruns-on-latest-main,
+            #     a-shell-byte-filter-runs-in-the-c-locale, and the
             #     website UI rules other than frontend-security --
             #     availability/hygiene classes with bounded harm.
             #   - fenced by the vocabulary above, not by name:

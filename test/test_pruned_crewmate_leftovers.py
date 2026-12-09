@@ -99,7 +99,7 @@ async def test_agent_sync_prune_removes_the_pruned_crews_leftovers(
     svc = _seed([GONE, STAYS], keep_rows=[GONE, STAYS])
     worktree_calls: list[str] = []
 
-    def _remove_for_member(name, _cfg):
+    def _remove_for_member(name, _cfg, _live_workers):
         worktree_calls.append(name)
         return [], []
 
@@ -142,7 +142,7 @@ async def test_startup_prune_removes_the_removed_crewmates_leftovers(
     svc = _seed([GONE, STAYS], keep_rows=[STAYS])
     worktree_calls: list[str] = []
 
-    def _remove_for_member(name, _cfg):
+    def _remove_for_member(name, _cfg, _live_workers):
         worktree_calls.append(name)
         return [], []
 
@@ -181,7 +181,7 @@ async def test_startup_teardown_skips_a_name_made_again_since_the_pass(
     monkeypatch.setattr(
         crewmate_worktree,
         "remove_for_member",
-        lambda name, _cfg: worktree_calls.append(name) or ([], []),
+        lambda name, _cfg, _live_workers: worktree_calls.append(name) or ([], []),
     )
     monkeypatch.setattr(
         server, "prune_synced_crewmates", lambda *_a, **_k: PruneReport(removed=[GONE])
@@ -219,7 +219,7 @@ async def test_a_slug_a_live_crew_still_derives_keeps_its_worktrees(
     monkeypatch.setattr(
         crewmate_worktree,
         "remove_for_member",
-        lambda name, _cfg: worktree_calls.append(name) or ([], []),
+        lambda name, _cfg, _live_workers: worktree_calls.append(name) or ([], []),
     )
     request = MagicMock()
     request.get.return_value = "dashboard"

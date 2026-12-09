@@ -296,6 +296,7 @@ class DiscordDispatcher:
     _interaction_reply = _interactions._interaction_reply
     _on_command_interaction = _interactions._on_command_interaction
     _on_autocomplete_interaction = _interactions._on_autocomplete_interaction
+    _on_message_command = _interactions._on_message_command
 
     # transport_dispatch_midturn.py
     _handle_resumed_busy = _midturn._handle_resumed_busy
@@ -480,6 +481,7 @@ class DiscordDispatcher:
         drain: bool = True,
         interpret_commands: bool = True,
         origin_tag: str = "",
+        resume_routing: bool = False,
         monitor_completion: MonitorCompletionHook | None = None,
         monitor_session_key: str | None = None,
         skill_trigger_text: str | None = None,
@@ -509,7 +511,9 @@ class DiscordDispatcher:
         them. An ``[OPTIONS:]`` press dispatches with commands off but a
         non-empty tag: the buttons were rendered on the bound session's own
         reply, so the choice belongs to that session even though its label must
-        not execute as a command.
+        not execute as a command. ``resume_routing`` asks for routing with
+        commands off and no tag: a person's own request whose text is data (a
+        message command's quoted message) belongs to the session they drive.
 
         ``origin_tag`` is the provenance stamp a pressed option button carried
         (see :func:`~kiro_crew.discord.renderer.session_provenance_tag`). When
@@ -539,7 +543,7 @@ class DiscordDispatcher:
         native_session_key = self._session_key(user_id, thread_id)
 
         async def _resolve_refused_route() -> RoutingDecision:
-            if not (interpret_commands or bool(origin_tag)):
+            if not (interpret_commands or bool(origin_tag) or resume_routing):
                 return RoutingDecision()
             async with self._routing_turn(channel_id):
                 return await self._session_resume.route(channel_id)
@@ -647,7 +651,7 @@ class DiscordDispatcher:
         # believes they drive the resumed one; deciding here makes that structural.
         say = reply or self._channel_reply(channel_id)
         route = RoutingDecision()
-        wants_routing = interpret_commands or bool(origin_tag)
+        wants_routing = interpret_commands or bool(origin_tag) or resume_routing
         if wants_routing and cmd not in _DETACH_EXEMPT_COMMANDS:
             async with self._routing_turn(channel_id) as queued:
                 route = await self._session_resume.route(channel_id)
@@ -1096,6 +1100,10 @@ class DiscordDispatcher:
                     before=_pick_before,
                 )
         finally:
+            if monitor_completion is None:
+                # A turn's end is activity: the idle reset counts from here, not
+                # from when a long turn started.
+                self._conv.record_turn_end(scope_id, time.time())
             # Identity-checked: a later turn on this key may have published its own.
             if built and self._active_renderers.get(session_key) is built[0]:
                 self._active_renderers.pop(session_key)

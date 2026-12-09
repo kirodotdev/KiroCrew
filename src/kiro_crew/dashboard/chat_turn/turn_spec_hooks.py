@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
-from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+from kiro_crew.agent_sdk.kas_engine import (
+    discards_mcp_oauth,
+    oauth_version_features,
+    sends_mcp_client_secret,
+)
 from kiro_crew.agent_sdk.kas_telemetry_notice import notice_gets_row
 from kiro_crew.agent_sdk.spec_hooks import (
     _MAX_SPEC_HOOKS,
@@ -25,7 +29,6 @@ from kiro_crew.agent_sdk.spec_hooks import (
     observer_spec_hooks,
     overlong_spec_hook_commands,
     post_tool_matchers_no_builtin_meets,
-    project_hook_file_names,
     provider_session_key,
     session_agent,
     spec_hook_events,
@@ -51,9 +54,9 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
     SPEC_HOOKS_RUN_NOWHERE_NOTICE,
-    project_hook_files_notice_meta,
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
+from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new, notice_row_shown
 from kiro_crew.dashboard.slack_reconnect_wait import slack_reply_client, wait_for_slack_reconnect
 from kiro_crew.dashboard.state import (
@@ -114,7 +117,7 @@ if TYPE_CHECKING:
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _credential_tool_hint_for,
         _owed_refusal_reasons,
-        _project_hook_files_notice,
+        _project_hook_files_unreadable_block,
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
         _spec_keys_notice,
@@ -203,6 +206,29 @@ async def _surface_agent_welcome(
     )
 
 
+async def _hook_files_blocked(
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    client: Any,
+    agent: str,
+    work_dir: str | None,
+    exc: OSError,
+    *,
+    is_new: bool,
+) -> tuple[list, str, str | None]:
+    """A folder hook the owner turned on gave no verdict: refused, naming the file."""
+    logger.warning("project hook files could not be read; tool calls are blocked")
+    if capabilities_of(client).backend == ACP_BACKEND_KAS:  # harness-ok: KAS rows
+        # The folder's row, so the owner sees why this turn's calls are refused and
+        # has its Turn off, on a running session too: a file can stop reading
+        # between two turns of one session.
+        await _surface_kas_project_hooks(state, slot, client, agent)
+    block = _project_hook_files_unreadable_block(
+        getattr(exc, "path", ""), getattr(exc, "reason", "")
+    )
+    return [], block, work_dir
+
+
 async def _prepare_spec_hooks(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -210,7 +236,7 @@ async def _prepare_spec_hooks(
     agent: str,
     *,
     is_new: bool,
-) -> tuple[list, bool, str | None]:
+) -> tuple[list, bool | str, str | None]:
     """This turn's spec hooks for ``_fire``, whether they could not be read, and
     the session workspace they run in (``None`` for the gateway's own).
 
@@ -253,6 +279,8 @@ async def _prepare_spec_hooks(
         logger.warning("no agent is known for this KAS session; tool calls are blocked")
         return [], True, work_dir
     on_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: kas_engine flags
+    from kiro_crew.project_hooks_consent import HookFilesUnreadable
+
     try:
         # A crewmate's worker fires its session's merged spec: the
         # session this turn holds, set at admission.
@@ -276,6 +304,8 @@ async def _prepare_spec_hooks(
                 # takes the secret through `setClientSecret`.
                 withholds_oauth_secret=on_kas,
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(client),
+                # A block that keeps only an `oauth.mode` reaches an engine whose version takes it.
+                oauth_features=oauth_version_features(client) if on_kas else frozenset(),
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
@@ -284,6 +314,8 @@ async def _prepare_spec_hooks(
                 **by_session,
             )
         )
+    except HookFilesUnreadable as exc:
+        return await _hook_files_blocked(state, slot, client, agent, work_dir, exc, is_new=is_new)
     except Exception:  # noqa: BLE001 - the caller fails PreToolUse closed
         logger.warning(
             "agent spec hooks for %r could not be read; tool calls are blocked",
@@ -298,14 +330,20 @@ async def _prepare_spec_hooks(
     spec_hooks_run = bool(hooks)
     # The user's standalone ~/.kiro/hooks/*.json files run on KAS, folded in
     # through the one seam every KAS turn uses (dashboard, sub-agent, task-runner),
-    # so a read/parse failure degrades to fewer hooks rather than failing the turn,
+    # so a failure to read the user's own files degrades to fewer hooks (a consented
+    # folder file that cannot be read blocks the turn instead, below),
     # a JSON hook whose command is an autoimported *.sh is not fired twice, and the
     # auto-approve withhold always has a hook to fire. Returns the spec hooks
     # unchanged on a harness without ``crew_merges_user_hook_files`` (goose and
     # opencode do not read a user's standalone files).
     is_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: KAS-only notices
     try:
-        hooks = await asyncio.to_thread(merge_user_hook_files, client, hooks)
+        # The checkout's own .kiro/hooks files too, once the folder's hooks are on.
+        hooks = await asyncio.to_thread(
+            merge_user_hook_files, client, hooks, kas_hook_checkout(client)
+        )
+    except HookFilesUnreadable as exc:
+        return await _hook_files_blocked(state, slot, client, agent, work_dir, exc, is_new=is_new)
     except Exception:  # noqa: BLE001 - a hook-file read must never fail a turn
         logger.debug("user hook files could not be merged; none added", exc_info=True)
     if is_new and lost:
@@ -351,19 +389,17 @@ async def _prepare_spec_hooks(
         await _surface_withheld_project_hooks(
             state, slot, client, agent, user_hooks_run=spec_hooks_run
         )
-        # Standalone <project>/.kiro/hooks/*.json files are not run either, on the
-        # same trust verdict Crew cannot read for a checkout. Say so when
-        # such files exist, so they are never withheld silently. Only where the
-        # user's own files are folded in (``crew_merges_user_hook_files``), to match.
-        if capabilities_of(client).crew_merges_user_hook_files:
-            await _surface_withheld_project_hook_files(state, slot, client)
         if is_kas:
-            await _surface_kas_project_hooks(state, slot, client, agent)
             # The user's own agent file that lists no tools runs with none on KAS;
             # the chat says so once, with a link to where its tools are chosen.
             from kiro_crew.dashboard.agent_no_tools_notice import surface_agent_no_tools
 
             await surface_agent_no_tools(state, slot, by_session.get("session_key", ""), agent)
+    if is_kas:
+        # Every turn: the folder agent's hooks and the folder's .kiro/hooks files
+        # share one row, added when their state differs from the one this chat
+        # last showed.
+        await _surface_kas_project_hooks(state, slot, client, agent)
     return hooks, False, work_dir
 
 
@@ -372,31 +408,67 @@ async def _prepare_spec_hooks(
 PROJECT_HOOKS_NOTICE_OFF = "off"
 PROJECT_HOOKS_NOTICE_ON = "on"
 PROJECT_HOOKS_NOTICE_KIRO_CLI = "kiro_cli"
+PROJECT_HOOKS_NOTICE_BLOCKED = "blocked"
 
 
 #: The longest command a notice row shows, and the most rows it lists: every hook
-#: Crew would fire (``spec_hooks._MAX_SPEC_HOOKS``), so "Turn on" never enables a
-#: hook the owner was not shown.
+#: Crew would fire (``spec_hooks._MAX_SPEC_HOOKS`` from the agent file, as many from
+#: the .kiro/hooks files), so "Turn on" never enables a hook the owner was not shown.
 _PROJECT_HOOK_COMMAND_CHARS = 500
-_PROJECT_HOOK_ROWS = _MAX_SPEC_HOOKS
+_PROJECT_HOOK_ROWS = 2 * _MAX_SPEC_HOOKS
 
 
 def _project_hooks_notice_text(agent: str, state_: str, path: str) -> str:
     # State first, then who supplies the checks, where they live and what they
     # do, in one term, "project hooks", so the owner can decide before choosing.
+    # *path* is the agent file, .kiro/hooks, or both joined by " and " (a plural subject).
+    verb = "give" if path.endswith(" and .kiro/hooks") else "gives"
     source = (
-        f"This repo's agent file {path} gives agent {agent} checks that run as "
+        f"This repo's {path} {verb} agent {agent} checks that run as "
         "commands on this computer before and after its tool calls and around your messages."
     )
     if state_ == PROJECT_HOOKS_NOTICE_KIRO_CLI:
         return (
             f"ℹ Project hooks are running because you trusted this folder in kiro-cli. {source} "
-            "Turn off stops them in Crew only; kiro-cli's trust is unchanged."
+            "Turn off stops them in Kiro Crew only; kiro-cli's trust is unchanged."
         )
     if state_ == PROJECT_HOOKS_NOTICE_ON:
         return f"ℹ Project hooks are running because you turned them on for this folder. {source}"
     return (
         f"ℹ Project hooks are off for this folder. {source} Open Show commands to read them first."
+    )
+
+
+def _project_hooks_blocked_text(path: str, reason: str = "") -> str:
+    """The row for a folder that is on but blocked: *path* (relative to the folder)
+    could not be read, for *reason* (the operating system's own short reason, or
+    ``""``), so its tool calls are refused until the file reads again."""
+    from kiro_crew.project_hooks_consent import CONSENT_RECORD
+
+    if path == CONSENT_RECORD:
+        return _project_hooks_record_text()
+    cause = f": {reason}" if reason else ""
+    return (
+        f"ℹ Kiro Crew can't read {path}{cause}. Tool calls here are blocked until it can. "
+        "kiro-cli is not affected."
+    )
+
+
+def _project_hooks_record_text() -> str:
+    """The row for a block whose cause is Crew's own consent record: no click can
+    save while it does not read (``set_choice`` reads it first), so the row names
+    the file to delete and what a delete does, and offers no Turn on or off.
+
+    After the delete every folder has no Crew choice: one trusted in kiro-cli runs
+    its hooks again (``_decide`` falls back to that trust), every other one is off
+    and asks for a Turn on.
+    """
+    from kiro_crew import project_hooks_consent
+
+    return (
+        "ℹ Blocked: Kiro Crew can't read its record of your hook choices. "
+        f"Delete {project_hooks_consent.project_hooks_consent_path()} to start over. Each folder asks again, "
+        "and a folder you trusted in kiro-cli runs its hooks again."
     )
 
 
@@ -446,18 +518,30 @@ def _project_hook_rows(hooks: tuple[tuple[str, str], ...]) -> list[dict[str, str
     ]
 
 
+#: How many folders' last shown state one chat keeps; the oldest is dropped first.
+_PROJECT_HOOKS_SHOWN_FOLDERS = 8
+
+
 async def _surface_kas_project_hooks(
     state: "DashboardState", slot: "_ChatSlot", client: Any, agent: str
 ) -> None:
-    """One notice row, with a Turn on / Turn off link, for a folder agent's own hooks.
+    """The folder's own hooks row, drawn from the gate's state on every KAS turn.
 
-    Only for a KAS session whose agent is project-only and sets ``hooks``
-    (:func:`kas_project_hooks_state`). When they run because kiro-cli trusts the
-    folder, the row shows once per folder (``project_hooks_consent``). The other
+    Only for a KAS session whose agent is project-only and sets ``hooks``, or whose
+    folder has ``.kiro/hooks`` files (:func:`kas_project_hooks_state`, which decides
+    through the same ``project_hooks_consent._decide`` the gate does). The other
     paths (sub-agent, task runner, channel, a cron result tab) never show it: they
     only read the stored choice. Best-effort: a failed check renders nothing.
+
+    The chat keeps, per folder, the state it last showed (``_project_hooks_last_shown``,
+    in memory). A turn whose state equals it adds nothing; a different one adds the
+    row for the new state and becomes the last shown. Unknown (a new chat, a
+    gateway restart) shows the current state once, except that the kiro-cli row is
+    shown once per folder (``mark_kiro_cli_notice_shown``), read only from unknown.
+    A click in this chat's own card (``project_hooks_last_shown.note_project_hooks_click``) makes its
+    result the last shown, so the card it flipped is not repeated as a row.
     """
-    from kiro_crew.project_hooks_consent import mark_kiro_cli_notice_shown
+    from kiro_crew.project_hooks_consent import CONSENT_RECORD, mark_kiro_cli_notice_shown
 
     checkout = kas_hook_checkout(client)
     agent = session_agent(client, agent)
@@ -465,34 +549,120 @@ async def _surface_kas_project_hooks(
     if not checkout or not agent or cron_tab:
         return
     try:
-        found = await asyncio.to_thread(kas_project_hooks_state, agent, checkout)
-        state_ = found.state
-        if state_ == PROJECT_HOOKS_NOTICE_KIRO_CLI and not await asyncio.to_thread(
-            mark_kiro_cli_notice_shown, checkout
-        ):
-            return
+        found = await asyncio.to_thread(
+            functools.partial(
+                kas_project_hooks_state,
+                agent,
+                checkout,
+                hook_files=capabilities_of(client).crew_merges_user_hook_files,
+            )
+        )
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         logger.debug("could not check %r's folder hooks for the notice", agent, exc_info=True)
         return
-    if not state_:
+    state_ = found.state
+    now = (
+        state_,
+        found.path,
+        found.blocked_path,
+        found.blocked_reason,
+        found.hooks,
+        found.fingerprint,
+    )
+    shown = getattr(slot, "_project_hooks_last_shown", None)
+    if not isinstance(shown, dict):
+        shown = {}
+        slot._project_hooks_last_shown = shown
+    last = shown.get(checkout)
+    if last == now:
         return
+    shown.pop(checkout, None)  # re-inserted last: the oldest folder is dropped first
+    shown[checkout] = now
+    while len(shown) > _PROJECT_HOOKS_SHOWN_FOLDERS:
+        shown.pop(next(iter(shown)))
+    if not state_ or click_lands_on(
+        last, state_, on=PROJECT_HOOKS_NOTICE_ON, off=PROJECT_HOOKS_NOTICE_OFF
+    ):
+        return
+    if state_ == PROJECT_HOOKS_NOTICE_KIRO_CLI and last is None:
+        try:
+            first = await asyncio.to_thread(mark_kiro_cli_notice_shown, checkout)
+        except Exception:  # noqa: BLE001 - a notice mark must never fail a turn
+            first = False
+        if not first:
+            return
+    elif state_ == PROJECT_HOOKS_NOTICE_KIRO_CLI:
+        # Into kiro-cli's trust from a state this chat showed: a real change here,
+        # and the folder's one kiro-cli row is spent with it.
+        await asyncio.to_thread(mark_kiro_cli_notice_shown, checkout)
+    blocked = state_ == PROJECT_HOOKS_NOTICE_BLOCKED
+    text = _redact_display_text(
+        _project_hooks_blocked_text(found.blocked_path, found.blocked_reason)
+        if blocked
+        else _project_hooks_notice_text(agent, state_, found.path)
+    )
+    choice: str | None = None
+    if blocked:
+        try:
+            from kiro_crew.project_hooks_consent import crew_choice
+
+            choice = await asyncio.to_thread(crew_choice, checkout)
+        except Exception:  # noqa: BLE001 - only picks the blocked row's running text
+            choice = "unread"
     append_and_surface(
         state,
         slot,
         "notice",
-        _redact_display_text(_project_hooks_notice_text(agent, state_, found.path)),
+        text,
         "msg msg-info",
         meta={
             "kind": SPEC_HOOKS_NOTICE_KIND,
             "project_hooks": state_,
             "project_hooks_folder": checkout,
+            # The chat the row is drawn in: its card's click names it, so this
+            # chat does not repeat the click's result as a row.
+            "project_hooks_chat": getattr(slot, "key", "") or "",
+            # The record of choices itself does not read: no click can save, so
+            # the card offers none. Its text, for an older card that reads it back.
+            "project_hooks_record_blocked": bool(blocked and found.blocked_path == CONSENT_RECORD),
+            "project_hooks_record_text": _redact_display_text(_project_hooks_record_text()),
             # Read-only list for the row's "Show commands": redacted like the
             # row's text, cut to a bounded size.
             "project_hooks_commands": _project_hook_rows(found.hooks),
+            # The folder's hooks as of the read this row was drawn from: Turn on sends
+            # it back, and the gateway saves nothing when they changed by then.
+            "project_hooks_fingerprint": found.fingerprint,
             # The same notice for the state a successful click leads to, so the
             # card never reads "off" next to "Saved".
             "project_hooks_saved_text": _redact_display_text(
-                _project_hooks_saved_text(agent, state_, found.path)
+                _project_hooks_notice_text(agent, PROJECT_HOOKS_NOTICE_OFF, found.path)
+                if blocked
+                else _project_hooks_saved_text(agent, state_, found.path)
+            ),
+            # What the card says if the gateway reports the folder blocked: a file
+            # that goes unreadable after the row was written names the hooks folder.
+            "project_hooks_blocked_text": _redact_display_text(
+                _project_hooks_blocked_text(
+                    found.blocked_path or ".kiro/hooks", found.blocked_reason
+                )
+            ),
+            # A blocked row's text once its files read again and the hooks run.
+            **(
+                {
+                    "project_hooks_on_text": _redact_display_text(
+                        _project_hooks_notice_text(
+                            agent,
+                            (
+                                PROJECT_HOOKS_NOTICE_KIRO_CLI
+                                if choice is None
+                                else PROJECT_HOOKS_NOTICE_ON
+                            ),
+                            found.path,
+                        )
+                    )
+                }
+                if blocked
+                else {}
             ),
         },
     )
@@ -693,58 +863,6 @@ async def _surface_overlong_hook_commands(
                 "msg msg-info",
                 meta={"kind": SPEC_HOOKS_NOTICE_KIND},
             )
-
-
-async def _surface_withheld_project_hook_files(
-    state: "DashboardState",
-    slot: "_ChatSlot",
-    client: Any,
-) -> None:
-    """One notice row when the checkout has standalone ``.kiro/hooks/*.json`` files.
-
-    These do not run in a dashboard session: Crew cannot read this backend's
-    workspace-trust verdict for a checkout, so it runs no command from one. The
-    user's own ``~/.kiro/hooks/*.json`` files DO run. Shown only when such project
-    files exist. The checkout is the session's OWN working directory (``client.cwd``)
-    rather than ``spec_project_dir``, which answers ``None`` on KAS (KAS resolves its
-    agent spec from the user level alone), so the notice would otherwise never fire.
-    Best-effort: a failed check renders nothing rather than failing the turn. A
-    chat shows it once (``_project_hook_files_notice_is_new``).
-    """
-    cwd = getattr(client, "cwd", "")
-    project_dir = cwd if isinstance(cwd, str) and cwd else None
-    if not project_dir:
-        return
-    try:
-        names = await asyncio.to_thread(project_hook_file_names, project_dir)
-    except Exception:  # noqa: BLE001 - a notice must never fail a turn
-        logger.debug("could not check %s for project hook files", project_dir, exc_info=True)
-        return
-    meta = project_hook_files_notice_meta(project_dir, names) if names else None
-    if meta and _project_hook_files_notice_is_new(slot, meta["project_hook_files_mark"]):
-        append_and_surface(
-            state,
-            slot,
-            "notice",
-            _redact_display_text(_project_hook_files_notice()),
-            "msg msg-info",
-            meta=meta,
-        )
-
-
-def _project_hook_files_notice_is_new(slot: "_ChatSlot", mark: str) -> bool:
-    """Whether *slot*'s chat has yet to show the hook-files notice with this *mark*.
-
-    Every new backend session of a chat (a reconnect, a reload, a restart) would
-    show it again, and nothing in the chat changes the files, so the chat shows it
-    once. It shows again only for another folder or another set of file names. The
-    mark is saved on the chat's metadata line, as ``notice_gets_row``'s is.
-    The row carries the same mark, which the dashboard's per-folder Dismiss hides by.
-    """
-    if slot._project_hook_files_notice_shown == mark:
-        return False
-    slot._project_hook_files_notice_shown = mark
-    return True
 
 
 async def _notice_spec_hooks_run_nowhere(
@@ -1031,7 +1149,8 @@ async def _fire(
             logger.error("Hook store not initialized for PRE_TOOL_USE - blocking tool")
         return injected
     if turn._spec_hooks_unreadable and event == HOOK_EVENT_PRE_TOOL_USE:
-        injected.append(_SPEC_HOOKS_UNREADABLE_BLOCK)
+        unreadable = turn._spec_hooks_unreadable
+        injected.append(unreadable if isinstance(unreadable, str) else _SPEC_HOOKS_UNREADABLE_BLOCK)
         logger.error("Agent spec hooks unreadable for PRE_TOOL_USE - blocking tool")
         return injected
     try:
@@ -1115,8 +1234,11 @@ async def _fire(
                 # A policy refused the hook, so it never ran: a gate with no
                 # verdict, which blocks, a spec hook's as much as a Hooks-page
                 # hook's. Log the refusal itself, so it does not read like a hook
-                # that asked to block.
-                injected.append(f"BLOCKED:{r.hook_name}:{r.failure_detail}")
+                # that asked to block. A PreToolUse marker names the gateway (``system``):
+                # the policy is the cause, so the notice names the rule and keeps its
+                # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
+                who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
+                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,

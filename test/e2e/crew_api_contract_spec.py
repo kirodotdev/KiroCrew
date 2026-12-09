@@ -40,11 +40,13 @@ from referencing.jsonschema import DRAFT202012
 OWNER = "owner"
 #: An app the owner approved through local authorization, with its access token.
 APP = "app"
+#: An app the owner approved with ``bots:chat`` and every Bot this Kiro Crew has.
+APP_WITH_BOTS = "app with Bots"
 #: No credential.
 ANONYMOUS = "anonymous"
 #: A Bearer this gateway never signed.
 INVALID = "invalid"
-CALLERS = (OWNER, APP, ANONYMOUS, INVALID)
+CALLERS = (OWNER, APP, APP_WITH_BOTS, ANONYMOUS, INVALID)
 
 #: ``Case.json`` when the request has no body.
 NO_BODY: Any = object()

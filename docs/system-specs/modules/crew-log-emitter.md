@@ -27,7 +27,7 @@ the child-origin loss counters or `_child_liveness` belongs in `emit_runtime`, b
 |---|---|
 | `crew_log/emit_state.py` | `enabled`; the boot-path import gates `_crew_log` (storage) and `_note_eager` (the eager fold's wake); the session kind and the two sources; `session_id_of`; the process-wide maps and `_lock`, which guards them |
 | `crew_log/emit_tree.py` | a slot's lineage (`slot_previous_store`, `_durable_previous`, `_candidate_is_same_slot`, `_parent_citation`); the `_record_session_tree_*` folds that advance the in-memory session tree after a commit; the settled signal `_TreeSettle` and `awaiting_commit` |
-| `crew_log/emit_runtime.py` | the installed writer, turn tracker and warning budget and every function that rebinds or reads them: `reset_caches`; the handle cache that is the writer's `open_unit` adapter; `_write`, `_submit`, `_hand_over` and the settlement of a job the writer rejected at its ceiling; the supersede repair; `flush`, `drain_for_shutdown` and the loss counters; `live_turn` and `asking_turn`; the child-origin pins and `child_origin_attempt`; `on_session_closed` |
+| `crew_log/emit_runtime.py` | the installed writer, turn tracker and warning budget and every function that rebinds or reads them: `reset_caches`; the handle cache that is the writer's `open_unit` adapter; `_write`, `_submit`, `_hand_over` and the settlement of a job the writer rejected at its ceiling; the supersede repair; `flush`, `drain_for_shutdown` and the loss counters; `live_turn` and `asking_turn`; the child-origin pins and `child_origin_attempt`; `on_session_closed`; `_release_landed_handle`, which lets a cached handle go once an entry has landed |
 | `crew_log/emit_text.py` | `_safe_text` and `safe_work_fields` (redaction), `_clip`, the one-line fit checks, `_append_body_entry`'s `message/chunk` slicing, `_payload_digest` |
 | `crew_log/late_writes.py` | where a write of a carried fold (the ledger, the work board, its relay, the crew panel, the dashboard's values, records, refusals, goal and waiting snapshots) lands once its slot may have moved on: the carriers this process committed (`note_carried`), whether a later unit carried one of the writer's folds, the named unit is closed `superseded`, or a later unit's log holds a carry an earlier process wrote, read once per unit per process (`carrier_after`, `_read_carries`), the folds an entry type feeds (`folds_fed_by`), the hand-over of the writer job to the slot's newest unit, and its requeue onto the slot's lane for a unit claimed with no slot key (`hand_to_carrier`), and the ledger job's `Receipt` (the unit and seq the entry landed at); its docstring lists which entry types hand over and which stay in their own unit |
 | `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored`; the slot carry that follows a create (`set_session_key_probe`, `_queue_slot_carry` through `_close_superseded`), its stand-down for a slot holding a session-tree or creation record (`_holds_tree_record`) and its keep of an older unit holding an entry no carry holds (`_uncarried_holders`) |
@@ -467,7 +467,7 @@ turn-opening one.
 
 The refusal gates keep the front half of this order and drop the derived half. A
 turn a gate refuses -- an unauthorized dispatch, a gateway closing, a stop before
-dispatch, a crew pause, a superseded replay, or a **blocked or oversized `@prompt` expansion** --
+dispatch, a crew pause, a superseded replay, or a **blocked, oversized or UTF-16/UTF-32 `@prompt` expansion** --
 writes `message/received` for the accepted input and then `turn/refused` naming the
 reason, and writes NEITHER `request/configured` NOR `context/composed`: those are
 derived from a request that a refused turn never assembled. The `@prompt` expansion
@@ -520,6 +520,14 @@ producing entries, and a second gateway's resume then repairs a turn that comple
 real a moment later -- the exact two-outcome record ownership exists to prevent. So the
 handle is dropped only when no turn of that session is live; one left behind belongs to
 a live turn and the capacity rule reclaims it once that turn is gone.
+
+A landed `session/unrestored` releases the handle the same way
+(`_release_landed_handle`). No session serves a tab the restore did not bring back, so
+no `session/closed` follows it, and the handle its write opened would hold the unit's
+lease until the capacity rule or the process's exit let it go. History's permanent
+delete would meanwhile answer `owned` and leave the deleted conversation's log on disk.
+The handle is kept while a turn of the session is live or when the entry did not land,
+as for `session/closed`. A later write to the unit opens a handle and takes the lease again.
 
 Dropping the handle is what releases ownership, so nothing may keep a dropped handle
 alive. The one thing that did was the writer's own failure path: a job's exception came

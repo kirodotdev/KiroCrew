@@ -267,7 +267,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_handle_identity process_matches process_image_name
         _win_process_image_name process_argv process_argv_matches_exact process_argv_fingerprint
         linux_process_name process_cgroups_match process_command_line process_owner_uid
-        effective_uid _START_TIME_PS_TIMEOUT _process_lstart process_start_time
+        effective_uid _UCRED_FORMAT unix_socket_peer_uid _START_TIME_PS_TIMEOUT
+        _process_lstart process_start_time
         process_start_id_for_source _OWN_START_TIME _linux_boot_id _own_identity_token
         process_incarnation_id own_process_start_time
         """.split()),
@@ -338,10 +339,12 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _LINUX_PEAK_RSS_FLOOR _peak_rss_from_status _linux_peak_rss_bytes _posix_peak_rss_bytes
         _linux_current_rss_bytes _macos_current_rss_bytes _windows_memory_counters
         proc_rss_bytes HEAP_TRIM_INTERVAL_SECONDS HEAP_TRIM_RSS_THRESHOLD_BYTES
-        HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _M_ARENA_MAX
+        HEAP_TRIM_LOG_THRESHOLD_BYTES HEAP_TRIM_IDLE_SECONDS HEAP_TRIM_IDLE_CPU_CORES
+        HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES HEAP_TRIM_TIMEOUT_SECONDS _malloc_trim _idle_heap_trim
+        _M_ARENA_MAX
         GATEWAY_MALLOC_ARENA_MAX MALLOC_ARENA_MAX_ENV _glibc_mallopt MallocArenaCap
         limit_malloc_arenas log_malloc_arena_cap trim_heap_if_needed HeapTrimMaintainer
-        ENGINE_MALLOC_ARENA_MAX engine_malloc_arena_env
+        ENGINE_MALLOC_ARENA_MAX ENGINE_MALLOC_MMAP_THRESHOLD engine_malloc_arena_env
         proc_peak_rss_bytes _FD_DIRS count_open_fds _windows_handle_count proc_rss_bytes_for_pid
         _SUBTREE_MAX_PROCS
         proc_cpu_nanos_for_pid SubtreeSample _proc_pss_kb proc_subtree_sample
@@ -638,9 +641,7 @@ def test_the_lock_and_owner_only_modules_stay_out_of_the_mirror() -> None:
     assert platform_compat.Path is real
 
 
-# --------------------------------------------------------------------------- #
 # A name rebound on the facade reaches the owner that reads it at call time.
-# --------------------------------------------------------------------------- #
 
 
 class _ReachedModule:

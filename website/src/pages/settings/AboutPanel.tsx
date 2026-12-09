@@ -14,7 +14,7 @@ import {
   AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, offeredGatewayTarget, useAboutPanelGatewayUpdate, useInstalledAndWaiting,
 } from './AboutPanelGatewayUpdate'
 import { DesktopGatewayRestartRow, useDesktopGatewayRestart } from './DesktopGatewayRestartRow'
-import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch } from './AboutPanelUpdateSwitches'
+import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch, UpdateRemindersSwitch } from './AboutPanelUpdateSwitches'
 import { AboutPanelUpcomingUpdate } from './AboutPanelUpcomingUpdate'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import ReleasesPanel from './ReleasesPanel'
@@ -30,7 +30,7 @@ import { LockedByPolicyBadge } from '../../components/settingRef/LockedByPolicyB
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 
 import { i18nT } from '../../i18n/t'
-import { fmtDateTimeNumeric, fmtList, fmtPercent } from '../../i18n/format'
+import { fmtDateTimeNumeric, fmtList, fmtPercent, fmtRelative } from '../../i18n/format'
 import { feedbackTracker } from '../../feedbackTracker'
 import type { UpdateState } from '../../hooks/useUpdateSubscription'
 import { gatewayStopCommand } from '../../hooks/useUpdateSubscription'
@@ -201,7 +201,6 @@ export function AboutPanel() {
   const statusAhead = useAppSelector(s => s.dashboard.status?.update_commits_ahead) || 0
   const statusBehind = useAppSelector(s => s.dashboard.status?.update_commits_behind) || 0
   const lastCheckedAt = useAppSelector(s => s.dashboard.status?.update_last_checked_at) ?? null
-  const checkIntervalSecs = useAppSelector(s => s.dashboard.status?.update_check_interval_secs) ?? 43200
   const queryClient = useQueryClient()
   const desktopApi = getUpdateApi()
   const isDesktop = !!desktopApi
@@ -870,7 +869,7 @@ export function AboutPanel() {
                 // comment forbids. The counts come from the newest answer,
                 // this tab's check or the status push.
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-diverged">
                     <GitBranch size={11} className="lucide-inline" aria-hidden /> {i18nT('pages.settings.aboutPanel.diverged')}</span>
                 // The offered version is installed or armed and waits for a restart:
@@ -878,14 +877,14 @@ export function AboutPanel() {
                 // pill words each state.
                 : newestUpdateAvailable && gwOfferInstalled
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid={gwOfferInstalled === 'armed' ? 'hero-update-armed' : 'hero-update-ready'}>
                     <RefreshCw size={11} className="lucide-inline" aria-hidden /> {i18nT(gwOfferInstalled === 'armed'
                       ? 'components.updatePill.update_when_i_restart'
                       : 'components.updatePill.update_ready')}</span>
                 : newestUpdateAvailable
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-update-available">
                     <ArrowUp size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.update_available')}</span>
                 // The followed lane has never published these bytes, so this
@@ -901,21 +900,20 @@ export function AboutPanel() {
                 // "not on stable" reads as an upgrade already under way. Same
                 // warn pill (it IS an attention state), non-directional icon.
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    style={{ color: 'var(--warn-text)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-channel-move-pending">
                     <AlertCircle size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.not_on_channel_yet', { channel: effectiveGwChannel })}</span>
                 : newestCheckSucceeded
                   ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                      style={{ color: 'var(--ok)', background: 'color-mix(in oklab, var(--ok) 14%, transparent)' }}
+                      style={{ color: 'var(--ok-text)', background: 'color-mix(in oklab, var(--ok) 14%, transparent)' }}
                       data-testid="hero-up-to-date">
                     <span className="w-1.5 h-1.5 rounded-full inline-block" style={{ background: 'var(--ok)' }} /> {i18nT('pages.settings.aboutPanel.up_to_date')}</span>
                   // No verdict yet. A green "Up to date" here is the same
                   // half-truth the check contract kills: it would sit beside a
                   // red "Couldn't check for updates" on this very screen. "Not
                   // checked yet" only while no check has run: the backend stamps
-                  // `update_last_checked_at` on a failed check too, so the card
-                  // below already says "Last checked ..." and the pill must not
-                  // deny it.
+                  // `update_last_checked_at` on a failed check too, and the card
+                  // below shows that failure, so the pill must not deny it ran.
                   : lastCheckedAt
                   ? null
                   : <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5 text-muted bg-bg-accent"
@@ -997,7 +995,7 @@ export function AboutPanel() {
           </div>
         )}
         {showCheckButton && (
-          <div className="mt-2">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
             <Btn
               primary={isDesktop}
               onClick={() => (isDesktop ? checkMutation.mutate() : gwUpdate.gwCheck.mutate())}
@@ -1006,6 +1004,12 @@ export function AboutPanel() {
             >
               <RefreshCw size={13} className={`lucide-inline ${(isDesktop ? checking : gwUpdate.gwCheck.isPending) ? 'animate-spin' : ''}`} /> {i18nT('pages.settings.aboutPanel.check_for_updates')}
             </Btn>
+            {/* The gateway's check time, so only where this button checks the gateway. */}
+            {!isDesktop && lastCheckedAt ? (
+              <span className="text-[12px] text-muted" data-testid="about-last-checked">
+                {i18nT('pages.settings.aboutPanel.last_checked_ago', { ago: fmtRelative(lastCheckedAt * 1000) })}
+              </span>
+            ) : null}
           </div>
         )}
         {isPrerelease && (
@@ -1346,8 +1350,6 @@ export function AboutPanel() {
                   runningVersion={gatewayVersion}
                   gwDiverged={gwDiverged}
                   gwDivergedText={gwDivergedText}
-                  lastCheckedAt={lastCheckedAt}
-                  checkIntervalSecs={checkIntervalSecs}
                   botName={botName}
                   autoUpdateSwitch={null}
                   restartControls={!desktopRestart.available}
@@ -1394,9 +1396,6 @@ export function AboutPanel() {
                   </div>
                 </div>
               )}
-              <p className="text-sm text-muted">
-                {botName || 'Kiro Crew'} {i18nT('pages.settings.aboutPanel.checks_for_updates_automatically_you_can_also_ch')}
-              </p>
               {status && <div className="text-[13px]">{status}</div>}
               {/* The followed lane has never published these bytes (the running
                   build is ahead of its feed), so "up to date" above is about the
@@ -1466,6 +1465,9 @@ export function AboutPanel() {
                 : undefined}
             />
           )}
+          {/* Last of the update switches, in every desktop window: the
+              reminders exist whichever updater owns the install. */}
+          <UpdateRemindersSwitch />
           {/* Outside the updater branches for the same reason: restarting is
               not updating, so an externally managed or dev build gets it too.
               Where it shows, the gateway-update body above draws no restart of
@@ -1488,10 +1490,8 @@ export function AboutPanel() {
             runningVersion={gatewayVersion}
             gwDiverged={gwDiverged}
             gwDivergedText={gwDivergedText}
-            lastCheckedAt={lastCheckedAt}
-            checkIntervalSecs={checkIntervalSecs}
             botName={botName}
-            autoUpdateSwitch={<GatewayAutoUpdateSwitch />}
+            autoUpdateSwitch={<><GatewayAutoUpdateSwitch /><UpdateRemindersSwitch /></>}
           />
         )}
 

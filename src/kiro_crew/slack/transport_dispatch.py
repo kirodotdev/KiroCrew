@@ -52,6 +52,7 @@ from kiro_crew.messaging.dispatch import (
     session_stop_generation,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import SLACK_NAMESPACE, canonical_key
@@ -114,6 +115,7 @@ from kiro_crew.slack.thread_replies import (
     has_noted_turn,
     note_turn,
     replies_since_last_turn,
+    settle_steers,
 )
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
@@ -1055,7 +1057,7 @@ async def handle_message_transport(
             # steered in from here on is written after it (``slack/midturn.py``).
             from kiro_crew.slack import midturn
 
-            midturn.open_transcript(session_key if _logged_user_turn else "")
+            midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
         # ── Build message with context ──
         if context_builder:
@@ -1126,7 +1128,11 @@ async def handle_message_transport(
                 served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
-            if result.action == TOOL_DENY:
+            denied = result.action == TOOL_DENY
+            # The gate rule that refused, which the driver's refusal row records.
+            rule = str(getattr(result, "tier", "") or "") if denied else ""
+            _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+            if denied:
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
@@ -1390,6 +1396,13 @@ async def handle_message_transport(
         # The user's row already landed at receipt, so only the reply is added
         # here. If that receipt write failed we fall back to the combined write
         # so a turn is never persisted reply-only.
+        # The driver posted the time-limit sentence after the partial text (or
+        # alone) but leaves it out of what it returns, so the reply recorded
+        # here adds it, as the thread showed it.
+        recorded_reply = accumulated
+        if _unfinished:
+            partial = (accumulated + "\n\n") if accumulated.strip() else ""
+            recorded_reply = partial + UNFINISHED_TURN_NOTICE
         try:
             if conversation_log and not _is_slack_restricted(session_key):
                 # Skipped only when the stamp above already wrote this turn (an
@@ -1399,13 +1412,13 @@ async def handle_message_transport(
                 if _stamped_turn:
                     pass
                 elif _logged_user_turn:
-                    if accumulated:
+                    if recorded_reply:
                         # Same off-loop reasoning as the receipt write above.
                         await asyncio.to_thread(
                             conversation_log.append,
                             session_key,
                             "assistant",
-                            accumulated,
+                            recorded_reply,
                             source_thread=session_key,
                             source_user=user_id,
                             agent=_agent,
@@ -1415,7 +1428,7 @@ async def handle_message_transport(
                         conversation_log,
                         session_key,
                         text,
-                        accumulated,
+                        recorded_reply,
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
@@ -1716,6 +1729,7 @@ async def handle_message_transport(
         # read; a cancelled or failed turn discarded the prompt that carried them.
         if _turn_landed and _thread_replies is not None and _thread_replies.read_ok:
             note_turn(session_key, thread_ts or msg_ts, msg_ts)
+        settle_steers(session_key, thread_ts or msg_ts, landed=_turn_landed)
         rollback_skill_bodies(
             context_builder, session_key, landed=_turn_landed, tab_notices=_tab_notices
         )

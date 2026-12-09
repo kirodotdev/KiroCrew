@@ -26,6 +26,7 @@ from kiro_crew.apps.builtins.dev_fleet import npm_preflight
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # `npm ci` deletes node_modules before installing, so a registry refusal mid-reify
 # would leave the checkout with new source and no frontend dependencies. These pin
@@ -650,6 +651,7 @@ async def test_prune_clears_dead_sync_refs_and_spares_live_ones(tmp_path, monkey
             text=True,
             encoding="utf-8",
             check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     git("init", "-q", "-b", "main")
@@ -678,6 +680,7 @@ async def test_prune_clears_dead_sync_refs_and_spares_live_ones(tmp_path, monkey
             text=True,
             encoding="utf-8",
             check=False,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
 
     monkeypatch.setattr(repository_mod, "_git", fake_git)

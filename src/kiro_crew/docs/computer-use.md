@@ -26,9 +26,12 @@ setup dialog walks you through what this computer needs, one step at a time:
 3. **The desktop session check**, with the open-source driver on Windows and
    Linux. On macOS the built-in driver needs no setup step; its two privacy
    permissions show on the Setup card (see [macOS](#macos)).
-4. **Verify.** Kiro Crew lists your windows, reads one window's controls and
-   takes one picture. The check never clicks or types.
-5. **Ready.** The dialog says Ready only after the check passed.
+4. **Verify**, with the open-source driver. Kiro Crew lists your windows, reads
+   one window's controls and takes one picture. The check never clicks or types.
+5. **Ready.** With the open-source driver, the dialog says Ready only after the
+   check passed. With the built-in driver, Ready means Computer Use is on and
+   Kiro Crew runs in a desktop session it supports. On macOS its two permissions
+   show on the Setup card. No desktop check runs yet.
 
 The dialog keeps its place on the gateway, so you can close it at any point and
 pick up where you left off. If an agent's computer-use call was refused because
@@ -82,12 +85,18 @@ macOS delivers a click to the target application alone, so your own pointer does
 not move and you can keep working while the agent drives another window. One
 route deliberately warps the real cursor, for a click that has to be physically
 real. The agent has to name that route explicitly, it is never chosen
-automatically, and it should warn you first.
+automatically, and it should warn you first. When the agent types into the app
+you have in front, your keyboard focus moves to the field it typed into. In both
+cases the cursor or focus stays where the action left it, and the tool result
+says so. When macOS cannot tell whether that app is the one in front, the result
+says your focus may have moved.
 
 ## Windows
 
-Windows has no permission screen for this. Setup installs the driver when needed,
-checks that Kiro Crew runs in your signed-in desktop session, then verifies.
+Windows has no permission screen for this. With the built-in driver, setup only
+checks that Kiro Crew runs in your signed-in desktop session; no desktop check
+runs yet. With the open-source driver, setup installs it when needed, checks the
+session, then verifies.
 
 With the open-source driver, clicks, typing and scrolling are delivered to the
 window in the background, so your pointer does not move. Some windows (browsers,
@@ -98,8 +107,9 @@ instead: input sent that way could land in a window kept on top, Kiro Crew's own
 included.
 
 Kiro Crew's own Windows driver has no per-process input delivery: a keystroke
-takes your keyboard focus and a coordinate click **moves your real cursor**, and
-the agent is required to tell you rather than succeed silently.
+takes your keyboard focus and a coordinate click **moves your real cursor**. Both
+stay where the action left them. The tool result says so every time, and the
+audit log records each cursor move.
 
 ## Linux
 
@@ -135,6 +145,16 @@ driver to **auto** or **native**.
 Setup card. If it keeps happening, include the **Diagnostics** list when you
 report it.
 
+**An app stopped responding while the agent used it.** A computer-use action
+into that app can wait for it, and on Windows for as long as the app does not
+answer. At most four actions run at once. With four stuck, the agent's next
+actions wait behind them, and after 90 seconds each one reports that the gateway
+is not reachable. Closing chats is not held up. When Kiro Crew stops, an action
+still waiting its turn is not started: the agent is told that Kiro Crew is stopping
+and nothing was sent. Stopping waits only for the actions already running, and for
+at most ten seconds. Close the app, or force it to quit, and computer use answers
+again.
+
 **The driver download failed.** Nothing was installed. A network that blocks
 GitHub downloads stops the install: allow `github.com` and
 `objects.githubusercontent.com`, then choose **Try the install again**.
@@ -169,6 +189,10 @@ and starts the walk over. It does not remove any permission you granted.
   Driving it would let the agent change its own security settings, including this
   one. On macOS the refusal covers every window of the dashboard's process, not
   just the visible one, and the refusal names the target so it is clear why.
+- **Apps are started by name only.** The agent can launch an app by the name the
+  system shows for it, such as Calculator. A path or a web address is refused on
+  every platform, before anything is looked up. A command line is never run
+  either: it matches no installed app's name, so nothing starts.
 
 ## How it drives a window
 

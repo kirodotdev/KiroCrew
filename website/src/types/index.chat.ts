@@ -904,6 +904,10 @@ export interface Notification {
    *  drops every underscore-prefixed meta key, so no stored note carries it. */
   _local?: true
   slot?: string; session_key?: string; slack_link?: string
+  /** Set on a `send_message` bell note that offers the person choices: it waits
+   *  on them, so "Silence chats opened by Bots and scheduled jobs"
+   *  keeps it audible. */
+  asks_user?: boolean
   /** A Crew Mode crew member's approval: the key of the crew member that waits.
    *  `slot` then names its conductor, whose approval card is the only place it is
    *  decided, so the note offers no Approve or Reject of its own. Client-made. */

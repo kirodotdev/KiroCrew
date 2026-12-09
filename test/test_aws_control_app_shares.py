@@ -8,9 +8,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _fresh_snapshot,
 )
 
-# ---------------------------------------------------------------------------
 # Share ledger
-# ---------------------------------------------------------------------------
 
 
 class TestShares:

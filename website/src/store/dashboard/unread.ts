@@ -3,7 +3,10 @@ import { newerTs } from '../../lib/slotReadRelay'
 import { slotListHoldTest } from '../../utils/slotListHold'
 import { crewRootOf, mateRootOf, mateThreadsHidingSessions, slackRowHidden } from '../../lib/crewMode'
 import { isEmbeddableHubOrigin } from '../../lib/tunnelOrigin'
+import { isRelayedPane } from '../../lib/basePath'
+import { relayedHostOrigin } from '../../lib/relayHubOrigin'
 import type { DashboardState } from '../dashboardSlice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The unread record behind the session badges: its Web Storage persistence,
  *  the count relayed to the Instances hub, and the drain and held-orphan
@@ -114,6 +117,7 @@ export const __resetSharedUnreadQueueForTests = (): void => {
   pendingTimer = null
   pendingShared = {}
 }
+registerModuleStateReset(__resetSharedUnreadQueueForTests)
 
 const writeSharedUnread = (add: Record<string, string>, remove: readonly string[]): void => {
   try {
@@ -258,7 +262,10 @@ export const _relayUnreadToParent = (slotsJson: string): void => {
     if (typeof window === 'undefined' || window.parent === window) return
     let target = ''
     try { if (document.referrer) target = new URL(document.referrer).origin } catch { /* no target */ }
-    if (!isEmbeddableHubOrigin(target)) return
+    // A relayed pane has no referrer: it posts to the origin the hub spoke from.
+    if (isRelayedPane()) target = relayedHostOrigin() ?? ''
+    else if (!isEmbeddableHubOrigin(target)) return
+    if (!target) return
     const count = (JSON.parse(slotsJson) as string[]).length
     window.parent.postMessage({ source: 'kirocrew', type: 'mc-unread-slots', count }, target)
   } catch { /* never let the relay break a state update */ }

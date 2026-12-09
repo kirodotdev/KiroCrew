@@ -19,10 +19,14 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from kiro_crew.agent_sdk.claude_worker_tools import CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL
-from kiro_crew.platform.tool_names import _ALL_BUILTINS_REFS, expand_kiro_cli_tool_names
+from kiro_crew.platform.tool_names import canonical_kiro_cli_tool_name, expand_kiro_cli_tool_names
+from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
 
 __all__ = [
+    "ENGINE_TAG_NAMES",
     "SPEC_NOT_BOUNDED_RULES",
+    "SUBAGENT_PER_AGENT_PREFIXES",
+    "SUBAGENT_TAGS",
     "SUBAGENT_TOOL_NAMES",
     "TOOL_SEARCH_TOOL_NAMES",
     "spec_not_bounded_rules",
@@ -36,6 +40,25 @@ SUBAGENT_TOOL_NAMES: frozenset[str] = frozenset(
         *CLAUDE_WORKER_BUILTINS_BY_KIRO_TOOL["use_subagent"],
     }
 )
+
+#: The KAS engine's tags for its sub-agent tools, which a ``tools`` row selects as it
+#: selects a tool id: every agent of the engine's registry gets one tool, tagged
+#: ``subagent`` and ``@subagent`` (``acp.kas_subagent_targets``).
+SUBAGENT_TAGS: frozenset[str] = frozenset({"subagent", "@subagent"})
+
+#: How the engine names ONE agent's sub-agent tool: the tag ``subagent/<name>`` and
+#: the tool id ``subagent_<name>``. A row that starts with either selects that agent.
+SUBAGENT_PER_AGENT_PREFIXES: tuple[str, ...] = ("subagent/", "subagent_")
+
+#: The characters that make a ``tools`` row a pattern, in any position: ``*`` and
+#: ``?`` to the engine, ``[`` to an fnmatch reader. A required run takes literal
+#: names only, so a row holding any of them is refused whatever it would match.
+_PATTERN_CHARS = frozenset("*?[")
+
+#: The tags the KAS engine gives its own tools: built-ins, sub-agent tools, MCP-served
+#: and Powers tools. A ``@<name>`` row with one of these names selects the engine's
+#: set, never an MCP server of that name.
+ENGINE_TAG_NAMES: frozenset[str] = frozenset({"builtin", "subagent", "mcp", "powers"})
 
 #: The tool-search tool. Refused under ``TOOLS_ALLOWLIST`` (the RFC's open
 #: question 1, decided for Phase 1): a search tool that loads tools is refused
@@ -57,12 +80,44 @@ def _names(spec: Mapping[str, Any]) -> set[str]:
     return {*rows, *expand_kiro_cli_tool_names(rows)}
 
 
+def _declared_servers(spec: Mapping[str, Any]) -> frozenset[str]:
+    servers = spec.get("mcpServers")
+    if not isinstance(servers, Mapping):
+        return frozenset()
+    return frozenset(k for k in servers if isinstance(k, str) and k not in ENGINE_TAG_NAMES)
+
+
+def _tag_listed(row: str, servers: frozenset[str]) -> bool:
+    """Whether the ``@`` *row* names a set Crew can list: one built-in
+    (``@builtin/<name>``), the sub-agent tag (:func:`grants_subagent` refuses it), or
+    a server the spec itself declares, whole or one of its tools."""
+    if row in SUBAGENT_TAGS:
+        return True
+    name, _, tool = row[1:].partition("/")
+    if name == "builtin":
+        # ``@builtin`` and ``@builtin/`` grant every built-in; ``@builtin/*`` is a pattern.
+        return bool(tool)
+    return name in servers
+
+
 def tools_wildcard(spec: Mapping[str, Any]) -> bool:
-    """``tools`` is ``"*"``, holds ``"*"``, or holds a blanket built-in grant (``@builtin``)."""
+    """``tools`` grants a set Crew cannot list.
+
+    ``tools`` is ``"*"``, or a row is a pattern (``*``, ``?`` or ``[`` anywhere,
+    ``@builtin/...``, ``@server/...`` and tag forms included), a blanket built-in grant
+    (``@builtin``), or a tag that names neither one built-in nor a server the spec's own
+    ``mcpServers`` declares: an engine tag (``@mcp``, ``@powers``), or a tag the code
+    cannot expand, refused closed. Only literal names pass.
+    """
     if spec.get("tools") == "*":
         return True
-    rows = _rows(spec)
-    return "*" in rows or any(row in _ALL_BUILTINS_REFS for row in rows)
+    servers = _declared_servers(spec)
+    for row in _rows(spec):
+        if set(row) & _PATTERN_CHARS:
+            return True
+        if row.startswith("@") and not _tag_listed(row, servers):
+            return True
+    return False
 
 
 def tools_not_a_list(spec: Mapping[str, Any]) -> bool:
@@ -84,9 +139,65 @@ def include_powers_true(spec: Mapping[str, Any]) -> bool:
     return spec.get("includePowers") is True
 
 
+def _selects_subagent(row: str) -> bool:
+    """Whether one literal ``tools`` *row* selects a sub-agent tool: by a harness's
+    name for it, the engine's tags, or one agent's own tool. A pattern row is
+    :func:`tools_wildcard`'s, whatever it would match."""
+    if row in SUBAGENT_TOOL_NAMES or row in SUBAGENT_TAGS:
+        return True
+    return row.startswith(SUBAGENT_PER_AGENT_PREFIXES)
+
+
+def _subagent_rows(spec: Mapping[str, Any]) -> set[str]:
+    """Every name a ``tools`` row reaches (:func:`_names`), plus each ``@builtin/<x>``
+    row's ``<x>`` under Crew's name and its KAS family, whatever ``<x>`` is."""
+    rows = _rows(spec)
+    inner = [
+        canonical_kiro_cli_tool_name(row[len("@builtin/") :])
+        for row in rows
+        if row.startswith("@builtin/")
+    ]
+    return {*_names(spec), *inner, *expand_kiro_cli_tool_names(inner)}
+
+
+def _lists_subagent_targets(spec: Mapping[str, Any]) -> bool:
+    """``toolsSettings`` names agents its sub-agent tool may start, under any
+    spelling of the sub-agent key: a non-empty ``availableAgents``.
+
+    Every spelling is read, not only the one kiro-cli reads first, so a dropped
+    duplicate cannot carry a list past the rule.
+    """
+    settings = spec.get("toolsSettings")
+    if not isinstance(settings, Mapping):
+        return False
+    for key, value in settings.items():
+        folded, _ = canonical_tools_settings({key: value})
+        group = folded.get("subagent") if isinstance(folded, dict) else None
+        if not isinstance(group, Mapping):
+            continue
+        listed = group.get("availableAgents")
+        if isinstance(listed, (list, tuple)) and any(
+            isinstance(name, str) and name.strip() for name in listed
+        ):
+            return True
+        if isinstance(listed, str) and listed.strip():
+            return True
+    return False
+
+
 def grants_subagent(spec: Mapping[str, Any]) -> bool:
-    """``tools`` grants a sub-agent tool, under any harness's name for it."""
-    return bool(_names(spec) & SUBAGENT_TOOL_NAMES)
+    """The spec grants native delegation in any form.
+
+    ``tools`` selects a sub-agent tool under any harness's name for it, the engine's
+    ``subagent`` and ``@subagent`` tags, one agent's own ``subagent/<name>`` tag or
+    ``subagent_<name>`` id (a pattern row is :func:`tools_wildcard`'s); or
+    ``toolsSettings`` lists agents to start (``availableAgents``, under any spelling of
+    the sub-agent key), which ``acp.kas_subagent_targets.project_subagent_targets``
+    registers as helpers in the session's batch.
+    """
+    if any(_selects_subagent(row) for row in _subagent_rows(spec)):
+        return True
+    return _lists_subagent_targets(spec)
 
 
 def grants_tool_search(spec: Mapping[str, Any]) -> bool:

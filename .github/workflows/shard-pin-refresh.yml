@@ -1,16 +1,17 @@
 name: Shard Pin Refresh
 
-# Keeps the eight Linux backend shards' test time even without a person
-# regenerating scripts/ci_file_shard_pins.txt by hand. Once a week, outside the
-# 16:00-22:00 UTC hours most pull-request runs happen in,
-# scripts/ci_file_shard_pins_refresh.py reads the pytest progress artifacts of
-# the newest green, full-suite, same-repository pull-request runs on the fleet
-# runners, plans new pins from most of them and replays the checked-in and the
-# new pins on the rest. It rewrites the pin file only when the checked-in pins
-# are past its bar and the new ones are within it, so a quiet week changes
-# nothing. The script's docstring owns those rules and the request bound.
+# Keeps the test time of the eight Linux and the eight Windows backend shards
+# even without a person regenerating their pin and weights files by hand. Once a
+# week, outside the 16:00-22:00 UTC hours most pull-request runs happen in,
+# scripts/ci_file_shard_pins_refresh.py reads, for each platform, the pytest
+# progress artifacts of the newest green, full-suite, same-repository
+# pull-request runs on the fleet runners, plans new pins from most of them and
+# replays the checked-in and the new pins on the rest. It rewrites a platform's
+# pin and weights files only when the checked-in pins are past its bar and the
+# new ones are within it, so a quiet week changes nothing. The script's
+# docstring owns those rules and the request bound, which applies per platform.
 #
-# A rewritten pin file goes to the rolling branch ci/shard-pin-refresh and a pull
+# The rewritten files go to the rolling branch ci/shard-pin-refresh and a pull
 # request for a person to review and merge; nothing here merges. GitHub Actions
 # may not open pull requests in this repository (test-durations.yml says why),
 # so on that refusal the job files, or comments on, one issue with the compare
@@ -40,7 +41,7 @@ concurrency:
 
 jobs:
   refresh:
-    name: Refresh the Linux shard pins
+    name: Refresh the backend shard pins
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -59,14 +60,22 @@ jobs:
       - name: Install pytest
         run: python -m pip install --disable-pip-version-check pytest==9.0.3
 
+      # A failed plan skips the push for both platforms: the rolling branch keeps
+      # what it holds, and the failure watch files an issue.
       - name: Plan and replay the pins
         env:
           GH_TOKEN: ${{ github.token }}
-          # The report names the coverage core this variable selects now.
+          # The Linux report names the coverage core this variable selects now.
           CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
         run: |
           status=0
-          python scripts/ci_file_shard_pins_refresh.py --repo "$GITHUB_REPOSITORY" --report "$RUNNER_TEMP/refresh.md" || status=$?
+          for platform in linux windows; do
+            report="$RUNNER_TEMP/refresh-$platform.md"
+            python scripts/ci_file_shard_pins_refresh.py --platform "$platform" --repo "$GITHUB_REPOSITORY" --report "$report" || status=1
+            if [ -f "$report" ]; then
+              { cat "$report"; echo; } >> "$RUNNER_TEMP/refresh.md"
+            fi
+          done
           if [ -f "$RUNNER_TEMP/refresh.md" ]; then
             cat "$RUNNER_TEMP/refresh.md" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -76,25 +85,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet -- scripts/ci_file_shard_pins.txt; then
-            echo "The checked-in pins are within the bar; nothing to refresh."
+          files=(scripts/ci_file_shard_pins.txt scripts/ci_file_shard_weights.txt scripts/ci_file_shard_pins_windows.txt scripts/ci_file_shard_weights_windows.txt)
+          if git diff --quiet -- ${files[@]+"${files[@]}"}; then
+            echo "No pin file was rewritten; nothing to refresh."
             exit 0
           fi
           BRANCH=ci/shard-pin-refresh
-          TITLE="ci: refresh the linux shard pin file"
+          TITLE="ci: refresh the backend shard pin files"
           body="$RUNNER_TEMP/body.md"
           # PR Hygiene holds this body to the pull request template's sections.
           {
             cat <<'EOF'
           ## Problem / Motivation
 
-          **Goal:** Keep the eight Linux backend shards even without a person regenerating their pin file by hand.
+          **Goal:** Keep the Linux and Windows backend shards even without a person regenerating their pin and weights files by hand.
 
-          The checked-in pins have drifted: on recent pull-request runs the heaviest Linux backend shard is past the bar.
+          The checked-in pins have drifted: on recent pull-request runs the heaviest backend shard of a platform below is past the bar.
 
           ## Why it matters
 
-          The slowest shard sets how long every pull request waits for its Linux backend tests.
+          The slowest shard sets how long every pull request waits for its backend tests on that platform.
 
           ## Not a goal
 
@@ -108,7 +118,11 @@ jobs:
 
           ## Tests
 
-          The pin file is data, and the replay above is its check. This pull request's CI runs the suite on the new pins.
+          The pin and weights files are data, and the replay above is their check. This pull request's CI runs the suite on the new pins.
+
+          ## Real-machine verification
+
+          N/A -- the diff changes test-shard pin and weights data; no product code runs.
 
           ## Related Issues
 
@@ -119,7 +133,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
           { echo "$TITLE"; echo; cat "$RUNNER_TEMP/refresh.md"; } > "$RUNNER_TEMP/message.txt"
-          git commit -q -F "$RUNNER_TEMP/message.txt" -- scripts/ci_file_shard_pins.txt
+          git commit -q -F "$RUNNER_TEMP/message.txt" -- ${files[@]+"${files[@]}"}
           git push --force origin "$BRANCH"
           if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
             echo "::notice::The open pull request for $BRANCH is updated. A push with this job's token starts no CI: close and reopen the pull request to test the new head."

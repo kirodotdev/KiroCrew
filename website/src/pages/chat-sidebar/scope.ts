@@ -34,6 +34,7 @@ import type { useResumeAll } from './resumeAll'
 import type { useSidebarReveal } from './reveal'
 import type { SidebarRows } from './rows'
 import type { useSearchMatches } from './search'
+import type { SearchScope } from './searchScope'
 import type { useSessionCleanup } from './sessionCleanup'
 import type { SessionSortError } from './sessionSort'
 import type { useSessionSources } from './sessionSources'
@@ -197,7 +198,12 @@ export interface SidebarScope {
   newChatMenuOpen: boolean
   setNewChatMenuOpen: SetState<boolean>
   slotFilter: string
+  /** `slotFilter` holds a query: the browsing filters are paused and the dock draws
+   *  their chips so (the one trim; see `ChatSidebar`). */
+  slotSearchActive: boolean
   setSlotFilter: SetState<string>
+  /** "Search in this folder": the folder the session search keeps to (./searchScope). */
+  searchScope: SearchScope
   historyFilter: string
   setHistoryFilter: SetState<string>
   hasRemoteExecutedRow: boolean

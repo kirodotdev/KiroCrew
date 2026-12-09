@@ -117,7 +117,10 @@ only if the transcript still exists with the exact signature the generation
 started from; otherwise it refuses (returns `False`) and the generator discards
 the payload without pushing a WS update or advancing its turn mark. The same
 check drops a summary a mid-generation append has already made stale, rather
-than storing it as the latest word.
+than storing it as the latest word. `_summarize_one` makes the same signature
+check inside its `publication_hold` before `set_cached_summary`: a transcript
+deleted during the model call gets no sidecar and an empty summary, so the
+caller falls back to the title; a changed one gets its summary back uncached.
 
 **Both halves of the identity are snapshotted by the CALLER, before the model
 call.** The generation is captured next to `sig`, never read at write time, for
@@ -235,8 +238,8 @@ Dispatched from `_finish_queue_cycle` in `dashboard/chat_turn/queue_cycle.py` â€
 hub, alongside auto-titling â€” as a background task, for a cycle in which a turn
 reached a provider (learn-cron-dashboard.md, "Every turn exit runs the turn's
 tail"); a cycle of local commands has nothing to summarize. Not from `hooks.py`: the
-`Stop` hook event is script/config-driven and fires only for dashboard turns, and
-shipped behavior does not belong on a user-extension seam.
+`Stop` hook event is script/config-driven, and shipped behavior does not belong on
+a user-extension seam.
 
 `_should_summarize()` returns a **skip reason string** rather than a boolean, so a
 declined pass is auditable in logs; a feature that silently declines to run is

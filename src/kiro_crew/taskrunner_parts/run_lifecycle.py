@@ -19,7 +19,6 @@ Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,6 +33,7 @@ from kiro_crew.task_reporter import (
     load_checkpoint,
     save_progress,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _UNATTENDED_SOURCES,
     _decompose_yaml_with_audit,
@@ -52,10 +52,6 @@ if TYPE_CHECKING:
 
 #: ``run.error`` of a run whose spec decomposed into no tasks.
 _NO_PLAN = "Failed to decompose spec into tasks"
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 def _observe_background_completion(task: asyncio.Task[None]) -> None:
@@ -503,6 +499,9 @@ async def start_background(
                         placeholder.status = "failed"
                         placeholder.error = str(exc)
                         await self._apersist_runs()
+                        # run() raised before its lifecycle ``try``, so no finally ended
+                        # the workflow run registered above; end it as the run ended.
+                        await self._workflow_finalize(placeholder)
                 finally:
                     self._tasks.pop(task_id, None)
 

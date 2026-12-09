@@ -39,7 +39,7 @@ Gateway session auth (token/cookie) gates the proxy entrance as with all builtin
 4. **Prune** — safely remove merged/empty worktrees with PR-shipped verification
 5. **Rebase** — rebase feature branches onto the resolved base branch with conflict
    detection + abort (refused while that base is a guess — see Base Branch Resolution)
-6. **GitHub PR status** — TTL-cached `gh pr list` queries for merge state
+6. **GitHub PR status** — TTL-cached, batched `gh` queries for merge state
 7. **Make Live** — repoint the live gateway at another worktree via a
    live-target pointer file (the installed unit file is never edited)
 
@@ -168,18 +168,19 @@ config loader, which must not pay for the gateway route graph.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 7, the level of the exact
-`=/api/apps` entry its backend-down banner reads (its `agentTools` need level 2), so a
+`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 62, the level of the backend
+SDK's `copy_file_nofollow`, through which its `feature-demo-recording` skill copies media
+(the exact `/api/gateway/live-target` entries need level 34, the exact `=/api/apps` entry
+its backend-down banner reads level 7, and its `agentTools` level 2), so a
 host whose record is builtin-owned swaps it in place onto that tree at a restart, keeping
 `data/`, `.app_secret`, the approved grants and `enabled`; the rail keeps `/dev-fleet`
 and the `Server` glyph. The repository's `app.json` declares the same `permissions` as
-the wheel copy, less two it no longer calls (its own namespaces, the gateway's `pod-token`
-and `create-release-worktree` routes, the exact entries of the core routes below,
-`=/api/apps`, `network` and `terminal`) and the same `agentTools`, so E9 holds nothing
-back. The wheel copy still declares the retired `make-live` and `restart-gateway`
-entries, served by no route, because the commit the pin names declares them: dropping
-them before the pin moves would make that commit's adoption a widening; its backend starts from a
-launcher file in the adopted tree. The grants in the table above are keyed by the
+the wheel copy (its own namespaces, the gateway's `pod-token` and
+`create-release-worktree` routes, the exact entries of the core routes below, the pod
+host sign-in grant `/api/pods/host-sign-in/*`, `=/api/apps`, `network` and `terminal`)
+and the same `agentTools`, so E9 holds nothing back. Neither declares the retired
+`make-live` and `restart-gateway` entries, which no route serves. Its backend starts
+from a launcher file in the adopted tree. The grants in the table above are keyed by the
 installed name and read from the shipped package, so the adopted record keeps them while
 the wheel copy ships. A fix to the app lands in that repository first; a change to the
 wheel copy needs its `App repo:` line.
@@ -581,6 +582,42 @@ Contract:
 
 - **Gated on the app's host-exec grant** (`_require_enabled` reads `host_exec_granted`, which the gateway writes on an owner enable, not the agent-writable `installed.json`), since routes are
   registered at startup and Dev Fleet ships `defaultEnabled: false`.
+- **An install enabled before the grant existed is asked once** (`grant_card.py`). When
+  an agent's pod tool call (`agent_tools.handle_agent_tool`) finds no grant while
+  `installed.json` says Dev Fleet is on, the gateway raises one person-only approval
+  card in the calling chat (`DashboardState.request_approval`, `person_only`). The
+  card states only what the gateway measured: an agent asks to start pods, which run
+  code outside the sandbox, and Dev Fleet shows as on but holds no grant. It never
+  claims the owner turned the app on, since the record is agent-writable. The grant is written only when the card's shared-decision record names the
+  owner as the responder (`is_owner_principal`) and the record still says enabled.
+  A Trust or YOLO sweep leaves the card open; an app token cannot resolve it; an answer
+  with no verified person (the bare resolver, a channel button, an expiry) or a
+  teammate's answer writes nothing. The record is only the reason to ask: a forged one
+  raises the card at most. One card is open at a time; the call waits up to
+  `ANSWER_WAIT_SECS` (20s) and is otherwise refused with "the owner was asked, call
+  again". The owner's own no is kept until the gateway restarts, so no second card follows
+  it. The owner's own pod buttons and the other routes never raise the card.
+- **A start boots only a checkout the owner registered** (`pod_trust.start_refusal`,
+  called from `worktree_ops_pods._pod_up_locked`, which every Dev Fleet start
+  reaches: these routes, the dashboard's Up and Restart, and Windows' down-then-up
+  restart). The main checkout is registered when the owner set it
+  (`KIROCREW_DEVFLEET_REPO`, `dev_fleet.repo_path`), when it is the checkout the
+  gateway runs from, or when the gateway recorded it in `dev-fleet.pod-trust.json`
+  in the crew home's `host-exec-grants` directory, which only the gateway writes. The
+  start then pins the checked checkout before `pod up`, so the CLI cannot resolve
+  the name to another worktree. Every gateway start with Dev Fleet off writes an
+  empty record (`mark_fresh_baseline`, from `register_routes`), so a later first
+  enable trusts no discovered checkout. A host that had Dev Fleet on before the
+  upgrade has the grant and no record; its first gateway call (`adopt_existing`,
+  from the gateway's startup hook and `_run_op`) records the current checkout once, so
+  its pods keep starting with no new step. The worktree's own files, source and
+  `.venv` alike, are agent-writable by design, so nothing here vouches for them: a
+  check of the venv's launcher would stop nobody while the editable install imports
+  agent-written source. Residual: the check is at start, while a pod's later
+  `Restart=` re-exec reads its pin again from the agent-writable pods directory.
+  `kirocrew pod up` typed in a terminal is the owner's own command and is not gated;
+  a sandboxed shell reaching it over the user bus is the residual under "Scoped
+  user-bus locator forward".
 - **No operator opt-in and no per-call approval, deliberately.** A pod runs the code
   in a git worktree an agent can write, started by the per-user service manager
   (systemd `--user` on Linux, launchd on macOS or Task Scheduler on Windows), so it
@@ -757,6 +794,13 @@ routes admit only an app token whose app holds their approved exact entry.
    base branch lacks, and the class is pruned through the MANUAL path only.
 3. **Empty + stale** (`empty`) — zero own commits, not dirty, and older than 48 hours.
 
+The fleet row's `shipped` flag (`fleet_state.py`) picks the page's Remove dialog: true
+offers the "PR merged — safe to remove" dialog, false the unmerged-work one. It is true
+only when the PR is merged into the repository's default branch (the PR lookups read
+`baseRefName`, kept as the internal `_base` field), the worktree is positively clean,
+it is not the main worktree, and its head is known. Like the `merged` verdict it does
+not consult `git cherry`, so a clean squash-merged worktree counts as shipped.
+
 Refusal codes: `merged_dirty`, `merged_unverified` (head or PR OID unknown),
 `merged_new_commits` (commits after the PR head), `closed_dirty`, `closed_unverified`,
 `closed_new_commits`, `fresh` (empty but younger than 48h), `active` (own commits),
@@ -815,12 +859,17 @@ failure reason); the preview dialog maps the kept-list verdict codes to human-re
 reasons so users can see why a worktree is a candidate or is kept.
 
 **Scan feedback:** the preview that opens that dialog (`prune-candidates`) runs `git` per
-worktree, but asks GitHub once per `_PR_BATCH_HEADS` heads: `_fetch_pr_rows` fetches every
+worktree, but asks GitHub once per `_PR_BATCH_HEADS` heads: `fleet_state._fetch_pr_rows` fetches every
 upstream PR of every head up front, in one `gh api graphql` call of aliased
 `pullRequests(headRefName:)` connections, the same newest-first rows
 `gh pr list --head <branch> --state all` returns. Each verdict rules on its head's rows
 exactly as on its own query; a head whose batch failed, and a PR found only in a legacy
 repo, are still looked up alone, and the removal re-check never reads the batch. The
+fleet rebuild uses the same batch for the branches whose cached answer is missing or
+stale (`_pr_statuses`, one freshness rule `_pr_cache_fresh` shared with
+`_pr_status_cached`), so the background refresher asks for its stale branches in one
+batch per `_PR_BATCH_HEADS` heads rather than once per branch; a single stale branch, and
+a head a failed batch did not answer, keep their own `gh pr list`. The
 per-worktree verdicts run concurrently, bounded by `_PRUNE_CONCURRENCY` (the same bound
 the parallel prune workers use), because a serial scan of a large fleet exceeds the
 gateway app proxy's 30s `_PROXY_TIMEOUT` and returns a 504. The scan is read-only git
@@ -1231,10 +1280,12 @@ refuse to stop if that refresh fails.
   `dev_fleet_auto_prune`. Cancelled on `dev_fleet_cleanup`.
 - **Fleet cache** — 10s TTL. Cold requests block on fresh data; warm requests serve stale
   and background-refresh. Concurrent rebuilds (the background revalidate plus any number
-  of `?fresh=1` requests) coalesce onto a single in-flight build, so a rebuild never costs
-  more than one `gh pr` round-trip per branch. A successful `_worktree_remove` evicts that
-  worktree from the cached snapshot and zeroes the timestamp, so the next response stops
-  listing a removed worktree without waiting for a rebuild. An eviction also tombstones the
+  of `?fresh=1` requests sent before it begins) coalesce onto a single in-flight build,
+  so a rebuild costs at most one batched PR lookup per `_PR_BATCH_HEADS` stale
+  branches, plus one `gh pr list` per branch the batch did not answer. A successful
+  `_worktree_remove` evicts that worktree from the cached snapshot and zeroes the
+  timestamp, so the next response stops listing a removed worktree without waiting for
+  a rebuild. An eviction also tombstones the
   name against an eviction counter: a rebuild that started before the removal still read the
   worktree from git, so it re-applies any eviction recorded after it began rather than
   storing a snapshot that would resurrect the row. Tombstones are reaped by the first build
@@ -1242,7 +1293,11 @@ refuse to stop if that refresh fails.
   The dashboard refreshes with
   `?fresh=1` after every mutating action (and on the Refresh item of the toolbar's More
   actions menu) so it never
-  renders the pre-mutation snapshot.
+  renders the pre-mutation snapshot. So a `?fresh=1` request joins only a build that
+  has not begun reading (`_FLEET_INFLIGHT_BEGUN`). A build that began earlier read git
+  and the pods before the action finished: the request lets it land and answers from a
+  build that starts after it (`_fleet_refresh(after_action=True)`). The cold first load,
+  the startup warm build and the status refresher still join any build in flight.
 
 ## Async Runs
 

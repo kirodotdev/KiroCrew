@@ -356,6 +356,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/memory_admin.py::api_memory_restore": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/memory_edit.py::_bulk": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_edit.py::api_memory_records_refresh": ("512 * 1024", _BOUNDED_EXPLICIT),
+    # A graph box select's disc boxes: five numbers per disc, a few thousand discs.
+    "handlers/memory_edit.py::api_memory_records": ("_RECORDS_BODY_BYTES", _BOUNDED_EXPLICIT),
+    "handlers/memory_graph_layout_api.py::api_memory_graph_select": (
+        "SELECT_BODY_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     "handlers/memory_member.py::api_memory_seed": ("16384", _BOUNDED_EXPLICIT),
     "handlers/memory_copy_jobs.py::api_memory_copy_job_start": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_copy_jobs.py::_job_body": ("4096", _BOUNDED_EXPLICIT),
@@ -510,6 +516,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp_probe.py::api_mcp_quarantine_clear": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a profile name and one line of why
     "handlers/aws_access.py::api_aws_access": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an op, one entry of at most 2,000 characters and an id
+    "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a folder, one of two file names, a server name and one server entry
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),

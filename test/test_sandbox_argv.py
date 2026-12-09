@@ -621,10 +621,25 @@ class TestAgentSliceMemoryHigh:
         # in-test state (it restores its own snapshot afterwards).
         import kiro_crew.sandbox as sb
 
+        self._join_reconcile_workers()
         sb._SLICE_MEMHIGH_APPLIED = None
         sb._SLICE_MEMHIGH_DISABLED = True
         sb._SLICE_MEMHIGH_EVENTS_SEEN = None
         sb._SLICE_MEMHIGH_CLIMB_WARNED = False
+
+    @staticmethod
+    def _join_reconcile_workers() -> None:
+        # A worker outlives the signal its test waits on: it still holds the
+        # serialization mutex for the rest of the reconcile body, so a later
+        # test in the same process could find the mutex taken.
+        import kiro_crew.sandbox as sb
+
+        for worker in threading.enumerate():
+            if worker.name == "agent-slice-memhigh":
+                worker.join(30.0)
+                assert not worker.is_alive(), "reconcile worker still running after 30 s"
+        assert sb._SLICE_MEMHIGH_MUTEX.acquire(blocking=False), "reconcile mutex still held"
+        sb._SLICE_MEMHIGH_MUTEX.release()
 
     def test_applies_host_default_via_systemctl_runtime(self):
         # The slice is UID-global (shared by live/dev/pod gateways), so the

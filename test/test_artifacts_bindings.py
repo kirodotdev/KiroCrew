@@ -169,9 +169,7 @@ def _self_functions(tree: ast.Module, owner: str = "") -> list[ast.FunctionDef]:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the bindings.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_member_set_is_the_frozen_inventory() -> None:
@@ -362,9 +360,7 @@ def test_owners_log_under_the_facade_logger(owner: str) -> None:
     assert vars(sys.modules[owner])["logger"] is art_mod.logger
 
 
-# --------------------------------------------------------------------------- #
 # The mirror: a write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 
 def _patched_through_the_facade() -> set[str]:
@@ -453,9 +449,7 @@ def test_a_patch_through_the_facade_lands_on_every_holder_and_is_undone(
     assert [vars(owner)["_now_iso"] for owner in holders] == [before] * len(holders)
 
 
-# --------------------------------------------------------------------------- #
 # Forwarded names: what a read, write, delete, ``hasattr`` and ``dir()`` get.
-# --------------------------------------------------------------------------- #
 
 
 def _forward(name: str = "MAX_TAGS") -> tuple[str, ModuleType]:

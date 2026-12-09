@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         logger,
         oauth_url_contains_credential,
     )
+    from kiro_crew.dashboard.chat_turn.mcp_auth_blocked_notice import _notice_mcp_auth_blocked
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -205,6 +206,27 @@ def _starts_sign_in_when_named(provider: Any) -> bool:
         return False
 
 
+def _redacted_auth_blocked(payload: dict[str, Any] | None) -> tuple[dict[str, str], str]:
+    """The report's ``blocked`` map and identity provider name, redacted for a chat row.
+
+    Both are host-controlled text that reaches chat content and the WS broadcast,
+    so each is passed through :func:`_redact_acp_string` here, beside the sign-in
+    row's names, before ``_notice_mcp_auth_blocked`` draws them.
+    """
+    blocked = (payload or {}).get("blocked")
+    names = (
+        {
+            _redact_acp_string(name): kind
+            for name, kind in blocked.items()
+            if isinstance(name, str) and name and isinstance(kind, str)
+        }
+        if isinstance(blocked, dict)
+        else {}
+    )
+    idp = (payload or {}).get("identity_provider")
+    return names, _redact_acp_string(idp) if isinstance(idp, str) and idp else ""
+
+
 def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
     """Store this session's MCP report on the slot and push the delta.
 
@@ -235,6 +257,9 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
             forget_mcp_banner(slot, _redact_acp_string(name))
     _notice_mcp_sign_in_needed(state, slot, payload, provider)
     _notice_mcp_may_need_sign_in(state, slot, payload, provider)
+    # A server that waits for a client secret or the organization sign-in has no
+    # sign-in a message can start, so the row above never names it.
+    _notice_mcp_auth_blocked(state, slot, *_redacted_auth_blocked(payload))
     # Stamp the payload with the session it describes. This copy outlives its
     # owner — the report itself lives on the transport and is inherently that
     # session's — so without the id a reader cannot tell a current answer from a

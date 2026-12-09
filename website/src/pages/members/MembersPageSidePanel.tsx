@@ -39,9 +39,11 @@ import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDraf
 import { sendCardReply } from './sendCardReply'
 import { revealComposer } from '../chat/composerFocus'
 import { sessionTitleRoster } from '../../utils/sessionRoster'
+import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { AnimatePresence, motion } from 'framer-motion'
 import { isSidePanelHidden, shouldMountSidePanel, sidePanelDockMotion } from '../chat/sidePanelMount'
+import { BOTS_SIDE_PANEL_WIDTH_KEY } from '../chat/sidePanelWidth'
 import SidePanel, { SIDE_PANEL_MIN_W, type SidePanelLeadingTab, type SidePanelWithholdable } from '../chat/SidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useAnyLiveAppTab, usePanelTabs, type ViewKind } from '../../hooks/usePanelTabs'
@@ -50,6 +52,7 @@ import { usePanelTabDescriptors } from '../../hooks/panelTabRegistry'
 import { usePanelDocumentActions } from '../../hooks/usePanelDocumentActions'
 import { useMemberDocumentComments } from '../../hooks/useMemberDocumentComments'
 import { useRunInTerminalBridge, useRunInTerminalRefs } from '../../hooks/useRunInTerminalBridge'
+import { browserStageStore, registerBrowserStageHost } from '../../hooks/useBrowserLive.stage'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { lastActivityEpoch } from '../chat/sessionOrder'
 import { type ChatSlot } from '../../types'
@@ -231,8 +234,9 @@ export function useMembersPageSidePanel({
   // closes that card exactly like togglePanel's reveal path. A floating Profile
   // stays mounted beside the panel — and so is never asked: the draft question
   // belongs only to an exit that unmounts the card, and a "keep my draft" here
-  // would otherwise block Files for a draft that was never at risk.
-  const openCrewView = useCallback((view: ViewKind) => {
+  // would otherwise block Files for a draft that was never at risk. Resolves
+  // whether the view opened: false when the person kept the draft.
+  const openCrewView = useCallback((view: ViewKind): Promise<boolean> => {
     const unmountsCard = profile?.placement === 'column'
     const focus = () => {
       if (unmountsCard) setProfile(null)
@@ -240,8 +244,8 @@ export function useMembersPageSidePanel({
       if (beside) setDockedOpen(true)
       else setOverlayOpen(true)
     }
-    if (!unmountsCard || !schedAtStakeRef.current()) { focus(); return }
-    void schedGuardRef.current().then((ok) => { if (ok) focus() })
+    if (!unmountsCard || !schedAtStakeRef.current()) { focus(); return Promise.resolve(true) }
+    return schedGuardRef.current().then((ok) => { if (ok) focus(); return ok })
   }, [tabsCtl, beside, setDockedOpen, profile, schedAtStakeRef, schedGuardRef, setOverlayOpen, setProfile])
   // The session open in the panel's Sessions tab, per Bot (keyed on the Bot's
   // thread key), so it survives a tab switch and a Bot switch and back. Only the
@@ -404,6 +408,38 @@ export function useMembersPageSidePanel({
     if (besideRef.current) setDockedOpen(true)
     else setOverlayOpen(true)
   }, [closeReplyThread, setDockedOpen, setOverlayOpen])
+  // A Sessions row's Live shows that worker's browser big in this panel's
+  // Preview tab, as on the chat page. Expand or Replay on the Bot's own browser
+  // card in its thread keeps the full-screen sheet that card hosts: the host
+  // hands the thread's key back to the store as a sheet. The page is the host
+  // only while its thread is confirmed: the Preview tab is withheld otherwise,
+  // and with no host the store opens the sheet, as on a page with no side panel
+  // (the unregister also drops a panel stage, so no card keeps pointing at it).
+  // The callback goes through a ref, so a render does not re-register it. When
+  // the person keeps a docked Profile's schedule draft, the worker's stage is
+  // dropped and an open reply thread stays where it is.
+  const threadKeyRef = useRef(confirmedSlot)
+  threadKeyRef.current = confirmedSlot
+  const openPreviewRef = useRef<(key: string) => void>(() => {})
+  openPreviewRef.current = (key: string) => {
+    if (key === threadKeyRef.current) {
+      const stage = browserStageStore.get(key)
+      if (stage?.surface === 'panel') browserStageStore.open(key, { turnId: stage.turnId, mode: stage.mode, preferSheet: true })
+      return
+    }
+    void openCrewView('browser').then((opened) => {
+      if (opened) { closeReplyThread(); return }
+      if (browserStageStore.get(key)?.surface === 'panel') browserStageStore.close(key)
+    })
+  }
+  useEffect(() => {
+    if (!confirmedSlot) return undefined
+    return registerBrowserStageHost((key) => openPreviewRef.current(key))
+  }, [confirmedSlot])
+  // A Sessions row's Live: that session's browser, live, in the Preview tab.
+  const watchSessionBrowser = useCallback((key: string) => {
+    browserStageStore.open(key, { turnId: null, mode: 'live' })
+  }, [])
   const { openFile, openWorkingTreeDiff, openArtifact, saveFile } = usePanelDocumentActions({
     tabsCtl,
     slotRef: activeSlotRef,
@@ -490,6 +526,13 @@ export function useMembersPageSidePanel({
     committedDrivingRef.current = { member: activeMemberKey, keys }
     return keys.map((k) => byKey.get(k)).filter((s): s is (typeof mine)[number] => !!s)
   }, [liveSlots, activeMemberKey])
+  // The Preview tab's agent browser follows these sessions too. One array per
+  // set of keys, not per slots frame, so the tab does not re-render on every frame.
+  const drivingKeyList = drivingSessions.map((s) => s.key).join('\n')
+  const browserFollowKeys = useMemo(() => (drivingKeyList ? drivingKeyList.split('\n') : []), [drivingKeyList])
+  // Their titles, so the big view says which worker's browser it shows.
+  const drivingTitles = JSON.stringify(drivingSessions.map((s) => [s.key, sessionDisplayTitle(s)]))
+  const browserFollowTitles = useMemo(() => Object.fromEntries(JSON.parse(drivingTitles) as [string, string][]), [drivingTitles])
   // A PREVIEW LINK -- `?dashboard=preview`, the link `dashboard_preview` hands the
   // crewmate to show the person -- opens the side panel on the Dashboard tab, where
   // the staged page is drawn under its preview label. Once per crewmate and strip
@@ -537,13 +580,14 @@ export function useMembersPageSidePanel({
 
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
+    activeThreadRunning: activeLiveSlot?.running === true,
     openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
     openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
     openSessionGuarded, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
-    panelSessionFocused, setPanelSessionFocused,
+    panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
     dashboardPreviewLink, focusPanelTab, leaveDashboardPreview, requestCloseOverlay, activeTabId,
     ...historySearch,
   }
@@ -582,11 +626,12 @@ export function MembersPageSidePanel({
   const { activeView, crewmateLabel } = rosterView
   const { activeSlot, activeThreadFailed, confirmedSlot, connected } = thread
   const {
-    panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid,
+    panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
     openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
+    browserFollowKeys, browserFollowTitles, watchSessionBrowser,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -648,6 +693,9 @@ export function MembersPageSidePanel({
           onSend={confirmedSlot && active.dashboard_card_send === true
             ? (text: string) => sendCardReply(confirmedSlot, text)
             : undefined}
+          // The Dashboard's Refresh shows progress until the turn it sent ends: the
+          // thread's own running flag, not its sub-agents' or dispatched sessions'.
+          running={activeThreadRunning}
           // Badge click opens the Profile tab, where the one-click-send switch is.
           // Guard against an unsaved schedule form in the already-open card:
           // openProfile() increments the nonce which re-mounts the panel.
@@ -702,6 +750,9 @@ export function MembersPageSidePanel({
           onOpenInChat={openSessionGuarded}
           onPaneFocusChange={setPanelSessionFocused}
           panelHidden={sidePanelHiddenNow}
+          // Only while the panel can show the Preview tab (the thread is
+          // confirmed), so Live always lands in this panel.
+          onWatchBrowser={confirmedSlot ? watchSessionBrowser : undefined}
         />
       ),
     },
@@ -746,8 +797,14 @@ export function MembersPageSidePanel({
     // its last good key through a refusal, and that key now belongs to
     // another session, whose remembered size a drag here must not take.
     persistSlot: confirmedSlot,
+    // The width, though, is the page's own, whatever thread the bot is on: a
+    // wake or a check-in starts a new thread, and a drag in a Sessions chat
+    // must not resize this panel.
+    widthKey: BOTS_SIDE_PANEL_WIDTH_KEY,
     hiddenViews,
     viewTitles,
+    browserFollowKeys,
+    browserFollowTitles,
     onActiveTabChange: setShownTabId,
     // The + menu's Search: the bot chat's own history search.
     onOpenHistorySearch: openHistorySearch,

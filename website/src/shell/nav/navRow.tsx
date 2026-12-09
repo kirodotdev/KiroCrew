@@ -316,14 +316,17 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active, 
     // ask would pop a discard-confirm over a click that was never going to
     // destroy anything.
     const asked = !onClickOverride && !isCurrentUrl(path)
-    if (asked && !mayLeave()) return
     // `leaveGranted`: the page's guards were asked just now, in this same
     // synchronous step (the guide's `enter` writes the same mark), so a landing
     // page that stays mounted through this navigation and acts on it — the
     // Crewmates page closing its open create card — must not ask the same
     // question again. A same-address click asked nothing, so it carries no
     // mark and that page asks for itself.
-    onClick?.(); (onClickOverride || (() => navigate(path, { replace, state: asked ? { leaveGranted: true } : undefined })))()
+    const go = () => { onClick?.(); (onClickOverride || (() => navigate(path, { replace, state: asked ? { leaveGranted: true } : undefined })))() }
+    // A page that refuses to show its own discard dialog runs `go` once the
+    // discard is confirmed, so the row the user clicked still opens.
+    if (asked && !mayLeave(go)) return
+    go()
   }
   return (
     <motion.div layout={isMobileRow ? undefined : 'position'} layoutDependency={layoutKey}
@@ -379,8 +382,8 @@ export const NavItem = forwardRef(function NavItem({ path, label, icon, active, 
           a translation longer than the rail is silently cut off with no way to read it. Surfaced by
           the render gate under the en-XA pseudolocale at 2.2x once a new app entry narrowed the
           row (`layout/clipped-without-title`), which accepts `title` OR `aria-label`. Deliberately
-          `aria-label`, NOT `title`: a page-wide `getByTitle('Settings'/'Board'/…)` in another app's
-          Playwright specs (ops-mission-control) matches on `title`, and a sidebar nav item titled
+          `aria-label`, NOT `title`: a page-wide `getByTitle('Settings'/'Board'/…)` in an app's
+          Playwright specs matches on `title`, and a sidebar nav item titled
           the same as one of those segment names would be clicked instead of the segment. `label`
           is already the resolved, translated string. */}
       {!collapsed && (

@@ -1,19 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, NODE_BUDGET, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, showsNodes, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen } from '../pages/overview/memoryGraph/graphView'
+import { LINK_DIM_SHARE, LINK_LIT_ALPHA, LINK_MAX_ALPHA, LINK_OVERVIEW_ALPHA, drawnLinks, linkAlpha, linksInView, LABEL_GAP, LABEL_PAD, MARK_GAP, MAX_LABELS, NODE_MAX_PX, NODE_MIN_PX, canvasLabel, memoryLines, dotPxAt, MIN_INK_ALPHA, OVERVIEW_LABELS, inkAlpha, labelBudget, placeLabels, PHI, LEVEL_STEP, linkLevel, linkRule, panBy, topicLinks, topicLines, topicOrder, TOPIC_LINE_PX, labelGrid, topicLinePx, drawnInBox, DRAW_MARGIN, visibleBox, holdsName, topicLinesFor, scanOnScreen, viewInk } from '../pages/overview/memoryGraph/graphView'
 import { KIND_SIZE, oklchToRgb, topicColors } from '../pages/overview/memoryGraph/graphColors'
 
 const size = { width: 800, height: 600 }
-const big = [{ id: 0, x: 0, y: 0, r: 100, count: NODE_BUDGET * 3, label: null }]
-
-describe('when the memory graph opens a cluster into memories', () => {
-  it('shows a cluster larger than the node budget as a cluster while it is in view whole', () => {
-    expect(showsNodes({ cx: 0, cy: 0, k: 2 }, size, big)).toBe(false)
-  })
-
-  it('opens that cluster into memories once the view holds a small part of it', () => {
-    expect(showsNodes({ cx: 0, cy: 0, k: 40 }, size, big)).toBe(true)
-  })
-})
 
 describe('memory graph labels', () => {
   it('stands a topic name on its memory nearest the centre, keeps the one it stood on while it is on screen, and skips a topic with none', () => {
@@ -126,6 +115,30 @@ describe('memory graph topic colours and ink', () => {
     const mid = inkAlpha(1000, 3, 40)
     expect(mid).toBeGreaterThan(MIN_INK_ALPHA)
     expect(mid).toBeLessThan(1)
+  })
+
+  it("inks the whole view as inkAlpha inks each topic, up to both clamps", () => {
+    // The server's discs: r proportional to sqrt(count), whatever the unit.
+    const unit = 1.7
+    const topics = [1, 40, 900].map(count => ({ r: unit * Math.sqrt(count), count }))
+    for (const [px, k] of [[3, 0.05], [3, 0.8], [6, 2], [12, 40]]) {
+      const ink = viewInk(topics, px, k)
+      for (const c of topics) expect(ink).toBeCloseTo(inkAlpha(c.count, px, c.r * k), 12)
+    }
+    expect(viewInk(topics, 3, 0.8)).toBeGreaterThan(MIN_INK_ALPHA)
+    expect(viewInk(topics, 3, 0.8)).toBeLessThan(1)
+    expect(viewInk(topics, 3, 0.05)).toBe(MIN_INK_ALPHA)
+    expect(viewInk(topics, 12, 40)).toBe(1)
+    // A disc left larger after a forget does not lighten the rest; no topic inks fully.
+    expect(viewInk([...topics, { r: 50, count: 2 }], 3, 0.8)).toBe(viewInk(topics, 3, 0.8))
+    expect(viewInk([{ r: 5, count: 0 }], 3, 0.05)).toBe(1)
+  })
+
+  it('keeps the shared ink where it was when one topic grew and one shrank since the build', () => {
+    const built = (count: number) => ({ r: 1.7 * Math.sqrt(count), count })
+    const topics = [built(20000), ...[40, 60, 80, 100, 120].map(built)]
+    const drifted = [...topics, { ...built(100), count: 200 }, { ...built(100), count: 50 }]
+    for (const [px, k] of [[3, 0.05], [3, 0.8], [6, 2]]) expect(viewInk(drifted, px, k)).toBeCloseTo(viewInk(topics, px, k), 12)
   })
 })
 

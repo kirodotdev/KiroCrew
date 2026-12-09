@@ -47,7 +47,7 @@ describe('Settings → Shortcuts: summon-hotkey recorder', () => {
     // Off: nothing to clear, nothing that "always works".
     expect(within(row).queryByRole('button', { name: 'Clear' })).toBeNull()
     expect(within(row).queryByText('always works')).toBeNull()
-    expect(screen.getByText(/other apps cannot use the same keys/)).toBeInTheDocument()
+    expect(screen.getByTitle(/other apps cannot use the same keys/)).toBeInTheDocument()
     expect(screen.queryByText(/desktop config file/)).toBeNull()
 
     fireEvent.click(recordButton(row))
@@ -101,5 +101,6 @@ describe('Settings → Shortcuts: summon-hotkey recorder', () => {
     expect(within(row).getByText('Off')).toBeInTheDocument()
     expect(screen.getByText(/desktop config file/)).toBeInTheDocument()
     expect(screen.queryByText(/other apps cannot use the same keys/)).toBeNull()
+    expect(screen.queryByTitle(/other apps cannot use the same keys/)).toBeNull()
   })
 })

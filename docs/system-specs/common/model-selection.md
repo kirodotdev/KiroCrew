@@ -141,9 +141,11 @@ not yet read is looked for again at the following turn; a `set_model` that lands
 first ends the wait, since the session runs that model.
 
 KAS sends no `models` object; its list is only the `configOptions` `model`
-select, and it defaults a new session to `auto`. From engine 0.66.117 the
+select, and it defaults a new session to `auto`. On engines 0.66.117 to 0.66.127 the
 `session/new` answer carries no `model` select: the engine sends it in a
-`config_option_update` about 0.3 s later. A config option update is read by one
+`config_option_update` about 0.3 s later. Engine 0.66.157 (measured) puts the select
+in the answer too and still sends the update, so the wait below has nothing to wait
+for. A config option update is read by one
 reader, `absorb_config_options`, on the live stream and in the start path's
 notification drain; on KAS it runs `store_config_options` (served ids, served
 model, engine catalog). After its drain, KAS's managed-MCP start step
@@ -151,13 +153,17 @@ model, engine catalog). After its drain, KAS's managed-MCP start step
 `settle_kas_model_select`: on an engine known to send the select late
 (`kas_engine_features.engine_sends_model_select_late`: the bundle route at 0.66.117
 or later; the relay route's engine version is unknown), while the select is still
-missing, it keeps draining (at most `_KAS_SELECT_WAIT_SECS`, 2 s) until the select
-is in, then runs the pooled check below on it, whether the drain or this wait read
-it, before any prompt. The pooled check asks that select
-one question: is the session on an `auto` the select does not list? If so it moves
-to a listed id. The select never becomes the session's advertised list, so the
-picker's entitlement narrowing and the explicit-pick guard are unchanged for KAS,
-and a concrete model the session already runs is never moved off.
+missing, it keeps draining (at most `_KAS_SELECT_WAIT_SECS`, 2 s, or the caller's
+`wait_secs`) until the select is in, then runs the pooled check below on it, whether
+the drain or this wait read it, before any prompt. The engine builds the select from
+its own model-list call, so behind a slow list call it comes seconds later, past
+that bound (measured on 0.66.117 with the list answered after 6 s: no select in the
+`session/new` answer, the full one in a `config_option_update` at 6 s). The pooled
+check asks that select one question: is the session on an `auto` the select does
+not list? If so it moves to a listed id. The select never becomes the session's
+advertised list, so the picker's entitlement narrowing and the explicit-pick guard
+are unchanged for KAS, and a concrete model the session already runs is never moved
+off.
 
 The select answers one more question, at the wire: is the pin `set_model` is about
 to send listed? KAS accepts any id on `session/set_config_option` and then fails
@@ -209,7 +215,15 @@ select (`select_lists_only_its_current_model`: one entry, not `auto`, equal to i
 earlier response gave and `record_catalog` does not record it, as for a response
 with no select. A reopened chat therefore judges no pin before the turn: a pin the
 engine does not serve fails that turn with `InvalidModelError`, and every other pick
-switches the live session.
+switches the live session. The bundled engine gives a reopened chat one more such
+answer: a `session/load` on an engine process whose model list has not landed yet
+(behind a slow list call) answers with `auto` alone, and the full list follows in a
+`config_option_update`. So an `auto`-only select never replaces rows recorded for the
+same account that name a concrete model (`kas_model_catalog.rows_name_a_model`); on a
+cold catalog, or for another account, it records as before, and the picker reads such
+rows again (the cold-read bullet below). An account whose served list really shrinks
+to `auto` alone keeps the earlier rows until the gateway restarts; a pick of one of
+them then fails at the wire.
 
 Auto is a value KAS takes like any other, though it advertises no list to find it
 in. `AcpSessionHandle.set_model("auto")` on KAS sends it through
@@ -808,11 +822,17 @@ its own once the cache refreshes with a list that carries it.
   configured default until that backend advertises its choices.
 - A cold read does not wait for a chat. When `/api/models` answers cold for the
   configured harness (an advertised-selection backend with nothing cached, or the
-  KAS bundle route with no recording for the signed-in account),
+  KAS bundle route with no recording for the signed-in account, or one whose rows
+  name `auto` alone, `kas_model_catalog.rows_name_a_model`: served as they are, and
+  read again because a reopened chat's answer from before the engine's list landed
+  looks the same),
   `dashboard/handlers/models_cold_probe.start_cold_model_probe` opens one
   throwaway background session on the shared runtime (`get_bg_session`, then
   `destroy`) in a background task, and the request answers at once. Its
-  `session/new` fills the list through the same capture a chat session uses, and
+  `session/new` fills the list through the same capture a chat session uses (on
+  KAS's bundle route it first waits, `COLD_PROBE_SELECT_WAIT_SECS`, the engine's own
+  30 s model-list bound, for a select the engine sends after the answer, since a
+  session destroyed before it lands records nothing), and
   a `models_changed` frame (tier 0, empty payload) makes every dashboard re-read
   `['available-models']`. Nothing persistent is registered, so a later harness
   switch finds no leftover background entry. One probe runs at a time, at most
@@ -1175,7 +1195,11 @@ its own once the cache refreshes with a list that carries it.
   (`chat_handlers._try_live_model_switch`) reads `provider_model_pin_refused` after
   the call and raises `AcpModelUnavailable` itself, so the handler answers 400 and
   the slot keeps its old model instead of reporting a switch the session never
-  made. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
+  made. The Webex `/model` pick (`webex/transport_dispatch_commands._apply_model`)
+  reads `provider_model_pin_refused` after the call the same way and answers a
+  refusal with its failed-switch reply ("Couldn't switch this conversation … it
+  applies to your next conversation"), keeping the stored preference for the next
+  session. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
   The same raise reaches `session_control.apply_deferred_model_switch` when a pick
   taken mid-turn lands at the turn boundary; with no request left to answer it arms
   the deferred reset instead, and the cold start's withheld-pin handling is what
@@ -1186,11 +1210,21 @@ its own once the cache refreshes with a list that carries it.
   and the session keeps its model, the same contract as the config-option branch,
   so the dashboard pick answers 4xx instead of resetting. No reply within the wait
   is read as accepted and the model is recorded.
+  The Telegram `/model` press (`telegram/dispatch/pickers._apply_model`) and the
+  Discord `!model` pick, button or typed name
+  (`discord/transport_dispatch_model_picker._apply_model`), read
+  `provider_model_pin_refused` after the same call and answer a refusal "Couldn't
+  switch this conversation to X — it applies to your next conversation" (`/new` or
+  `!new`; a resumed Telegram session: "the resumed session was not changed"), never
+  "Now using X".
   A startup pin that a kiro session withholds because the account does not serve
   it (`AcpClient._apply_startup_model` on the dedicated runtime,
   `apply_configured_model` on the shared one) is recorded in `model_pin_refused` the same
   way, so the cron acquire step in `slack/gateway_runtime/cron_fire.py` annotates the result and
   blanks the pinned model on the usage row instead of billing a model that never ran.
+  A dashboard turn does the same from the slot's spawn verdict (`slot.model_withheld`):
+  its usage row (`turn_stats._on_complete`, and `_persist_abnormal_turn_usage` for a
+  turn that ends abnormally) names the model the session served, never the kept pin.
   Both refusals carry `advertised_but_refused` from the same verdict, which selects
   the adapter-mismatch wording; `AcpModelUnavailable` requires `backend=` and shows
   the `kiro-cli whoami` hint only for backends that sign in through the host
@@ -1198,6 +1232,12 @@ its own once the cache refreshes with a list that carries it.
 - The predicate is only meaningful where the advertised ids share a namespace with the
   id being tested, and callers gate on that. Comparing ids across two harnesses'
   namespaces calls every legitimate model unusable (harness-parity invariant `H12`).
+- **A chat's own pick stored in another spelling of a list row** reads as that row in
+  the model chips: the selection-capabilities read names the row as `pin_row`
+  (`slot_effort._pin_row_field`) when the pick applies to the harness
+  (`model_scope.pin_applies`) and `resolve_pin_spelling` finds it in the live session's
+  list, else in the harness's last advertised list. `displayPinnedModel` reads the pick
+  as that row while its own list has it; nothing else about the chip changes.
 
 Member create and update validation pass the DM slot's backend to the shared
 model-pin check. When the configured default harness (`agent.acp_backend`) and

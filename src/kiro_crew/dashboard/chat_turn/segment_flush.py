@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     EMPTY_RUNG_CONTINUE,
     EMPTY_RUNG_GIVE_UP,
     EMPTY_RUNG_REPLAY,
@@ -309,6 +310,19 @@ def _cleared_segment_text(slot: _ChatSlot) -> str:
     """
     _reset_segment_copy(slot)
     return ""
+
+
+def _reset_segment_text(turn: _ChatTurn) -> None:
+    """Empty the turn's streamed text mid-segment and end its deferred cut.
+
+    ``turn._deferred_cut_text`` records the segment a tool call or approval
+    prompt deferred its cut over, and a compaction terminal keeps the pending
+    text only when it starts with that record. The record describes the text
+    this empties, so it ends with it: a record that outlived its text would
+    make the next terminal drop the answer streamed after it.
+    """
+    turn.assistant_text = _cleared_segment_text(turn.slot)
+    turn._deferred_cut_text = ""
 
 
 def _hold_segment_tail(slot: _ChatSlot, text: str, tail: str) -> str | None:
@@ -1505,7 +1519,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                         ),
                     },
                 )
-                _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                _empty_continue_msg = (
+                    _QUIET_END_REFUSED_CONTINUE_MSG
+                    if turn._terminal_directive_refused
+                    else _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                )
             else:
                 slot.append(
                     "notice",

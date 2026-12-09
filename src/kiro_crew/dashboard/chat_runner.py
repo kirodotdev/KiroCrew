@@ -252,7 +252,8 @@ from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
     RegenerateTarget,
     release_regenerate_on_done,
 )
-from kiro_crew.dashboard.chat_turn.segment_flush import (
+from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
+    _TOOL_GROUP_ROLES,
     _commit_reveals,
     _flush_segment,
     _redact_segment_text,
@@ -293,6 +294,7 @@ from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.stop_recovery import (
     _turn_persist_and_settle,
+    _turn_release_held_markers,
     _turn_stop_recovery,
 )
 from kiro_crew.dashboard.chat_turn.stream_chunks import (
@@ -381,8 +383,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     chat_done_payload,
     effective_session_key,
     expire_slack_options,
+    mark_signout_retained,
     mirror_is_paused,
     run_to_completion,
+    signout_hold_active,
     teardown_hold_active,
     variant_from_row,
 )
@@ -400,6 +404,7 @@ from kiro_crew.dashboard.handlers.usage import (
     read_effective_agent,
     read_turn_model,
 )
+from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
 from kiro_crew.dashboard.prompt_handoff import prompt_handed_off
@@ -417,6 +422,11 @@ from kiro_crew.dashboard.session_directive_apply import (  # noqa: F401
 )
 from kiro_crew.dashboard.session_health import RAW_FRAME_LOG_LABEL
 from kiro_crew.dashboard.skill_read_ahead import read_beside_claim  # noqa: F401
+from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
+    DeferredHoldFull,
+    DeferredHoldRebound,
+    persist_held_markers_sync,
+)
 from kiro_crew.dashboard.state import (  # noqa: F401
     _MAX_CONSUMED_MERGE_CARDS,
     _MAX_CONTEXT_PER_SOURCE,
@@ -939,6 +949,9 @@ async def _run_chat(
     _synthetic_payload: bool = False,
     # Text the person did not write: it goes out as injected context (_segment_user_span).
     _text_injected: bool = False,
+    # The words typed beside an @mention whose prompt body is context: the only
+    # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
+    _typed_beside_mention: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1086,8 +1099,12 @@ async def _run_chat(
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None" = None,
     monitor_completion: MonitorCompletionHook | None = None,
     _current_message: dict | None = None,
+    # The queue entries this turn was drained from, put back on a sign-in failure.
+    _queued_entries: "tuple[dict, ...]" = (),
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
+    # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
+    _app_wrote = bool(_grant_of(slot))
     turn = _ChatTurn(
         state=state,
         slot=slot,
@@ -1097,7 +1114,8 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
-        _text_injected=_text_injected,
+        _text_injected=_text_injected or _app_wrote,
+        _typed_beside_mention=_typed_beside_mention,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1105,7 +1123,7 @@ async def _run_chat(
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,
-        _directive_user_origin=_directive_user_origin,
+        _directive_user_origin=_directive_user_origin and not _app_wrote,
         _turn_provenance_restored=_turn_provenance_restored,
         _turn_start_background=_turn_start_background,
         _directive_self_wake=_directive_self_wake,
@@ -1113,17 +1131,19 @@ async def _run_chat(
         _directive_loop_gen=_directive_loop_gen,
         _recovered_wake=_recovered_wake,
         _skill_trigger_text=_skill_trigger_text,
-        _directive_channel_origin=_directive_channel_origin,
+        _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
-        _directive_owner_origin=_directive_owner_origin,
-        _commands_off=_commands_off,
-        _expansions_off=_expansions_off,
+        _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        # Nor is its first word a dashboard command, nor do its mentions name the
+        # owner's prompts or skills.
+        _commands_off=_commands_off or _app_wrote,
+        _expansions_off=_expansions_off or _app_wrote,
         _recovery_echo_owed=_recovery_echo_owed,
-        _card_origin=_card_origin or bool(_grant_of(slot)),
+        _card_origin=_card_origin or _app_wrote,
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _slack_voice=_slack_voice,
-        _turn_actor=_turn_actor,
+        _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
@@ -1131,6 +1151,8 @@ async def _run_chat(
         monitor_completion=monitor_completion,
         _current_message=_current_message,
         _agent_started=_agent_started,
+        _queued_entries=_queued_entries,
+        _message_is_typed=_message_is_typed and not _app_wrote,
     )
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
@@ -1477,6 +1499,7 @@ async def _run_chat(
         await _turn_persist_and_settle(turn)
         await _turn_context_usage(turn)
         await _turn_stop_hook(turn)
+        await _turn_release_held_markers(turn)
     except asyncio.CancelledError:
         await _on_cancelled(turn)
     except AcpAuthRequired as exc:
@@ -1608,6 +1631,7 @@ async def _run_chat(
         else:
             turn_timing.resume(_timing_hidden)
         await _close_agent_turn_stream(turn)
+        clear_live_thinking(slot)
         # An interrupted or unexecuted proposal must not survive into a turn
         # whose backend may reuse its call id. Executed walker work is separate.
         _local_turn_marker_generation = turn._local_turn_marker_generation

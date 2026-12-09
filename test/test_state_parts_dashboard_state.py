@@ -364,6 +364,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, *, announce: 'bool' = False) -> 'None'",
     ),
     "close_all_ws": ("function", True, False, "(self) -> 'None'"),
+    "close_ws_for_shutdown": ("function", True, False, "(self) -> 'None'"),
     "context_snapshot_for": ("function", False, False, "(self, slot_key: 'str') -> 'dict | None'"),
     "create_cron_folder": (
         "function",
@@ -511,7 +512,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, kind: 'str', title: 'str', body: 'str', *, meta: 'dict | None' = None, "
         "url: 'str | None' = None, actions: 'list[dict[str, Any]] | None' = None, channel: "
         "'str | None' = None, member: 'dict[str, str] | None' = None, publisher_session: "
-        "'str | None' = None, i18n: 'dict[str, Any] | None' = None) -> 'None'",
+        "'str | None' = None, i18n: 'dict[str, Any] | None' = None, dnd_exempt: 'bool' = "
+        "False) -> 'None'",
     ),
     "notify_dashboard_card": (
         "function",

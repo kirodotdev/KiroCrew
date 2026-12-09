@@ -29,6 +29,28 @@ from kiro_crew.skills import _SHORT_DESC_CHARS, SkillsLoader
 
 PKG = Path(kiro_crew.__file__).resolve().parent
 BUILTIN = PKG / "builtin_skills"
+# The other packaged skills that reach the same index: the deploy layer's own
+# copies (``skills_selection._packaged_skill_names``) and the skills an enabled
+# built-in app links into the skills dir. Keyed with a prefix so a name never
+# collides with a builtin one.
+OTHER_ROOTS = {"deploy": PKG / "deploy" / "skills"} | {
+    f"apps/{app.parent.name}": app for app in sorted((PKG / "apps" / "builtins").glob("*/skills"))
+}
+
+# Shrink-only: packaged descriptions longer than the index cut on main today,
+# with the length each one may not grow past. Trimming one under the cut means
+# deleting its row.
+OVER_THE_CUT_BASELINE = {
+    "apps/auto_improvement/ai-discover": 364,
+    "apps/auto_improvement/metric-design": 386,
+    "apps/dev_fleet/feature-demo-recording": 369,
+    "apps/dev_fleet/pod-e2e": 751,
+    "deploy/deploy-web": 382,
+}
+
+# Shrink-only: descriptions whose first routing directive starts past the cut
+# on main today.
+DIRECTIVE_PAST_THE_CUT_BASELINE = frozenset({"apps/dev_fleet/pod-e2e"})
 
 # Phrases a description uses to say WHEN the skill applies. Case-insensitive.
 # Deliberately narrow: a description with none of these has no routing
@@ -45,13 +67,27 @@ _DIRECTIVE = re.compile(
 )
 
 
-def _packaged_descriptions() -> dict[str, str]:
+def _descriptions_under(root: Path, prefix: str = "") -> dict[str, str]:
     out: dict[str, str] = {}
-    for skill_md in sorted(BUILTIN.rglob("SKILL.md")):
-        name = str(skill_md.parent.relative_to(BUILTIN)).replace("\\", "/")
+    for skill_md in sorted(root.rglob("SKILL.md")):
+        name = prefix + skill_md.parent.relative_to(root).as_posix()
         fm = SkillsLoader._parse_frontmatter_text(skill_md.read_text(encoding="utf-8"))
         out[name] = " ".join((fm.get("description") or "").split())
     return out
+
+
+def _packaged_descriptions() -> dict[str, str]:
+    out = _descriptions_under(BUILTIN)
+    for prefix, root in OTHER_ROOTS.items():
+        out |= _descriptions_under(root, f"{prefix}/")
+    return out
+
+
+def test_every_packaged_skill_root_is_read() -> None:
+    names = _packaged_descriptions()
+    assert "deploy/deploy-web" in names and "deploy/artifact-deploy" in names
+    assert "apps/dev_fleet/pod-e2e" in names
+    assert "kirocrew-dev/kirocrew-prepare-pr" in names
 
 
 class TestEveryDescriptionFitsTheIndexLine:
@@ -63,27 +99,35 @@ class TestEveryDescriptionFitsTheIndexLine:
         shown to any reader of the index. Pinning the whole corpus at or under the
         cut keeps the cleanup from eroding one skill at a time.
         """
-        offenders = {
+        over = {
             name: len(desc)
             for name, desc in _packaged_descriptions().items()
             if len(desc) > _SHORT_DESC_CHARS
         }
+        offenders = {name: n for name, n in over.items() if n > OVER_THE_CUT_BASELINE.get(name, 0)}
         assert not offenders, (
             f"description longer than the {_SHORT_DESC_CHARS}-char index line, so the "
             "Available Skills entry ends on an ellipsis and the tail is never shown; "
             f"trim it to what the skill is and when to load it: {offenders}"
         )
+        fitted = sorted(set(OVER_THE_CUT_BASELINE) - set(over))
+        assert not fitted, f"now inside the index cut; delete from OVER_THE_CUT_BASELINE: {fitted}"
 
 
 class TestRoutingDirectiveSurvivesIndexCut:
     def test_first_directive_lands_inside_the_index_line(self) -> None:
         offenders: list[str] = []
+        late: set[str] = set()
         for name, desc in _packaged_descriptions().items():
             m = _DIRECTIVE.search(desc)
             if m is None:
                 continue
             if m.start() >= _SHORT_DESC_CHARS:
-                offenders.append(f"{name}: directive {m.group(0)!r} starts at {m.start()}")
+                late.add(name)
+                if name not in DIRECTIVE_PAST_THE_CUT_BASELINE:
+                    offenders.append(f"{name}: directive {m.group(0)!r} starts at {m.start()}")
+        fitted = sorted(DIRECTIVE_PAST_THE_CUT_BASELINE - late)
+        assert not fitted, f"directive now inside the cut; delete from the baseline: {fitted}"
         assert not offenders, (
             f"routing directive falls past the {_SHORT_DESC_CHARS}-char index cut, so the "
             "Available Skills line never shows it — move the 'use when / load this' "

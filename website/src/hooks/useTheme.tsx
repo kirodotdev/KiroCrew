@@ -70,6 +70,13 @@ export interface ThemeEntry {
   custom?: boolean
   /** True for themes installed from a folder/GitHub (read-only), vs editor-created customs. */
   installed?: boolean
+  /**
+   * True when `label` came from the catalog (`THEME_LABEL_KEY`). Every other name
+   * is a verbatim proper noun, so a picker marks it `translate="no"` and
+   * `data-i18n-opaque` and neither a browser translator nor the render gate
+   * treats it as copy.
+   */
+  translated?: boolean
 }
 
 export interface ThemeFontFace {
@@ -536,7 +543,7 @@ function builtinThemes(): ThemeEntry[] {
     // would otherwise resolve to an inherited Object.prototype member and hand a
     // function to i18next.
     Object.prototype.hasOwnProperty.call(THEME_LABEL_KEY, t.value)
-      ? { ...t, label: i18nT(THEME_LABEL_KEY[t.value]) }
+      ? { ...t, label: i18nT(THEME_LABEL_KEY[t.value]), translated: true }
       : t,
   )
 }
@@ -1184,8 +1191,8 @@ function useThemeState(): ThemeContextValue {
   // errored queries with NO data, so a catalog that already held a snapshot
   // when its refresh met a terminal auth denial would keep that stale
   // snapshot (a deleted pack still listed) until something else invalidated
-  // it. `mc-auth-recovered` fires only on a 2xx or an accepted token paste,
-  // never on the banner's X.
+  // it. `mc-auth-recovered` fires only on a 2xx, an accepted token paste or
+  // the desktop app's accepted sign-in, never on the banner's X.
   useEffect(() => {
     const handler = () => {
       void queryClient

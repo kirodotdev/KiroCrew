@@ -277,6 +277,7 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
                     cfg.agent.member_acp_backend,
                     cfg.agent.acp_backend,
                     crew_backend=crewmate_backend_pin(cfg, key),
+                    required_pick=None,
                 )
                 if key is not None
                 else None

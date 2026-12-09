@@ -148,6 +148,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _QUERY_TRUE,
         _UNPLACED_WHY,
         _bar_is_placed,
+        _conductor_slot_open,
         _find_slot,
         _goal_line,
         _passes_filters,

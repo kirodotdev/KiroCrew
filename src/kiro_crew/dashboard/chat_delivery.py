@@ -25,6 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
+from kiro_crew.dashboard.chat_delivery_turn_probes import (
+    _engine_has_no_prompt,
+    _native_turn_running,
+)
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
@@ -39,6 +43,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
     refused_durable_ids,
@@ -51,7 +56,7 @@ from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's im
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.shared_crew.attribution import message_author
+from kiro_crew.shared_crew.attribution import author_stamp, message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 from kiro_crew.slack.turn_requester import forget_turn_requester
 
@@ -386,39 +391,6 @@ def _log_stop_race(slot: Any, stop_gen: int, *, preserved: bool) -> None:
         int(getattr(slot, "_stop_generation", 0) or 0),
         "preserved" if preserved else "discarded",
     )
-
-
-def _engine_has_no_prompt(client: Any) -> bool:
-    """True only when *client* says plainly that no prompt is in flight.
-
-    Reads ``has_active_turn()``, which every ACP client and session provider
-    implements. A client that cannot answer keeps the steer path it had.
-    """
-    probe = getattr(client, "has_active_turn", None)
-    if not callable(probe):
-        return False
-    try:
-        return probe() is False
-    except Exception:  # noqa: BLE001 - an unreadable probe keeps the prior behavior
-        logger.debug("has_active_turn probe failed", exc_info=True)
-        return False
-
-
-def _native_turn_running(client: Any) -> bool:
-    """True only when *client* says the engine still owes its prompt an answer.
-
-    The signal a Stop's cancel reads (``AcpSessionProvider.native_turn_running``),
-    so steer and Stop agree on whether a turn runs. A client that cannot answer
-    reads False.
-    """
-    probe = getattr(client, "native_turn_running", None)
-    if not callable(probe):
-        return False
-    try:
-        return probe() is True
-    except Exception:  # noqa: BLE001 - an unreadable probe reads as not running
-        logger.debug("native_turn_running probe failed", exc_info=True)
-        return False
 
 
 def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
@@ -1886,12 +1858,13 @@ def queue_author_meta(meta: Any) -> dict[str, Any]:
     A surface that draws a waiting send as a message bubble (a crewmate's chat)
     reads it to tell a teammate's send from the reader's own. Never a client
     claim: the entry's author is stamped by the server when the send is accepted.
-    Read through ``message_author`` as the drain's ``queue_pop`` reads it, so the
-    waiting card and the drained row name the same public, bounded principal.
+    Read through ``message_author`` as the drain's ``queue_pop`` reads it and
+    written in the row's stamp shape (``author_stamp``), so the waiting card and
+    the drained row name the same public, bounded principal.
     """
     if not isinstance(meta, dict) or not isinstance(meta.get(MESSAGE_AUTHOR_META_KEY), dict):
         return {}
-    return {MESSAGE_AUTHOR_META_KEY: message_author(meta).to_public_dict()}
+    return {MESSAGE_AUTHOR_META_KEY: author_stamp(message_author(meta))}
 
 
 def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
@@ -1989,14 +1962,17 @@ def queue_view(
     ``written`` holds the ids whose user row is already in the transcript
     (``responsive_chat.row_already_written``, read off the live slot): each gets
     ``meta.written: true``, because the cancel and edit endpoints refuse such an
-    entry and the card must not offer either."""
+    entry and the card must not offer either. A put-back entry among them also gets
+    ``meta.withdrawable: true``: its cancel is allowed, its edit still refused."""
     snapshot = list(queue)
     if refused is None:
         refused = refused_durable_ids(snapshot)
     views = [queue_entry_view(item) for item in snapshot]
-    for view in views:
+    for item, view in zip(snapshot, views):
         if view["id"] in refused:
             view.setdefault("meta", {})["durable"] = False
         if written and view["id"] in written:
             view.setdefault("meta", {})["written"] = True
+            if item.get(PUT_BACK_KEY):
+                view["meta"]["withdrawable"] = True
     return views

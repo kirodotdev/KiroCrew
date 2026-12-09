@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
@@ -511,14 +513,13 @@ class TranscriptReadProjection:
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
         cache: (
-            dict[
-                str,
-                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None],
-            ]
+            _LRUCache[tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None]]
             | None
         ) = getattr(self, "_rotated_cache", None)
         if cache is None:
-            cache = {}
+            # Eight keys at most, and an entry unread for the transcript caches' idle
+            # time is dropped: its rows are a whole archive, tens of MB for a long chat.
+            cache = _LRUCache(8, idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL)
             self._rotated_cache = cache
         hit = cache.get(key)
         if hit is not None and hit[0] == sig:
@@ -640,9 +641,6 @@ class TranscriptReadProjection:
                     len(segs),
                 )
             cache[key] = (sig, rows, seg_counts)
-            # One entry per key is enough; a stale key's rows would pin MBs forever.
-            if len(cache) > 8:
-                cache.pop(next(iter(cache)))
             return rows
         raise OSError(
             f"rotated archive for {key} is incomplete: at least one segment could not be read"

@@ -387,8 +387,9 @@ Neither field alone says the combined count is exact. A short list under an
 The roster holds at most **256** rows. Two counts say what was cut:
 `roster_omitted` is how many rows the 256-row cap dropped from the combined
 list, and `history_omitted` is how many the transcript scan itself left out.
-The cap keeps your open sessions ahead of the ones that are gone, so it never
-drops an open session to keep a closed, lost or unknown one.
+The cap keeps your open sessions ahead of the ones that are gone, and lost or
+unknown ones ahead of closed ones, so it never drops an open session to keep a
+gone one, or a lost or unknown one to keep a closed one.
 Both are `0` when nothing was cut. A call answers `caller_changed_mid_read` when
 your own session moved workspace during the read; call again.
 Read-only: it sends nothing and changes nothing.
@@ -751,6 +752,15 @@ cancel is still in flight.
 `session_close` is not a permanent delete — the conversation is archived and
 `session_revive` brings it back — but it does discard a running turn's work. Read the session first
 when you are not sure what it is doing.
+
+A close can take longer than the tool waits for its reply, because stopping the
+target's agent process takes time. The tool then answers `no reply from the
+gateway to this close` instead of a refusal: the close may still finish. Do not
+close the target again. Look for it in `session_status` or `session_history_list`
+first. Once the first close has finished, a repeat answers `no open session
+matches`. With `crew`, read the target with `session_read_message` and `crew`:
+once the close has finished, a repeat or a read answers
+`crew_target_not_dispatched` or `crew_slot_not_found`.
 
 A session may close **itself**: pass your own session key as `target`. This is
 for a session that was opened for one job and has finished it, so it does not

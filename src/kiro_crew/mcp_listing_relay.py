@@ -156,6 +156,7 @@ _LISTING_IMPORTS = (
     "spawn_label.py",
     "subagent_ending.py",
     "subagent_read_collected.py",
+    "subagent_restart_resume.py",
     "subagent_standalone.py",
     "subagent_wait_reasons.py",
     "validation.py",
@@ -357,6 +358,9 @@ class RelayedFrames:
         self.pump: queue.Queue[Any] | None = None
         #: Whether ``tools/list`` was answered here.
         self.listed = False
+        #: Whether a boot after the wait already failed on a missing module. The first
+        #: leaves the waiting request for the healed retry; a second is final.
+        self.missing_module_seen = False
 
 
 class _Outcome:
@@ -464,6 +468,70 @@ def _answer_relayed(
         return False
     frames.pending.append(frame)
     return False
+
+
+#: Most notifications a relayed server carries while it waits for its first request.
+#: Past it the server boots and its loop takes them, so a client that only ever
+#: notifies cannot grow the queue without bound.
+MAX_CARRIED_BEFORE_BOOT = 64
+
+
+def wait_for_a_request(frames: RelayedFrames) -> bool:
+    """Once the list is relayed, read on until a frame needs the server's handlers.
+
+    So a server whose list the gateway answered loads its configuration, platform and
+    handlers only when the client first asks it for something they serve. A ``ping``
+    is answered here, as the loop answers it. A notification is carried in
+    ``frames.pending`` for the loop, which handles it in order, as it would have.
+    Any other frame, a malformed one included, is left last in ``frames.pending``
+    unanswered.
+
+    True once such a frame is waiting (the server boots and its loop answers it);
+    False at the end of the stream with no request left to answer (nothing to boot).
+    A stdin this cannot read is True: the loop then meets it as it always has.
+
+    Called only once the list is out (``frames.listed``), when the relay has read no
+    frame past it, so ``frames.pending`` holds at most notifications carried by an
+    earlier call of this function.
+    """
+    from kiro_crew import mcp_shared_wire
+    from kiro_crew.validation_parts import field_engine, wire_envelopes
+
+    def handled_here(frame: dict[str, Any]) -> tuple[bool, Any]:
+        """``(True, id)`` for a ping, ``(True, None)`` for a notification, else ``(False, None)``."""
+        try:
+            method, req_id, _params = wire_envelopes.validate_jsonrpc_request(frame)
+        except field_engine.ValidationError:
+            return False, None
+        if req_id is None:
+            return True, None
+        return method == "ping", req_id
+
+    if any(f is not None and not handled_here(f)[0] for f in frames.pending):
+        return True  # a healed retry: the request the failed boot read still waits
+    stdin = sys.stdin
+    try:
+        while len(frames.pending) < MAX_CARRIED_BEFORE_BOOT:
+            frame = mcp_shared_wire._frame_within(stdin, frames.pump, None)
+            if isinstance(frame, (mcp_shared_wire._Skipped, mcp_shared_wire._NoFrame)):
+                continue
+            if frame is None:
+                return False
+            here, req_id = handled_here(frame)
+            if not here:
+                frames.pending.append(frame)
+                return True
+            if req_id is not None:
+                mcp_shared_wire.respond(req_id, {})  # a ping: the loop's own answer
+                continue
+            frames.pending.append(frame)
+    except (OSError, ValueError, TypeError) as exc:
+        if frames.pump is not None:
+            # The pump thread queued this error and ended: put it back, so the loop
+            # raises it as it would have, rather than wait on a queue nothing fills.
+            with contextlib.suppress(queue.Full):
+                frames.pump.put_nowait(exc)
+    return True
 
 
 def report_outcome() -> None:

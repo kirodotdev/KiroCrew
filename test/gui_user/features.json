@@ -5,15 +5,15 @@
     "smoke": 42,
     "nightly": 157,
     "native-only": 11,
-    "needs-secret": 23,
+    "needs-secret": 22,
     "excluded": 23,
-    "total": 256
+    "total": 255
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 152,
-    "P3": 57
+    "P3": 56
   },
   "per_feature": {
     "chat": {
@@ -125,7 +125,7 @@
       "smoke": 3,
       "nightly": 4,
       "native-only": 0,
-      "needs-secret": 3,
+      "needs-secret": 2,
       "excluded": 1
     },
     "task-runner": {
@@ -3546,34 +3546,6 @@
       "component": "website/src/apps/aws-control/AwsControlPage.tsx"
     },
     {
-      "id": "app-ops-mission-control-board",
-      "feature": "apps",
-      "title": "Ops Mission Control: configure a provider and work an incident on the board",
-      "user_story": "As an on-call engineer, I want alarms claimed and investigated automatically, so that the second occurrence resolves faster than the first.",
-      "start_url": "/ops-mission-control",
-      "entry_path": "Enable Ops Mission Control > Rail > Mission Control > Settings tab > add provider > Board tab > open incident chat",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Providers are AWS CloudWatch, PagerDuty, Datadog, GitHub Issues, or a signed-webhook POST. App ships crons (dispatch, reconcile, rotation-check, ledger-hygiene). Slack output reuses an existing Slack connection."
-      },
-      "runnable": "needs-secret",
-      "estimated_steps": 7,
-      "rationale": "Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider.",
-      "source": [
-        "src/kiro_crew/apps/builtins/ops_mission_control/app.json",
-        "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx",
-        "website/src/apps/ops-mission-control/SettingsPanel.tsx",
-        "website/src/apps/ops-mission-control/SignalsPanel.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-ops-mission-control-board"
-      ],
-      "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
-    },
-    {
       "id": "apps-migration",
       "feature": "apps",
       "title": "App migration",
@@ -5253,7 +5225,7 @@
       "title": "Mobile connect",
       "user_story": "As a user, I want to pair my phone to this gateway via governed methods and a QR code, so that I can chat on the go.",
       "start_url": "/chat",
-      "entry_path": "Left rail > Connect your phone; Settings > Security > mobile card",
+      "entry_path": "Left rail > Connect your phone",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -5334,7 +5306,7 @@
       "title": "Settings › About",
       "user_story": "As a user, I want version, build info and a diagnostics bundle, so that I can report a problem accurately.",
       "start_url": "/settings/about",
-      "entry_path": "Settings > About (version, licence, update controls, Support/ReportProblemCard, MobileLoginCard)",
+      "entry_path": "Settings > About (version, licence, update controls, Support/ReportProblemCard)",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6214,7 +6186,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Update check hits the network; stub it. Do not apply an update. | Rows come from CHANGELOG.md sections plus the running build; five earlier releases, then Show 5 more. | updateAffordance decides apply vs command; About also hosts Support/ReportProblemCard and MobileLoginCard."
+        "notes": "Update check hits the network; stub it. Do not apply an update. | Rows come from CHANGELOG.md sections plus the running build; five earlier releases, then Show 5 more. | updateAffordance decides apply vs command; About also hosts Support/ReportProblemCard."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
@@ -6906,9 +6878,9 @@
       "id": "settings-security-mobile-login-link",
       "feature": "security",
       "title": "Create a mobile login link",
-      "user_story": "As a user, I want to generate a one-time mobile login link from Settings > Security, so that I can sign in on my phone.",
+      "user_story": "As a user, I want to generate a one-time mobile login link from the left rail's Connect your phone dialog, so that I can sign in on my phone.",
       "start_url": "/settings/security/approval",
-      "entry_path": "Settings > Security > MobileLoginCard > Create link > Copy",
+      "entry_path": "Left rail > Connect your phone > Sign-in link > Copy",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6919,14 +6891,14 @@
       "estimated_steps": 3,
       "rationale": "Mints a short-lived credential via API; testable with a stub but avoid asserting on the token value.",
       "source": [
-        "website/src/pages/settings/MobileLoginCard.tsx",
-        "website/src/pages/settings/SecurityPanel.tsx"
+        "website/src/components/MobileConnectModal.tsx",
+        "website/src/shell/nav/navRail.tsx"
       ],
       "priority": "P2",
       "merged_from": [
         "settings-security-mobile-login-link"
       ],
-      "component": "website/src/pages/settings/MobileLoginCard.tsx"
+      "component": "website/src/components/MobileConnectModal.tsx"
     },
     {
       "id": "settings-security-rules-custom-deny",

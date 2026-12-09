@@ -1474,6 +1474,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         bot_name=section.get("bot_name"),
         avatar=section.get("avatar"),
         merge_queued_messages=section.get("merge_queued_messages"),
+        title_refresh_enabled=section.read("title_refresh_enabled", _safe_bool),
         title_refresh_every_turns=section.read(
             "title_refresh_every_turns", _title_refresh_every_turns, unclamped=_safe_int
         ),
@@ -1581,6 +1582,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             if isinstance(nudge := section.get("update_nudge"), dict)
             else section.default("update_nudge")
         ),
+        update_reminders=section.read("update_reminders", _safe_bool),
         # Read raw: the branding endpoint drops any editor or host outside the
         # schema before the browser sees it.
         remote_editor=(

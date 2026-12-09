@@ -49,9 +49,7 @@ _PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
 )
 
-# ------------------------------------------------------------------
 # Tests: full turn
-# ------------------------------------------------------------------
 
 
 def _deny_webex_profile(monkeypatch, tmp_path):
@@ -245,9 +243,7 @@ class TestTurn:
         assert not any("/compact" in m for (_, m) in client.sent)
 
 
-# ------------------------------------------------------------------
 # Tests: commands
-# ------------------------------------------------------------------
 
 
 class TestCommands:
@@ -400,9 +396,7 @@ class TestCommands:
         assert s.is_awaiting("u") is False
 
 
-# ------------------------------------------------------------------
 # Tests: mid-turn
-# ------------------------------------------------------------------
 
 
 class TestWebexMidTurn:
@@ -473,9 +467,7 @@ class TestWebexMidTurn:
         assert sessions.successes == []
 
 
-# ------------------------------------------------------------------
 # Command surface
-# ------------------------------------------------------------------
 
 
 class TestCommandParsing:
@@ -956,9 +948,7 @@ class TestMirrorBinding:
         assert sessions.successes  # the turn still completed
 
 
-# ------------------------------------------------------------------
 # Interactive approvals (typed reply)
-# ------------------------------------------------------------------
 
 
 class TestEnginePromotionFollow:
@@ -1248,9 +1238,7 @@ class TestApprovals:
         assert (await task)[0] is True
 
 
-# ------------------------------------------------------------------
 # Mid-turn queue + drain
-# ------------------------------------------------------------------
 
 
 class TestAReceiptAddressNamesTheThreadItLivesIn:
@@ -1522,9 +1510,7 @@ class TestQueueAndDrain:
         assert sessions.successes == []
 
 
-# ------------------------------------------------------------------
 # Compaction honesty
-# ------------------------------------------------------------------
 
 
 class TestCompactionHonesty:

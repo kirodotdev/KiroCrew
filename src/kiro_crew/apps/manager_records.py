@@ -549,7 +549,10 @@ def _read_installed(
     check passes it so the pending decision uses the same manifest that
     showed the grant, rather than a second read that could differ. It may
     also be a reader from :func:`_manifest_reader`, which the consent check
-    calls only when it needs the manifest and the caller then reuses.
+    calls only when it needs the manifest and the caller then reuses, or one
+    that only stats it (``staged_app_grants``, ``held_back_app_grants``); with
+    that one, as with ``check_consent=False``, ``sessionApprovalConsentPending``
+    is only the value decoded from the file.
 
     ``check_consent=False`` skips the consent check, and with it the manifest
     read that check can make, so ``sessionApprovalConsentPending`` is only the
@@ -1184,6 +1187,8 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
 #: ``agentTools``: a third-party app's agent tools. An install approves only the
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
+#: ``harnessRequirements``: the guarantees an app's runs may require, which may move
+#: such a run off the owner's default harness.
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1192,6 +1197,7 @@ _OWNER_APPROVED_FAMILIES = (
     "browserRecipes",
     "browserRecipeWatch",
     "agentTools",
+    "harnessRequirements",
 )
 
 
@@ -1463,7 +1469,14 @@ def staged_app_grants(
     declared = read_declared()
     if declared is None:
         return []
-    meta = _read_installed(name)
+
+    # The store alone decides what is approved, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         # The moved-aside tree first, then the live one: an update that ends
         # between the two checks has put the live tree back by the second.
@@ -1479,7 +1492,7 @@ def staged_app_grants(
             # No set file beside a record that never stored one. The record
             # must still be the one read, with still no file, or an update
             # (in this process or another) moved the tree in between.
-            if _read_installed(name) != meta:
+            if _read_installed(name, manifest=stat_only) != meta:
                 return []
             granted = list(declared)
         else:
@@ -1514,7 +1527,15 @@ def held_back_app_grants(name: str, family: str, declared: Sequence[str]) -> lis
     live = get_app_manifest(name)
     if live is None or [e for e in getattr(live.permissions, family) if e] != list(declared):
         return None
-    meta = _read_installed(name)
+
+    # The store alone decides what is held back, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses;
+    # meta's consent flag is then the decoded value, which nothing here reads.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         return []
     held = _held_back_entries(_effective_approved_grants(name, meta), {family: list(declared)})

@@ -3,7 +3,9 @@ import { TOPBAR_FOCUS_Z, TOPBAR_Z } from '../../lib/themeDecorLayer'
 import { kiroSignInSegment, kiroUsageSegment } from './kiroUsageReadout'
 import { metricsSegment, MetricsErrorNotice } from './metricsReadout'
 import { ResourcePostureChip } from './resourcePostureChip'
-import { Bell, Fullscreen, Loader2, Menu, Plug, Unplug } from 'lucide-react'
+import { Bell, BellOff, Fullscreen, Loader2, Menu, Plug, Unplug } from 'lucide-react'
+import { useNotificationDnd } from '../../hooks/useNotificationDnd'
+import { fmtTime } from '../../i18n/format'
 import { motion } from 'framer-motion'
 import { isWinElectron, isLinuxFramelessElectron, shellServesLinuxAppMenu } from '../../lib/electron'
 import { setNativeBadgeCount } from '../platform/electronBridge'
@@ -108,6 +110,46 @@ export function MobileNavGlyph({ avatar }: { avatar: string }) {
 }
 
 /**
+ * Beside the bell: that the gateway's Do Not Disturb is on and when it ends (or
+ * that it waits for Off), or a failed read.
+ * It is started and ended in Settings > Notifications > Desktop alerts.
+ * Hidden below 768px, where the phone bar keeps to two controls.
+ */
+export function DoNotDisturbBadge() {
+  const { endMs, manual, loadFailed } = useNotificationDnd()
+  if (loadFailed) return (
+    <span className="hidden md:flex shrink-0">
+      <ErrorNotice
+        message={i18nT('app.do_not_disturb_unknown')}
+        variant="inline"
+        impact="partial"
+        askAgent
+        className="h-6"
+        messageClassName="text-[11px] truncate"
+      />
+    </span>
+  )
+  if (endMs === null && !manual) return null
+  const label = endMs === null
+    ? i18nT('app.do_not_disturb_manual')
+    : i18nT('app.do_not_disturb_until', { time: fmtTime(endMs) })
+  return (
+    // Icon and end time (or a short "until off") only, so the badge does not crowd the readout capsule
+    // out of the bar; the full sentence is its tooltip and accessible name.
+    <span
+      role="status"
+      title={label}
+      aria-label={label}
+      className="hidden md:flex items-center gap-1 h-6 px-1.5 rounded-md bg-bg-hover text-muted text-[11px] whitespace-nowrap shrink-0"
+      data-testid="dnd-badge"
+    >
+      <BellOff size={12} aria-hidden="true" />
+      <span aria-hidden="true">{endMs === null ? i18nT('app.do_not_disturb_until_off_short') : fmtTime(endMs)}</span>
+    </span>
+  )
+}
+
+/**
  * Topbar Notifications bell. The Notifications surface is `hiddenFromNav`, so
  * this is its entry point. Click opens an Activity Feed popover
  * (portaled to the body-level overlay root to escape the topbar's
@@ -120,7 +162,7 @@ export function MobileNavGlyph({ avatar }: { avatar: string }) {
  * bell, so the window shows one bell while local notes still raise a banner
  * and count on the dock.
  */
-function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
+function NotificationsBellButton({ hidden = false, dndBadge = true }: { hidden?: boolean; dndBadge?: boolean }) {
   // The Notifications surface is `hiddenFromNav`, so this bell — not a rail row —
   // is the control Alt+N operates. Resolved through the same route-keyed helper
   // the rail uses, so the chord has exactly one derivation in the dashboard.
@@ -138,6 +180,8 @@ function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
   }, [unacked.length])
 
   return (
+    <>
+    {dndBadge && !hidden && <DoNotDisturbBadge />}
     <div ref={containerRef} className="relative" data-testid="notifications-bell-host">
       {!hidden && (
       <HoverTip label={unacked.length > 0 ? i18nT('app.notification_count', { count: unacked.length }) : i18nT('app.notifications')}>
@@ -169,6 +213,7 @@ function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
         <NotificationSheet sheet={sheet} />
       </GuideRevealScope>
     </div>
+    </>
   )
 }
 
@@ -181,7 +226,7 @@ function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
  */
 export function ShellHeader({ shell }: { shell: AppShell }) {
   const {
-    connected, gatewayConnecting, updateAvailable, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
+    connected, gatewayConnecting, updatePillShown, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
     toggleFocusMode, focusModeOffered, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
     setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
@@ -575,7 +620,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             fetch the class can lead the pill by a moment, which costs readout
             room briefly and harms nothing. */}
         {!mobileSingle && (
-        <div ref={metricsGroupRef} className={`tb-right relative${updateAvailable ? ' tb-has-update' : ''}`}>
+        <div ref={metricsGroupRef} className={`tb-right relative${updatePillShown ? ' tb-has-update' : ''}`}>
           <div className="tb-measure">
           {/* Zero-footprint probe for the metrics rung. It carries the readings'
               own class, so JS reads the LADDER's verdict rather than a copy of
@@ -782,7 +827,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               only progress home, and hiding it on narrow windows would make
               "Download" consent produce zero visible feedback until the
               staged-build modal fires minutes later. */}
-          {updateAvailable && (
+          {updatePillShown && (
             <Suspense fallback={null}>
               <UpdatePill />
             </Suspense>
@@ -806,7 +851,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               no readout capsule, the Explore ring sits just before it; with the
               update pill up the group would hold three controls, so it stands
               down (the chat page's ⋯ menu carries an Explore row). */}
-          {explore && isMobile && !updateAvailable && !tabStripOnly && <MilestonesIndicator compact />}
+          {explore && isMobile && !updatePillShown && !tabStripOnly && <MilestonesIndicator compact />}
           <NotificationsBellButton hidden={tabStripOnly} />
           </div>
         </div>
@@ -825,12 +870,12 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 and this cell holds only the bell there, so the pill itself
                 goes first: still two controls. It keeps its text on the
                 phone, since a bare download glyph does not say "update". */}
-            {membersRoute && updateAvailable && (
+            {membersRoute && updatePillShown && (
               <Suspense fallback={null}>
                 <UpdatePill showLabel />
               </Suspense>
             )}
-            <NotificationsBellButton hidden={tabStripOnly} />
+            <NotificationsBellButton hidden={tabStripOnly} dndBadge={false} />
             <div id="mobile-topbar-trail-slot" data-testid="mobile-topbar-trail-slot" className="flex items-center empty:hidden" style={tabStripOnly ? { display: 'none' } : undefined} />
           </div>
         )}

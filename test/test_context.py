@@ -39,9 +39,7 @@ def _close_skills_loaders(close_skills_loaders):
     """Every test here builds a ``ContextBuilder``: close its ``SkillsLoader`` (``test/conftest.py``)."""
 
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 # Valid workspace/memory_store names: non-empty alphanumeric + hyphens/underscores
 _name_st = st.text(
@@ -58,9 +56,7 @@ _store_name_st = st.from_regex(r"\A[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?\Z", full
 )
 
 
-# ---------------------------------------------------------------------------
 # Property-based tests
-# ---------------------------------------------------------------------------
 
 
 class TestMemoryStoreOverrideProperty:

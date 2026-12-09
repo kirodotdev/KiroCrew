@@ -20,10 +20,11 @@ New per-turn blocks belong in ``turn``; their place in the order is decided here
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Callable, Collection
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import inclusion as _inclusion
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
 
 logger = logging.getLogger("kiro_crew.context")
+
 
 #: The built-in skill that drives the ``computer_*`` tools. A turn cannot use it
 #: while the session's Computer Use reading is off (no ``kirocrew-computer``
@@ -66,6 +68,31 @@ def _mapped_trigger_keys(
     }
 
 
+_Build = TypeVar("_Build", bound=Callable[..., Any])
+
+
+def _probed(build: _Build) -> _Build:
+    """Run *build* under an injection-receipt probe when no collection surrounds it.
+
+    A channel, cron, heartbeat, hook or CLI turn builds with no collection, so no
+    receipt names the lessons it serves; the probe lets the build stamp its store
+    instead (:func:`~kiro_crew.injection_receipts.note_served_without_receipt`).
+    """
+
+    @functools.wraps(build)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        from kiro_crew import injection_receipts
+
+        token = injection_receipts.open_probe()
+        try:
+            return build(*args, **kwargs)
+        finally:
+            injection_receipts.close_probe(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
+@_probed
 def build_message(
     self,
     text: str,
@@ -119,6 +146,7 @@ def build_message(
     conductor_thread: bool = False,
     sender_tags: bool = False,
     sender_tags_from: int | None = None,
+    auto_approves: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -144,6 +172,12 @@ def build_message(
 
     Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
     guidance then carries that surface's patrol-reply rule.
+
+    Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
+    answers this turn's tool approvals, read from the helpers the tool gate
+    decides by. A turn a person sent then carries the ``[APPROVAL MODE]`` note
+    (``turn.approval_mode_part``), which tells the model not to ask for
+    confirmation in prose. It changes nothing the gate decides.
 
     Set *sender_tags* on any turn of a Crew others can write in: a line of the
     ``[from: ...]`` sender tag's shape in the text a person supplied (from the
@@ -234,6 +268,18 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+
+    def _soul_voice() -> bool:
+        # Read only where the reply-style frame is built: a Bot whose own Soul sets
+        # how it talks gets the frame without the style level. A minimal turn of a
+        # V1 Bot carries no member section, so no Soul, and keeps the style level;
+        # a private owner's minimal turn carries its Soul in the essentials.
+        if minimal_context and not _private_owner:
+            return False
+        return _member.member_soul(
+            member, member_is_id=bool(execution_context and execution_context.member_id)
+        )[1]
+
     if sender_tags:
         # Earlier messages and a linked thread's opening post are people's words too.
         compressed_history = compressed_history and _markers.neutralize_replay_sender_tag(
@@ -459,6 +505,13 @@ def build_message(
             # Re-take the reading here so a later compaction restores the block
             # for the tools this backend has.
             self._session_computer_use_gate(session_key, refresh=True)
+        if not slim_resume and session_key:
+            # A full session start under a known key (a reset without replay, a
+            # context rebuild) re-sends the context like a compaction does: the
+            # prompt below marks the chat told again, or the next turn gives the intro.
+            from kiro_crew import pinned_memory_upkeep
+
+            pinned_memory_upkeep.rebuilt(session_key)
         # Agent prompt goes BEFORE session context wrapper
         # so the LLM treats it as its identity, not background info.
         # A resume sends none: the restored transcript holds the original. The
@@ -598,16 +651,18 @@ def build_message(
                             "copy in the restored history above.]\n"
                             + ctx._neutralize_structural_markers(_member_section)
                         )
+                # Names no place for the session start: an engine that holds the
+                # agent prompt as its own never had it in the history, and a head
+                # re-send puts it before this note.
                 parts.append(
-                    "[SESSION RESUMED — the agent system prompt, memory and "
-                    "skills index were injected at the original session start "
-                    "and sit in the restored conversation history above, which "
-                    "may have been compacted. The critical rules and date/identity "
-                    "follow, and the owner's preferences, standing lessons and "
-                    "steering, when there are any, are re-sent after them.]\n"
-                    + _resume_rules
-                    + session_ctx
-                    + _resume_member
+                    "[SESSION RESUMED — this conversation continues from its "
+                    "stored history, which may have been compacted. What this "
+                    "session was given when it started (the agent system prompt, "
+                    "and memory and the skills index where this session carries "
+                    "them) is not repeated, except what this message carries "
+                    "again. The critical rules and date/identity follow, and the owner's "
+                    "preferences, standing lessons and steering, when there are "
+                    "any, are re-sent after them.]\n" + _resume_rules + session_ctx + _resume_member
                 )
                 # Preferences, lessons and steering carry rules the user set, and a compacted
                 # restored transcript may have lost them: re-send them under the
@@ -618,6 +673,21 @@ def build_message(
                     # dropped; start it again from the block re-sent here.
                     if session_key:
                         self._forget_shown_lessons(session_key)
+                    _steering = _turn.steering_parts(
+                        agent=agent,
+                        project=project,
+                        context_groups=context_groups,
+                        model_window=model_window,
+                        steering_dirs=steering_dirs,
+                        essentials=_essentials,
+                        provider_type=provider_type,
+                        context_provider=context_provider,
+                        native_launch_sources=native_launch_sources,
+                        steering_off=steering_off,
+                    )
+                    # The ceiling counts what this message carries beside the lessons: the
+                    # rules, the minimal session context (the essentials included), the
+                    # member section and the steering resources, not the folder steering.
                     parts.extend(
                         _turn.lessons_parts(
                             self,
@@ -635,22 +705,17 @@ def build_message(
                                 if hook_result.action == ctx.HOOK_MODIFY
                                 else text[user_text_range[0] : user_text_range[1]]
                             ),
+                            held=_resume_rules
+                            + session_ctx
+                            + _resume_member
+                            + "".join(
+                                part
+                                for part in _steering
+                                if part.startswith(_turn._STEERING_RESOURCES_FRAME)
+                            ),
                         )
                     )
-                    parts.extend(
-                        _turn.steering_parts(
-                            agent=agent,
-                            project=project,
-                            context_groups=context_groups,
-                            model_window=model_window,
-                            steering_dirs=steering_dirs,
-                            essentials=_essentials,
-                            provider_type=provider_type,
-                            context_provider=context_provider,
-                            native_launch_sources=native_launch_sources,
-                            steering_off=steering_off,
-                        )
-                    )
+                    parts.extend(_steering)
             elif minimal_context:
                 parts.append(session_ctx)
             else:
@@ -714,7 +779,12 @@ def build_message(
         if not reinject_on_resume and ctx._response_preferences_apply(
             session_key or "", runtime_source
         ):
-            _prefs = ctx._build_response_preferences_section(ctx.KiroCrewConfig.load())
+            from kiro_crew.config import load_memo
+
+            _prefs = ctx._build_response_preferences_section(
+                load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+                soul_voice=_soul_voice(),
+            )
             if _prefs:
                 parts.append(_prefs)
 
@@ -757,9 +827,48 @@ def build_message(
         and not needs_reinjection
         and ctx._response_preferences_apply(session_key or "", runtime_source)
     ):
-        _lang = _sections.reply_language_refresh(ctx.KiroCrewConfig.load())
+        from kiro_crew.config import load_memo
+
+        _lang = _sections.reply_language_refresh(
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
+        )
         if _lang:
             parts.append(_lang)
+
+    # A full session start re-sends none of the session-start parts below, yet a
+    # context rebuild (a context-cap trim) starts one under the same session key,
+    # so the set it pinned goes here. A brand-new session has none.
+    if (
+        is_new_session
+        and not minimal_context
+        and _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
+    ):
+        _pinned = _turn.pinned_memory_part(
+            session_key=session_key, blocks_reads=blocks_reads, context_groups=store_groups
+        )
+        if _pinned:
+            parts.append(_pinned)
+
+    # A follow-up turn's pinned-memory intro and upkeep reminder, each at most once.
+    # A slim resume is a new session that re-sends no agent prompt, so it gets them too.
+    if not is_new_session or _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME:
+        parts.extend(
+            _turn.pinned_upkeep_parts(
+                session_key=session_key,
+                needs_reinjection=needs_reinjection,
+                blocks_reads=blocks_reads,
+                minimal_context=minimal_context,
+            )
+        )
+
+    # Whether this turn may carry pinned memory, for a backend that compacts
+    # mid-turn; a turn that re-sends session start carries it there.
+    _turn.note_reminders_gate(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        minimal_context=minimal_context,
+        context_groups=store_groups,
+    )
 
     # Post-compaction re-injection: the skills index was lost when the
     # session-start context was compacted. Re-inject it so the model can
@@ -797,6 +906,7 @@ def build_message(
                 provider_type=provider_type,
                 context_provider=context_provider,
                 native_launch_sources=native_launch_sources,
+                soul_voice=_soul_voice(),
                 # The user's own text (or a transform hook's output), never a
                 # dispatcher prefix, ranks the lessons -- as on the per-message path.
                 query_text=(
@@ -935,8 +1045,8 @@ def build_message(
             request_prefix_context=request_prefix_context,
         )
     )
-    # The MCP servers this session cannot use yet, so the model says a server is
-    # still starting (and waits for it) instead of saying it does not exist.
+    # The MCP servers this session cannot use yet, so the model waits for a server
+    # that is still starting instead of saying it does not exist.
     if not minimal_context and (
         _mcp_block := _mcp_servers.turn_block(
             self, session_key, rebuilt=is_new_session or needs_reinjection
@@ -1007,10 +1117,7 @@ def build_message(
         # `build_message` runs only under `run_in_embed_pool`, so the captured
         # loop runs only the `decide` await.
         def select() -> list[str] | None:
-            from kiro_crew.decisions.points import (
-                HISTORY_ROLES,
-                MAX_HISTORY_MESSAGES,
-            )
+            from kiro_crew.decisions.points import HISTORY_ROLES, MAX_HISTORY_MESSAGES
             from kiro_crew.decisions.points.skills_select import selected_skills
 
             def prior_turns() -> list[dict]:
@@ -1275,6 +1382,17 @@ def build_message(
         # non-interactive automation and markers split across adjacent
         # sources are covered without relying on per-call-site memory.
         parts[:] = [ctx._neutralize_reply_format_markers("".join(parts))]
+        # Minted after every scrub, like the request header: a copy of the
+        # opener in an untrusted source was turned into ``[marker-removed]``.
+        _approval_note = _turn.approval_mode_part(
+            auto_approves=auto_approves,
+            directive_user_origin=directive_user_origin,
+            interactive=interactive,
+            minimal_context=minimal_context,
+            session_key=session_key,
+        )
+        if _approval_note:
+            parts.append(_approval_note)
         if _guidance_precedes_request and _interactive_guidance:
             parts.append(ctx._REPLY_FORMAT_RULES_MARKER + "\n")
             parts.extend(_interactive_guidance)
@@ -1376,12 +1494,14 @@ def build_message(
                 agent,
                 _private_template,
                 provider_type,
-                context_provider.served_model,
+                # Both are unknown until the backend answers the first turn; that
+                # answer is not a change, only a later switch is.
+                delivery.settled("served_model", context_provider.served_model),
                 mode,
                 blocks_reads,
                 None if store_groups is None else sorted(store_groups),
                 minimal_context,
-                model_window,
+                delivery.settled("model_window", model_window),
                 ctx._agent_includes_crew_context(agent),
             ),
             force=lifecycle is not ctx.MemberLifecycle.WARM,
@@ -1451,4 +1571,9 @@ def build_message(
         # A line this build did not bind goes out as built, never stripped by an
         # earlier build's candidate (a turn that is not interactive, say).
         delivery.withdraw(*({RUNTIME_SLOT, PROJECT_SLOT} - _bound_slots))
+    # Lessons served with no receipt to name them (no collection, or an incognito
+    # one) stamp the store, so Dreaming does not read their use as non-use.
+    from kiro_crew import injection_receipts
+
+    injection_receipts.note_served_without_receipt(memory_store)
     return final, hook_result

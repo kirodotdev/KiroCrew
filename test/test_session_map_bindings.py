@@ -516,9 +516,7 @@ def test_the_ownership_conflict_resolves_by_its_facade_path() -> None:
     assert _resolve(cls.__module__, cls.__qualname__) is cls
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps its module surface, and its moved names are the owners' objects.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_binds_every_name_it_bound_before_the_split() -> None:
@@ -540,9 +538,7 @@ def test_the_links_owner_takes_the_lock_through_the_stores_decorator() -> None:
     assert session_map_store._guarded.__globals__["_MAP_LOCK"] is facade._MAP_LOCK
 
 
-# --------------------------------------------------------------------------- #
 # Every name patched through the facade reaches the code that reads it.
-# --------------------------------------------------------------------------- #
 
 #: The test tree the patch scan reads; a test edit there can change what this file checks.
 _TEST_TREE = Path(__file__).resolve().parents[1] / "test"
@@ -578,7 +574,8 @@ def _patched_in(text: str) -> set[str]:
 def _patched_through_the_facade() -> set[str]:
     """Every name a file pytest collects tests or fixtures from patches on the facade,
     derived from the patch calls themselves: the root conftest, ``test/``, and the test
-    modules and conftests under ``src/kiro_crew/apps/builtins``."""
+    modules and conftests under ``src/kiro_crew/apps/builtins`` and
+    ``src/kiro_crew/crew_image``."""
     patched: set[str] = set()
     root = source_corpus.repo_root()
     for path in source_corpus.repo_files_named(".py"):
@@ -587,7 +584,10 @@ def _patched_through_the_facade() -> set[str]:
         if not (
             rel == "conftest.py"
             or rel.startswith("test/")
-            or (rel.startswith("src/kiro_crew/apps/builtins/") and collected)
+            or (
+                rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/"))
+                and collected
+            )
         ):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

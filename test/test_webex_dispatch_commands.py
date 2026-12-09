@@ -28,9 +28,7 @@ from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import build_help_text, parse_command
 from kiro_crew.webex.transport_dispatch import WebexDispatcher
 
-# ------------------------------------------------------------------
 # /yolo — the global auto-approve grant
-# ------------------------------------------------------------------
 
 
 class TestYolo:
@@ -134,9 +132,7 @@ class TestYolo:
         assert "not active" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # /kirocrew dashboard — presigned login link
-# ------------------------------------------------------------------
 
 
 class TestDashboardLink:
@@ -259,9 +255,7 @@ class TestDashboardLink:
         assert webex_dispatch._format_ttl(secs) == shown
 
 
-# ------------------------------------------------------------------
 # Tests: /sessions
-# ------------------------------------------------------------------
 
 
 class FakeListingLog(FakeConvLog):
@@ -396,9 +390,7 @@ class TestSessionsCommand:
         assert "and 3 older" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /model
-# ------------------------------------------------------------------
 
 
 class FakeAcpClient:
@@ -436,6 +428,11 @@ class ModelProvider(FakeProvider):
 
     def available_models(self) -> list[dict]:
         return list(self._models)
+
+    @property
+    def model_pin_refused(self) -> str:
+        # Delegates to the client, as the real ACP provider does.
+        return getattr(self.client, "model_pin_refused", "")
 
 
 class TestModelCommand:
@@ -565,6 +562,22 @@ class TestModelCommand:
         assert "Couldn't switch" in body and "RuntimeError" in body
 
     @pytest.mark.asyncio
+    async def test_a_refused_switch_that_raises_nothing_is_reported_honestly(self) -> None:
+        # The shared-runtime handle keeps its old model and records the refused
+        # id instead of raising; claiming "Now using" would be false.
+        provider = ModelProvider()
+
+        async def _refuse(model_id: str) -> None:
+            provider.client.model_pin_refused = model_id
+
+        provider.client.set_model = _refuse
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient())
+        await d.handle_message(_inbound("/model 2"))
+        body = d.client.sent[-1][1]
+        assert "Couldn't switch this conversation to **Model One**" in body
+        assert "Now using" not in body
+
+    @pytest.mark.asyncio
     async def test_picking_auto_records_without_claiming_a_live_switch(self) -> None:
         """ "Auto" has no ACP id meaning "let the backend choose"."""
         provider = ModelProvider()
@@ -599,9 +612,7 @@ class TestModelCommand:
         assert "Auto" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /agent (show and switch the conversation's agent)
-# ------------------------------------------------------------------
 
 
 def _agent_roster():

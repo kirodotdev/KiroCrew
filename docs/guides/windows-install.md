@@ -170,7 +170,10 @@ Current status:
   controls remain on the right.
 - **Precompiled Windows gateway startup** — packaging traces the real
   `kiro_crew.cli_server` import after pruning and ships hash-based (unchecked) bytecode for
-  that import closure beside its sources. Windows consumes those caches directly,
+  that import closure beside its sources. It also traces the MCP stub
+  (`kiro_crew.mcp_gateway.stub`), whose modules the gateway never imports, so a
+  stub start on a per-machine install the user cannot write to compiles nothing.
+  Windows consumes those caches directly,
   avoiding the thousand-file cache-population burst that otherwise overlaps
   Defender's post-install scanning. Linux redirects bytecode out of its
   read-only app tree, and macOS forbids writing any into its signed one. The Windows caches are **unchecked**-hash,
@@ -248,7 +251,7 @@ From a clone, in PowerShell:
 
 ```powershell
 git clone https://github.com/kirodotdev/KiroCrew.git
-cd kirocrew
+cd KiroCrew
 .\make.ps1 build
 ```
 

@@ -37,6 +37,7 @@ import asyncio
 import functools
 import logging
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -69,6 +70,7 @@ from kiro_crew.acp.client import (
 from kiro_crew.acp.default_crew_servers import crew_added_servers
 from kiro_crew.acp.harness import SpawnContext, SpawnPlan
 from kiro_crew.acp.harness._common import operator_mandatory_mcps
+from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
 from kiro_crew.acp.launch import LaunchRequest, LaunchTools, launch
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _kill_escaped_children
 from kiro_crew.acp.runtime_tree_kill import _prune_dead_descendants
@@ -258,6 +260,8 @@ async def _retrying_spawn_factory(
                 # can also fail with access denied, and the retry is what clears it.
                 if is_windows_spawn_blocked(exc):
                     raise AcpSpawnBlocked(_spawn_binary(factory, exc)) from exc
+                if is_own_install_removed(exc):
+                    raise AcpInstallRemoved(sys.executable) from exc
                 raise
             logger.warning(
                 "ACP runtime subprocess creation failed (%s), retrying after "
@@ -440,7 +444,7 @@ async def _initialize_handshake(
     names overload instead of a killed process. Any other timeout, and an
     exited process, propagate unchanged.
     """
-    if self.acp_backend == ACP_BACKEND_KAS and not self.is_cloud_sandbox:
+    if self.acp_backend == ACP_BACKEND_KAS:
         # The process default for sessions that state no policy of their own.
         client_capabilities = with_client_meta_settings(
             client_capabilities, kas_memory.memory_settings(kas_memory.MODE_DISABLED)

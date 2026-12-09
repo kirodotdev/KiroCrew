@@ -40,9 +40,7 @@ def _config(mode: str = "off", **overrides: str) -> Any:
     )
 
 
-# ---------------------------------------------------------------------------
 # Config
-# ---------------------------------------------------------------------------
 
 
 class TestConfig:
@@ -107,9 +105,7 @@ class TestEffectiveMode:
         assert auto_update.checks_wanted(_config("on"))
 
 
-# ---------------------------------------------------------------------------
 # Permission widening
-# ---------------------------------------------------------------------------
 
 
 class TestWidenedPermissions:
@@ -142,10 +138,6 @@ class TestWidenedPermissions:
         held = {"sessionApproval": True}
         assert widened_permissions(held, {**held, "memberThreads": True}) == ["memberThreads"]
 
-    @pytest.mark.parametrize("grant", ["agentTurns", "workerAutoApprove"])
-    def test_starting_agent_turns_or_auto_approving_tools_is_a_widening(self, grant):
-        assert widened_permissions({}, {grant: True}) == [grant]
-
     @pytest.mark.parametrize(
         "grant", ["reachableByUserSessions", "desktopCapabilities", "browser", "bots"]
     )
@@ -160,6 +152,8 @@ class TestWidenedPermissions:
     @pytest.mark.parametrize(
         "grant",
         [
+            "agentTurns",
+            "workerAutoApprove",
             "chatSlots",
             "hiddenSessions",
             "webhookSource",
@@ -270,9 +264,7 @@ class TestUpdateAppRefusal:
         assert "could not be read" in result.error
 
 
-# ---------------------------------------------------------------------------
 # Candidates and the idle check
-# ---------------------------------------------------------------------------
 
 
 def _installed(name: str, version: str, *, source: str = "", lifecycle: str = "gateway") -> dict:
@@ -533,9 +525,7 @@ class TestBusyReason:
         assert seen == ["one of its jobs is running"]
 
 
-# ---------------------------------------------------------------------------
 # Outcomes, notes and the ledger
-# ---------------------------------------------------------------------------
 
 
 class _State:
@@ -955,9 +945,7 @@ class TestRunForever:
         assert set(sleeps[1:]) == {auto_update.POLL_SECS}
 
 
-# ---------------------------------------------------------------------------
 # The listing-driven note
-# ---------------------------------------------------------------------------
 
 
 class TestUpdateNotifyHandOff:
@@ -966,6 +954,7 @@ class TestUpdateNotifyHandOff:
         return {
             "name": name,
             "installed": True,
+            "enabled": True,
             "updateAvailable": True,
             "lifecycle": "gateway",
             "version": "1.1.0",
@@ -1008,9 +997,7 @@ class TestUpdateNotifyHandOff:
         assert all("actions" not in n for n in self._notes(_config("off")))
 
 
-# ---------------------------------------------------------------------------
 # Review hardening: failed ledger writes, the locked re-checks
-# ---------------------------------------------------------------------------
 
 
 class TestLedgerWriteFailure:
