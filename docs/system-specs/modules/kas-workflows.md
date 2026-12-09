@@ -934,6 +934,11 @@ The other stand-downs before the claim are settled by the same rule:
    and the idle hold keeps the run's session.
 6. Not a stand-down: a turn waits for the gateway's memory preparation before its
    claim, and neither the background start nor the route does.
+7. A Bot worker's project. The background start waits out a close of the worker and
+   puts a project the close moved back in the worker's worktree before it reads it
+   (`settle_worker_project`), and stands down for a worker the close ended. The route
+   takes the same step before it reads the chat's project, and refuses that worker as
+   a closed chat (400 `invalid_slot`).
 
 `_launch_start_refused` holds the three kept refusals. Two of its conditions are the
 background start's own predicates, called by name, so a change to either reaches the
