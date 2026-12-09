@@ -12,7 +12,6 @@ vi.mock('../api/client', () => ({
 
 import { ApiError } from '../api/apiError'
 import ProjectHooksNotice from '../pages/chat/ProjectHooksNotice'
-import { ApiError } from '../api/apiError'
 import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import type { ChatMessage } from '../types'
 
@@ -217,7 +216,9 @@ describe('ProjectHooksNotice', () => {
     await waitFor(() =>
       expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('Send a message to see the new list'),
     )
-    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, undefined, 'f'.repeat(64))
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'kas', {
+      fingerprint: 'f'.repeat(64),
+    })
     expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn on')
   })
 

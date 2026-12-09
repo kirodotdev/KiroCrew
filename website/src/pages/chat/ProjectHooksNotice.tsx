@@ -30,8 +30,9 @@ function refusalSentence(err: unknown): string {
     case 'project_hooks_config_changed':
       // The config's bytes changed between the card being shown and the click. A reload
       // would re-render the SAME stale card; the fresh card comes from a new session, so
-      // say to start a new chat in this folder, not to reload.
-      return i18nT('pages.chat.projectHooksNotice.err_changed')
+      // say to start a new chat in this folder, not to reload. Distinct from the KAS
+      // hooks-changed message above.
+      return i18nT('pages.chat.projectHooksNotice.err_config_changed')
     case 'project_hooks_config_blocked':
       // The config cannot be vouched for at all (too many files, oversize, unreadable);
       // no yes can cover it. The gateway's reason rides under Details.

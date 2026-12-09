@@ -1048,7 +1048,7 @@ async def test_writer_reads_the_harness_digest_from_prints(layout, monkeypatch):
     _home, _user, checkout = layout
     captured: dict = {}
 
-    def fake(folder, enabled, *, tier=None, backend=None, expect_digest=None):
+    def fake(folder, enabled, shown=None, *, tier=None, backend=None, expect_digest=None):
         captured.update(tier=tier, backend=backend, expect_digest=expect_digest)
         return "key"
 
