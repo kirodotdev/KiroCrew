@@ -142,6 +142,15 @@ _KNOWN_OVER_REFUSED = (
     "a[n+(1)]=x",
     "echo ${arr[$((i*(j+1)))]}",
     "\\b(?:curl|wget)\\b[^#]*\\|\\s*(?:ba|z)?sh\\b",
+    # The CI lanes' spellings on 30f79c079e: a !(..) word, a ( after } or a backquote, and a
+    # *( whose body the check does not model, in code text, data and heredoc bodies.
+    "node -e 'if(!(1===2)) console.log(42)'",
+    "awk '!(NR%2)' /dev/null",
+    "printf '%s\\n' '!(foo)'",
+    "ls !(node_modules)",
+    "cat > a.js <<'EOF'\nif(!(x)) process.exit(1)\nEOF",
+    "cat > main.go <<'EOF'\nfunc main() { defer func(){ println(1) }() }\nEOF",
+    'python3 -c "print(*(map(str, xs)))"',
     # A quote after a [ that starts no plain class keeps the word unsure to the end of the
     # text, so a later group refuses. Run the later command on its own.
     "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",

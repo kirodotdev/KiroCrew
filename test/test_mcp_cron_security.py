@@ -27,6 +27,7 @@ import time
 import pytest
 from denied_commands_security_helpers import _interpreter_work
 from named_cases_helpers import named_cases
+from ssh_self_extglob_over_refusals import declared_over_refusal
 
 from kiro_crew import mcp_cron, mcp_cron_shell_scan, mcp_cron_vet
 from kiro_crew.mcp_cron import (
@@ -552,7 +553,9 @@ BENIGN_COMMANDS = [
     "python3 -c 'print(2*(3)*(4)*(5)*(6)*(7)*(8)*(9))'",
     # Past the leaf budget the superset form is judged, not refused.
     "python3 -c 'print(2*(3)*(4)*(5)*(6)*(7)*(8)*(9)*(10)*(11))'",
+    "node -e 'if(!(x)) process.exit(1)'",
     "awk '{s+=(NF*(2))} END {print s}' /tmp/a.log",
+    "awk '!(NR%2)' /tmp/x",
     "awk '/.*(fail|error)/ {n++} END {print n}' /var/log/app.log",
     "echo 'Done!(ok)'",
     "grep -E '.*(error|warn)' /var/log/app.log",
@@ -570,21 +573,12 @@ BENIGN_COMMANDS = [
     "ls ~/pics/*(1).jpg",
     "rm /tmp/@(a|b).txt",
     "find /tmp -name '@(*.log|*.tmp)' -delete",
+    "tar czf /tmp/b.tgz ~/projects/!(node_modules)",
+    "ls ~/!(Downloads)",
     "bash -O extglob -c 'ls /tmp/@(a|b).log'",
     "bash -O extglob -c 'ls ~/.+(cache)'",
     "shopt -s extglob; rm -f /tmp/!(keep).tmp",
     "curl -O https://example.com/f.csv && python3 -c 'print(2*(3))'",
-]
-
-
-#: A ``!(..)`` group can match any name, an ssh program's too, so the ssh-to-self floor's
-#: extglob check refuses it wherever it sits: declared over-refusals. ``! (cmd)`` with a blank
-#: is a negated subshell the check leaves alone; for a file list, name the files.
-BANG_GROUP_OVER_REFUSED = [
-    "node -e 'if(!(x)) process.exit(1)'",
-    "awk '!(NR%2)' /tmp/x",
-    "tar czf /tmp/b.tgz ~/projects/!(node_modules)",
-    "ls ~/!(Downloads)",
 ]
 
 
@@ -707,7 +701,11 @@ def test_long_prefix_never_hides_later_assignments(prefix, separator):
 @pytest.mark.parametrize(
     "cmd",
     [
-        *named_cases("test_vet_shell_command_allows_benign", "cmd", BENIGN_COMMANDS),
+        *named_cases(
+            "test_vet_shell_command_allows_benign",
+            "cmd",
+            [declared_over_refusal(cmd) for cmd in BENIGN_COMMANDS],
+        ),
         *named_cases(
             "test_an_assignment_nothing_reads_is_ordinary",
             "cmd",
@@ -726,11 +724,6 @@ def test_long_prefix_never_hides_later_assignments(prefix, separator):
 )
 def test_an_ordinary_command_is_allowed(cmd):
     assert _vet_shell_command(cmd) is None, f"should allow: {cmd!r}"
-
-
-@pytest.mark.parametrize("cmd", BANG_GROUP_OVER_REFUSED)
-def test_a_bang_group_is_a_declared_over_refusal(cmd):
-    assert _vet_shell_command(cmd) is not None, f"should refuse: {cmd!r}"
 
 
 @pytest.mark.parametrize("cmd", BENIGN_LOOKALIKE_COMMANDS)
