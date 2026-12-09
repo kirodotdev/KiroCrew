@@ -288,7 +288,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_parent_sequence _probe_unshare_once _PROBE_SHIM_CODE
         _PROBE_SPAWN_TIMEOUT_SECONDS _probe_spawn_unavailable_logged _probe_spawned_death
         _probe_unshare_via_spawn _probe_unshare_via_fork is_wsl is_docker_container
-        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state
+        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state enclosing_sandbox_tier
         _inside_macos_sandbox _MAX_USER_NAMESPACES_PATH _read_max_user_namespaces
         REMEDY_USERNS_CAP_ZERO _last_sandbox_exec_failure _sandbox_exec_failed
         sandbox_exec_failure_reason

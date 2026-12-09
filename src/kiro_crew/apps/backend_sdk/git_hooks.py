@@ -23,7 +23,12 @@ import os
 
 from kiro_crew import git_config_hooks, sandbox
 from kiro_crew.apps.backend_sdk import _platform
-from kiro_crew.apps.backend_sdk.spawn import SpawnPlan, _checked_mode
+from kiro_crew.apps.backend_sdk.spawn import (
+    SpawnPlan,
+    _checked_mode,
+    _resolved_mode,
+    _resolved_mode_off_loop,
+)
 
 __all__ = ["GitHookScanError", "git_hook_disable_args", "git_hook_disable_args_async"]
 
@@ -49,11 +54,14 @@ def git_hook_disable_args(
 
     ``kiro_crew.git_config_hooks.config_hook_disable_args_sandboxed`` with the
     gateway's sandbox chokepoint as the spawner: each listing git runs sandboxed at
-    *mode* (``standard`` or ``strict``; anything else raises ``ValueError`` before a
-    git starts) with *env* scrubbed. Pass the *mode* and *env* your real git call
-    uses. A relative *cwd* is taken from this process's working directory, once, so
-    the listing reads the repository your git call would. Empty of hook entries when
-    there are none; the submodule recursion pins are always there. Raises
+    *mode* (``standard``, ``strict`` or ``INSTALL_SANDBOX_MODE``, seam level 69, the
+    install's own tier resolved as for ``sandboxed_argv``; anything else raises
+    ``ValueError`` before a git starts) with *env* scrubbed. Pass the *mode* and *env*
+    your real git call uses. ``INSTALL_SANDBOX_MODE`` is resolved here for the listing
+    alone, and your real call resolves it again when it spawns, so an operator's change in
+    between can put the two at different tiers. A relative *cwd* is taken from this process's working
+    directory, once, so the listing reads the repository your git call would. Empty of
+    hook entries when there are none; the submodule recursion pins are always there. Raises
     :data:`GitHookScanError` when the names cannot be listed safely, and
     :data:`SandboxUnavailableError` when the host cannot sandbox the listing; refuse
     the git call on either. It blocks on the listing: call it from a worker thread, or
@@ -62,7 +70,7 @@ def git_hook_disable_args(
     checked = _checked_mode(mode)
     _platform.ensure_context()
     return git_config_hooks.config_hook_disable_args_sandboxed(
-        cwd, spawn_argv=_prepare, mode=checked, env=env
+        cwd, spawn_argv=_prepare, mode=_resolved_mode(checked), env=env
     )
 
 
@@ -77,10 +85,12 @@ async def git_hook_disable_args_async(
     ``kiro_crew.git_config_hooks.config_hook_disable_args_sandboxed_async``: the
     listing runs on the gateway's subprocess worker pool, and each listing git's
     sandbox launcher is created and removed inside one worker call, so a cancelled
-    caller cannot leave one behind. Raises as the sync form does.
+    caller cannot leave one behind. ``INSTALL_SANDBOX_MODE`` is resolved for the listing
+    alone, as in the sync form. Raises as the sync form does.
     """
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
+    tier = await _resolved_mode_off_loop(checked)
     return await git_config_hooks.config_hook_disable_args_sandboxed_async(
-        cwd, spawn_argv=_prepare, mode=checked, env=env
+        cwd, spawn_argv=_prepare, mode=tier, env=env
     )

@@ -501,6 +501,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _read_max_user_namespaces,
         _remedy_for_step,
         _sandbox_exec_failed,
+        enclosing_sandbox_tier,
         is_docker_container,
         is_wsl,
         sandbox_exec_failure_reason,
