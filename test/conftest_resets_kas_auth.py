@@ -30,6 +30,12 @@ def _forget_refused_refresh_tokens():
         if store is not None:
             with store._REFUSED_LOCK:
                 store._REFUSED_IN_PROCESS.clear()
+        # ``auth.refresh._identity_locks`` is the per-identity lock registry refreshes
+        # serialize on. Emptied so a lock a test left held, or stood in for, is not the
+        # one a later test's refresh of the same identity waits on.
+        refresh = sys.modules.get("kiro_crew.auth.refresh")
+        if refresh is not None:
+            refresh._identity_locks.clear()
 
     clear()
     try:

@@ -97,12 +97,15 @@ def deny_key_is_self_guard(key: str) -> bool:
     a push to a protected branch through behind any ``$(...)``. A pattern resolves
     to its rule id, so an operator rule typed identical to one is held the same way.
     """
-    from kiro_crew.security.deny_gate import _DEPTH_REFUSAL  # the gate imports this module
+    from kiro_crew.security.deny_gate import (  # the gate imports this module
+        _DEPTH_REFUSAL,
+        _UNCHECKABLE_REFUSAL,
+    )
 
     rule_id = _rule_id_for_pattern(key) or key
     rule = _RULES_BY_ID.get(rule_id)
     return bool(key) and (
-        key in (_UNVERIFIABLE_PUSH_KEY, _DEPTH_REFUSAL, _SUBSTITUTION_REFUSAL)
+        key in (_UNVERIFIABLE_PUSH_KEY, _DEPTH_REFUSAL, _SUBSTITUTION_REFUSAL, _UNCHECKABLE_REFUSAL)
         or rule_id in _SELF_PROTECTION_UNGATED_FLOOR_IDS
         or rule_id in _SELF_PROTECTION_FLOOR_RULE_IDS
         or (rule is not None and rule.category in _SELF_GUARD_FAMILIES)

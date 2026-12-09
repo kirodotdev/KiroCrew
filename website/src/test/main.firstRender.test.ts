@@ -20,3 +20,20 @@ describe('main.tsx first render', () => {
     expect(boot.match(/\.render\(/g)).toHaveLength(1)
   })
 })
+
+describe('main.tsx in a relayed pane', () => {
+  const main = readFileSync(resolve(__dirname, '../main.tsx'), 'utf8')
+  const start = main.indexOf('if (isRelayedPane()) {')
+  const branch = main.slice(start, main.indexOf('} else if (needsHydrate())', start))
+
+  it('takes its own branch before the hydrate-and-reload paths', () => {
+    expect(start).toBeGreaterThan(-1)
+    expect(start).toBeLessThan(main.indexOf('} else if (needsHydrate())'))
+  })
+
+  it('never reloads, since its in-memory storage is empty again on every load', () => {
+    expect(branch).toContain('hydrateUiPrefs()')
+    expect(branch).not.toContain('reloadKeepingSafe')
+    expect(branch).toContain('boot(false)')
+  })
+})

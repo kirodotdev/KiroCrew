@@ -171,12 +171,16 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const displayModels = codexPairModels
     ? filterInteractiveModels(availableModels, [], [], true)
     : availableModels
+  const _pinAnswer = selectionCapabilitiesQ.data?.pin_row
+  const _pinRowRaw = _pinAnswer && paneSlot?.model && _pinAnswer.pin === paneSlot.model ? _pinAnswer.row : ''
+  const pinRow = codexPairModels ? modelWithoutEffort(_pinRowRaw) : _pinRowRaw
   const shownModel = displayModel(
     codexPairModels ? modelWithoutEffort(paneSlot?.model || '') : paneSlot?.model || '',
     displayModels,
     _modelsUnconfirmed,
     paneSlot?.model_withheld,
     codexPairModels ? modelWithoutEffort(paneSlot?.served_model || '') : paneSlot?.served_model || '',
+    pinRow,
   )
   // An unknown effort verdict leaves the currently shown model to answer.
   const effortCaps = selectionCapabilities ?? selectionCapabilitiesQ.data
@@ -210,6 +214,8 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     displayModels,
     _modelsUnconfirmed,
     paneSlot?.model_withheld,
+    '',
+    pinRow,
   )
   // `default` only for the Settings default (see ChatPage).
   const chipDefault = useSettingsDefaultModel(

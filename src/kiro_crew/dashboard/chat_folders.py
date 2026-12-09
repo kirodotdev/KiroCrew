@@ -1409,6 +1409,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         clean_folder_default_prompt,
         create_folder_record,
         folder_ids_filed_into,
+        folder_search_scope,
         live_slot_names_in_folders,
         migrate_folder_member_labels,
     )

@@ -416,6 +416,12 @@ compares nothing (why: testing-conventions.md "Determinism contract"); run
 Contract:
 [testing-conventions § Determinism contract](docs/system-specs/common/testing-conventions.md#determinism-contract-read-this-first).
 
+A change that makes production code read a cache still listed in
+`test/process_cache_floor_baseline.txt` adds its per-test reset and deletes that line in
+the same PR: a listed cache has no reset, so a new reader turns one test's entry into the
+next test's answer. Rule:
+[testing-conventions § D11](docs/system-specs/common/testing-conventions.md).
+
 A test that asserts a credential is removed plants one from
 `kiro_crew.testing.synthetic_credentials`, never an `AKIA…` literal: the redactor
 keeps AWS key IDs visible. Rule:

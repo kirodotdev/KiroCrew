@@ -69,6 +69,7 @@ vi.mock('../api/client', () => ({
     updateInstance: vi.fn().mockResolvedValue({}),
     addInstance: vi.fn().mockResolvedValue({ id: 'added-1' }),
     refreshInstanceToken: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' }),
+    mintPaneRelayCapability: vi.fn().mockResolvedValue({ capability: 'cap-test', expires_in_secs: 900, hard_expires_in_secs: 3600 }),
   },
 }))
 import { api } from '../api/client'
