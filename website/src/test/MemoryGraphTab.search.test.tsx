@@ -669,18 +669,26 @@ describe('the touch select switch', () => {
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('puts the touch controls in one row of 40 px targets at the lower right, 8 px in', async () => {
+  it('puts the touch controls in one row of two groups of 40 px targets at the lower right, 8 px in', async () => {
     touchScreen()
     renderTab()
     await drawn()
     const buttons = ['Select an area', 'Fit to view', 'Zoom out', 'Zoom in'].map(name => screen.getByRole('button', { name }))
-    // One row, in this order, and the group is the whole row: nothing around it takes a touch.
-    const group = buttons[0].parentElement!
-    expect(Array.from(group.children)).toEqual(buttons)
-    const classes = group.className.split(' ')
-    for (const c of ['flex-row', 'gap-0', 'p-0', 'absolute', 'bottom-2', 'right-2']) expect(classes).toContain(c)
-    expect(classes).not.toContain('flex-col')
-    // 40 px a side, touching each other: a tap between two buttons lands on one; the glyph is 18 px.
+    // Two groups of two (the two-buttons-per-group rule), side by side in this order, 8 px apart.
+    const [left, right] = [buttons[0].parentElement!, buttons[2].parentElement!]
+    expect(left).not.toBe(right)
+    expect(Array.from(left.children)).toEqual(buttons.slice(0, 2))
+    expect(Array.from(right.children)).toEqual(buttons.slice(2))
+    for (const group of [left, right]) {
+      const classes = group.className.split(' ')
+      for (const c of ['flex-row', 'gap-0', 'p-0']) expect(classes).toContain(c)
+      expect(classes).not.toContain('flex-col')
+    }
+    const row = left.parentElement!
+    expect(right.parentElement).toBe(row)
+    expect(Array.from(row.children)).toEqual([left, right])
+    for (const c of ['absolute', 'bottom-2', 'right-2', 'flex-row', 'gap-2']) expect(row.className.split(' ')).toContain(c)
+    // 40 px a side, touching their neighbour: a tap between two buttons of a group lands on one; the glyph is 18 px.
     for (const button of buttons) {
       expect(button.className).toContain('h-10 w-10')
       expect(button.querySelector('svg')!.getAttribute('width')).toBe('18')
@@ -1031,9 +1039,9 @@ describe('the canvas on a short screen', () => {
     expect(CONTROLS_BOX({ width: 400, height: 240 }, true).height).toBeLessThanOrEqual(240)
   })
 
-  it('keeps labels off the touch controls corner: one row of four 40 px buttons and their border, 8 px in', () => {
+  it('keeps labels off the touch controls corner: two groups of two 40 px buttons and their borders, 8 px in and 8 px apart', () => {
     const box = CONTROLS_BOX({ width: 390, height: 240 }, true)
-    const across = 8 + 4 * 40 + 2, down = 8 + 40 + 2
+    const across = 8 + 2 * (2 * 40 + 2) + 8, down = 8 + 40 + 2
     expect(box.x).toBeLessThanOrEqual(390 - across)
     expect(box.y).toBeLessThanOrEqual(240 - down)
     // A row, not a column: it covers less than a third of the height a 44 px column did.

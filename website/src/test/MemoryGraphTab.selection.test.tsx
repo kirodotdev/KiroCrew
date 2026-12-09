@@ -261,6 +261,24 @@ describe('the box selection: one clear, one writer', () => {
     expect(screen.queryByText(/99 selected/)).toBeNull()
   })
 
+  it('Escape that turns the switch off mid-drag drops the box, so its lift keeps the selection', async () => {
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 7 } as never)
+    renderTab()
+    await drawn()
+    drawBox()
+    expect(await screen.findByText(/7 selected/)).toBeTruthy()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 20, clientY: 20 })
+    pointer('pointermove', window, { clientX: 460, clientY: 310 })
+    expect(screen.getByTestId('memory-graph-box')).toBeTruthy()
+    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(screen.getByRole('button', { name: 'Select an area' }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    pointer('pointerup', window, { clientX: 460, clientY: 310 })
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(/7 selected/)).toBeTruthy()
+  })
+
   it('a new box drops the count of the one before it', async () => {
     let first: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { first = r }) as never)

@@ -5,7 +5,7 @@ import { ZOOM_STEP } from './graphTabConfig'
 
 /** A thumb's target: 44 px a button, filling its group; the glyph keeps its size. */
 export const THUMB = 'inline-flex h-11 w-11 items-center justify-center rounded-md p-0'
-/** A touch screen's graph control: 40 px square, in one row that touches its neighbours. */
+/** A touch screen's graph control: 40 px square, touching its neighbour in its group. */
 export const ROW_BUTTON = 'inline-flex h-10 w-10 items-center justify-center rounded-md p-0'
 
 /**
@@ -16,16 +16,16 @@ export const ROW_BUTTON = 'inline-flex h-10 w-10 items-center justify-center rou
  * with no transition (and so does the canvas's border, in the tab), so the switch
  * reads off in the frame the drag ends.
  * With a mouse: the switch and fit in one group above a vertical +/− group, at
- * their usual size. On a touch screen the four are one row of 40 px targets, 8 px in
- * from the lower right, that touch each other (switch, fit, zoom out, zoom in), so no
- * point between two buttons is not a button, and nothing outside the group's border
- * takes a touch.
+ * their usual size. On a touch screen the same two groups sit side by side in one row,
+ * 8 px in from the lower right and 8 px apart: [switch, fit] and [zoom out, zoom in],
+ * each a 40 px target touching its neighbour, so no point between two buttons of a
+ * group is not a button.
  * `CONTROLS_BOX` is the room each takes.
  */
 export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
   /** The select switch. */
   select: { on: boolean; toggle: () => void; describedBy?: string }
-  /** A touch screen: 40 px targets in one row. */
+  /** A touch screen: 40 px targets, the two groups in one row. */
   touch?: boolean
   onFit: () => void
   /** Zoom by this factor (above 1 zooms out). */
@@ -39,9 +39,10 @@ export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
   const fit = <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.fit_view')} aria-keyshortcuts="0" onClick={onFit} className={thumb}><Maximize2 size={glyph} aria-hidden="true" /></IconButton>
   const zoomIn = <IconButton aria-label={i18nT('components.canvas.zoom_in')} aria-keyshortcuts="+" onClick={() => onZoom(1 / ZOOM_STEP)} className={thumb}><Plus size={glyph} aria-hidden="true" /></IconButton>
   const zoomOut = <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" onClick={() => onZoom(ZOOM_STEP)} className={thumb}><Minus size={glyph} aria-hidden="true" /></IconButton>
-  if (touch) return <IconButtonGroup className="absolute bottom-2 right-2 flex flex-row gap-0 p-0">
-    {toggle}{fit}{zoomOut}{zoomIn}
-  </IconButtonGroup>
+  if (touch) return <div className="absolute bottom-2 right-2 flex flex-row gap-2">
+    <IconButtonGroup className="flex-row gap-0 p-0">{toggle}{fit}</IconButtonGroup>
+    <IconButtonGroup className="flex-row gap-0 p-0">{zoomOut}{zoomIn}</IconButtonGroup>
+  </div>
   return <div className="absolute bottom-3 right-3 flex flex-col items-center gap-2">
     <IconButtonGroup className="flex-col">{toggle}{fit}</IconButtonGroup>
     <IconButtonGroup className="flex-col">{zoomIn}{zoomOut}</IconButtonGroup>

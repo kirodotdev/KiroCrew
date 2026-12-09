@@ -39,9 +39,10 @@ export const DETAIL_ROWS = PAGE_ROWS
 /** The share of the view's size around it whose titles are read with it. */
 export const DETAIL_MARGIN = 0.5
 /** The controls' corner (bottom-3 right-3, the select switch and Fit above a vertical
- *  +/− group; on a touch screen one row of four 40 px buttons 8 px in, 162 x 42 px with
- *  its border), kept clear of labels so none is drawn under a button. */
-export const CONTROLS_BOX = (size: Size, touch = false) => { const width = touch ? 176 : 60, height = touch ? 56 : 160; return { x: size.width - width, y: size.height - height, width, height } }
+ *  +/− group; on a touch screen the same two groups side by side, 8 px in and 8 px
+ *  apart, each two 40 px buttons and a border: 172 x 42 px), kept clear of labels so none
+ *  is drawn under a button. */
+export const CONTROLS_BOX = (size: Size, touch = false) => { const width = touch ? 186 : 60, height = touch ? 56 : 160; return { x: size.width - width, y: size.height - height, width, height } }
 /** The "Drag to select an area" line's corner, kept clear of labels while the select switch is on: bottom-3 left-3,
  *  or on a touch screen right above the controls' row (8 px over it, right-aligned with it, the canvas's width less 16 px). */
 export const SELECT_HINT_BOX = (size: Size, touch = false) => touch

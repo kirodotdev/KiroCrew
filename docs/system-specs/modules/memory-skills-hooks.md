@@ -2350,14 +2350,14 @@ the switch; no reply does (a count, a recount, a search's lit set, a new picture
 A count the picture did not show leaves it on with the selection standing, and
 the person presses it to pan; a box the count finds empty after the lift took
 something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
-Pressing it again or Escape also turns it off. While it is
+Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection. While it is
 on the button is filled and the canvas border takes the accent colour, both with
 no transition on a touch screen, so the switch reads off in the frame the finger
-lifts; it adds no text. On a touch screen the four buttons are one row of 40 px targets
-8 px in from the canvas's lower right (switch, fit, zoom out, zoom in, left to right;
-glyphs 18 px; `CONTROLS_BOX` keeps a 176 x 56 px corner clear of labels for it) that
-touch each other, so a tap between two buttons lands on one, and nothing outside the
-group's border takes a touch. There the "Drag to select an area" hint sits 8 px above
+lifts; it adds no text. On a touch screen the four buttons are one row of two groups
+8 px in from the canvas's lower right and 8 px apart: [switch, fit] and [zoom out,
+zoom in], left to right, 40 px targets with 18 px glyphs (`CONTROLS_BOX` keeps a
+186 x 56 px corner clear of labels for it). The two in a group touch each other, so a
+tap between them lands on one; two to a group keeps the row within the two-buttons rule. There the "Drag to select an area" hint sits 8 px above
 the row, right-aligned with it, with the canvas's width less 16 px, so it reads on one
 line at 390 px wide and no word sits under a button. With a mouse the switch and fit
 share one group above a vertical zoom group, at the usual size.
