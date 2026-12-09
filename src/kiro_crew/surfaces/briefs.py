@@ -115,8 +115,8 @@ Never change a pattern section: agents may not edit it, and it is not board cont
 """
 
 _WHITEBOARD_DESIGN = """
-DESIGN. There is no standard board. Look at what the person is working on (a retro, a
-plan, a mind map, a kanban, a comparison, a timeline, a pile of ideas to sort) and
+DESIGN. There is no standard board. Look at what the person is working on (a scratchpad of loose
+ideas, a plan, a mind map, a kanban, a comparison, a timeline, a pile of ideas to sort) and
 pick the shape that makes that content easy to read and to work on. Build the board
 in one container step where you can, so its parts line up: for groups side by side,
 a grid of them ("columns" 2 to 4).
@@ -180,10 +180,19 @@ THE MATERIALS, and what each is for:
   leads to another.
 """
 
-_DIAGRAM = """
-THIS BOARD IS IN DIAGRAM MODE: diagrams and docs. The summary's first line says
-"(diagram mode)". Draw by these rules, not by containers and cards.
+_THINKING_HEAD = """
+THIS BOARD IS IN THINKING MODE: a walk-through in sections of figures and docs. The
+summary's first line says "(thinking mode)". Draw by these rules, not by containers
+and cards.
+"""
 
+_DIAGRAM_HEAD = """
+THIS BOARD IS IN DIAGRAM MODE: one large, living diagram of a system, kept up to
+date as the work goes on. The summary's first line says "(diagram mode)". Draw by
+these rules, not by containers and cards.
+"""
+
+_DIAGRAM_PIECES = """
 A diagram board holds nodes (boxes that each stand for one thing), pages (short
 documents: notes, facts, tables, sources), text for the title and numbers, frames
 (sections) and lines. Diagrams carry structure; pages carry prose and data. Never
@@ -245,7 +254,9 @@ THE PIECES
   note, and for a stat eyebrow (what it is, in capitals), number, caption (its
   context).
 - Notes (type note): annotations only, three or four on a board at most.
+"""
 
+_THINKING_BOARD = """
 THE BOARD. Before drawing, sketch it as a grid in your head: what story it tells and
 in what reading order. Then pick its shape:
 
@@ -290,7 +301,55 @@ it and its pieces, then place only the new section with
 next to the section it follows. Never arrange the sections you are not changing:
 the person has read the board as it is. Re-arrange the whole board only when the
 person asks you to tidy or re-lay it.
+"""
 
+_LIVING_BOARD = """
+THE BOARD. It is one big picture of the system, which the person and you keep
+working on: build it once, then change it in place every time something changes.
+Before drawing, sketch it as a grid in your head.
+
+1. A title and a subtitle saying what the system is and as of when.
+2. The diagram: one frame per boundary (an account, a service, a team, a stage),
+   each holding its typed nodes in a grid, and one "system" frame holding the
+   boundary frames in a grid. Draw a line for every call, write and event, from
+   node to node across the boundary frames, labelled with what passes; they all
+   stay inside the "system" frame. Callers left, the system in the middle, its
+   data and outside services right; a flow reads left to right. Show every part
+   the person names; a big system is 20 to 60 nodes. A sequence or a plan that
+   belongs beside it can be a mermaid figure.
+3. Side pages, in one column right of the diagram: "Legend" (what the node types
+   and dashed lines mean here), "Decisions" (each choice made and why, one bullet
+   each), "Open questions", and "Changes" (newest first, one bullet per change:
+   what changed and why).
+4. A "How to work this board" page at the foot of that column: ask to add,
+   rename, move or remove a part; ask for a change to be drawn as a proposal; ask
+   to tidy the board; ask what a part does.
+Lay it out with {{"op":"arrange","rows":[["system"]],"above":["title","subtitle"],
+"beside":["legend","decisions","questions","changes","guide"]}}, where "system" is
+the frame that holds the boundary frames.
+
+CHANGING THE BOARD. Every follow-up edits the same diagram; never draw a second
+copy of it or a new section for the change.
+- Keep every id. Rename a part with {{"op":"text","id":...,"text":...}}, never by
+  deleting and adding it again, so its lines stay.
+- Add a part: add the node, then send the frame it belongs in again with the same
+  id, label and its new rows; the board redraws that frame round its members and
+  keeps its lines. Then draw the part's lines.
+- Remove a part: delete it; its lines go with it. Send its frame again with the
+  rows closed up.
+- Move a part to another boundary: send both frames again with their new rows.
+- A new boundary: add its nodes and frame, then send "system" again with it in
+  its rows. Every time you send a boundary frame again, send "system" again after
+  it in the same call, with the same rows, so it fits round them.
+- A proposal the person has not agreed to yet: dashed lines and a "Proposed"
+  note next to it; once agreed, make the lines solid and drop the note.
+- After a change, send the arrange above again with the same rows, so the board
+  re-lays round the new sizes and keeps its reading order.
+- Add a bullet to "Changes" for every change, and update "Decisions" and "Open
+  questions" when the change settles or raises one.
+"""
+
+_REVIEW = """
 REVIEW. When a write leaves something wrong (a line between sections, frames that
 overlap, a page or node too small for its text), its reply ends with "Review, to fix
 in your next call" and what to do. Fix those before you say you are done.
@@ -316,9 +375,31 @@ CANVAS_BRIEF = (
     + _STATUS
 )
 
-#: A canvas in diagram mode: the shared reading and editing rules, the diagram rules
-#: instead of containers and the whiteboard design, and patterns read under them.
-DIAGRAM_BRIEF = _INTRO + _CANVAS_READ + _DIAGRAM + _CANVAS_PATTERNS + _CANVAS_EMBEDS + _STATUS
+
+def _diagram_brief(head: str, board: str) -> str:
+    """A canvas drawn as a diagram: the shared reading and editing rules, the diagram
+    pieces and *board* rules instead of containers and the whiteboard design, and
+    patterns read under them."""
+    return (
+        _INTRO
+        + _CANVAS_READ
+        + head
+        + _DIAGRAM_PIECES
+        + board
+        + _REVIEW
+        + _CANVAS_PATTERNS
+        + _CANVAS_EMBEDS
+        + _STATUS
+    )
+
+
+#: A canvas in thinking mode: a walk-through that grows a section per follow-up.
+THINKING_BRIEF = _diagram_brief(_THINKING_HEAD, _THINKING_BOARD)
+
+#: A canvas in diagram mode: one living system diagram edited in place.
+DIAGRAM_BRIEF = _diagram_brief(_DIAGRAM_HEAD, _LIVING_BOARD)
+
+MODE_BRIEFS: dict[str, str] = {"thinking": THINKING_BRIEF, "diagram": DIAGRAM_BRIEF}
 
 MARKDOWN_BRIEF = _COMMON + """
 THE TARGET IS A MARKDOWN DOCUMENT. Its content is the markdown text. Anchors name a
@@ -342,8 +423,8 @@ BRIEFS: dict[str, str] = {
 def brief_for(adapter: str, slug: str, mode: str = "") -> str:
     """The brief for a target read through *adapter*, naming the artifact *slug*.
 
-    A canvas in diagram *mode* gets the diagram brief.
+    A canvas in thinking or diagram *mode* gets that mode's brief.
     """
-    if adapter == "canvas" and mode == "diagram":
-        return DIAGRAM_BRIEF.format(slug=slug)
+    if adapter == "canvas" and mode in MODE_BRIEFS:
+        return MODE_BRIEFS[mode].format(slug=slug)
     return BRIEFS.get(adapter, GENERIC_BRIEF).format(slug=slug)

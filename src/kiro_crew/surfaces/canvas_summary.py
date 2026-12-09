@@ -405,13 +405,10 @@ def summarize(
     total = len(board.nodes)
     every = _union([_box(n) for n in board.nodes])
     if every is None:
-        return (
-            "board is empty (diagram mode)\n"
-            if doc.get("mode") == "diagram"
-            else "board is empty\n"
-        )
+        drawn = doc.get("mode") if doc.get("mode") in ("thinking", "diagram") else ""
+        return f"board is empty ({drawn} mode)\n" if drawn else "board is empty\n"
     patterns = canvas_patterns.listing(doc)
-    mode = " (diagram mode)" if doc.get("mode") == "diagram" else ""
+    mode = f" ({doc['mode']} mode)" if doc.get("mode") in ("thinking", "diagram") else ""
     if not mode and doc.get("look") in L.LOOKS:
         # The look every new group on this whiteboard is drawn in.
         mode = f", look {doc['look']}"

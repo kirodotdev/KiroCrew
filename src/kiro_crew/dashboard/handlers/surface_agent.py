@@ -190,7 +190,7 @@ async def api_surface_agent_status_clear(request: web.Request) -> web.Response:
 def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
     """Apply *steps* to the surface's canvas and save it. Runs off the event loop."""
     from kiro_crew.artifacts import ArtifactConflictError, ArtifactNotFoundError, get_default_store
-    from kiro_crew.surfaces import canvas_ops, canvas_review, canvas_settle
+    from kiro_crew.surfaces import canvas_diagram, canvas_ops, canvas_review, canvas_settle
 
     record = surfaces.read(surface_id)
     target = record.target or {}
@@ -219,7 +219,7 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
     except ValueError as exc:
         raise _Refused(409, "unreadable_canvas", str(exc)) from exc
     # A diagram board puts right what a write placed on top of something, before saving.
-    fixed = canvas_settle.settle(out, set(made)) if out.get("mode") == "diagram" else []
+    fixed = canvas_settle.settle(out, set(made)) if canvas_diagram.drawn_as_diagram(out) else []
     try:
         saved = store.update(
             slug,
@@ -237,7 +237,7 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
             "read it again and resend",
         ) from exc
     # A diagram board's write carries back what a person would see is wrong with it.
-    review = canvas_review.review(out) if out.get("mode") == "diagram" else []
+    review = canvas_review.review(out) if canvas_diagram.drawn_as_diagram(out) else []
     return {
         "slug": slug,
         "version": saved.version,

@@ -219,9 +219,12 @@ export interface Connector {
 export type Obj = Readonly<Record<string, unknown>>
 
 /** A board's mode: which rules its agents draw by. The person picks it; agents follow it. */
-export type BoardMode = 'whiteboard' | 'diagram'
+export type BoardMode = 'whiteboard' | 'thinking' | 'diagram'
 export const BOARD_MODE_FIELD = 'mode'
-export const boardModeOf = (v: unknown): { mode?: BoardMode } => (v === 'diagram' ? { mode: 'diagram' } : {})
+export const boardModeOf = (v: unknown): { mode?: BoardMode } =>
+  (v === 'diagram' || v === 'thinking' ? { mode: v } : {})
+/** Thinking and Diagram boards are both drawn as diagrams: typed nodes, frames, lines. */
+export const drawnAsDiagram = (mode?: string): boolean => mode === 'diagram' || mode === 'thinking'
 
 export interface Canvas {
   kind: typeof CANVAS_KIND

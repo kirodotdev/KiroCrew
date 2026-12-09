@@ -318,7 +318,7 @@ describe('the canvas', () => {
     expect(dock).toContain('overflow-x-auto')
     expect(dock).not.toContain('md:max-w-none')
     expect(dock).not.toContain('md:overflow-visible')
-    const zoom = screen.getByTestId('canvas-zoom').className.split(' ')
+    const zoom = screen.getByTestId('canvas-zoom').parentElement!.className.split(' ')
     expect(zoom).toContain('top-3')
     expect(zoom).not.toContain('md:bottom-5')
     expect(zoom).not.toContain('md:top-auto')

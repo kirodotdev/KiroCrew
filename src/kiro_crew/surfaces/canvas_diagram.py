@@ -25,7 +25,11 @@ from typing import Any
 
 from kiro_crew.surfaces import canvas_metrics as M
 
-MODES = ("whiteboard", "diagram")
+MODES = ("whiteboard", "thinking", "diagram")
+#: The modes drawn by these rules: typed nodes, frames, pages and lines. "thinking"
+#: is an explanation read section by section; "diagram" is one living diagram that is
+#: kept up to date. They differ in their brief, not in how a piece is drawn.
+DIAGRAM_MODES = frozenset({"thinking", "diagram"})
 
 #: A node's kind and tint by its type. The tint says what the box is, so the label
 #: names the thing and nothing else.
@@ -116,7 +120,13 @@ class DiagramError(ValueError):
 
 
 def mode_of(doc: dict[str, Any]) -> str:
-    return "diagram" if doc.get("mode") == "diagram" else "whiteboard"
+    mode = doc.get("mode")
+    return mode if mode in DIAGRAM_MODES else "whiteboard"
+
+
+def drawn_as_diagram(doc: dict[str, Any]) -> bool:
+    """Whether *doc* is drawn by these rules (thinking or diagram mode)."""
+    return doc.get("mode") in DIAGRAM_MODES
 
 
 def node_size(kind: str, label: str) -> tuple[int, int]:

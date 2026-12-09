@@ -146,7 +146,7 @@ def schemas() -> list[dict[str, Any]]:
                             "roles eyebrow, number, caption for a stat; "
                             '{"op":"arrange","rows":[["web","core"]],"above":["title"]} '
                             "(beside and below also take ids); connect takes dash true; "
-                            '{"op":"mode","mode":"diagram"} or "whiteboard"; in diagram mode '
+                            '{"op":"mode","mode":"thinking"}, "diagram" or "whiteboard"; '
                             '{"op":"embed","artifact":"<slug>"} or {"op":"embed","dashboard":"<bot>"} '
                             "shows an artifact or a Bot's Dashboard live on the board; "
                             '{"op":"mermaid","id":"fig1","label":...,"source":"sequenceDiagram ..."} '

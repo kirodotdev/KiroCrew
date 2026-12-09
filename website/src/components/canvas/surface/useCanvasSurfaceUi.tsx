@@ -36,14 +36,20 @@ interface Args {
   slug: string
   isCurrent: boolean
   shapes: readonly Shape[]
+  /** Run before each message to the conductor: the page saves the board, so the
+   *  conductor reads a mode just picked. */
+  beforeSend?: () => Promise<unknown>
 }
 
-export function useCanvasSurfaceUi({ slug, isCurrent, shapes }: Args) {
+export function useCanvasSurfaceUi({ slug, isCurrent, shapes, beforeSend }: Args) {
   const { t } = useTranslation()
   const s = useCanvasSurface(slug, isCurrent)
   const [open, setOpen] = useState<{ key: string; title: string; thread: string | null } | null>(null)
   const [conductorOpen, setConductorOpen] = useState(false)
   const [conductorRunning, setConductorRunning] = useState(false)
+  const [queued, setQueued] = useState<{ id: number; text: string } | null>(null)
+  // Something was sent to the conductor from this page, or the picker was skipped.
+  const [started, setStarted] = useState(false)
 
   const threadTitle = useCallback((section: Shape | null) => {
     const name = section?.text.trim()
@@ -94,8 +100,16 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes }: Args) {
       onOpenFull={key => setOpen({ key, title: conductorTitle, thread: null })}
       onClose={() => setConductorOpen(false)}
       onRunning={setConductorRunning}
+      queued={queued}
+      onSend={() => { setStarted(true); return beforeSend?.() }}
     />
   ) : null
+
+  // The conductor is open on a board that is not a surface yet: the page offers
+  // the board modes as an empty state until something is sent.
+  const choosingMode = conductorOpen && !conductorExpanded && isCurrent && !started && !s.loading && !s.surface?.conductor
+  const startWith = useCallback((text: string) => setQueued(q => ({ id: (q?.id ?? 0) + 1, text })), [])
+  const skipChoosing = useCallback(() => setStarted(true), [])
 
   const overlay = s.surface
     ? (view: OverlayView) => (
@@ -135,5 +149,8 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes }: Args) {
   // conversation beside the board is open. Changes then play on the board.
   const conversing = isCurrent && (conductorOpen || !!open)
   const agentRunning = conversing && conductorOpen && !conductorExpanded && conductorRunning
-  return { hostTools, aboveDock, overlay, menuItems, notice, panel, closePanel, conversing, agentRunning }
+  return {
+    hostTools, aboveDock, overlay, menuItems, notice, panel, closePanel, conversing, agentRunning,
+    choosingMode, startWith, skipChoosing,
+  }
 }

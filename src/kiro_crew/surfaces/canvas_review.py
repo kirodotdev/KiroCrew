@@ -243,7 +243,7 @@ def review(doc: dict[str, Any]) -> list[str]:
                     )
                 )
                 break
-    if doc.get("mode") == "diagram":
+    if doc.get("mode") in ("thinking", "diagram"):
         found.extend(_board_shape(nodes, boxes))
         found.extend(_strays(nodes, boxes, top_frame))
         found.extend(_unconnected(nodes, edges, near_frame))

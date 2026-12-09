@@ -5,6 +5,7 @@
  */
 
 import type { Connector, ConnectorLine, ConnectorSide, Pt, Shape } from './canvasModel'
+import { drawnAsDiagram } from './canvasModel'
 
 export type Side = ConnectorSide
 export const SIDES: Side[] = ['top', 'right', 'bottom', 'left']
@@ -78,7 +79,7 @@ export interface LineLook { edgeGap: number; arrowGap: number; radius: number; s
 export const WHITEBOARD_LINES: LineLook = { edgeGap: 12, arrowGap: 9, radius: 16, stroke: 3 }
 /** A diagram's lines are thin and run right up to its flat boxes, so short ones still read as lines. */
 export const DIAGRAM_LINES: LineLook = { edgeGap: 2, arrowGap: 2, radius: 6, stroke: 1.5 }
-export const lineLookOf = (mode?: string): LineLook => (mode === 'diagram' ? DIAGRAM_LINES : WHITEBOARD_LINES)
+export const lineLookOf = (mode?: string): LineLook => (drawnAsDiagram(mode) ? DIAGRAM_LINES : WHITEBOARD_LINES)
 
 const add = (p: Pt, n: Pt, k: number): Pt => ({ x: p.x + n.x * k, y: p.y + n.y * k })
 const horizontal = (side: Side) => side === 'left' || side === 'right'

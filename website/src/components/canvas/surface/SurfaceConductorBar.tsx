@@ -12,7 +12,7 @@
  * on the canvas through the surface's tools.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, Maximize2, ShieldAlert, X } from 'lucide-react'
@@ -40,9 +40,13 @@ interface Props {
   onClose: () => void
   /** Told whenever the conductor's turn starts or stops running. */
   onRunning?: (running: boolean) => void
+  /** A message to send for the person (a starter prompt); each new `id` sends once. */
+  queued?: { id: number; text: string } | null
+  /** Run before a message goes out, typed or queued: the page saves the board first. */
+  onSend?: () => Promise<unknown> | void
 }
 
-export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, onClose, onRunning }: Props) {
+export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, onClose, onRunning, queued, onSend }: Props) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
@@ -59,13 +63,17 @@ export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, 
   const busy = running || sending
   useEffect(() => { onRunning?.(busy) }, [busy, onRunning])
   useEffect(() => () => onRunning?.(false), [onRunning])
+  const sentQueued = useRef<number | null>(null)
+  const sendRef = useRef<(given?: string) => Promise<void>>(async () => {})
 
-  const send = async () => {
-    const message = text.trim()
+  const send = async (given?: string) => {
+    const message = (given ?? text).trim()
     if (!message || sending) return
     setSending(true)
     setFailed(null)
+    if (given !== undefined) setText(message)
     try {
+      await onSend?.()
       const key = conversation ?? await ensure()
       if (!key) return
       const r = await api.sendChat(message, key, undefined, undefined, undefined, 'auto')
@@ -78,6 +86,13 @@ export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, 
       setSending(false)
     }
   }
+
+  sendRef.current = send
+  useEffect(() => {
+    if (!queued || sentQueued.current === queued.id) return
+    sentQueued.current = queued.id
+    void sendRef.current(queued.text)
+  }, [queued])
 
   return (
     <div data-testid="surface-conductor-bar" className="flex flex-col gap-2 rounded-2xl bg-bg-elevated p-2 text-text" style={{ boxShadow: FLOAT_SHADOW }}>

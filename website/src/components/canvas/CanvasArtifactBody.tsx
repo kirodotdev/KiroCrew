@@ -44,10 +44,12 @@ import CanvasEditor from './CanvasEditor'
 import CanvasEmbedBody from './CanvasEmbedBody'
 import type { EmbedRenderer } from './CanvasEmbed'
 import { storedImageSrc } from './canvasImages'
-import { parseCanvas, serializeCanvas, type Canvas } from './canvasModel'
+import { parseCanvas, serializeCanvas, type BoardMode, type Canvas } from './canvasModel'
 import { registerCanvasPending } from './canvasPending'
 import { useCanvasPlayback, type CanvasCamera } from './playback/useCanvasPlayback'
 import { useCanvasSurfaceUi } from './surface/useCanvasSurfaceUi'
+import BoardModePicker from './surface/BoardModePicker'
+import BoardModeChip from './BoardModeChip'
 import { usePatternMenu } from './usePatternMenu'
 import { boardModeMenu } from './boardModeMenu'
 
@@ -147,7 +149,10 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   // drops an undo history that describes a document no longer on screen.
   const [epoch, setEpoch] = useState(0)
   const { confirm, confirmDialog } = useConfirm()
-  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [] })
+  // The save loop is defined below the surface; its sends reach it through this ref.
+  const flushRef = useRef<() => Promise<boolean>>(async () => true)
+  const beforeSend = useCallback(() => flushRef.current(), [])
+  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [], beforeSend })
   const surfaceOpen = !!surface.panel
   useEffect(() => { onSideOpen?.(surfaceOpen) }, [onSideOpen, surfaceOpen])
   useEffect(() => () => onSideOpen?.(false), [onSideOpen])
@@ -317,6 +322,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     }
     return !draftRef.current && !inFlight.current
   }, [save])
+  flushRef.current = flush
 
   /** What the screen shows on the current version, waiting edits included. */
   const currentDocument = useCallback((): string | null => {
@@ -372,6 +378,14 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     timer.current = setTimeout(() => { void save() }, SAVE_DELAY_MS)
   }, [save, setState])
   const patterns = usePatternMenu(canvas, onChange)
+  /** Puts the board in *mode*; Whiteboard is the default and stores no mode. */
+  const setMode = useCallback((mode: BoardMode) => {
+    const now = shown.current.canvas
+    if (!now || (now.mode ?? 'whiteboard') === mode) return
+    const { mode: _old, ...rest } = now
+    void _old
+    onChange(mode === 'whiteboard' ? rest : { ...rest, mode })
+  }, [onChange])
 
   // Leaving the page saves what is waiting rather than dropping it; closing the
   // tab with a save outstanding asks first.
@@ -556,8 +570,18 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
         <CanvasEditor canvas={playback.display ?? canvas} onChange={onChange} readOnly={!editable} epoch={epoch} camera={camera} documentId={artifact.slug}
           imageSrc={imageSrc} renderEmbed={renderEmbed} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
           overlay={surface.overlay} extraMenuItems={editable ? (at, ids) => [...patterns.menuItems(at, ids), ...surface.menuItems(at, ids), ...boardModeMenu(canvas, onChange)] : undefined}
-          hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined} />
+          hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined}
+          besideZoom={<BoardModeChip mode={canvas.mode} onPick={editable ? setMode : undefined} />} />
         {playback.layer}
+        {editable && surface.choosingMode && (
+          // Above the board, clear of the dock and the conductor's input at its foot.
+          <div className="pointer-events-none absolute inset-x-0 bottom-[140px] top-0 flex items-center justify-center" style={{ zIndex: 9 }}>
+            <BoardModePicker current={canvas.mode}
+              onPick={mode => setMode(mode)}
+              onStart={(mode, prompt) => { setMode(mode); surface.startWith(prompt) }}
+              onSkip={surface.skipChoosing} />
+          </div>
+        )}
       </div>
       {/* A page that has a column passes its slot, null until the column has mounted. */}
       {surface.panel && (sideSlot === undefined

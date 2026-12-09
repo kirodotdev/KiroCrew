@@ -254,6 +254,8 @@ export interface CanvasEditorProps {
   hostTools?: HostTool[]
   /** Drawn just above the dock, for a host tool that opens something there. */
   aboveDock?: ReactNode
+  /** The host's own control just left of the zoom, top right (the board's mode). */
+  besideZoom?: ReactNode
   /** Filled with a handle on the view, for a host that moves the camera itself (change playback). */
   camera?: MutableRefObject<CanvasCamera | null>
 }
@@ -276,7 +278,7 @@ export interface ScreenBox { x: number; y: number; w: number; h: number }
 /** Where things on the canvas are on screen, in the canvas's own px. */
 export interface OverlayView { place: (s: Shape) => ScreenBox; point: (p: Pt) => Pt }
 
-export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, renderEmbed, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock, camera }: CanvasEditorProps) {
+export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, renderEmbed, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock, besideZoom, camera }: CanvasEditorProps) {
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
   // Only the copy/cut event belonging to a keyboard selection may replace the system clipboard.
@@ -1652,7 +1654,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       )}
 
       {/* Zoom stays top right, off the dock's row at every canvas width. */}
-      <div data-canvas-ui data-testid="canvas-zoom" className="absolute right-3 top-3 flex items-center rounded-2xl bg-bg-elevated p-1.5 text-text" style={{ zIndex: 9, boxShadow: FLOAT_SHADOW }} onPointerDown={e => e.stopPropagation()}>
+      <div data-canvas-ui className="absolute right-3 top-3 flex items-center gap-1.5" style={{ zIndex: 9 }} onPointerDown={e => e.stopPropagation()}>
+      {besideZoom}
+      <div data-testid="canvas-zoom" className="flex items-center rounded-2xl bg-bg-elevated p-1.5 text-text" style={{ boxShadow: FLOAT_SHADOW }}>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" aria-label={t('components.canvas.zoom_menu')} title={t('components.canvas.zoom_menu')} data-testid="canvas-zoom-menu"
@@ -1669,6 +1673,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
             <DropdownMenuItem onSelect={fit}><Maximize2 size={13} aria-hidden />{t('components.canvas.fit')}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+      </div>
       </div>
     </div>
   )

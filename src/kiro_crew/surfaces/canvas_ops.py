@@ -614,7 +614,7 @@ def apply(
         op = step.get("op")
         if (
             op == "add"
-            and out.get("mode") == "diagram"
+            and canvas_diagram.drawn_as_diagram(out)
             and step.get("role") in canvas_diagram.ROLE_PX
         ):
             # A diagram sets its text roles on its own, denser scale.
@@ -896,15 +896,17 @@ def apply(
         elif op == "arrange":
             arrange(index, step)
         elif op == "mermaid":
-            if out.get("mode") != "diagram":
-                raise CanvasOpError(index, "a mermaid figure is drawn on a board in diagram mode")
+            if not canvas_diagram.drawn_as_diagram(out):
+                raise CanvasOpError(
+                    index, "a mermaid figure is drawn on a board in thinking or diagram mode"
+                )
             mermaid(index, step)
         elif op == "mode":
             mode = step.get("mode")
             if mode not in canvas_diagram.MODES:
                 raise CanvasOpError(index, f"mode must be one of {', '.join(canvas_diagram.MODES)}")
-            if mode == "diagram":
-                out["mode"] = "diagram"
+            if mode in canvas_diagram.DIAGRAM_MODES:
+                out["mode"] = mode
             else:
                 out.pop("mode", None)
         else:
@@ -966,7 +968,7 @@ def apply(
                 # A diagram's sections sit at the board's own gap from what they follow.
                 gap = (
                     canvas_diagram.BOARD_GAP
-                    if out.get("mode") == "diagram"
+                    if canvas_diagram.drawn_as_diagram(out)
                     else canvas_layout.CONTAINER_GAP
                 )
                 return canvas_layout.find_place(others, w, h, side, box, gap)
@@ -1058,6 +1060,15 @@ def apply(
         subtitle = step.get("subtitle")
         if subtitle is not None and (not isinstance(subtitle, str) or len(subtitle) > 200):
             raise CanvasOpError(index, "a frame's subtitle is a string of at most 200 characters")
+        fid = step.get("id")
+        if isinstance(fid, str) and fid in taken:
+            old = node(index, {"id": fid})
+            if not _is_section(old) or isinstance(old.get("mermaid"), str) or fid in ids:
+                raise CanvasOpError(index, f"id {fid!r} is already used on this canvas")
+            # The same frame sent again: redrawn round its new members, its lines kept.
+            guard(index, old)
+            nodes.remove(old)
+            taken.discard(fid)
         # A frame inside this one moves with everything it holds.
         held: dict[str, list[str]] = {}
         for i in ids:
@@ -1405,7 +1416,7 @@ def apply(
                     )
                 out["look"] = look
             board_look = out.get("look")
-            if out.get("mode") == "diagram":
+            if canvas_diagram.drawn_as_diagram(out):
                 board_look = ""
             elif board_look not in canvas_layout.LOOKS:
                 board_look = canvas_layout.DEFAULT_LOOK
@@ -1501,7 +1512,7 @@ def apply(
             do(index, step)
         if len(nodes) - len(doc["nodes"]) > MAX_NEW_SHAPES:
             raise CanvasOpError(index, f"one call may add at most {MAX_NEW_SHAPES} shapes")
-    if out.get("mode") == "diagram":
+    if canvas_diagram.drawn_as_diagram(out):
         _face_new_lines(nodes, edges, set(made))
     _prune_layouts(out)
     return out, made

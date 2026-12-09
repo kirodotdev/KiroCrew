@@ -622,7 +622,7 @@ describe('the canvas on a phone', () => {
     expect(dock).toContain('max-w-[calc(100%-1.5rem)]')
     expect(dock).toContain('overflow-x-auto')
     // Zoom stays off the dock's row at every width.
-    const zoom = screen.getByTestId('canvas-zoom').className.split(' ')
+    const zoom = screen.getByTestId('canvas-zoom').parentElement!.className.split(' ')
     expect(zoom).toContain('top-3')
     expect(zoom).not.toContain('md:bottom-5')
   })

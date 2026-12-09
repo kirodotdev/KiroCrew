@@ -84,6 +84,6 @@ def test_the_summary_says_what_each_embed_shows_now(monkeypatch) -> None:
 
 
 def test_both_briefs_offer_embeds() -> None:
-    for mode in ("diagram", ""):
+    for mode in ("thinking", "diagram", ""):
         text = briefs.brief_for("canvas", "s", mode)
         assert '"op":"embed"' in text and "EMBEDS" in text
