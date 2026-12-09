@@ -69,6 +69,7 @@ from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, SpawnContext, SpawnPlan
 from kiro_crew.acp.install_removed import AcpInstallRemoved, is_own_install_removed
 from kiro_crew.acp.launch import LaunchRequest, launch
+from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
 from kiro_crew.acp.scope_not_admitted import AcpScopeNotAdmitted
@@ -579,7 +580,11 @@ async def _spawn(self: AcpClient) -> None:
             lambda: asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(),
                 functools.partial(
-                    finish_suspended_spawn, self._process, self._pid, label=_spawn_label
+                    finish_suspended_spawn,
+                    self._process,
+                    self._pid,
+                    label=_spawn_label,
+                    before_resume=functools.partial(admitted_until_resume, self),
                 ),
             )
         )

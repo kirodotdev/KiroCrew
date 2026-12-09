@@ -31,7 +31,10 @@ the row change it protects are one write (`_mark_before_leaving`, `abandon_tree_
 that write fails or would not fit, the index rows stay as they were, and the refusal is held
 in this process's memory with a bounded owner set (`_hold_refusal`) until a durable mark lands
 (`quarantine_tree`, `abandon_tree_all`) or one tree settles it (`clear_quarantine`), so a later check in this process refuses the directory again
-(`held_refusal`, `refused_across_trees`). A held refusal is never dropped or evicted. When one
+(`held_refusal`, `refused_across_trees`). Every refusal writer (a mark, a retirement, a held
+refusal) also revokes the directory's pending mount admissions under the same lock
+(`admit_mount`), so a spawn admitted before it stops its child instead of keeping the mount.
+A held refusal is never dropped or evicted. When one
 would pass the bound, the caller fails closed for that directory alone: it leaves every binding
 and row of the directory as it is, in-memory bindings included (`abandon_tree_all`,
 `abandon_tree`, and `record_tree` keeping the binding it was moving), so each later ownership

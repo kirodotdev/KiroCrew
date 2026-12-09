@@ -6350,7 +6350,19 @@ The mechanism is one extra window plus one env value, applied at three seams:
   never hands a marked directory to a new spawn, and a respawn never remounts one (`acp/launch.py`).
   Each of those mounts also runs the ownership check for a directory with two or more binding
   owners, row or no row (`agent_scratch_trees.resolve_open_ownership`), and mounts it only when
-  they resolve to one tree. An
+  they resolve to one tree. The check before a spawn admits the directory in the same
+  index-lock acquisition as its refusal read (`agent_scratch_trees.admit_mount`), and the
+  admission stays pending until the spawn is recorded: once the check after the spawn has
+  passed, or on Windows right before the suspended child is resumed
+  (`acp/launch_child_stop.admitted_until_resume`). A refusal written while it is pending
+  (`quarantine_tree`, `abandon_tree_all`, a held refusal) revokes it, and the child is
+  stopped and the spawn fails transiently, as when the check after the spawn sees the
+  refusal. A session-tree adoption or release writes no scratch row, so it flags every
+  pending admission instead (`lineage_moved`), and the check after the spawn weighs the
+  owners again before it ends the admission (a lineage still moving after two rechecks
+  stops the child and fails the spawn transiently, leaving the directory for the next spawn
+  to check; on Windows a move before the resume does the same). A mark that lands after the admission
+  ends finds a running child, which no refusal stops. An
   unavailable lineage quarantines the directory instead: nothing is retired, and the
   resume starts in a fresh directory. While a directory carries a mark, any marked owner whose
   tree cannot be resolved also refuses it, and the mark clears only when every marked owner
