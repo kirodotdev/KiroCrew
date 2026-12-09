@@ -2054,9 +2054,6 @@
       "api.createChatSlot",
       "api.updateArtifact"
     ],
-    "src/test/canvasReadonlyChange.test.tsx": [
-      "api.updateArtifact"
-    ],
     "src/test/chatHeaderStopDot.test.tsx": [
       "mockGet"
     ],
