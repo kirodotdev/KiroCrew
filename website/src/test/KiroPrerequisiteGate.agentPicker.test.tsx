@@ -388,7 +388,10 @@ describe('KiroPrerequisiteGate configured-agent notice reason', () => {
     await screen.findByText(/is set to use Kiro Agent, which isn't ready/)
     const reason = await screen.findByTestId('configured-agent-not-ready-reason')
     expect(reason).toHaveTextContent(says)
-    expect(within(reason).getByText(command, { selector: 'code' })).toBeInTheDocument()
+    // A sandbox-blocked Kiro Agent's commands are the lead card's, said once.
+    const fix = sandbox ? screen.getByTestId('kas-sandbox-blocked-card') : reason
+    expect(within(fix).getByText(command, { selector: 'code' })).toBeInTheDocument()
+    expect(screen.getAllByText(command, { selector: 'code' })).toHaveLength(1)
     if (sandbox) expect(reason).toHaveTextContent(SANDBOX)
     else expect(reason).not.toHaveTextContent(SANDBOX)
     // The independent agent's row reads exactly as it does with no notice: its
@@ -468,12 +471,63 @@ describe('KiroPrerequisiteGate configured-agent notice reason', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const reason = screen.getByTestId('configured-agent-not-ready-reason')
     expect(reason).toHaveTextContent(SANDBOX)
-    expect(within(reason).getByText('kirocrew doctor', { selector: 'code' })).toBeVisible()
+    expect(within(reason).queryByText('kirocrew doctor', { selector: 'code' })).toBeNull()
     expect(screen.queryByTestId('workload-pod-no-sandbox')).toBeNull()
 
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByTestId('configured-agent-not-ready-reason')).toBeNull()
+  })
+
+  it('leads with the sandbox on a fresh Kiro Agent config the host cannot sandbox, Kiro CLI after it', async () => {
+    // Installing Kiro CLI gives the host no sandbox, so neither the headline
+    // nor the lead card may ask for it: both name the sandbox and its fix. The
+    // Get Kiro CLI card stays, below it
+    // (docs/decisions/2026-11-14-the-kiro-cli-setup-card-does-not-name-a-default-agent.md).
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: {} })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      sandbox_backend_available: false, unsandboxed_exec_permitted: false, sandbox_remedy: 'apparmor_userns',
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'kas', policy_id: 'kas', independent_setup: false, installed: 'installed' })],
+    })
+    render()
+
+    const lead = await screen.findByTestId('kas-sandbox-blocked-card', {}, GATE_READS_LAND)
+    expect(within(lead).getByRole('heading', { name: 'Sandbox unavailable' })).toBeInTheDocument()
+    expect(lead).toHaveTextContent(SANDBOX)
+    expect(within(lead).getByText('kirocrew service install', { selector: 'code' })).toBeVisible()
+    expect(within(lead).getByText('kirocrew doctor', { selector: 'code' })).toBeVisible()
+    // The open section's notice keeps the reason but not the commands.
+    expect(screen.getByTestId('configured-agent-not-ready-reason')).toHaveTextContent(SANDBOX)
+    expect(screen.getAllByText('kirocrew service install', { selector: 'code' })).toHaveLength(1)
+    expect(screen.getAllByText('kirocrew doctor', { selector: 'code' })).toHaveLength(1)
+    const kiroCard = screen.getByRole('heading', { name: 'Get Kiro CLI' })
+    expect(lead.compareDocumentPosition(kiroCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText(/Install Kiro CLI, sign in once/)).toBeNull()
+    expect(screen.getByText(/isolates the agent in an OS-level sandbox/)).toBeInTheDocument()
+
+    // The re-check re-reads the setup status, which carries the sandbox verdict.
+    const reads = vi.mocked(api.kiroPrerequisite).mock.calls.length
+    fireEvent.click(within(lead).getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(vi.mocked(api.kiroPrerequisite).mock.calls.length).toBeGreaterThan(reads))
+    // Kiro CLI stays the alternative in the section's notice.
+    expect(screen.getByRole('button', { name: 'Use Kiro CLI instead' })).toBeInTheDocument()
+  })
+
+  it('keeps the Get Kiro CLI lead when Kiro CLI is the configured agent on a host with no sandbox', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kiro' } })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      sandbox_backend_available: false, unsandboxed_exec_permitted: false,
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'kas', policy_id: 'kas', independent_setup: false, installed: 'installed' })],
+    })
+    render()
+
+    expect(await screen.findByRole('heading', { name: 'Get Kiro CLI' }, GATE_READS_LAND)).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-sandbox-blocked-card')).toBeNull()
+    expect(screen.getByText(/Install Kiro CLI, sign in once/)).toBeInTheDocument()
   })
 
   it('carries its own Check again for the configured agent, apart from the open row\'s', async () => {

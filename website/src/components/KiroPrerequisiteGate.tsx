@@ -28,6 +28,7 @@ import ErrorNotice from './ErrorNotice'
 import { outsideAppSaveFailureText } from '../api/apiError'
 import RevealOnShow from './RevealOnShow'
 import KasLoginGate from './KasLoginGate'
+import KasSandboxBlockedCard from './KasSandboxBlockedCard'
 import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
 import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
 import RelockNotice, { BARE_LOGIN_COMMAND } from './KiroPrerequisiteRelockNotice'
@@ -727,6 +728,23 @@ export function notReadyReason(
 }
 
 /**
+ * Kiro Agent is configured and the host's sandbox is what keeps it from
+ * starting, off a team Crew pod (whose hint names its own setting). That
+ * sandbox, not Kiro CLI, is then the missing step: the setup page leads with
+ * it, ahead of the Get Kiro CLI card.
+ */
+export function kasSandboxBlocked(
+  status: KiroPrerequisiteStatus,
+  configured: string | undefined,
+  probe: AcpBackendProbe | undefined,
+): boolean {
+  return configured === ACP_BACKEND_KAS && !!probe
+    && !configuredBackendCanStart(status, probe)
+    && notReadyReason(status, probe) === 'sandbox_blocked'
+    && !workloadPodNoSandbox(status, probe.id)
+}
+
+/**
  * When the harness probe re-polls. Only while a setup screen is what the user
  * sees: once the dashboard is open — Kiro ready, a returning user, a usable
  * configured agent — the answer that let them through is not re-litigated, and
@@ -759,8 +777,8 @@ export function otherCodingAgents(backends: AcpBackendProbe[]): AcpBackendProbe[
  * not the Kiro cards (which set up Kiro CLI and the KAS default), is what stands
  * between the user and the app. Also opened when the configured Kiro Agent
  * cannot start because the host has no sandbox, unless the pod hint already
- * says so: its notice here is then the only text saying why, and installing
- * Kiro CLI gives the host no sandbox. Choosing an agent writes the config, and
+ * says so (docs/decisions/2026-11-23-first-run-setup-opens-use-other-coding-agents-when-kiro-agent-has-no-sandbox.md):
+ * installing Kiro CLI gives the host no sandbox. Choosing an agent writes the config, and
  * the gate opens the dashboard once that agent is usable. Nothing installs here.
  */
 function OtherCodingAgents({
@@ -785,10 +803,7 @@ function OtherCodingAgents({
   // Taken once at mount (the gate holds until the backends probe answers); a
   // later reason change or probe retry does not reopen it.
   const [open, setOpen] = useState(() => !KIRO_HARNESS_BACKENDS.includes(configured)
-    || (configured === ACP_BACKEND_KAS && !!configuredProbe
-      && !configuredBackendCanStart(status, configuredProbe)
-      && notReadyReason(status, configuredProbe) === 'sandbox_blocked'
-      && !workloadPodNoSandbox(status, configuredProbe.id)))
+    || kasSandboxBlocked(status, configured, configuredProbe))
   const [picked, setPicked] = useState<string | null>(null)
   // Resolved every render, like Settings → Agent Harness's highlight: the list arrives
   // after first paint, so seeding state would pin the choice to a guess.
@@ -867,7 +882,8 @@ function OtherCodingAgents({
     configuredOther && configuredProbe && !configuredBackendCanStart(status, configuredProbe)
   )
   // The notice says why, unless the configured agent's own row is the one open
-  // below it and already says so. Kiro Agent has no row, so its notice always does.
+  // below it and already says so. Kiro Agent has no row, so its notice always does;
+  // when the sandbox blocks it, the page's lead card carries the fix commands.
   const configuredReason = configuredNotReady && configuredProbe && shown?.id !== configuredProbe.id
     ? notReadyReason(status, configuredProbe)
     : null
@@ -928,6 +944,7 @@ function OtherCodingAgents({
                     name={acpBackendName(configuredProbe)}
                     probe={configuredProbe}
                     sandboxRemedy={status.sandbox_remedy}
+                    fixSteps={!kasSandboxBlocked(status, configured, configuredProbe)}
                   />
                   {configuredRecheckable && (
                     <>
@@ -1619,8 +1636,16 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
     )
   }
 
+  // The aside's default says "Install Kiro CLI", which is not the missing step
+  // when Kiro Agent waits on the sandbox: both columns name the sandbox then.
+  const sandboxLead = !ltsLocked && kasSandboxBlocked(status, configuredBackend, configuredProbe)
+    ? configuredProbe
+    : undefined
   return unlessRelocked(
-    <SetupShell>
+    <SetupShell
+      asideHeadline={sandboxLead ? i18nT('components.kiroPrerequisiteGate.sandbox_unavailable') : undefined}
+      asideBody={sandboxLead ? i18nT('components.kiroPrerequisiteGate.kiro_crew_isolates_the_agent_in_an_os_level_sand') : undefined}
+    >
         <>
           <div className="mb-7">
             <div className="mb-3 flex items-center gap-2 text-[12px] font-semibold tracking-[0.14em] text-accent">
@@ -1671,7 +1696,18 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
             </>
           )}
 
-          <Card className="border-accent/60 shadow-[0_10px_35px_var(--accent-glow)]">
+          {/* Leads the page, above the Get Kiro CLI card, which stays whatever
+              agent is configured
+              (docs/decisions/2026-11-14-the-kiro-cli-setup-card-does-not-name-a-default-agent.md). */}
+          {sandboxLead && (
+            <KasSandboxBlockedCard
+              probe={sandboxLead}
+              sandboxRemedy={status.sandbox_remedy}
+              busy={statusQuery.isFetching}
+              onRetry={retryStatus}
+            />
+          )}
+          <Card className={sandboxLead ? '' : 'border-accent/60 shadow-[0_10px_35px_var(--accent-glow)]'}>
             <h2 className="flex items-center gap-2 text-base font-semibold text-text-strong">
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-subtle text-accent">
                 <Package className="lucide-inline" />
