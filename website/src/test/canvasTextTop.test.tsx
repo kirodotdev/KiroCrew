@@ -80,9 +80,17 @@ describe('text at the top of a shape', () => {
       expect(last.shapes[0]).not.toHaveProperty('valign')
     })
 
-    it('insets the text of a top-aligned ellipse so a left or right label stays inside the curve', () => {
-      render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('e', 'ellipse', 0, 0, { valign: 'top', align: 'left' }), shape('c', 'ellipse', 400, 0, { text: 'Centred' })] }} />)
-      expect(screen.getByText('VPC').style.padding).toBe('14% 22%')
+    it('insets the text of a top-aligned ellipse or diamond from its own size, so a label stays inside the outline', () => {
+      const wide = { w: 800, h: 100 }
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [
+        shape('e', 'ellipse', 0, 0, { valign: 'top', align: 'left', text: 'Ellipse' }),
+        shape('w', 'ellipse', 0, 300, { ...wide, valign: 'top', text: 'Wide' }),
+        shape('d', 'diamond', 900, 0, { w: 170, h: 150, valign: 'top', align: 'left', text: 'Diamond' }),
+        shape('c', 'ellipse', 900, 300, { text: 'Centred' }),
+      ] }} />)
+      expect(screen.getByText('Ellipse').style.padding).toBe('18px 44px')
+      expect(screen.getByText('Wide').style.padding).toBe('15px 176px')
+      expect(screen.getByText('Diamond').style.padding).toBe('39px 48px')
       expect(screen.getByText('Centred').style.padding).toBe('14px')
     })
 
