@@ -519,8 +519,16 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     comments = d.get("comments", [])
     if not comments:
         return f"No comments on artifact `{slug}`."
+    # A thread's status lives on its root (Resolve, Review and Reopen act on the
+    # root; a reply keeps the status it was written with), so each comment is
+    # shown with the status of the comment its thread_id names, as
+    # artifact_store.comments.thread_root does. A reply whose root is missing
+    # keeps its own.
+    by_id = {c.get("id"): c for c in comments if c.get("id")}
     lines = []
     for c in comments:
+        root = by_id.get(c.get("thread_id") or c.get("id"), c)
+        status = root.get("status") or c.get("status", "open")
         # Agent provenance rides on the structured is_agent field, not the
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
@@ -551,7 +559,7 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
             meta += f" at={c['created_at']}"
         lines.append(
             f"{indent}{prefix}{c.get('author', '?')}: {comment_body}"
-            f"{anchor} [{c.get('status', 'open')}]{id_tag}{meta}"
+            f"{anchor} [{status}]{id_tag}{meta}"
         )
     result_str = f"Comments on `{slug}` ({len(comments)}):\n" + "\n".join(lines)
     # Route verbatim comment egress through the canonical context-aware shim
