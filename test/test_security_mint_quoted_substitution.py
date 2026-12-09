@@ -226,6 +226,13 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     # raised by CI's security scope candidates on a later head
+    f'HITS=$(grep -rn "can{_Q}t refresh" ~/.{_N}/logs); echo "$HITS" | grep -c {_V}',
+    f'N=$(grep -c "couldn{_Q}t" ~/.{_N}/logs/gateway.log); echo "$N failures"; grep -n {_V} ~/.{_N}/logs/gateway.log | tail',
+    f'WHO=$(git log -1 --format="%an{_Q}s commit"); echo "$WHO"; grep -rn {_V} ~/.{_N}/config.yaml',
+    f'BODY=$(printf "Fixes the dashboard{_Q}s {_V} refresh in {_N}"); gh pr create --title "fix(auth): {_V} refresh" --body "$BODY"',
+    f'MSG="$(git log -1 --pretty=%s) (the gateway{_Q}s {_V} fix)"; git tag -a v1.2.3 -m "$MSG"; {_N} --version',
+    f'for f in ~/.{_N}/logs/*.log; do C=$(grep -c "wasn{_Q}t" "$f"); echo "$f $C"; done; grep -l {_V} ~/.{_N}/logs/*.log',
+    # raised by CI's security scope candidates on a later head
     f'OUT=$({_N} status); echo "$OUT"; OUT=$(git status --short); echo "$OUT"; {_N} doctor | grep -i {_V}',
     f'V=$({_N} --version); echo "$V"; V=$(python3 --version); echo "$V"; {_N} doctor; grep -n {_V} CHANGELOG.md',
     f'P=$(which {_N}); $P status; P=$(dirname "$P"); ls "$P"; {_N} logs -n 20 | grep {_V}',
