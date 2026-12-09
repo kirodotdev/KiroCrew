@@ -14,15 +14,20 @@ an update that drops a name ends it at the next call. The decision is exact set
 membership: a name is checked character by character when parsed, and never
 matched against a pattern.
 
-Nothing here names an app.
+The readers are the shared ones of ``apps/owner_approved_grants.py``. Nothing here
+names an app.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from kiro_crew.apps.owner_approved_grants import (
+    app_enabled,
+    declared_entries,
+    grant_row,
+    live_approved,
+)
 
 #: The manifest key under ``permissions``, and the grant family that stores it.
 GRANT_FAMILY = "kiroOperations"
@@ -88,42 +93,14 @@ def kiro_operation_grant_entries(permissions: Any) -> dict[str, list[str]]:
     return {GRANT_FAMILY: _declared(permissions)}
 
 
-def _approved(app: str, declared: list[str]) -> list[str]:
-    """The *declared* names in *app*'s approved-grants set, read fresh."""
-    if not declared:
-        return []
-    # Deferred: the facade's family imports ``point_grants``, which imports this module.
-    from kiro_crew.apps.manager import staged_app_grants  # noqa: PLC0415
-
-    approved = set(staged_app_grants(app, GRANT_FAMILY, lambda: declared))
-    return [name for name in declared if name in approved]
-
-
 def declared_kiro_operations(app: str) -> frozenset[str]:
     """The names *app*'s live manifest declares. Empty on any failure."""
-    if not isinstance(app, str) or not app:
-        return frozenset()
-    try:
-        from kiro_crew.apps.manager import get_app_manifest  # noqa: PLC0415
-
-        manifest = get_app_manifest(app)
-        return frozenset(_declared(manifest.permissions)) if manifest is not None else frozenset()
-    except Exception:  # noqa: BLE001 - an unreadable manifest declares nothing
-        logger.warning("could not read the Kiro operations an app declares", exc_info=True)
-        return frozenset()
+    return declared_entries(app, _declared)
 
 
 def kiro_app_enabled(app: str) -> bool:
     """Whether *app* is installed and enabled right now. False on any failure."""
-    if not isinstance(app, str) or not app:
-        return False
-    try:
-        from kiro_crew.apps.manager import is_app_enabled  # noqa: PLC0415
-
-        return bool(is_app_enabled(app))
-    except Exception:  # noqa: BLE001 - an unreadable record is not enabled
-        logger.warning("could not read whether an app is enabled", exc_info=True)
-        return False
+    return app_enabled(app)
 
 
 def app_kiro_operations(app: str) -> frozenset[str]:
@@ -133,24 +110,7 @@ def app_kiro_operations(app: str) -> frozenset[str]:
     while the app is enabled and trusted to execute. Empty when the app is not
     installed, not enabled, not trusted, or anything is unreadable.
     """
-    if not isinstance(app, str) or not app:
-        return frozenset()
-    try:
-        from kiro_crew.apps.execution import third_party_ceiling_closed  # noqa: PLC0415
-        from kiro_crew.apps.manager import get_app_manifest, is_app_enabled  # noqa: PLC0415
-
-        if not is_app_enabled(app):
-            return frozenset()
-        manifest = get_app_manifest(app)
-        if manifest is None:
-            return frozenset()
-        approved = frozenset(_approved(app, _declared(manifest.permissions)))
-        if approved and third_party_ceiling_closed(app) is not None:
-            return frozenset()
-        return approved
-    except Exception:  # noqa: BLE001 - an unreadable grant grants nothing
-        logger.warning("could not resolve the Kiro operations of an app", exc_info=True)
-        return frozenset()
+    return live_approved(app, GRANT_FAMILY, _declared)
 
 
 def kiro_operations_grant_row(name: str, manifest: Any) -> dict[str, Any]:
@@ -159,17 +119,7 @@ def kiro_operations_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     ``approved`` lists the declared names the owner's approved set holds; ``staged``
     the declared ones it does not, which the detail page offers for approval.
     """
-    permissions = (
-        manifest.get("permissions")
-        if isinstance(manifest, dict)
-        else getattr(manifest, "permissions", None)
-    )
-    declared = _declared(permissions)
-    if not declared:
-        return {}
-    approved = _approved(name, declared)
-    staged = [e for e in declared if e not in approved]
-    return {"kiroOperationsGrant": {"approved": approved, "staged": staged}}
+    return grant_row("kiroOperationsGrant", name, GRANT_FAMILY, manifest, _declared)
 
 
 __all__ = [

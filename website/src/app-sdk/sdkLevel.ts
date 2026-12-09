@@ -242,5 +242,7 @@
  * Level 71 adds the backend SDK's `hide_data_home` on its spawn names, which hides the
  * whole data home from a sandboxed child but the governance ceilings and a working
  * directory inside the app's own data directory; a page gains nothing at that level.
+ * Level 72 adds `permissions.connectionCalls`: the gateway calls the Connection tools
+ * the owner approved for the app, with the sign-in Crew holds for that Connection.
  */
-export const APP_SDK_LEVEL = 71
+export const APP_SDK_LEVEL = 72

@@ -1,4 +1,4 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook } from 'lucide-react'
+import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook } from 'lucide-react'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
@@ -310,30 +310,49 @@ export function StagedCodeList({ label, entries, testId }: { label: string; entr
   )
 }
 
-/** `permissions.kiroOperations`: every declared name, the held-back ones marked. */
-export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; staged: string[] } }) {
+type NamedGrant = { approved: string[]; staged: string[] }
+
+/** An owner-approved family of exact names: every declared one, the held-back ones marked. */
+function NamedGrantBox({ grant, heading, icon: Icon, testId, entryTestId, manifestKey }: {
+  grant?: NamedGrant
+  heading: string
+  icon: typeof KeyRound
+  testId: string
+  entryTestId: string
+  manifestKey: string
+}) {
   const names = [...(grant?.approved || []), ...(grant?.staged || [])]
   if (names.length === 0) return null
   return (
-    <div className="rounded-md border border-border px-2.5 py-2" data-testid="kiro-operations">
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid={testId}>
       <div className="flex items-start gap-2 text-text">
-        <KeyRound size={13} className="mt-[2px] shrink-0 text-muted" />
+        <Icon size={13} className="mt-[2px] shrink-0 text-muted" />
         <div className="flex min-w-0 flex-col gap-1">
-          <span>{i18nT('pages.appDetailPage.kiro_operations_card_heading')}</span>
+          <span>{heading}</span>
           <div className="flex flex-wrap gap-1">
-            {names.map(op => (
-              <code key={op} data-testid={`kiro-operation-${op}`} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
-                {op}{grant?.staged.includes(op) && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+            {names.map(name => (
+              <code key={name} data-testid={`${entryTestId}-${name}`} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
+                {name}{grant?.staged.includes(name) && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
               </code>
             ))}
           </div>
         </div>
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
-        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>kiroOperations</code>
+        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>{manifestKey}</code>
       </div>
     </div>
   )
+}
+
+/** `permissions.kiroOperations`: every declared name, the held-back ones marked. */
+export function KiroOperationsBox({ grant }: { grant?: NamedGrant }) {
+  return <NamedGrantBox grant={grant} heading={i18nT('pages.appDetailPage.kiro_operations_card_heading')} icon={KeyRound} testId="kiro-operations" entryTestId="kiro-operation" manifestKey="kiroOperations" />
+}
+
+/** `permissions.connectionCalls`: every declared `<slug>/<tool>`, the held-back ones marked. */
+export function ConnectionCallsBox({ grant }: { grant?: NamedGrant }) {
+  return <NamedGrantBox grant={grant} heading={i18nT('pages.appDetailPage.connection_calls_card_heading')} icon={Plug} testId="connection-calls" entryTestId="connection-call" manifestKey="connectionCalls" />
 }
 
 /** Stored grant entries as list items; an entry that does not parse is left out. */

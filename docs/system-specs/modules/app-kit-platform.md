@@ -9224,7 +9224,8 @@ absolute path of the git the sandboxed hook listing runs, and a listing the sand
 launcher did not start raises `GitHookScanError` (§40);
 level 71 adds `hide_data_home` on the backend SDK's spawn names and `start_sandboxed_child`,
 the whole data home hidden from the child but the four ceilings and a working directory
-strictly inside the app's own `data_dir` (§40).
+strictly inside the app's own `data_dir` (§40);
+level 72 adds `permissions.connectionCalls`, its route and `ctx.connection_call` (§60).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
@@ -14813,6 +14814,7 @@ Writers: `apps/kiro_operations.py`, `apps/kiro_calls.py`, `apps/routes_kiro.py`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/appDetailPageStagedGrants.ts`.
+The grant readers are the shared ones of `apps/owner_approved_grants.py` (§60).
 Tests: `test/test_app_kiro_calls.py`.
 
 ## 48. An app's own appearance-pack library (seam level 21)
@@ -16799,6 +16801,135 @@ Writers: `apps/owner_ceiling_shape.py`, `apps/owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.tsx`,
 `website/src/pages/appDetailOwnerCeilingFields.tsx`. Tests: `test/test_app_owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.test.tsx`.
+
+## 60. An app calls the Connection tools the owner approved, with Crew's sign-in (seam level 72)
+
+When a person connects a Connection (Settings › Connections) and Crew holds its sign-in
+(`dashboard.feature_previews.crew_oauth`, `connections/crew_oauth.py`), a chat on a bridged
+harness reaches the vendor's MCP server through the gateway proxy. An app could not: the
+only code that spent the token was the chat proxy, gated on a per-session approval, so a
+Jira app needed its own API token or a whole agent turn. This seam lets an app name the
+Connection tools it needs and have the gateway call them for it. Design:
+[rfc-app-connection-calls.md](../../request-for-change/rfc-app-connection-calls.md), phase 1.
+
+**The declaration.** `permissions.connectionCalls` is an object from a Connection slug to a
+list of exact MCP tool names: `{"atlassian": ["getJiraIssue"]}`. A slug is one of
+`crew_oauth.SUPPORTED_SLUGS`, at most 8; a tool name is 1 to 128 of `A-Z a-z 0-9 _ - .`
+(the set the 2025-11-25 MCP spec recommends), at most 32 per slug, compared
+case-sensitively and never rewritten (`apps/connection_call_grants.is_tool_name`).
+`AppManifest.validate` reports a bad shape, an unknown slug, a bad name, a repeat or a
+limit (`Permissions.list_errors`); the readers keep only valid entries, each once.
+
+**The grant.** Each `<slug>/<tool>` is an entry of the `connectionCalls` family of the
+app's approved set; a tool name holds no `/`, so an entry splits one way. The family is
+registered explicit-only in `point_grants` and listed in
+`manager_records._OWNER_APPROVED_FAMILIES`: install approves none. The trust prompt lists
+the entries (`trust-connection-calls`; the catalog discloses them before install through
+`official_catalog._disclosed_permissions_manifest`), an update that adds one holds it while
+the others keep working, a dropped one needs nothing, and a set stored before this family
+existed approves none. Only the host owner approves: the calls spend the host owner's
+sign-in, so `routes_connections.connection_consent_refusal`, called from
+`POST /api/apps/{name}/enable`, answers a Shared Crew teammate 403 `owner_only` and audits
+each refused entry. The page shows them through `connectionCallsGrant` on the app row
+(`staged-connection-calls`, the Permissions card's `connection-calls`); the family counts
+among the owner-approved ones of `stagedGrants.firstApproval`, so a fresh install asks for
+them as first-time permissions. An automatic update that adds an entry is a widening
+(`update_consent.widened_permissions`) and is refused for the owner to decide, and
+`scripts/adoption_pin.py` counts a declaration at level 72.
+`connection_call_grants.app_connection_calls(app)` is the one reader: read fresh on every
+call, empty unless the app is enabled, `third_party_ceiling_closed` admits it, and the live
+manifest declares the entries the approved set holds. It and the Kiro operations readers
+share `apps/owner_approved_grants.py`.
+
+**Callers.** The Kiro calls route's two, admitted by the same `routes_kiro.kiro_caller`:
+
+- `POST /api/apps/{name}/connections/{slug}/call` (`apps/routes_connections.py`): a JSON
+  object `{"tool", "arguments"}` in (`arguments` defaults to `{}`), the tool's MCP
+  `CallToolResult` out, a tool's own `isError: true` included. Admitted: an app token whose
+  verified claim is exactly `{name}` and that did not come through the internal secret, or
+  the host owner's own dashboard session (the app's page). Anything else is 403
+  `forbidden`, audited. The path is in the app's own namespace, so no `permissions.api`
+  entry is needed; `connections` is in `CORE_APP_ROUTE_SEGMENTS` so no app can claim it.
+- `await ctx.connection_call(slug, tool, arguments)` (`AppContext.connection_call`): the
+  same core function, keyed on the context's own app name, raising `ConnectionCallError`.
+  An `agentTools` handler reaches the seam through either; no Connection is mounted on an
+  app's agents.
+
+**The call** (`apps/connection_calls.call_connection_tool`), in a fixed order; a refusal at
+any step sends nothing to the vendor and writes a `denied` row:
+
+1. exact membership of `f"{slug}/{tool}"` in `app_connection_calls` (an app that is not
+   enabled is 403 `app_disabled`, declared but not approved 403
+   `connection_call_not_approved`, anything else 404 `unknown_connection_call`);
+2. the arguments are a JSON object of at most 1 MiB and 32 levels (413 `body_too_large`,
+   400 `invalid_json`); the route reads the body in chunks and refuses past 1 MiB;
+3. Crew holds the sign-in: `crew_oauth.custody_on(slug)` (else 409
+   `connection_unavailable`) and `crew_oauth.holds_grant(slug) is True` (else 409
+   `connection_sign_in_required`). A Connection whose grant kiro-cli holds, or an
+   owner-added server, is never reached;
+4. governance: `governance_permits("mcp", "@<slug>/<tool>", app=<app>, fail_closed=True)`,
+   `POLICY ∩ PROFILE` with the app's own profile bind first, the same `mcp`-scope item a
+   chat's call to that tool is judged on; a denial or an evaluation error is 403
+   `connection_governance_denied`;
+5. at most 8 calls of one app in flight (429 `too_many_calls` with `Retry-After: 1`);
+6. the MCP exchange, within 60 seconds end to end (504 `connection_unreachable`).
+
+**The exchange** (`apps/connection_mcp.py`). The endpoint is the slug's registry `mcp_url`
+(`connection_calls.mcp_endpoint`), HTTPS only, the address the DCR sign-in bound the token
+to (RFC 8707 `resource`); no app config, manifest key or header changes it, and no redirect
+is followed. One Streamable HTTP session per call: `initialize` (MCP 2025-06-18, stepping
+down on a `-32602` through `mcp_discovery_probe_state.downgrade_protocol_version`),
+`notifications/initialized`, `tools/list` (through `nextCursor`, at most 10 pages), then
+`tools/call`, relaying `Mcp-Session-Id` and `MCP-Protocol-Version`, and a best-effort
+`DELETE` of the session. Each slug's tool list is cached for 5 minutes; with a cached
+schema the arguments are checked before anything is sent, and a tool missing from the
+cache is looked up again. The arguments are checked against the tool's `inputSchema` with
+`validation.validate_mcp_tool_arguments` before the `tools/call` (400
+`connection_invalid_arguments`); a tool the server does not list is 404
+`connection_tool_missing`. Tool annotations are vendor-supplied and never an authorization
+input. A reply is JSON or an event stream, read only up to the JSON-RPC response with the
+request's `id`, at most 8 MiB on `Content-Length` and on the bytes read (502
+`connection_bad_reply`). A `401` anywhere means no tool ran: the token is renewed once with
+`crew_oauth.access_token(slug, force=True)` and the exchange starts again; a second `401` is
+409 `connection_sign_in_required`. Nothing else is retried, since a tool's idempotency is
+unknown. A vendor JSON-RPC error or non-200 is 502 `connection_call_failed`; a network error
+502 `connection_unreachable`. A refresh the vendor's token endpoint did not answer is 502
+`connection_unreachable`, an unconfigured OAuth app 409 `connection_unavailable`, any other
+refresh failure 409 `connection_sign_in_required`.
+
+**Errors.** `{"error": <message>, "code": <code>, "upstream": <vendor error or null>}`, the
+gateway's error contract (`test_error_code_contract.py`); `upstream` is `{status, type,
+message}` when the vendor answered an error, `type` being the JSON-RPC error code or
+`http`. No status is 401, because an app client renews its app token on a 401.
+`connection_sign_in_required` says to connect it in Settings › Connections.
+
+**The token stays in the gateway.** It is in no answer, error body, log line, audit row or
+process environment; the session object's `repr` names only the URL. Every token the call
+sent is replaced in vendor text, the credential redactor runs over the whole text, and only
+then is it cut to 300 characters (`redact_and_truncate`). A transport error names its type
+only. One log line per call names the app, slug, tool, vendor status, duration and byte
+counts; one SEL row (`connection_call`, `connection_calls.audit_connection_call`) names the
+caller kind, the app, the slug, the tool, the outcome and the grant entry, never the
+arguments or the result. A slug or tool that is not a valid one is recorded as `<invalid>`.
+A result is vendor data: Crew never puts it into a transcript, and an app that hands it to
+an agent marks it untrusted.
+
+Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
+`apps/connection_mcp.py`, `apps/routes_connections.py`, `apps/owner_approved_grants.py`,
+`apps/kiro_operations.py`, `apps/context.py`, `apps/manifest_sections.py`
+(`Permissions.connectionCalls`, `list_errors`), `apps/permission_list_errors.py`,
+`apps/update_consent.py`, `scripts/adoption_pin.py`, `apps/manifest.py`
+(`CORE_APP_ROUTE_SEGMENTS`), `apps/point_grants.py`, `apps/manager_records.py`,
+`apps/manager_lookup.py`, `apps/official_catalog.py`, `apps/routes.py`,
+`apps/routes_enable.py`, `apps/app_sdk_level.py`, `security_posture_sinks_gateway.py`,
+`dashboard/route_access.py` (`apps.connections.call`),
+`website/src/apps/coreAppRoutes.ts`, `website/src/components/appstore/connectionCalls.ts`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`,
+`website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
+`website/src/pages/AppDetailContent.tsx`, `website/src/pages/AppDetailGrantBoxes.tsx`.
+Tests: `test/test_app_connection_calls.py`,
+`website/src/test/TrustAppModalConnectionCalls.test.tsx`.
 
 ## Windows stale-backend cleanup capacity
 

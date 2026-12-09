@@ -333,6 +333,81 @@ Declare the operations in `permissions.kiroOperations` and have the owner approv
 then read the gateway's error body: `error` is the message text and `code` sits beside
 it, not inside an `error` object.
 
+### Connection calls
+
+Level 72. Your app can call the MCP tools of a person's Connection (Settings ›
+Connections) without ever holding its sign-in. Name each Connection and the exact tools
+you need in the manifest:
+
+```json
+"permissions": {
+  "connectionCalls": { "atlassian": ["getAccessibleAtlassianResources", "getJiraIssue"] }
+}
+```
+
+Installing approves none of them: the trust prompt lists each one as `<slug>/<tool>`
+(`atlassian/getJiraIssue`), and the owner approves them on the app's detail page. An update
+that adds a tool holds it there; the tools already approved keep working. The gateway calls
+only a tool that is declared and approved, by exact, case-sensitive name.
+
+The calls work only for a Connection whose sign-in Kiro Crew holds: the **MCP sign-in by
+Kiro Crew** feature preview (Settings › Developer › Feature previews,
+`dashboard.feature_previews.crew_oauth`) is on and the person has connected it. Elsewhere every call answers `connection_unavailable` or
+`connection_sign_in_required`.
+
+From your backend, with your app token (no `permissions.api` entry is needed), or from
+your page with the owner's session:
+
+```
+POST /api/apps/<name>/connections/<slug>/call
+Content-Type: application/json
+
+{ "tool": "getJiraIssue", "arguments": { "cloudId": "…", "issueIdOrKey": "PROJ-1" } }
+```
+
+`arguments` may be left out for a tool that takes none. The answer is the tool's MCP
+`CallToolResult`: `content`, and `structuredContent` and `isError` when the tool sends them.
+A tool's own `isError: true` is still a 200; read it. Any other caller gets 403
+`forbidden`. From an in-gateway hook or an `agentTools` handler:
+
+```python
+result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey": "PROJ-1"})
+```
+
+It raises `ConnectionCallError` with the same `code`, `message` and `status` as the route.
+
+The gateway opens an MCP session to the Connection's own server, the address its sign-in was
+issued for, checks your arguments against the tool's `inputSchema`, calls the tool and
+returns only the result. Your app chooses no host, path or header. The request is at most
+1 MiB and 32 levels deep, the reply at most 8 MiB, a call at most 60 seconds, and at most 8
+calls of one app run at once. The security policy can still refuse a tool. An error body is
+`{"error": "<message>", "code": "<code>", "upstream": null}`; `upstream` is
+`{status, type, message}` when the vendor answered an error (`type` is the JSON-RPC error
+code, or `http`):
+
+| Case | Status | `code` |
+|---|---|---|
+| Not your app's token, nor the owner | 403 | `forbidden` |
+| App not enabled | 403 | `app_disabled` |
+| Tool not declared | 404 | `unknown_connection_call` |
+| Declared, not approved | 403 | `connection_call_not_approved` |
+| Request too large or too deep | 413 | `body_too_large` |
+| Body not an object with `tool` (and an object `arguments`) | 400 | `invalid_json` |
+| Kiro Crew does not hold this Connection's sign-in | 409 | `connection_unavailable` |
+| Not connected, or the vendor refused the renewed sign-in | 409 | `connection_sign_in_required` |
+| The security policy refuses the tool | 403 | `connection_governance_denied` |
+| More than 8 calls running (with `Retry-After: 1`) | 429 | `too_many_calls` |
+| The server offers no such tool | 404 | `connection_tool_missing` |
+| Arguments do not fit the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
+| The vendor answered an error | 502 | `connection_call_failed` |
+| Timeout / network error | 504 / 502 | `connection_unreachable` |
+| Reply too large or not JSON-RPC | 502 | `connection_bad_reply` |
+
+Show `connection_sign_in_required` to the person as it is: its message says to connect
+the Connection in Settings › Connections. No code is a 401, so your client's app-token
+renewal does not fire on them. A result is data from outside: mark it untrusted before
+you hand it to an agent.
+
 ## Embedded Chat
 
 `ChatEmbed` mounts Kiro Crew's native transcript and compact composer for an
@@ -4280,6 +4355,8 @@ the git the hook listing runs;
 and level 71 adds `hide_data_home` on the backend SDK's spawn names, which hides the
 whole data home from a sandboxed child but the policy files and a working folder inside
 your own `data_dir`;
+and level 72 adds `permissions.connectionCalls` with its route and `ctx.connection_call`
+([Connection calls](#connection-calls));
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

@@ -1189,6 +1189,7 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
 #: ``harnessRequirements``: the guarantees an app's runs may require, which may move
 #: such a run off the owner's default harness.
+#: ``connectionCalls``: Connection tools the gateway calls with the owner's own sign-in.
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1198,6 +1199,7 @@ _OWNER_APPROVED_FAMILIES = (
     "browserRecipeWatch",
     "agentTools",
     "harnessRequirements",
+    "connectionCalls",
 )
 
 

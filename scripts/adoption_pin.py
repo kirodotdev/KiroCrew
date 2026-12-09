@@ -129,6 +129,7 @@ _CONTEXT_SEAMS = {
     "sealed_record": 54,
     "checkout_start_reservation": 57,
     "seams": 66,
+    "connection_call": 72,
 }
 
 #: Host routes an app reaches through a ``permissions.api`` entry, with the namespace an
@@ -289,7 +290,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     level 35, ``permissions.members`` at level 36, ``permissions.hostData`` at level
     39, 41 with an ``export.*`` entry and 67 with ``export.sessions.attachments``,
     ``permissions.unattended`` at level 44,
-    ``permissions.slack`` at level 50 and ``ownerCeilings`` at level 59), the context
+    ``permissions.slack`` at level 50, ``ownerCeilings`` at level 59 and
+    ``permissions.connectionCalls`` at level 72), the context
     seams any non-test
     ``.py`` file reaches, the backend SDK package (level 7) any of them names, and,
     once one of them names the package,
@@ -380,6 +382,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json permissions.slack"] = 50
     if raw.get("ownerCeilings"):
         uses["app.json ownerCeilings"] = 59
+    if isinstance(permissions.get("connectionCalls"), dict) and permissions["connectionCalls"]:
+        uses["app.json permissions.connectionCalls"] = 72
     if isinstance(permissions.get("hostData"), list) and permissions.get("hostData"):
         entries = {str(e) for e in permissions["hostData"]}
         exports = any(e.startswith("export.") for e in entries)

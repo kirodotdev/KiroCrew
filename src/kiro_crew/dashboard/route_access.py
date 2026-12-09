@@ -126,6 +126,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
+    # The app's own token or the host owner (apps/routes_connections.py, routes_kiro.kiro_caller);
+    # calls one approved Connection tool, which may change the person's data at the vendor.
+    ("POST", "/api/apps/{name}/connections/{slug}/call"): RouteAccess(
+        "apps.connections.call", UNSTABLE
+    ),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).
