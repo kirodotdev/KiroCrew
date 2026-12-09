@@ -274,9 +274,13 @@ export type TopicAnchor = { id: string; at: Point }
  * first `keep` of them with their screen points (`seen`, the only ones whose
  * titles are cut), and where each topic's name stands (`anchors`). A topic's
  * name stands on a memory of that topic on screen, so it sits on one of its own
- * discs, never in the space between them: the memory nearest the topic's centre
- * on screen (`centres`), or the one the name stood on last time (`last`) while
- * that one stays on screen, so a small pan does not move a name being read. A
+ * discs, never in the space between them. Its home is its drawn memory nearest
+ * the topic's centre (`centres`), on screen or not: a pan or a zoom alone does
+ * not change it. While the home is on screen the name stands on it, however the
+ * last anchor was picked (part of the disc read, another build). While it is
+ * not, the nearest memory on screen changes with every pan, so the name keeps
+ * the one it stood on last time (`last`) while that stays on screen, else takes
+ * the nearest on screen. A
  * topic with no memory on screen gets no anchor. One pass, with no list of every
  * memory on screen: at 50,000 drawn memories a list and a second pass cost a
  * settle about 8 ms.
@@ -284,14 +288,23 @@ export type TopicAnchor = { id: string; at: Point }
 export function scanOnScreen<N extends Point & { id: string; cluster: number }>(items: readonly N[], view: View, size: Size, centres: Map<number, Point>, last: Map<number, string>, keep: number, skip?: (n: N) => boolean): { seen: { n: N; at: Point }[]; count: number; anchors: Map<number, TopicAnchor> } {
   const seen: { n: N; at: Point }[] = []
   const best = new Map<number, { n: N; x: number; y: number; d: number }>()
+  // Each topic's home: its drawn memory nearest its centre, on screen or not.
+  const nearest = new Map<number, { n: N; x: number; y: number; d: number; on: boolean }>()
   const hw = size.width / 2, hh = size.height / 2
   let count = 0
   for (const n of items) {
     if (skip?.(n)) continue
     const x = hw + (n.x - view.cx) * view.k, y = hh - (n.y - view.cy) * view.k
-    if (x < 0 || y < 0 || x > size.width || y > size.height) continue
-    if (count++ < keep) seen.push({ n, at: { x, y } })
     const c = centres.get(n.cluster)
+    const on = !(x < 0 || y < 0 || x > size.width || y > size.height)
+    if (c) {
+      const d = (x - c.x) ** 2 + (y - c.y) ** 2
+      const m = nearest.get(n.cluster)
+      if (!m) nearest.set(n.cluster, { n, x, y, d, on })
+      else if (d < m.d) { m.n = n; m.x = x; m.y = y; m.d = d; m.on = on }
+    }
+    if (!on) continue
+    if (count++ < keep) seen.push({ n, at: { x, y } })
     if (!c) continue
     const d = last.get(n.cluster) === n.id ? -1 : (x - c.x) ** 2 + (y - c.y) ** 2
     const b = best.get(n.cluster)
@@ -299,7 +312,11 @@ export function scanOnScreen<N extends Point & { id: string; cluster: number }>(
     else if (d < b.d) { b.n = n; b.x = x; b.y = y; b.d = d }
   }
   const anchors = new Map<number, TopicAnchor>()
-  for (const [id, b] of best) anchors.set(id, { id: b.n.id, at: { x: b.x, y: b.y } })
+  for (const [id, b] of best) {
+    const m = nearest.get(id)!
+    const a = m.on ? m : b
+    anchors.set(id, { id: a.n.id, at: { x: a.x, y: a.y } })
+  }
   return { seen, count, anchors }
 }
 
