@@ -453,7 +453,20 @@ APP_RELEASED_CODE = "app_released"
 async def handle_get_app(request: web.Request) -> web.Response:
     """GET /api/apps/{name} — get single app details."""
     name = request.match_info["name"]
-    info = await asyncio.to_thread(get_app, name)
+    # Imported here, not at module level, so the ``routes`` facade does not
+    # serve it as one of its own names.
+    from kiro_crew.apps.manager import InstalledRecordShapeError
+
+    try:
+        info = await asyncio.to_thread(get_app, name)
+    except InstalledRecordShapeError as exc:
+        return web.json_response(
+            {
+                "error": f"app {name!r} has a damaged installed.json: {exc}",
+                "code": "app_record_damaged",
+            },
+            status=409,
+        )
     if not info:
         # Compat: migrated deploy-web requests hit this generic handler before
         # the deploy module's /api/apps/deploy-web/{tail} redirect (aiohttp
