@@ -8215,7 +8215,12 @@ All outbox downloads include:
 #### Dashboard File Download (`GET /api/file-download`, `file_api/transfer.py`)
 
 The file viewer's and file tree's Download serve a host file as `attachment`
-with `X-Content-Type-Options: nosniff`. Every request passes the owner-only gate,
+with `X-Content-Type-Options: nosniff`. Both the read-whole and the streamed
+answer carry `X-File-Size`, the body's byte count, beside `Content-Length`: a
+proxy that re-frames the body, such as an HTTP/2 tunnel, drops `Content-Length`
+and keeps this header, and the dashboard's `downloadFileToDisk` sizes the file
+by it to choose between buffering it in the page (up to 50 MB) and handing the
+URL to the browser's own download. Every request passes the owner-only gate,
 `validate_tool_args`, dashboard path validation, the sensitive-path filter and
 the `O_NOFOLLOW` open, at any size: a `.env` or credential path is refused
 whatever the file weighs and whatever the query says. The route does not scan
