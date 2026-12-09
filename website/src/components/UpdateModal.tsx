@@ -16,6 +16,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { CopyCommand } from './agentHarness/CopyCommand'
 import ErrorNotice from './ErrorNotice'
+import MarkdownRenderer from './MarkdownRenderer'
 
 // Escape stays on this modal's own Escape-stack layer (below), so the trap is
 // wired with Escape off and a stable no-op in its place.
@@ -334,7 +335,12 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
             </p>
           )}
           {notes && (
-            <p className="mt-2 text-[13px] text-muted whitespace-pre-wrap max-h-40 overflow-auto">{notes}</p>
+            // MarkdownRenderer, matching UpdateFoundModal: notes come from
+            // CHANGELOG.md (headings, bold, lists), so a pre-wrap paragraph
+            // prints the raw markdown syntax.
+            <div data-testid="update-ready-notes" className="mt-2 text-[13px] text-muted max-h-40 overflow-auto">
+              <MarkdownRenderer content={notes} />
+            </div>
           )}
           {/* Not beside a failed request: "will close and relaunch automatically"
               would contradict the failure notice below it. */}
