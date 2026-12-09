@@ -267,6 +267,30 @@ billing until you delete it in AWS").
 remove such a sentence, remove the matching sentence in every locale too; never
 write new translated text for it.
 
+## Error lines open with what to do
+
+**An error line starts with what the person does next.** "Turn on MCP sign-in
+by Kiro Crew, then press Connect again." beats "Gmail did not ask for a
+sign-in, so nothing was connected. Turn on MCP sign-in by Kiro Crew to connect
+it.": the first sentence of that line restates what the screen already shows,
+in an "X, so Y" shape, and the useful part comes second. Keep it to two
+sentences in the reader's words. These are findings:
+
+- a sentence that restates what the screen shows ("nothing was connected");
+- the "X, so Y" shape;
+- an empty prefix such as "Action failed:";
+- raw codes, exception text, or a bare "Something went wrong";
+- a state the person fixes by turning something on, shown as a red error.
+
+A failure with nothing to do may say so in one sentence.
+
+`src/i18n/noSoErrorCopy.test.ts` fails on an English error string (a key that
+names an error, failure, refusal or unavailable state) with ", so" after a
+clause. The strings that match today are listed in
+`src/i18n/noSoErrorCopy.baseline.json`. The list may only shrink: a new match
+fails, and so does a listed key that no longer matches. When you rewrite one,
+remove its key from the list.
+
 ## Destructive-confirm operands must be quoted
 
 A confirm string that interpolates a user-supplied name without quotes lets an

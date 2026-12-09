@@ -993,9 +993,17 @@ jobs:
                  cannot infer (a cost, a resource left running), state that
                  consequence instead. website/src/i18n/noReassuranceCopy.test.ts
                  enforces it on English catalog copy.
-               - Errors: what happened + what to do next, ≤2 sentences, in the
-                 user's vocabulary — never raw codes, exception text, or a bare
-                 "Something went wrong".
+               - Errors: open with what to do next, ≤2 sentences, in the
+                 user's vocabulary ("Turn on MCP sign-in by Kiro Crew, then
+                 press Connect again."). Each of these is a finding: a
+                 sentence that restates what the screen already shows
+                 ("nothing was connected"); the "X, so Y" shape; an empty
+                 prefix such as "Action failed:"; raw codes, exception text,
+                 or a bare "Something went wrong"; and a state the person
+                 fixes by turning something on, shown as a red error. A
+                 failure with nothing to do may say so in one sentence.
+                 website/src/i18n/noSoErrorCopy.test.ts enforces the
+                 "X, so Y" shape on English error copy.
                - Empty states: one line of what-this-is + one primary action —
                  never a marketing paragraph, never a bare "No items".
                - Anything over two sentences needs scannable structure
