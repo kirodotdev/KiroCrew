@@ -228,6 +228,15 @@ CUSTOM_FAILURE_LIMIT = 16
 #: the one worth deciding on.
 MISTAKE_CORRECTED_CODE = "corrected"
 
+#: Refusal codes about the field NAME. A group under one is answered by an accepted
+#: write to a DIFFERENT field; a value refusal only by a write to the SAME field.
+#: The write check and the fold share it.
+MISTAKE_NAME_CODES = frozenset({"unknown_field", "field_not_agentic"})
+
+#: Refusal codes about the PAGE (none, or a Model that does not load). Any accepted
+#: write answers one, since it proves the page is in force; a new one reopens it.
+MISTAKE_PAGE_CODES = frozenset({"no_instance", "package_model_invalid", "package_unreadable"})
+
 #: What a change card can END as -- the card store's finished statuses. CLOSED: the
 #: store is the only writer and the emitter refuses anything else, so an entry
 #: naming another value is a bug at the call site rather than a vocabulary that grew.

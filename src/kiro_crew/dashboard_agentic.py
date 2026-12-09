@@ -52,6 +52,8 @@ from kiro_crew.crew_log.entry_types import (
     DASHBOARD_REFUSED_ENTRY_TYPE,
     DASHBOARD_VALUE_BYTES,
     MISTAKE_CORRECTED_CODE,
+    MISTAKE_NAME_CODES,
+    MISTAKE_PAGE_CODES,
     MISTAKES_FOLD_NAME,
 )
 from kiro_crew.dashboard_templates.manifest import FIELD_TYPES, FieldSpec, Shape, TemplateManifest
@@ -600,6 +602,8 @@ def _mistake_group(
     An empty *code* matches on the FIELD only, which is what a refusal about a name
     wants: the agent reached ``credits_total`` and it does not matter whether last
     time that was an unknown field or a non-agentic one -- the lesson is the name.
+    Only a NAME group is that lesson: a value mistake on the same name was answered by
+    a write to that very name, so quoting it would say the refused name "worked".
     """
     if not isinstance(mistakes, Mapping):
         return None
@@ -612,16 +616,16 @@ def _mistake_group(
             continue
         if code and str(group.get("code") or "") != code:
             continue
+        if not code and str(group.get("code") or "") not in _NAME_CODES:
+            continue
         # The fold orders by count, so the FIRST match is the one worth quoting.
         if best is None:
             best = group
     return best
 
 
-#: Refusal codes that are about the field NAME. A group under one of these is
-#: answered by an accepted write to a DIFFERENT field: the lesson is which name to
-#: use, so a write to the same name cannot be its answer.
-_NAME_CODES: Final[frozenset[str]] = frozenset({"unknown_field", "field_not_agentic"})
+#: Refusal codes about the field NAME, answered by a write to a DIFFERENT field.
+_NAME_CODES: Final[frozenset[str]] = MISTAKE_NAME_CODES
 
 #: Refusal codes that are about the VALUE. A group under one of these is answered
 #: by an accepted write to the SAME field, because the name was right and the value
@@ -645,11 +649,6 @@ _VALUE_CODES: Final[frozenset[str]] = frozenset(
 )
 
 
-#: Refusal codes about the PAGE (none, or a Model that does not load): answered by an
-#: accepted write to the SAME field, which proves the page in force now declares it.
-_PAGE_CODES: Final[frozenset[str]] = frozenset({*PACKAGE_REFUSALS.values(), "package_unreadable"})
-
-
 def correction_entry(
     field: str, mistakes: Mapping[str, Any] | None, crew_key: str = ""
 ) -> dict[str, Any] | None:
@@ -662,8 +661,8 @@ def correction_entry(
       to a DIFFERENT field -- the lesson is which name to use;
     * a VALUE group (``wrong_type`` and its siblings) is answered by a write to the
       SAME field -- the name was right and the value was not;
-    * a PAGE group (``no_instance`` and its siblings) is answered by a write to the
-      SAME field -- the page that was missing or broken now declares it.
+    * a PAGE group (``no_instance`` and its siblings) is answered by ANY accepted
+      write -- the page that was missing or broken is in force now.
 
     ``None`` when the book holds no such group, so an ordinary write appends no
     second entry.
@@ -685,7 +684,7 @@ def correction_entry(
         code = str(group.get("code") or "")
         if not named or (group.get("corrected_to") or []):
             continue
-        if (code in _VALUE_CODES or code in _PAGE_CODES) and named == field:
+        if code in MISTAKE_PAGE_CODES or (code in _VALUE_CODES and named == field):
             wrong.add(named)
         elif code in _NAME_CODES and named != field:
             wrong.add(named)
@@ -1921,7 +1920,10 @@ def _recent_mistakes(mistakes: Mapping[str, Any] | None) -> list[dict[str, Any]]
             "reason": str(group.get("reason") or ""),
         }
         fixed = [str(name) for name in (group.get("corrected_to") or []) if name]
-        if fixed:
+        if fixed and row["code"] in MISTAKE_PAGE_CODES:
+            # No other field to use: the page is in force, so its old reason is untrue.
+            row["reason"] = f"answered: a write to {fixed[-1]!r} has landed since"
+        elif fixed:
             row["use_instead"] = fixed[-1]
         out.append(row)
     return out
