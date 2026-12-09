@@ -153,10 +153,12 @@ export function groupCrewWorkers(workers: CrewWorker[]): { group: CrewWorkerGrou
  *  The side panel folds it away under one toggle so live workers stay on top. */
 export const CREW_FINISHED_GROUP: CrewWorkerGroup = 'done'
 
-/** Fold text for the worker search: NFKC (full-width forms match their ASCII
- *  twins), then case-insensitive. CJK has no case and is left as typed. */
-function foldForSearch(text: string): string {
-  return text.normalize('NFKC').toLocaleLowerCase()
+/** Fold text for the worker and milestone searches: NFKC (full-width forms
+ *  match their ASCII twins), then case-insensitive. CJK has no case and is
+ *  left as typed. The lowercasing is locale-independent: the browser's own
+ *  locale would fold "I" to dotless "ı" in Turkish, so "ci" would miss "CI". */
+export function foldForSearch(text: string): string {
+  return text.normalize('NFKC').toLowerCase()
 }
 
 /** The workers whose title or task line (`summary`) holds `query`, live and

@@ -44,13 +44,15 @@ export const CREW_WORKER_SEARCH_MIN = 6
  *  the slot and remounts the list, and the person keeps their search. */
 export const crewWorkerQueryKey = (root: string) => `mc-crew-workers-search:${root}`
 
-export function useCrewWorkerQuery(root: string): [string, (query: string) => void] {
-  const [query, setState] = useState(() => safeGetSessionItem(crewWorkerQueryKey(root)) || '')
+/** A root's search query, kept for this tab under `keyOf(root)` (the Workers
+ *  list's key by default; the Milestones list passes its own). */
+export function useCrewWorkerQuery(root: string, keyOf: (root: string) => string = crewWorkerQueryKey): [string, (query: string) => void] {
+  const [query, setState] = useState(() => safeGetSessionItem(keyOf(root)) || '')
   const set = useCallback((next: string) => {
     setState(next)
     // Storage off: the query lives as long as the list.
-    safeSetSessionItem(crewWorkerQueryKey(root), next)
-  }, [root])
+    safeSetSessionItem(keyOf(root), next)
+  }, [root, keyOf])
   return [query, set]
 }
 
@@ -303,17 +305,21 @@ export function CrewShowOlder({ root, omitted }: { root: string; omitted: number
 }
 
 /** The List's search box (from `CREW_WORKER_SEARCH_MIN` crew members up). */
-export function CrewWorkerSearch({ query, onChange }: { query: string; onChange: (query: string) => void }) {
+export function CrewWorkerSearch({ query, onChange, placeholder, label, testId = 'crew-search', className = 'px-3 pt-3' }: {
+  query: string; onChange: (query: string) => void
+  /** The Milestones list reuses the box with its own words, test id and spacing. */
+  placeholder?: string; label?: string; testId?: string; className?: string
+}) {
   const { t } = useTranslation()
   return <div className="shrink-0" role="search">
     <SearchFilterBar
       value={query}
       onChange={onChange}
-      placeholder={t('commandCenter.workers_search_placeholder')}
+      placeholder={placeholder ?? t('commandCenter.workers_search_placeholder')}
       clearLabel={t('commandCenter.workers_search_clear')}
-      aria-label={t('commandCenter.workers_search_label')}
-      inputTestId="crew-search"
-      className="px-3 pt-3"
+      aria-label={label ?? t('commandCenter.workers_search_label')}
+      inputTestId={testId}
+      className={className}
       onKeyDown={e => {
         // Esc clears a typed query; on an empty box it is left to the panel.
         if (e.key === 'Escape' && query) {
