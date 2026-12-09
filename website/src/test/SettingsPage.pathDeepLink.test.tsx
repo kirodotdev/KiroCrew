@@ -125,7 +125,7 @@ describe('path deep link /settings/channels/slack — cold open', () => {
     // not the mobile root list. (findBy: the pane renders once the
     // channels-governance query confirms the channel is permitted.)
     expect(await screen.findByTestId('slack-panel')).toBeInTheDocument()
-    expect(screen.queryByRole('list', { name: 'Settings' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Settings' })).toBeNull()
 
     // Exactly ONE back bar, the SubNav's, labeled after the parent level.
     expect(screen.getByRole('button', { name: 'Messaging Channels' })).toBeInTheDocument()
