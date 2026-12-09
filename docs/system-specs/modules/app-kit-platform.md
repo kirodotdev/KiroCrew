@@ -7280,6 +7280,46 @@ Writers: `website/src/app-sdk/FileTree.tsx`, `website/src/pierre/workspaceTreeCl
 `website/src/app-sdk/index.ts`, `website/public/vendor/kirocrew-app-sdk.mjs`,
 `website/src/app-sdk/sdkLevel.ts`, `apps/app_sdk_level.py`.
 
+## 18o. `contributes.guideTargets`: a guide points at an app's own controls
+
+An app declares the controls on its own page that a guide may point at
+(`apps/manifest_guide_targets.py`): `{id, label, page?}`, at most 50, with the
+grammar the manifest reference gives. A malformed block refuses the install
+(`Contributes.validate`).
+
+The `app.show` guide action (`guide_app_show.py`, registered in
+`guide_catalog.ACTIONS`) names one target by `{app, target}` and has one `ui`
+step: it points, and nothing is clicked or saved. At start the gateway reads the
+calling app's declared targets (`guide_app_show.declared_targets`: the app must
+be installed and enabled), and the catalog refuses an undeclared target
+(`unknown_target`), an app that is not installed and enabled (`unknown_app`), and
+a label that widens what the agent may do (`sensitive_label`, the same
+`CEILING_LABEL_RE` `ui.find` applies). A label that removes something carries
+`caution`. Only the app's own session may name its own app
+(`guide_app_show.check_app_session_actions`: another app is `foreign_app`, a
+session that is not an app's is `app_session_only`).
+
+The dashboard cannot walk `app.show` yet, so `guide_app_show.APP_SHOW_AVAILABLE`
+is off: a start that passes every check above is refused as 409
+`app_show_not_available`, `guide_list_actions` and the `guide_start` schema do not
+show the action, and `find_ui` returns a matching target with its label and page
+but no guide_ref. A person never sees a guide card that cannot start.
+
+An app's own session (its live slot's `_app` equals the app the transport derived
+for the calling session) may start `ui.show` and `ui.find` guides to dashboard
+pages, under the same label and page refusals as every caller. The admission is
+`dashboard.handlers.guide._resolve_agent_caller(app_session=True)`, passed only by
+the guide start, status, cancel, actions and language routes; `guide.observe` and
+every card route still refuse an app.
+
+The target `id` is the only thing that crosses between the guide and the app's
+page, so a page drawn inside a frame can resolve it there and report only the
+control's position to the dashboard.
+
+Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
+`guide_app_show.py`, `guide_catalog.py`, `dashboard/handlers/guide.py`,
+`dashboard/guide_runs.py`, `mcp_guide.py`.
+
 ## 19. Spec Builder ships from its own repository
 
 Spec Builder (`spec-builder`) has left this repository: it installs from
@@ -7948,6 +7988,7 @@ This section records which module owns which part, so a change lands in its owne
 | `manifest_agent_tools.py` | The `agentTools` block: the MCP tools an app serves from its own process, their namespace, route, argument-schema subset and `strictSession` rules (§30.1) |
 | `manifest_memory_providers.py` | The `contributes.memoryProviders` block: the memory providers an app's backend serves, their id, route and display caps |
 | `manifest_session_create.py` | The `contributes.sessionCreateItems` block: Sessions New menu rows, their id, label, icon and endpoint, and the per-app cap (§18m) |
+| `manifest_guide_targets.py` | The `contributes.guideTargets` block: the controls a guide may point at, their id, label and page, and the per-app cap (§18o) |
 | `manifest_contributes.py` | The `contributes` block: session controls, Command Bar commands and their argument, side-panel tabs, file-menu rows, `Contributes`, and the caps and grammars the dashboard mirrors for them |
 | `job_sdk.py` | The facade, plus `JobSDK`, the per-app `JobStore`, the process-wide SDK registry, the interruption message `reconcile` composes (`_interrupt_error`), the process identity (`_ORIGIN`) and the tunables only they read |
 | `job_sdk_records.py` | The run record (`JobRun`), its lifecycle states and interruption causes, the params bounds and the ingest redaction (`_validated_params`, `_redact`), the `JobHandle` a runner holds, and the Job SDK exceptions |

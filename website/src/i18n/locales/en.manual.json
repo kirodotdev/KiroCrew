@@ -3954,6 +3954,7 @@
       "cancel_does_not_undo": "Cancelling stops the guide. It doesn’t undo a save you already submitted.",
       "step_settings_show": "Change the highlighted setting right here. The guide doesn’t change it for you.",
       "step_crewmate_create": "Review everything, then press Create when you’re ready.",
+      "step_crewmate_create_prefilled": "Your assistant filled in these fields. Review them, then press Create when you’re ready.",
       "step_mcp_open_tab": "Open the MCP Servers tab.",
       "step_mcp_add_custom": "Press Add Custom to open the add form.",
       "step_mcp_custom_json": "Paste the server’s JSON here: its command and args, and its environment variables under env. The guide ends here.",

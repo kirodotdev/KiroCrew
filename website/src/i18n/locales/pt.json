@@ -7498,6 +7498,7 @@
       "cancel_does_not_undo": "Cancelar interrompe o guia. Isso não desfaz um salvamento que você já enviou.",
       "step_settings_show": "Altere aqui mesmo a configuração destacada. O guia não a altera por você.",
       "step_crewmate_create": "Confira tudo e pressione Criar quando estiver pronto.",
+      "step_crewmate_create_prefilled": "Seu assistente preencheu estes campos. Confira-os e pressione Criar quando estiver pronto.",
       "step_mcp_open_tab": "Abra a aba Servidores MCP.",
       "step_mcp_add_custom": "Clique em Adicionar personalizado para abrir o formulário.",
       "step_mcp_custom_json": "Cole aqui o JSON do servidor: o command e os args, e as variáveis de ambiente em env. O guia termina aqui.",

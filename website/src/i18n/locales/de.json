@@ -7363,6 +7363,7 @@
       "cancel_does_not_undo": "Abbrechen beendet die Anleitung. Ein bereits gesendetes Speichern wird dadurch nicht rückgängig gemacht.",
       "step_settings_show": "Ändere die hervorgehobene Einstellung direkt hier. Die Anleitung ändert sie nicht für dich.",
       "step_crewmate_create": "Prüfe alles und drücke dann auf Erstellen, wenn du bereit bist.",
+      "step_crewmate_create_prefilled": "Dein Assistent hat diese Felder ausgefüllt. Prüfe sie und drücke dann auf Erstellen, wenn du bereit bist.",
       "step_mcp_open_tab": "Öffne den Tab „MCP-Server“.",
       "step_mcp_add_custom": "Klicke auf „Benutzerdefiniert hinzufügen“, um das Formular zu öffnen.",
       "step_mcp_custom_json": "Füge hier das JSON des Servers ein: command und args, die Umgebungsvariablen unter env. Die Anleitung endet hier.",

@@ -7498,6 +7498,7 @@
       "cancel_does_not_undo": "Annullare interrompe la guida. Non annulla un salvataggio che hai già inviato.",
       "step_settings_show": "Modifica qui l’impostazione evidenziata. La guida non la cambia al posto tuo.",
       "step_crewmate_create": "Controlla tutto, poi premi Crea quando sei pronto.",
+      "step_crewmate_create_prefilled": "Il tuo assistente ha compilato questi campi. Controllali, poi premi Crea quando sei pronto.",
       "step_mcp_open_tab": "Apri la scheda Server MCP.",
       "step_mcp_add_custom": "Premi Aggiungi personalizzato per aprire il modulo.",
       "step_mcp_custom_json": "Incolla qui il JSON del server: command e args, e le variabili d’ambiente sotto env. La guida finisce qui.",

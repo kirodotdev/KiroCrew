@@ -7228,6 +7228,7 @@
       "cancel_does_not_undo": "취소하면 가이드가 멈추지만, 이미 제출한 저장은 되돌리지 않습니다.",
       "step_settings_show": "강조 표시된 설정을 여기에서 바로 변경하세요. 가이드가 대신 변경하지는 않습니다.",
       "step_crewmate_create": "모든 내용을 확인하고 준비되면 ‘만들기’를 누르세요.",
+      "step_crewmate_create_prefilled": "어시스턴트가 이 항목을 채웠습니다. 내용을 확인하고 준비되면 ‘만들기’를 누르세요.",
       "step_mcp_open_tab": "MCP 서버 탭을 여세요.",
       "step_mcp_add_custom": "사용자 지정 추가를 눌러 추가 양식을 여세요.",
       "step_mcp_custom_json": "여기에 서버 JSON을 붙여 넣으세요. command와 args, 환경 변수는 env 아래에 씁니다. 가이드는 여기서 끝납니다.",
