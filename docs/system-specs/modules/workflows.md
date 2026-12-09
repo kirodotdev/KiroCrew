@@ -1987,8 +1987,9 @@ under the same two checks, both read by `inject_bound_workflow_result` before it
 creates the slot. The default title and unfiled placement apply only when the
 line has none or could not be read, and a usable argument always wins over the stored
 value. From the same read
-the slot takes the line's workspace and Crew Mode conductor, and its pin, tags
-and colour (`tab_marks.seed_tab_marks`, through the codec's own readers),
+the slot takes the line's workspace and Crew Mode conductor, and its pin, tags,
+colour, row mute, "mute sessions it opens" and auto-compact threshold
+(`tab_marks.seed_tab_marks`, through the codec's own readers),
 which the line holds as the tab's own, so its first save does not write the chat
 unpinned, untagged and uncoloured; its agent namespace
 (`agent_kind`) is the one of the agent it gets from the run's record (`member`
