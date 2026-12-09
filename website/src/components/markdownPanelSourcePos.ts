@@ -268,15 +268,16 @@ export function selectedMarkdownSource(root: HTMLElement, content: string, saved
 /**
  * The 1-based source line of the block at the top edge of `viewport`, read from
  * the rendered preview under `root`: the deepest stamped element that crosses the
- * top edge, else the first one below it. Prose carries `data-sourcepos` (shifted
+ * top edge, else the first one below it. With nested scroll boxes, pass each one
+ * that can clip the preview: the visible top edge is the largest of their tops. Prose carries `data-sourcepos` (shifted
  * by its `[data-block-start]` group) and a fenced code block `data-source-lines`.
  *
  * The line is a block's FIRST line, not the exact row the reader sees: the
  * preview only knows where each block starts, and soft wrapping breaks any finer
  * correspondence. That is close enough to open the editor where the reader was.
  */
-export function topVisibleSourceLine(root: HTMLElement, viewport: HTMLElement): number | undefined {
-  const top = viewport.getBoundingClientRect().top
+export function topVisibleSourceLine(root: HTMLElement, ...viewports: HTMLElement[]): number | undefined {
+  const top = Math.max(...viewports.map(v => v.getBoundingClientRect().top))
   let crossing: number | undefined
   let crossingEl: Element | undefined
   for (const el of root.querySelectorAll('[data-sourcepos], [data-source-lines]')) {
