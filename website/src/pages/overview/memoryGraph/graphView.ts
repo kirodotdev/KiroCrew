@@ -111,7 +111,10 @@ export const contains = (outer: GraphBbox, inner: GraphBbox) => inner[0] >= oute
  * as a topic's name sits over its cluster, instead of just above it; `mark`
  * (the mark's size in px) puts it beside its memory's mark instead.
  */
-export type LabelCandidate = { id: string; at: Point; text: string; rank: number; px?: number; color?: string; centred?: boolean; mark?: number
+export type LabelCandidate = { id: string; at: Point; text: string; rank: number; px?: number; color?: string
+  /** The text-shadow a topic's name glows with (topicColors), in place of the default halo. */
+  glow?: string
+  centred?: boolean; mark?: number
   /** Already on screen: kept wherever its grid cell is, so a settle never swaps it for a neighbour. */
   kept?: boolean
   /** The label's lines when it wraps (a topic's name, topicLines); one line when unset. */

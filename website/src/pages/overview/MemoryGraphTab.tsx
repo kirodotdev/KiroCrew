@@ -434,8 +434,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // While a re-read's morph runs, the names wait for its end (endMotion).
     if (m.running && m.names) return
     const shown = shownRef.current, view = viewRef.current, size = sizeRef.current
-    // A topic is named over its cluster in a deeper shade of the cluster's colour, as data maps do.
-    const tint = topicColors(clusters, boundsRef.current, colorsRef.current?.dark ?? false).text
+    // A topic is named over its cluster in a shade of the cluster's own hue, inside a glow (topicColors).
+    const ink = topicColors(clusters, boundsRef.current, colorsRef.current?.dark ?? false)
     // Topic names are placed in spiral order (topicOrder), one size for the view,
     // each over its topic's memories. A topic big enough to hold its name always
     // shows it; a smaller one is skipped when its grid cell already has a name or
@@ -459,7 +459,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         // A name already shown keeps its place while its cluster stays in view and big enough.
         const keep = shownIds.has(`c${c.id}`) && 2 * c.r * view.k >= KEEP_TOPIC_PX
         const a = anchors.get(c.id)!
-        return { id: `c${c.id}`, at: a.at, anchor: a.id, text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: tint.get(c.id), centred: true, room: 2 * c.r * view.k }
+        return { id: `c${c.id}`, at: a.at, anchor: a.id, text: lines.join(' '), lines, rank: -order[i] + (keep ? KEEP_RANK : 0), kept: keep, px, color: ink.text.get(c.id), glow: ink.glow.get(c.id), centred: true, room: 2 * c.r * view.k }
       })
     }
     let cands: LabelCandidate[]

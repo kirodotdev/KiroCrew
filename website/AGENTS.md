@@ -40,9 +40,8 @@ copy-paste before a single test executes. Commands and layers:
 
 ## This is a public OSS fork: don't reintroduce internal couplings
 
-The public build is plain npm + Vite, `src/rum.ts` is an inert no-op stub that stays
-inert, and a downstream edition re-adds a removed surface **additively** through the
-extension seams, never by editing core. The full list — build and infra, identity and
+The public build is plain npm + Vite, and a downstream edition re-adds a removed
+surface **additively** through the extension seams, never by editing core. The full list — build and infra, identity and
 telemetry, the removed product surfaces, and the Channels / Board divergences an
 upstream sync must not restore — is
 [oss-fork-boundaries](../docs/system-specs/oss-fork-boundaries.md), gated by

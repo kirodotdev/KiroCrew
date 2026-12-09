@@ -28,6 +28,8 @@ export type ProjectHooksMeta = {
   project_hooks_record_blocked?: unknown
   /** The row for that block, naming the record to delete; for an older card's read-back. */
   project_hooks_record_text?: unknown
+  /** The folder's hooks as they were when the row was drawn; Turn on sends it back. */
+  project_hooks_fingerprint?: unknown
 }
 
 /** The project-hooks notice row, matched on its tags and never on its words. */

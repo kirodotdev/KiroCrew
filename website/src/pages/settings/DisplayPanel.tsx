@@ -60,6 +60,7 @@ import { canOpenExternalTerminal, detectExternalTerminals } from '../../lib/exte
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { LookPreview } from '../../components/LookPreview'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
+import { saveFailureText } from '../../api/apiError'
 /**
  * Lightweight inline spinner (no modal / progress bar — matches the "status,
  * not ceremony" preference). Colors come from theme CSS vars via Tailwind
@@ -348,7 +349,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     displayValue: v => v,
     applyToCache: (cached, value) =>
       setConfigPathValue(cached as KirocrewCfg, 'dashboard.terminal.completion.enabled', value),
-    onFailure: () => setCompletionError(i18nT('pages.settings.displayPanel.terminal_completion_save_failed')),
+    onFailure: (err: unknown) => setCompletionError(saveFailureText(err, i18nT('pages.settings.displayPanel.terminal_completion_save_failed'))),
     onSupersede: () => setCompletionError(null),
   }))
   // A Windows gateway answers every completion request with an empty list:
@@ -375,7 +376,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     displayValue: v => v,
     applyToCache: (cached, value) =>
       setConfigPathValue(cached as KirocrewCfg, 'dashboard.terminal.reuse_current', value),
-    onFailure: () => setReuseCurrentError(i18nT('pages.settings.displayPanel.terminal_reuse_current_save_failed')),
+    onFailure: (err: unknown) => setReuseCurrentError(saveFailureText(err, i18nT('pages.settings.displayPanel.terminal_reuse_current_save_failed'))),
     onSupersede: () => setReuseCurrentError(null),
   }))
 
@@ -409,7 +410,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     displayValue: v => v,
     applyToCache: (cached, value) =>
       setConfigPathValue(cached as KirocrewCfg, 'dashboard.terminal.external_app', value),
-    onFailure: () => setExternalAppError(i18nT('pages.settings.displayPanel.terminal_external_app_save_failed')),
+    onFailure: (err: unknown) => setExternalAppError(saveFailureText(err, i18nT('pages.settings.displayPanel.terminal_external_app_save_failed'))),
     onSupersede: () => setExternalAppError(null),
   }))
 

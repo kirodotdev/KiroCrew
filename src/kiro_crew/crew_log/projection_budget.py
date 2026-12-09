@@ -127,7 +127,8 @@ def slot_fold_cache_bytes() -> int:
 #:
 #: PER ROW, NOT PER CELL: the two row kinds ADD -- ``boards``
 #: (:data:`WORKTREE_BOARD_LIMIT`) plus the item-to-board map
-#: (:data:`WORKTREE_OWNER_LIMIT`), 200 + 4,000 = 4,200 rows, 4.2 MiB at the figure below --
+#: (:data:`WORKTREE_OWNER_LIMIT` plus :data:`WORKTREE_RECENT_LIMIT`), 200 + 4,000 + 400 =
+#: 4,600 rows, 4.6 MiB at the figure below --
 #: and the second cap is set by the RECORD's item count, so no one-shape figure fits.
 #:
 #: The figure is a BOARD row, the widest kind (it carries the clamped goal preview,

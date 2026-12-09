@@ -77,6 +77,10 @@ class StoreFull(Exception):
     """A new folder's choice was refused: the record is at :data:`_MAX_FOLDERS`."""
 
 
+class HooksChanged(Exception):
+    """A Turn on was refused: the folder's hooks changed after the row it came from was drawn."""
+
+
 def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
     """The key a folder is stored under: its resolved path, case kept.
 
@@ -518,6 +522,12 @@ class FolderGateState(NamedTuple):
     would_block_path: str | None
     #: The ``.kiro/hooks`` documents that scan read, whether or not they may run.
     documents: list[tuple[str, list[Any]]]
+    #: Each agent name that scan's ``.kiro/agents`` files answer to, with the spec of
+    #: the first file that answers to it (``None`` when it did not read).
+    agents: dict[str, dict[str, Any] | None]
+    #: :func:`hooks_fingerprint` of that scan: a Turn on from a row drawn from this scan
+    #: sends it back (:func:`set_choice`).
+    fingerprint: str
 
 
 def folder_gate_state(folder: str | os.PathLike[str] | None) -> FolderGateState | None:
@@ -545,7 +555,13 @@ def folder_gate_state(folder: str | os.PathLike[str] | None) -> FolderGateState 
     would = None
     if blocked is None and not _under_a_yes(enabled, choice) and _INCOMPLETE in seen:
         would = _first_unread(seen)
-    return FolderGateState(enabled, source, choice, blocked, would, _hook_file_documents(seen))
+    agents: dict[str, dict[str, Any] | None] = {}
+    for entry in seen:  # first by file stem wins, as the firing resolver
+        if not _is_hook_file(entry):
+            agents.setdefault(entry[1], entry[2])
+    return FolderGateState(
+        enabled, source, choice, blocked, would, _hook_file_documents(seen), agents, _digest(seen)
+    )
 
 
 def _first_unread(seen: list[_Scanned]) -> str:
@@ -750,8 +766,12 @@ def _overwrite(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
-def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
+def set_choice(folder: str | os.PathLike[str], enabled: bool, shown: str | None = None) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
+
+    *shown* is the :attr:`FolderGateState.fingerprint` of the scan the row was drawn
+    from: an ``on`` whose folder's hooks changed since raises :class:`HooksChanged`
+    and saves nothing. ``None`` turns on the folder's current hooks.
 
     Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
     and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.
@@ -774,6 +794,8 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
             # An incomplete scan is fingerprinted with its marker: the folder then
             # reads as on but blocked until its files read again (and ask again).
             prints[key] = hooks_fingerprint(key)
+            if shown is not None and shown != prints[key]:
+                raise HooksChanged("the folder's hooks changed after the row was drawn")
         else:
             prints.pop(key, None)
         doc["hook_fingerprints"] = prints

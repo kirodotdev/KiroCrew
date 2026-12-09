@@ -1517,7 +1517,9 @@ async def create_session(
                         "workspace": slot.workspace,
                         "agent": slot.agent or "",
                         "project": slot.project or "",
-                        "title": slot.title or "",
+                        # Only the caller's title: an untitled slot holds its key as
+                        # `title`, and a restore reads any title on this line as set.
+                        "title": slot.title if slot._titled else "",
                         "memory_mode": getattr(slot, "memory_mode", "persistent"),
                         # The committed selection namespace, only when the caller
                         # stated one -- the metadata codec writes `agent_kind` the same

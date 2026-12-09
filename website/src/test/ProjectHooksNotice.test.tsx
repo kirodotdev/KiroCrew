@@ -10,6 +10,7 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+import { ApiError } from '../api/apiError'
 import ProjectHooksNotice from '../pages/chat/ProjectHooksNotice'
 import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import type { ChatMessage } from '../types'
@@ -200,6 +201,23 @@ describe('ProjectHooksNotice', () => {
     expect(screen.getByTestId('project-hooks-notice-error').textContent).not.toContain('refused')
     expect(screen.getByTestId('project-hooks-notice-error-details').textContent).toContain('refused')
     expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true)
+  })
+
+  it('turns on only the hooks its row was drawn from, and says so when they changed', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false, blocked: false })
+    setProjectHooksConsent.mockImplementation(async () => {
+      throw new ApiError(409, 'changed', JSON.stringify({ error: 'changed', code: 'project_hooks_consent_changed' }))
+    })
+    const r = row('off')
+    ;(r.meta as Record<string, unknown>).project_hooks_fingerprint = 'f'.repeat(64)
+    render(<ProjectHooksNotice message={r} askAgent={false} />)
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalled())
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('Send a message to see the new list'),
+    )
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, undefined, 'f'.repeat(64))
+    expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn on')
   })
 
   it('offers no click when its own record of choices cannot be read, and names the file', async () => {

@@ -146,6 +146,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _consume_engine_promotion,
         _fallback_wire_spelling,
         _latch_identity,
+        _record_landed_candidate,
         _slot_switch_session_locks,
         advance_fallback_after_activity,
         advance_fallback_candidate,
@@ -172,6 +173,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         resolve_substitute_set_model,
         route_baseline_latch,
         slot_switch_session_lock,
+        swap_landed_before_cancel,
     )
     from kiro_crew.llm_helpers_parts.tool_approval import (  # noqa: F401
         ToolApprovalPolicy,

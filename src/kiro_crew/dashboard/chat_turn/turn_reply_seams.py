@@ -527,8 +527,7 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     # This cut saved the segment an earlier cut was deferred over, so the
     # deferral ends here: a compaction terminal finalizes the pending text only
     # when it starts with the deferred segment (_on_compaction_status).
-    _deferred_cut_text = ""
-    turn._deferred_cut_text = _deferred_cut_text
+    turn._deferred_cut_text = ""
 
 
 def _drop_wire_tail(turn) -> bool:
@@ -629,6 +628,9 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
         turn._produced_visible_output = True
     # The flush consumes the raw copy; a blank segment does not.
     turn.assistant_text = _cleared_segment_text(slot)
+    # This cut saved the segment an earlier cut was deferred over, so the
+    # deferral ends here too (see _cut_segment).
+    turn._deferred_cut_text = ""
 
 
 def _emit_stale(
@@ -878,6 +880,8 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
+            # A chat that failed still interrupts under Do Not Disturb.
+            dnd_exempt=True,
         )
         # One stacked bell row per session, not one per death.
         if session_key:

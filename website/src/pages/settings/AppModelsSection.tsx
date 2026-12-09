@@ -23,6 +23,7 @@ import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 type AppsTable = Record<string, { model?: unknown } | undefined>
 type ConfigWithApps = { apps?: AppsTable; agent?: { model?: unknown } }
@@ -92,7 +93,7 @@ function AppModelRow({
       path: () => path,
       displayValue: value => value,
       applyToCache: (cached, value) => setConfigPathValue(cached as ConfigWithApps, path, value),
-      onFailure: () => onFailure(path, i18nT('pages.settings.appModels.failed_to_save', { app: name })),
+      onFailure: (err: unknown) => onFailure(path, saveFailureText(err, i18nT('pages.settings.appModels.failed_to_save', { app: name }))),
       onSupersede,
     }),
   )
