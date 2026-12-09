@@ -107,6 +107,7 @@ from kiro_crew.messaging.dispatch_tools import (
     build_tool_gate,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE, DirectiveConsumer, TurnDriver
+from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
 from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.messaging.inbound_spool import (
     spool_refused_turn,
@@ -1502,14 +1503,24 @@ class ChannelTurns:
                         session_key,
                         exc_info=True,
                     )
+            # The handle ended a turn the backend never finished. The driver posted
+            # the time-limit sentence as the turn's last text but leaves it out of
+            # what it returns, so add it here, after any text (a whitespace-only
+            # partial counts as none, as the driver reads it): the record, the
+            # delivery verdict and the outcome read what the chat was sent.
+            unfinished = getattr(driver, "unfinished_turn", False) is True
+            if unfinished:
+                partial = (accumulated + "\n\n") if accumulated.strip() else ""
+                accumulated = partial + UNFINISHED_TURN_NOTICE
             # A turn that produced text (or an empty-turn notice, that turn's ENTIRE
             # delivery) but delivered NONE of it is not a success: the provider
             # answered, the user did not hear it. Only a renderer that owns that
             # observable reports it, as a literal ``True``; a muted conversation's
             # SilentRenderer never attempts a send and never reports a failure.
-            if bool(accumulated.strip() or notice) and (
+            undelivered = bool(accumulated.strip() or notice) and (
                 getattr(renderer, "delivery_failed", False) is True
-            ):
+            )
+            if undelivered:
                 logger.warning(
                     "%s: the turn for %s produced %s but no message reached the "
                     "channel; recording it as a failure",
@@ -1517,27 +1528,25 @@ class ChannelTurns:
                     session_key,
                     "output" if accumulated.strip() else "an empty-turn notice",
                 )
-                await sessions.record_failure(session_key)
-                verdict = Verdict.UNDELIVERED
-            elif getattr(driver, "unfinished_turn", False) is True:
-                # The handle ended a turn the backend never finished; the driver
-                # already followed the partial text with the timeout notice. The
-                # runtime still reads alive, so book a failure and reset the
-                # session (keeping the conversation), as the compaction-failure
-                # retry above does, or the next message waits on it again.
+            if unfinished:
+                # The runtime still reads alive, delivered or not, so book a
+                # failure and reset the session (keeping the conversation), as
+                # the compaction-failure retry above does, or the next message
+                # waits on it again.
                 logger.warning(
                     "%s: the turn for %s ended unfinished (%s); resetting the session",
                     channel,
                     session_key,
                     stop_reason,
                 )
+            if undelivered or unfinished:
                 # At its threshold the breaker resets the session inside
                 # record_failure and answers True. A same-key message can claim a
                 # successor while that reset is awaited, so a second reset here
                 # would end the successor mid-turn: reset only when it did not.
                 breaker_reset = await sessions.record_failure(session_key)
-                verdict = Verdict.FAILED
-                if breaker_reset is not True:
+                verdict = Verdict.UNDELIVERED if undelivered else Verdict.FAILED
+                if unfinished and breaker_reset is not True:
                     try:
                         await sessions.reset(session_key)
                     except Exception:
