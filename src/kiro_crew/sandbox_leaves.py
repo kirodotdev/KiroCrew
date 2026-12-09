@@ -890,6 +890,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # record is rewritten through ``atomic_write`` on every config save, and the rename
     # inside the directory leaves the directory's inode -- what its seal pins -- alone.
     "config-provenance",
+    # The owner's Perpetual mode grants (``autonudge_perpetual.PERPETUAL_DIR_LEAF``):
+    # which Bot loop the owner let run with no cap. READONLY rather than hidden because
+    # the write is the whole risk -- an entry an agent could write would mark its own
+    # loop as owner-granted -- while the record holds no secret. A directory, for the
+    # ``config-provenance`` reason: the record is rewritten through ``atomic_write``.
+    "perpetual-grants",
     # The crew webview template directory. A ceiling in exactly the sense above:
     # the whole value of splitting a panel into human-authored TEMPLATE and
     # agent-published DATA is that layout is authored by a person, so a crew must
@@ -1232,6 +1238,7 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     "seed-provenance",
     "settings_seeds.json",
     "config-provenance",
+    "perpetual-grants",
     "agent_model_state.json",
     "agent_model_state.json.lock",
     # Gateway-owned run records, read to restore app authorization on a cold
