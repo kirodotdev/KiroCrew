@@ -15050,6 +15050,7 @@
         "search_memory_nodes": "Cerca tra i nodi della memoria",
         "search_nodes": "Cerca tra i nodi…",
         "load_failed": "Impossibile caricare il grafo della memoria",
+        "build_failed": "Impossibile creare il grafo.",
         "retry": "Riprova",
         "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La ricerca e la scheda Ricordi funzionano ancora.",
         "refresh_failed": "Premi Riprova per aggiornare il grafo.",

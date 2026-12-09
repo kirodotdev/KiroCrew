@@ -7084,6 +7084,7 @@
         "search_memory_nodes": "Search memory nodes",
         "search_nodes": "Search nodes…",
         "load_failed": "Could not load the memory graph",
+        "build_failed": "The graph could not be built.",
         "retry": "Retry"
       },
       "memoryTab": {
