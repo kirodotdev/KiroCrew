@@ -8,7 +8,7 @@ import { Highlighted } from '../../components/commandPalette/Highlighted'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
 import { ROW_STATUS_CLS } from '../../components/listShell'
-import { snippetIndices, substringIndices } from '../../utils/fuzzyMatch'
+import { includesFolded, snippetIndices, substringIndices } from '../../utils/fuzzyMatch'
 import { collectFolderSubtreeIds, folderNameText, orderFoldersWithPaths, type FolderSortMode } from '../../utils/folderTree'
 import { highlightText } from '../../utils/highlightText'
 import type { ChatFolder } from '../../types'
@@ -135,10 +135,10 @@ export function SearchFolderHits({ folders, sortMode, query, matchIds, isFolderH
   folderOf: (slot: Slot) => string | undefined
   onOpen: (folderId: string) => void
 }) {
-  const q = query.trim().toLowerCase()
+  const q = query.trim()
   if (!matchIds || !q) return null
   const hits = orderFoldersWithPaths(folders, sortMode).filter(({ folder }) =>
-    matchIds.has(folder.id) && !isFolderHidden(folder) && folderNameText(folder).toLowerCase().includes(q))
+    matchIds.has(folder.id) && !isFolderHidden(folder) && includesFolded(folderNameText(folder), q))
   if (hits.length === 0) return null
   return (
     <div className="px-1 pb-1" data-testid="sidebar-search-folder-hits">

@@ -21,6 +21,7 @@ import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { agentOrDefaultLabel } from '../../utils/agentLabel'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { includesFolded } from '../../utils/fuzzyMatch'
 import { historyRowIdentity } from './rowIdentity'
 import { DisclosureChevron, dateSegment } from './chrome'
 import type { SidebarScope } from './scope'
@@ -159,7 +160,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
             <div className="overflow-y-auto scrollbar-none p-2 scroll-shadow" style={{ height: `${historyHeight}px`, scrollbarWidth: 'none' }}>
               {(() => {
                 const historyLocalMatch = (s: { title?: string; key: string }) =>
-                  ((s.title || '') + s.key).toLowerCase().includes(historyFilter.toLowerCase())
+                  !historyFilter.trim() || includesFolded((s.title || '') + s.key, historyFilter)
                 // Additive rather than a boolean OR: here the backend result IS the
                 // source list, so filtering `history` instead would drop backend-only hits.
                 // Remote crew sessions are NOT merged here: they are the peer's

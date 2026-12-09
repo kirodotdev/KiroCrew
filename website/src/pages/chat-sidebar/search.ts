@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { api, SEARCH_MIN_CHARS } from '../../api/client'
 import { folderNameText, collectFolderSubtreeIds } from '../../utils/folderTree'
+import { includesFolded } from '../../utils/fuzzyMatch'
 import type { ChatFolder } from '../../types'
 
 /** How much of this machine's session store a search read, present only when its
@@ -226,7 +227,7 @@ export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolde
    * tests a session title — one box, one notion of "matches".
    */
   const folderNameMatchIds = useMemo(() => {
-    const q = slotFilter.trim().toLowerCase()
+    const q = slotFilter.trim()
     if (!q) return null
     // `isFolderHidden` is part of the predicate, not a tidy-up. A "hide when empty"
     // folder renders no row, so counting its name as a match would make the lane's
@@ -235,7 +236,7 @@ export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolde
     // different door. It costs nothing in session retention either: the hide only
     // applies while the subtree holds no active session, so a hidden folder has none
     // to keep.
-    const matched = folders.filter(f => !isFolderHidden(f) && folderNameText(f).toLowerCase().includes(q))
+    const matched = folders.filter(f => !isFolderHidden(f) && includesFolded(folderNameText(f), q))
     if (matched.length === 0) return null
     const ids = new Set<string>()
     for (const f of matched) for (const id of collectFolderSubtreeIds(folders, f.id)) ids.add(id)
