@@ -294,6 +294,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
             # would be replaced. `update` decides what to do with it under its lock.
             if dedup_token:
                 update_kwargs["snapshot_token"] = dedup_token
+            # The CALLER's own compare-and-set, as on the update route: the file
+            # panel re-promotes a copy against the read it versioned, so a save
+            # landing after that read is refused (409) rather than overwritten.
+            if body.get("expected_token") is not None:
+                update_kwargs["expected_token"] = body["expected_token"]
             if body.get("name"):
                 update_kwargs["name"] = body["name"]
             if body.get("tags") is not None:
