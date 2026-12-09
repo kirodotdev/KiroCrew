@@ -1,5 +1,6 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { cancelReclickPanelToggle } from '../lib/reclickPanelToggle'
+import { useDrawnPageStart } from '../hooks/useDrawnPageStart'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useSessionPalette } from '../hooks/useSessionPalette'
 import { resolveSessionColor, headerBandStyle } from '../utils/sessionColors'
@@ -984,7 +985,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   useEffect(() => { updatePinnedPrompt() }, [renderedDisplayItems, updatePinnedPrompt])
   // The newest prompt above the loaded rows, which the page read carried
   // (api/promptAbove): the banner's answer while no loaded prompt is above the fold.
-  const promptAbove = usePromptAbove(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null)
+  // Looked up by the first index of the rows drawn, which trail the list while a landed page waits to render.
+  const drawnPageStart = useDrawnPageStart(activeSlot, cursorIsForActiveSlot && slotHasMore ? slotOldestIndex : null, rowsTrailList)
+  const promptAbove = usePromptAbove(activeSlot, drawnPageStart)
   useEffect(() => {
     promptAboveRef.current = promptAbove?.message ?? null
     updatePinnedPrompt()
