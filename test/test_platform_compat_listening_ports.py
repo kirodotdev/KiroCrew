@@ -379,6 +379,19 @@ class TestFindListeningPidsErrors:
         monkeypatch.setattr(pc.subprocess, "check_output", self._fake_netstat(blob))
         assert pc.find_listening_pids(7777) == [44]
 
+    def test_windows_finds_localized_listener_whose_foreign_endpoint_names_its_host(
+        self, monkeypatch
+    ):
+        blob = (
+            "  TCP    127.0.0.1:7777         127.0.0.1:0            ABHÖREN         45\n"
+            "  TCP    127.0.0.1:7777         127.0.0.1:9999         HERGESTELLT     66\n"
+        )
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        _fake_windows_bins(monkeypatch)
+        monkeypatch.setattr(pc.subprocess, "check_output", self._fake_netstat(blob))
+        assert pc.find_listening_pids(7777) == [45]
+
     def test_windows_listeners_carry_their_local_address(self, monkeypatch):
         # The netstat parse attributes each row's local address to its PID so
         # callers can scope ownership to the address they probed; a dual-stack

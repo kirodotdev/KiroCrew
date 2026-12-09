@@ -103,7 +103,15 @@ test("parseNetstatListenPids finds IPv4 and IPv6 listeners without reading state
   assert.deepStrictEqual(parseNetstatListenPids(output, 5476), [4242, 4343]);
 });
 
-test("parseNetstatListenPids requires the exact local port and a wildcard peer", () => {
+test("parseNetstatListenPids finds a listener whose foreign endpoint names its bound host", () => {
+  const output = [
+    "  TCP    127.0.0.1:5476        127.0.0.1:0            LISTENING       14596",
+    "  TCP    [::1]:5476            [::1]:0                LISTENING       14597",
+  ].join("\r\n");
+  assert.deepStrictEqual(parseNetstatListenPids(output, 5476), [14596, 14597]);
+});
+
+test("parseNetstatListenPids requires the exact local port and a port-0 peer", () => {
   const output = [
     "  TCP    127.0.0.1:54760       0.0.0.0:0              LISTENING       1111",
     "  TCP    127.0.0.1:5476        10.0.0.5:443           ESTABLISHED     2222",
