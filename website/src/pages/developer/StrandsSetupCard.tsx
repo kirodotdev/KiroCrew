@@ -8,6 +8,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsInput, SettingsSelect } from '../../components/settings'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import {
   readStrandsEnv,
   readStrandsModel,
@@ -236,6 +237,7 @@ export function StrandsSetupCard() {
       {(configQ.isError || secretsQ.isError) && (
         <ErrorNotice
           message={i18nT('pages.developer.strandsSetup.read_failed')}
+          report={reportForError(configQ.error ?? secretsQ.error)}
           variant="inline"
         />
       )}

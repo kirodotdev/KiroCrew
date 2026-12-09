@@ -30,6 +30,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useInRouterContext } from 'react-router-dom'
 import { ArrowRight, ExternalLink, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
+import type { ErrorReport } from '../utils/errorReport'
 import {
   clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText, relayRefusalText,
   useRelayViewerCrews, RELAY_DOMAIN_SETTING,
@@ -67,7 +68,7 @@ function KiroAccountLink() {
 
 /** A row's notice: the text it shows, and the refusal code behind it when an
  *  open was refused (none for a seen-state save that failed). */
-interface RowRefusal { text: string; code?: string }
+interface RowRefusal { text: string; code?: string; report?: ErrorReport }
 
 function SharedCrewRow({ crew, refusal, onOpen }: {
   crew: RelayCrewEntry
@@ -119,7 +120,7 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
       ) : (
         // askAgent on: this tab's only unsaved inputs (the add-crew and edit-crew
         // forms) live in the store, so the hand-off's navigation loses nothing.
-        <ErrorNotice variant="inline" message={refusal.text} className="px-2 pb-1" testId="shared-crew-refusal" askAgent />
+        <ErrorNotice variant="inline" message={refusal.text} report={refusal.report} className="px-2 pb-1" testId="shared-crew-refusal" askAgent />
       ))}
     </li>
   )
@@ -141,7 +142,7 @@ function useCrewOpener(crews: RelayCrewEntry[]) {
     noteRelayCrewsWatched(queryClient)
     void openRelayCrewTab(endpointId, name, dispatch).then(res => {
       if (!res.ok) {
-        setRefusals(prev => ({ ...prev, [endpointId]: { text: relayRefusalText(res.error), code: res.error } }))
+        setRefusals(prev => ({ ...prev, [endpointId]: { text: relayRefusalText(res.error), code: res.error, report: res.report } }))
         return
       }
       // Opened, so it is seen, as an Open from the switcher records it.

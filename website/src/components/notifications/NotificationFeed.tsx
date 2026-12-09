@@ -16,6 +16,7 @@ import MarkdownRenderer from '../MarkdownRenderer'
 import MessageErrorBoundary from '../MessageErrorBoundary'
 import StatusNotice from '../StatusNotice'
 import type { Notification } from '../../types'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import {
   parseTs, dateGroup, KIND_META, DEFAULT_META, fmtTime, stripMd, notePriority, noteText, safeInternalUrl,
   MAC_ACTION_BTN_CLASS, decisionFailedCopy, decidedClearFailedCopy, noteActionLabel,
@@ -123,12 +124,13 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   // clears another's.
   const [mutingChannels, setMutingChannels] = useState<ReadonlySet<string>>(() => new Set())
   const [muteFailedChannels, setMuteFailedChannels] = useState<ReadonlySet<string>>(() => new Set())
+  const [muteReport, setMuteReport] = useState<ErrorReport | undefined>(undefined)
   const muteChannel = useCallback((channel: string) => {
     setMuteFailedChannels(prev => withoutChannel(prev, channel))
     setMutingChannels(prev => withChannel(prev, channel))
     api.updateNotificationChannelSettings(channel, { muted: true })
       .then(() => { markChannelSeen(channel) })
-      .catch(() => { setMuteFailedChannels(prev => withChannel(prev, channel)) })
+      .catch((e: unknown) => { setMuteReport(reportForError(e)); setMuteFailedChannels(prev => withChannel(prev, channel)) })
       .finally(() => { setMutingChannels(prev => withoutChannel(prev, channel)) })
   }, [markChannelSeen])
   const keepChannel = useCallback((channel: string) => {
@@ -249,13 +251,15 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
   }, [groups, expandedStacks])
 
   const [clearFailed, setClearFailed] = useState(false)
+  const [clearReport, setClearReport] = useState<ErrorReport | undefined>(undefined)
   // Counts failures. A clear that succeeds removes the notice only when no
   // other clear failed while it was in flight, so two clears running at once
   // cannot let the later success hide the earlier failure.
   const failSeq = useRef(0)
-  const settleClear = useCallback((failed: boolean, seqAtStart: number) => {
+  const settleClear = useCallback((failed: boolean, seqAtStart: number, error?: unknown) => {
     if (failed) {
       failSeq.current += 1
+      setClearReport(reportForError(error))
       setClearFailed(true)
     } else if (failSeq.current === seqAtStart) {
       setClearFailed(false)
@@ -294,7 +298,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
       if (results.every(result => result.status === 'rejected')) refocus.current = null
       else { target.settled = true; setRefocusTick(t => t + 1) }
     }
-    settleClear(failed, seqAtStart)
+    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    settleClear(failed, seqAtStart, rejected?.reason)
     return !failed
   }, [dispatch, neighbourOf, settleClear])
 
@@ -303,8 +308,8 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
     try {
       await dispatch(clearNotifications()).unwrap()
       settleClear(false, seqAtStart)
-    } catch {
-      settleClear(true, seqAtStart)
+    } catch (e) {
+      settleClear(true, seqAtStart, e)
     }
   }, [dispatch, settleClear])
 
@@ -599,6 +604,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
 
       <ErrorNotice
         message={clearFailed ? i18nT('components.notifications.notificationFeed.clear_failed') : null}
+        report={clearFailed ? clearReport : undefined}
         askAgent
         actionPlacement="below"
         className="mb-2 shrink-0"
@@ -999,6 +1005,7 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                     {promptChannel && (
                       <ErrorNotice
                         message={muteFailedChannels.has(promptChannel.channel) ? i18nT('components.notifications.notificationFeed.mute_failed') : null}
+                        report={muteFailedChannels.has(promptChannel.channel) ? muteReport : undefined}
                         askAgent
                         actionPlacement="below"
                         className="mb-2"

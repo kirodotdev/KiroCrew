@@ -10,6 +10,7 @@ import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarkerErrorMessage, type AcpBackendConfig } from '../api/acpBackend'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { rereadModelsAfterSwitch } from '../providers/adapters/acp'
+import { reportForError } from '../utils/errorReport'
 import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
 import { i18nT } from '../i18n/t'
 import type { OnboardingStartAction } from '../lib/onboardingTelemetry'
@@ -162,6 +163,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   const recheckBusy = recheckCli.isPending || recheckOther.isPending
   // The harness list has its own notice in "Other harnesses"; these three fail open.
   const setupReadFailed = bundleQ.isError || cfgQ.isError || !!schemaError
+  const setupReadReport = reportForError(bundleQ.error ?? cfgQ.error ?? schemaError)
   const retryReads = () => {
     void bundleQ.refetch()
     void cfgQ.refetch()
@@ -303,6 +305,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
           className="mt-4"
           noHandoffReason="The harness just saved is Kiro CLI and it is not signed in, so an agent opened from this notice could not run."
           message={recheckCli.error ? i18nT('components.kiroPrerequisiteGate.could_not_check_kiro_cli') : null}
+          report={reportForError(recheckCli.error)}
         />
       </SetupShell>
     )
@@ -446,6 +449,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
             className="mt-1"
             noHandoffReason="This step holds the app behind it and no harness is saved yet, so an agent opened from this notice has no chat to open in and no harness it could start."
             message={setupReadFailed ? i18nT('components.firstRunHarnessSetup.setup_read_failed') : null}
+            report={setupReadReport}
             footer={setupReadFailed ? (
               <Btn type="button" onClick={retryReads}>{i18nT('components.kiroPrerequisiteGate.try_again')}</Btn>
             ) : undefined}
@@ -517,6 +521,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         testId="harness-setup-read-error"
         className="mt-4"
         message={setupReadFailed ? i18nT('components.firstRunHarnessSetup.setup_read_failed') : null}
+        report={setupReadReport}
         footer={setupReadFailed ? (
           <Btn type="button" onClick={retryReads}>{i18nT('components.kiroPrerequisiteGate.try_again')}</Btn>
         ) : undefined}
@@ -527,6 +532,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         <ErrorNotice
           className="mt-4"
           message={i18nT('components.kiroPrerequisiteGate.other_agents_unavailable')}
+          report={reportForError(backendsQ.error)}
           testId="harness-setup-backends-error"
           footer={<Btn type="button" onClick={() => void backendsQ.refetch()}>{i18nT('components.kiroPrerequisiteGate.try_again')}</Btn>}
         />
@@ -590,6 +596,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         testId="harness-setup-recheck-error"
         className="mt-4"
         message={recheckError ? i18nT('components.firstRunHarnessSetup.recheck_failed', { name: nameOf(pick) }) : null}
+        report={reportForError(recheckError)}
       />
     </SetupShell>
   )

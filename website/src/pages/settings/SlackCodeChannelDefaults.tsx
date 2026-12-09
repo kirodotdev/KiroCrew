@@ -23,6 +23,7 @@ import { EFFORT_LEVELS, effortLabel } from '../../lib/effort'
 import { Field, INHERIT_MODEL, ModelField } from '../../components/crew/crewFields'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { compareText, joinSentences } from '../../i18n/format'
 import { APPROVAL_MODES, conductorModeFromEarlierKey, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
 import { SlackUnsavedMark } from './SlackUnsavedMark'
@@ -116,7 +117,7 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
   onChange: (patch: Partial<SlackCodeDraft>) => void
   readOnly: boolean
 }) {
-  const { data: foldersData, isError: foldersFailed } = useQuery<ChatFolder[]>({
+  const { data: foldersData, isError: foldersFailed, error: foldersError } = useQuery<ChatFolder[]>({
     queryKey: ['chat-folders'],
     queryFn: () => api.chatFolders(),
   })
@@ -385,10 +386,10 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
                   discard it. The fix for each is on this card: reload the lists,
                   or pick another folder or agent. */}
               {modelsFailed && (
-                <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.models_unavailable')} />
+                <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.models_unavailable')} report={reportForError(modelsQ.error)} />
               )}
               {(foldersFailed || agentsFailed) && (
-                <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.options_unavailable')} />
+                <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.options_unavailable')} report={reportForError(foldersError ?? scopedAgentsQ.error)} />
               )}
               {savedFolderMissing && (
                 <InlineWarning text={i18nT('pages.settings.slackPanel.slackCode.folder_missing')} />
@@ -450,6 +451,7 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
               globalDefaultAgent={slackAgent || undefined}
               availableTags={tagsQ.data}
               availableTagsFailed={tagsQ.isError}
+              availableTagsReport={tagsQ.isError ? reportForError(tagsQ.error) : undefined}
               onRetryTags={() => { void tagsQ.refetch() }}
               onClose={() => setCreatingFolder(false)}
               onSubmit={async d => {

@@ -55,6 +55,7 @@ import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../lib/panelToggleShortcuts'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
+import { reportForError } from '../../utils/errorReport'
 import { useAppSelector } from '../../store'
 import { selectSlotSubagents, selectSlotToolLog } from '../../store/chatSlice'
 import type { ExtractedLink } from '../../utils/extractChatLinks'
@@ -1183,7 +1184,7 @@ export default function SidePanel({
               <div key={t.id} className="absolute inset-0 p-4">
                 {/* No hand-off: the chat composer and open files may hold unsaved drafts. */}
                 {environmentError && slot
-                  ? <EnvironmentPlacementError slot={slot} />
+                  ? <EnvironmentPlacementError slot={slot} error={environmentError} />
                   : <ContentSkeleton rows={8} />}
               </div>
             )
@@ -1407,12 +1408,12 @@ export default function SidePanel({
 
 /** The placement read failed (its only code is `choices_unreadable`), so the
  *  local tabs stay closed. A fixed message, not the raw error; Retry re-reads. */
-function EnvironmentPlacementError({ slot }: { slot: string }) {
+function EnvironmentPlacementError({ slot, error }: { slot: string; error: unknown }) {
   const qc = useQueryClient()
   const queryKey = slotEnvironmentQueryKey(slot)
   const fetching = useIsFetching({ queryKey }) > 0
   return (
-    <ErrorNotice message={i18nT('sessionEnvironments.placementError')} footer={
+    <ErrorNotice message={i18nT('sessionEnvironments.placementError')} report={reportForError(error)} footer={
       <Btn disabled={fetching} onClick={() => void qc.refetchQueries({ queryKey })}>{i18nT('sessionEnvironments.retry')}</Btn>
     } />
   )

@@ -27,6 +27,7 @@ import type { RemoteUpdateJob } from '../types'
 import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { INSTANCE_VERSIONS_KEY, useInstanceVersions } from '../hooks/useInstanceVersions'
+import { reportForError } from '../utils/errorReport'
 import { errMessage } from '../utils/thunkError'
 import { asWorkHolders, runningNowLine } from '../utils/workInFlight'
 import { i18nT } from '../i18n/t'
@@ -176,6 +177,7 @@ export default function RemoteUpdateControl({ instanceId, name }: { instanceId: 
         variant="inline"
         className="max-w-[420px]"
         message={i18nT('components.remoteUpdate.status_read_failed', { name, error: errMessage(jobQ.error) })}
+        report={reportForError(jobQ.error)}
       />
     </>
   ) : null

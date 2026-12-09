@@ -25,6 +25,7 @@ import SourceProviderMark from './SourceProviderMark'
 import { timeAgo } from '../utils/timeAgo'
 import MarkdownRenderer from './MarkdownRenderer'
 import { pullRequestErrorDetails } from '../utils/pullRequestErrors'
+import { reportForError } from '../utils/errorReport'
 import { SOURCE_DETAIL_GC_MS, SOURCE_REMOUNT_REVALIDATE_MS, partialSectionsByCause } from './PullRequestPanel'
 import { Btn } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -510,6 +511,7 @@ export default function IssuePanel({
                   provider: queryError.loginCommand.startsWith('gh ') ? 'GitHub' : 'GitLab',
                 })}
                 message={i18nT('components.issuePanel.kiro_crew_uses_your_local_provider_cli_to_load_i')}
+                report={reportForError(query.error)}
                 footer={<code className="inline-block mt-2 px-2 py-1 rounded bg-bg-hover text-[12px] text-text break-all">{queryError.loginCommand}</code>}
                 actionPlacement="below"
                 askAgent
@@ -558,6 +560,7 @@ export default function IssuePanel({
             <ErrorNotice
               className="mt-2 w-full text-left"
               message={i18nT('components.issuePanel.jira_no_credentials')}
+              report={reportForError(query.error)}
               askAgent
               testId="issue-panel-jira-credentials-error"
             />
@@ -583,6 +586,7 @@ export default function IssuePanel({
             className="min-w-0 text-[11px]"
             messageClassName="line-clamp-1"
             message={refreshFailure}
+            report={reportForError(query.error)}
             askAgent
             testId="issue-panel-refresh-error"
           />

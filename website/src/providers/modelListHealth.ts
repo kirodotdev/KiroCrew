@@ -12,6 +12,7 @@
 // a provider whose adapter never marks itself only ever stops polling, so this
 // can never regress an unmarked provider into perpetual polling.
 import { useSyncExternalStore } from 'react'
+import type { ErrorReport } from '../utils/errorReport'
 
 const degradedByProvider = new Map<string, boolean>()
 // Set when a provider's model list is degraded SPECIFICALLY because kiro-cli's
@@ -27,6 +28,9 @@ const authRequiredByProvider = new Map<string, boolean>()
 // under its lead. '' when the last fetch failed with no error (an empty list)
 // or did not fail.
 const reasonByProvider = new Map<string, string>()
+// The failed fetch's journal report, so the banner hides with the offline band
+// exactly when the failure was the gateway's. Unset when the fetch did not fail.
+const reportByProvider = new Map<string, ErrorReport | undefined>()
 // Set while the gateway answers cold; not a failure, so apart from
 // `degradedByProvider`.
 const coldByProvider = new Map<string, boolean>()
@@ -35,7 +39,7 @@ const subscribers = new Set<() => void>()
 /** Record whether the last fetch for a provider was degraded (fallback) or
  *  live, and the error text of a failed one. The adapter calls this on every
  *  fetch outcome. */
-export function markModelsDegraded(providerId: string, degraded: boolean, reason = ''): void {
+export function markModelsDegraded(providerId: string, degraded: boolean, reason = '', report?: ErrorReport): void {
   // A live success is the one event that clears the auth-required flag: the
   // list loaded, so whatever sign-in wall there was is gone. A degraded fetch
   // leaves the flag to `markModelsAuthRequired`, which the adapter calls with
@@ -47,6 +51,10 @@ export function markModelsDegraded(providerId: string, degraded: boolean, reason
   }
   if ((reasonByProvider.get(providerId) ?? '') !== reason) {
     reasonByProvider.set(providerId, reason)
+    changed = true
+  }
+  if (reportByProvider.get(providerId) !== report) {
+    reportByProvider.set(providerId, report)
     changed = true
   }
   if (degradedByProvider.get(providerId) !== degraded) {
@@ -110,6 +118,15 @@ export function useModelsDegradedReason(providerId: string): string {
     subscribe,
     () => reasonByProvider.get(providerId) ?? '',
     () => '',
+  )
+}
+
+/** The degraded fetch's error report, or undefined — reactive, for a banner. */
+export function useModelsDegradedReport(providerId: string): ErrorReport | undefined {
+  return useSyncExternalStore(
+    subscribe,
+    () => reportByProvider.get(providerId),
+    () => undefined,
   )
 }
 

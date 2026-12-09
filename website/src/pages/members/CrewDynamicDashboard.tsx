@@ -6,7 +6,7 @@ import { RemountOnHostMove } from '../../components/AdoptPaneHost'
 import { apiErrorCode, isNotFoundError } from '../../api/apiError'
 import { retryPolicy } from '../../api/queryClient'
 import { Badge, Btn, IconButton } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { useTheme } from '../../hooks/useTheme'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import { useSandboxDoc } from '../../hooks/useSandboxDoc'
@@ -26,6 +26,7 @@ import CrewDashboardRefresh, { CrewDashboardUpdated, lastWrittenAt } from './Cre
 import { applyPushedRead, withIslandRead, type DashboardRead } from './dashboardDownloadFile'
 import { useClearOnLaterRead } from './useClearOnLaterRead'
 import { CREW_DASHBOARD_SANDBOX } from '../../lib/crewDashboardSandbox'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
 // The grant set lives in lib/crewDashboardSandbox.ts so the artifact viewer can
 // open a crewmate's report in the same sandbox without loading this page.
@@ -344,6 +345,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
    *  or by a page read that started after it was set and succeeded
    *  (`useClearOnLaterRead`). */
   const [refetchError, setRefetchError] = useState<string | null>(null)
+  const [refetchReport, setRefetchReport] = useState<ErrorReport | undefined>(undefined)
   /** How many whole-read asks have failed. Each one restarts the later-read check,
    *  since a read already out when it failed may predate its gap. */
   const [refetchFailures, setRefetchFailures] = useState(0)
@@ -503,6 +505,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
         // cannot tell: the document draws no warning of its own, and a refetch that
         // never arrived leaves nothing on the page saying so. The notice sits beside
         // the page rather than over it, and a retry that fails again leaves it there.
+        setRefetchReport(reportForError(err))
         setRefetchError(apiErrorCode(err) || 'refetch_failed')
         setRefetchFailures(n => n + 1)
       })
@@ -895,6 +898,8 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
   const mint = useSandboxDoc(srcdoc)
   const { pending, retry } = mint
   const failed = mint.failed || mint.stalled
+  // Only a rejected mint has a report; a stalled one has no error object.
+  const mintReport = mint.failed ? reportForError(mint.error) : undefined
   const runsScript = Boolean(mayRunScript && shown?.scripts)
   const grantKey = crewDashboardSandbox(runsScript)
 
@@ -1341,11 +1346,11 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
             draw. "Drawn" is the word for the branch below, where a page DID arrive
             and would not render. Two dead ends that read the same tell a reader
             nothing about which one they are in. */}
-        <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} testId="crew-dashboard-error" />
-        <Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
+        <ErrorNotice message={i18nT('pages.membersPage.dashboard_unavailable')} report={reportForError(error)} testId="crew-dashboard-error" />
+        <OnlineOnly message={i18nT('pages.membersPage.dashboard_unavailable')} report={reportForError(error)}><Btn onClick={() => void refetch()} data-testid="crew-dashboard-error-retry">
           <RotateCw className="lucide-inline" aria-hidden />
           {i18nT('pages.membersPage.webview_retry')}
-        </Btn>
+        </Btn></OnlineOnly>
       </div>
     )
   }
@@ -1377,10 +1382,10 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
           message={i18nT('pages.membersPage.dashboard_render_error')}
           testId="crew-dashboard-broken"
         />
-        <Btn onClick={() => void refetch()} data-testid="crew-dashboard-broken-retry">
+        <OnlineOnly message={i18nT('pages.membersPage.dashboard_render_error')}><Btn onClick={() => void refetch()} data-testid="crew-dashboard-broken-retry">
           <RotateCw className="lucide-inline" aria-hidden />
           {i18nT('pages.membersPage.webview_retry')}
-        </Btn>
+        </Btn></OnlineOnly>
       </div>
     )
   }
@@ -1413,10 +1418,10 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
           message={i18nT('pages.membersPage.dashboard_unavailable')}
           testId="crew-dashboard-empty"
         />
-        <Btn onClick={() => void refetch()} data-testid="crew-dashboard-empty-retry">
+        <OnlineOnly message={i18nT('pages.membersPage.dashboard_unavailable')}><Btn onClick={() => void refetch()} data-testid="crew-dashboard-empty-retry">
           <RotateCw className="lucide-inline" aria-hidden />
           {i18nT('pages.membersPage.webview_retry')}
-        </Btn>
+        </Btn></OnlineOnly>
       </div>
     )
   }
@@ -1509,10 +1514,10 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
               className="flex-1 min-w-0"
               testId="crew-dashboard-broken-kept"
             />
-            <Btn onClick={() => void refetch()} className="shrink-0">
+            <OnlineOnly message={i18nT('pages.membersPage.dashboard_kept_last_good')}><Btn onClick={() => void refetch()} className="shrink-0">
               <RotateCw className="lucide-inline" aria-hidden />
               {i18nT('pages.membersPage.webview_retry')}
-            </Btn>
+            </Btn></OnlineOnly>
           </div>
         )}
         {reverted && (
@@ -1531,10 +1536,10 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
               className="flex-1 min-w-0"
               testId="crew-dashboard-kept"
             />
-            <Btn aria-disabled={probe.pending || undefined} onClick={() => { if (!probe.pending) probe.retry() }} className={`shrink-0 ${HELD_RETRY}`}>
+            <OnlineOnly message={i18nT('pages.membersPage.dashboard_kept_last_good')}><Btn aria-disabled={probe.pending || undefined} onClick={() => { if (!probe.pending) probe.retry() }} className={`shrink-0 ${HELD_RETRY}`}>
               <RotateCw className="lucide-inline" aria-hidden />
               {i18nT('pages.membersPage.webview_retry')}
-            </Btn>
+            </Btn></OnlineOnly>
           </div>
         )}
         {failed && (
@@ -1554,13 +1559,18 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
                   ? 'pages.membersPage.dashboard_kept_last_good'
                   : 'pages.membersPage.dashboard_render_error',
               )}
+              report={mintReport}
               className="flex-1 min-w-0"
               testId="crew-dashboard-mint-error"
             />
-            <Btn aria-disabled={pending || undefined} onClick={() => { if (!pending) retry() }} className={`shrink-0 ${HELD_RETRY}`}>
+            <OnlineOnly message={i18nT(
+                url
+                  ? 'pages.membersPage.dashboard_kept_last_good'
+                  : 'pages.membersPage.dashboard_render_error',
+              )} report={mintReport}><Btn aria-disabled={pending || undefined} onClick={() => { if (!pending) retry() }} className={`shrink-0 ${HELD_RETRY}`}>
               <RotateCw className="lucide-inline" aria-hidden />
               {i18nT('pages.membersPage.webview_retry')}
-            </Btn>
+            </Btn></OnlineOnly>
           </div>
         )}
         {/* THE PAGE-WIDE "may be behind" band, drawn here so no page can hide it. The
@@ -1580,13 +1590,14 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
                 drafts, as at the isError branch above. */}
             <ErrorNotice
               message={i18nT('pages.membersPage.dashboard_values_stale')}
+              report={reportForError(error)}
               className="flex-1 min-w-0"
               testId="crew-dashboard-read-error"
             />
-            <Btn aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }} className={`shrink-0 ${HELD_RETRY}`} data-testid="crew-dashboard-read-error-retry">
+            <OnlineOnly message={i18nT('pages.membersPage.dashboard_values_stale')} report={reportForError(error)}><Btn aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }} className={`shrink-0 ${HELD_RETRY}`} data-testid="crew-dashboard-read-error-retry">
               <RotateCw className="lucide-inline" aria-hidden />
               {i18nT('pages.membersPage.webview_retry')}
-            </Btn>
+            </Btn></OnlineOnly>
           </div>
         )}
         {refetchError && (
@@ -1610,6 +1621,7 @@ function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onS
                 the Retry beside it re-reads rather than navigating away. */}
             <ErrorNotice
               message={i18nT('pages.membersPage.dashboard_values_stale')}
+              report={refetchReport}
               className="flex-1 min-w-0"
               testId="crew-dashboard-refetch-error"
             />

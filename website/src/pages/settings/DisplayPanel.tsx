@@ -43,7 +43,8 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { isLatitude, isLongitude, type ThemeSchedule } from '../../utils/themeSchedule'
@@ -109,6 +110,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     schedule,
     setSchedule,
     scheduleSaveFailed,
+    scheduleSaveError,
     colorTheme,
     setColorTheme,
     allThemes,
@@ -296,6 +298,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const shownShell = overlay.shown('dashboard.terminal.shell', serverShell)
   const [shellDraft, setShellDraft] = useState<string | null>(null)
   const [shellError, setShellError] = useState<string | null>(null)
+  const [shellErrorReport, setShellErrorReport] = useState<ErrorReport>()
   const shellOpts = overlay.mutationOpts<string>({
     queryKey: ['kirocrewConfig'],
     mutationFn: (value: string) => api.patchConfig('dashboard.terminal.shell', value),
@@ -304,6 +307,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, 'dashboard.terminal.shell', value),
     onFailure: e => {
       const code = e instanceof ApiError ? parseErrorCode(e.body) : undefined
+      setShellErrorReport(reportForError(e))
       setShellError(i18nT(
         code === 'shell_not_executable'
           ? 'pages.settings.displayPanel.terminal_shell_not_executable'
@@ -487,6 +491,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const installFileInputRef = useRef<HTMLInputElement>(null)
   const [installBusy, setInstallBusy] = useState(false)
   const [installError, setInstallError] = useState<string | null>(null)
+  // Set only when the install request itself failed: a picker failure or a refused pack has none.
+  const [installErrorReport, setInstallErrorReport] = useState<ErrorReport>()
   // An install landed but the follow-up catalog refresh failed, so the new pack
   // is not listed yet and was not selected. That failure is rendered at once
   // under the picker (it must not wait for the invalidated refetch to SETTLE in
@@ -549,6 +555,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     if (nativePickBusy || installBusy) return
     setNativePickBusy(true)
     setInstallError(null)
+    setInstallErrorReport(undefined)
     try {
       const result = await pickFolderNatively()
       if (result.status === 'picked') setInstallValue(result.path)
@@ -564,6 +571,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     if ((installType === 'upload' ? !file : !v) || installBusy) return
     setInstallBusy(true)
     setInstallError(null)
+    setInstallErrorReport(undefined)
     // A new attempt owns the notices: the previous attempt's stale-list state
     // is replaced by this one's outcome.
     setInstallRefreshFailed(false)
@@ -603,6 +611,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       setInstallFile(null)
       if (installFileInputRef.current) installFileInputRef.current.value = ''
     } catch (e) {
+      setInstallErrorReport(reportForError(e))
       setInstallError(e instanceof Error ? e.message : i18nT('pages.settings.displayPanel.install_failed'))
     } finally {
       setInstallBusy(false)
@@ -622,6 +631,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     <ErrorNotice
       className="mb-2 animate-rise"
       message={i18nT('pages.settings.displayPanel.config_load_failed')}
+      report={reportForError(mcQ.error)}
     />
   ) : null
 
@@ -828,12 +838,19 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                       ? 'pages.settings.displayPanel.installed_themes_refresh_failed'
                       : 'pages.settings.displayPanel.installed_themes_load_failed',
                 )}
+                report={customThemesLoadError ? reportForError(customThemesLoadError) : undefined}
               />
               {/* A settled refetch failure does not retry on its own (the boot
                   loop does, hence no button while nothing has loaded), so the
                   notice carries the retry rather than being a dead end. */}
               {(customThemesLoaded || installRefreshFailed) && (
-                <Btn
+                <OnlineOnly report={customThemesLoadError ? reportForError(customThemesLoadError) : undefined} message={i18nT(
+                  installRefreshFailed
+                    ? 'pages.settings.displayPanel.installed_themes_refresh_failed_after_install'
+                    : customThemesLoaded
+                      ? 'pages.settings.displayPanel.installed_themes_refresh_failed'
+                      : 'pages.settings.displayPanel.installed_themes_load_failed',
+                )}><Btn
                   type="button"
                   disabled={catalogRetrying}
                   aria-busy={catalogRetrying || undefined}
@@ -842,7 +859,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                   {i18nT(catalogRetrying
                     ? 'pages.settings.displayPanel.retrying_theme_list'
                     : 'pages.settings.displayPanel.retry_theme_list')}
-                </Btn>
+                </Btn></OnlineOnly>
               )}
             </div>
           )}
@@ -890,6 +907,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                 <ErrorNotice
                   variant="inline"
                   message={i18nT('pages.settings.displayPanel.theme_schedule_save_failed')}
+                  report={scheduleSaveError ? reportForError(scheduleSaveError) : undefined}
                 />
               )}
             </>
@@ -985,7 +1003,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             {/* No hand-off: installValue (the GitHub URL / local path just typed)
                 or the picked .zip is still in place on failure — the user corrects
                 it there, and navigating to the chat would discard it. */}
-            <ErrorNotice message={installError} variant="inline" />
+            <ErrorNotice message={installError} report={installErrorReport} variant="inline" />
           </div>
         </SettingsCard>
       </SettingsSection>
@@ -1153,7 +1171,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           {/* No hand-off: shellDraft (terminal shell path) is uncommitted —
               a rejected path stays in the field for the user to fix, and the
               hand-off would navigate away from it. */}
-          <ErrorNotice message={shellError} variant="inline" />
+          <ErrorNotice message={shellError} report={shellError ? shellErrorReport : undefined} variant="inline" />
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.terminal_completion')}
             hint={i18nT('pages.settings.displayPanel.terminal_completion_desc')}
@@ -1215,14 +1233,14 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                     variant="inline"
                     testId="settings-external-terminal-detect-error"
                   />
-                  <Btn
+                  <OnlineOnly message={i18nT('pages.settings.displayPanel.terminal_external_app_detect_failed')}><Btn
                     type="button"
                     disabled={externalAppsQ.isFetching}
                     aria-busy={externalAppsQ.isFetching || undefined}
                     onClick={() => { void externalAppsQ.refetch() }}
                   >
                     {i18nT('pages.settings.displayPanel.terminal_external_app_detect_retry')}
-                  </Btn>
+                  </Btn></OnlineOnly>
                 </div>
               )}
             </>

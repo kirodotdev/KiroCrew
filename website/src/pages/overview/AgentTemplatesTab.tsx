@@ -19,7 +19,7 @@ import { useListDetailView } from '../../hooks/useListDetailView'
 import { useAvailableModels } from '../../hooks/useAvailableModels'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
-import { parseErrorCode, parseErrorField } from '../../utils/errorReport'
+import { parseErrorCode, parseErrorField, reportForError } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import { templateSourceKind } from '../../lib/templateSource'
 import { queryReadFailed } from '../../utils/queryReadFailed'
@@ -869,6 +869,7 @@ export default function AgentTemplatesTab() {
                enabled on an empty value, and a pick made against unknown state
                is one the user could not have judged. */
             message={defaultPickError || (defaultReadout.error ? i18nT('pages.overview.agentTemplatesTab.default_template_read_failed') : '')}
+            report={!defaultPickError && defaultReadout.error ? reportForError(defaultReadout.error) : undefined}
             variant="inline"
             testId="default-template-error"
             /* A refusal is a one-time report, so the reader can put it away;
@@ -903,7 +904,7 @@ export default function AgentTemplatesTab() {
         </div>
       )}
       {isLoading && <p className="text-muted italic text-sm px-3 py-4">{i18nT('pages.overview.agentTemplatesTab.loading')}</p>}
-      {error && <ErrorNotice message={i18nT('pages.overview.agentTemplatesTab.load_failed')} askAgent className="mb-2" />}
+      {error && <ErrorNotice message={i18nT('pages.overview.agentTemplatesTab.load_failed')} report={reportForError(error)} askAgent className="mb-2" />}
       {error && <Btn className="mb-3" onClick={() => void refetch()}>{i18nT('pages.overview.agentTemplatesTab.retry')}</Btn>}
       {!isLoading && !error && rows.length === 0 ? (
         <>
@@ -1035,7 +1036,7 @@ export default function AgentTemplatesTab() {
                     {/* The error branch comes first: a rejected detail read leaves the
                         draft null, and a draft-gated loading branch would mask it forever. */}
                     {detailQuery.error ? (
-                      <ErrorNotice message={i18nT('pages.overview.agentTemplatesTab.detail_failed')} askAgent className="mt-4" />
+                      <ErrorNotice message={i18nT('pages.overview.agentTemplatesTab.detail_failed')} report={reportForError(detailQuery.error)} askAgent className="mt-4" />
                     ) : detailQuery.isLoading || !detailDraft ? (
                       <p className="text-muted text-[12px] italic mt-4">{i18nT('pages.overview.agentTemplatesTab.loading')}</p>
                     ) : (<>

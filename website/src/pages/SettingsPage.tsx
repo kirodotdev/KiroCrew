@@ -36,7 +36,7 @@ import { useConnectionsUiEnabled, useConnectionsUiPending } from '../hooks/useCo
 import SettingsSearch from './settings/SettingsSearch'
 import { Btn, CardFrameContext, ContentSkeleton } from '../components/ui'
 import { DataHomeOwnerStatusNotice } from '../components/DataHomeOwnerNotice'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../components/ErrorNotice'
 import { AGENT_HARNESS_SETTINGS_TAB, isKiroSignInHighlight, KIRO_SIGN_IN_PATH } from './developer/kiroSignInLink'
 import { isKasEngineHighlight, KAS_ENGINE_PATH } from './developer/kasEngineLink'
 import { useKiroSignInOffered } from './developer/useKiroSignInOffered'
@@ -402,7 +402,7 @@ export default function SettingsPage() {
               message={sharedCrew.error instanceof Error ? sharedCrew.error.message : i18nT('sharedCrew.people_failed')}
               testId="settings-capabilities-error"
             />
-            <Btn onClick={() => { void sharedCrew.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn>
+            <OnlineOnly message={sharedCrew.error instanceof Error ? sharedCrew.error.message : i18nT('sharedCrew.people_failed')}><Btn onClick={() => { void sharedCrew.refetch() }}>{i18nT('components.mobileConnect.try_again')}</Btn></OnlineOnly>
           </div>
         )}
         {tab === 'usage' && <OverviewPage only="usage" />}

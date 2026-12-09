@@ -8,6 +8,7 @@ import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
 import type { McpHarnessSignInUnused, McpKasChatSignIn, McpServer } from '../../types'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import ShownLink from '../../components/ShownLink'
 import { settingsPath } from '../../components/settingsPath'
 import OAuthRelayAffordance, { isSafeOAuthUrl, type RelayStrings } from '../../components/OAuthRelayAffordance'
@@ -180,6 +181,8 @@ function McpRowSignInControl({
   const [phase, setPhase] = useState<Phase>('idle')
   const [oauthUrl, setOauthUrl] = useState('')
   const [error, setError] = useState('')
+  // The failed mint request's report; unset for a mint state the gateway answered with.
+  const [errorReport, setErrorReport] = useState<ErrorReport>()
   // The refused endpoint the error names, so the row can show where to list it.
   const [rejectedEndpoint, setRejectedEndpoint] = useState('')
   // Guards a stale poll loop from a superseded attempt writing state after the
@@ -211,13 +214,15 @@ function McpRowSignInControl({
     const attempt = (attemptRef.current += 1)
     setPhase('minting')
     setError('')
+    setErrorReport(undefined)
     setRejectedEndpoint('')
     setOauthUrl('')
     try {
       await mintFor(target)
-    } catch {
+    } catch (e) {
       if (attemptRef.current !== attempt) return
       setPhase('error')
+      setErrorReport(reportForError(e))
       setError(i18nT('pages.overview.mcpTab.sign_in_mint_failed'))
       return
     }
@@ -330,7 +335,7 @@ function McpRowSignInControl({
   if (phase === 'error') {
     return (
       <div className="flex flex-col gap-1.5">
-        <ErrorNotice variant="inline" message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
+        <ErrorNotice variant="inline" message={error} report={errorReport} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} />
         {rejectedEndpoint && (
           <span className="text-[12px] leading-4 text-muted">
             {i18nT('pages.connectionsPage.mint_failure_url_rejected_endpoint_detail', { endpoint: rejectedEndpoint })}{' '}

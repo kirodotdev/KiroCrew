@@ -25,7 +25,7 @@ import { useTranslation } from 'react-i18next'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUp, RotateCw, X } from 'lucide-react'
 import CrewAvatar from '../../components/CrewAvatar'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import { Btn, SendBtn } from '../../components/ui'
@@ -35,7 +35,7 @@ import { ApiError } from '../../api/apiError'
 import { threadQueryKey, threadsApi, threadsQueryKey, type ThreadReply } from '../../api/threads'
 import { fmtMessageTime } from '../chat/messageTime'
 import { threadDrafts, threadLiveStore, threadPendingReplies } from '../../state/threadLiveStore'
-import { parseErrorCode } from '../../utils/errorReport'
+import { parseErrorCode, reportForError } from '../../utils/errorReport'
 import { crewmateBubbleClass, crewmateRunPosition, opensCrewmateRun, type CrewmateRunPosition } from '../../components/chat/crewmateBubbles'
 import type { ChatMessage } from '../../types'
 
@@ -300,10 +300,11 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
             <ErrorNotice
               variant="inline"
               message={t('pages.chat.thread.err_load_failed')}
+              report={reportForError(detail.error)}
               className="flex-1 min-w-0"
               testId="thread-load-error"
             />
-            <Btn
+            <OnlineOnly message={t('pages.chat.thread.err_load_failed')} report={reportForError(detail.error)}><Btn
               disabled={detail.isFetching}
               onClick={() => { void detail.refetch() }}
               className="shrink-0"
@@ -311,7 +312,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
             >
               <RotateCw className="lucide-inline" aria-hidden />
               {t('pages.chat.thread.retry')}
-            </Btn>
+            </Btn></OnlineOnly>
           </div>
         )}
         {parent && (

@@ -6,7 +6,7 @@ import { api } from '../../api/client'
 import { isBenignSupersededRetry, isNotFoundError, isTerminalApprovalRefusal, noPendingApprovalError } from '../../api/apiError'
 import { LogViewer } from '../LogsPage'
 import Clickable from '../../components/Clickable'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import type { SubagentActivity, ToolActivity, Artifact } from '../../types'
 import { countDiffStats } from '../../utils/diffLineCounts'
@@ -67,7 +67,7 @@ import { fmtCredits } from '../../i18n/format'
 import { formatCost } from '../../utils/formatCost'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
-import { findReport, type ErrorReport } from '../../utils/errorReport'
+import { findReport, reportForError, type ErrorReport } from '../../utils/errorReport'
 
 const STATUS = {
   pending: <Lock size={12} className="text-muted" />,
@@ -104,6 +104,7 @@ function DiskLoader({ id, autoLoad }: { id: string; autoLoad?: boolean }) {
   const [text, setText] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(false)
+  const [report, setReport] = useState<ErrorReport | undefined>(undefined)
   const ctrlRef = useRef<AbortController | null>(null)
   useEffect(() => () => { ctrlRef.current?.abort() }, [])
   const load = useCallback(() => {
@@ -112,7 +113,7 @@ function DiskLoader({ id, autoLoad }: { id: string; autoLoad?: boolean }) {
     setLoading(true); setError(false)
     api.spawnStatus(id, { signal: ctrl.signal })
       .then(d => { if (!ctrl.signal.aborted) setText(d.result || '(no output)') })
-      .catch(() => { if (!ctrl.signal.aborted) setError(true) })
+      .catch((e: unknown) => { if (!ctrl.signal.aborted) { setReport(reportForError(e)); setError(true) } })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
   }, [id])
   // 1-click transcript: a chip-selected card loads its output immediately
@@ -129,8 +130,8 @@ function DiskLoader({ id, autoLoad }: { id: string; autoLoad?: boolean }) {
   // notice itself the only affordance and left the failure a dead end.
   if (error) return (
     <span className="inline-flex flex-wrap items-center gap-2 font-body">
-      <ErrorNotice variant="inline" message={i18nT('pages.chat.activityViewer.output_load_failed')} askAgent />
-      <button type="button" className="text-accent/70 hover:text-accent text-[12px] underline cursor-pointer bg-transparent border-none p-0" onClick={e => { e.stopPropagation(); load() }}>{i18nT('pages.chat.activityViewer.retry')}</button>
+      <ErrorNotice variant="inline" message={i18nT('pages.chat.activityViewer.output_load_failed')} report={report} askAgent />
+      <OnlineOnly message={i18nT('pages.chat.activityViewer.output_load_failed')} report={report}><button type="button" className="text-accent/70 hover:text-accent text-[12px] underline cursor-pointer bg-transparent border-none p-0" onClick={e => { e.stopPropagation(); load() }}>{i18nT('pages.chat.activityViewer.retry')}</button></OnlineOnly>
     </span>
   )
   return <button className="text-accent/70 hover:text-accent text-[12px] underline cursor-pointer bg-transparent border-none p-0 font-mono" onClick={e => { e.stopPropagation(); load() }}>{i18nT('pages.chat.activityViewer.load_output_from_disk')}</button>
@@ -871,7 +872,7 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
   const navigate = useNavigate()
   // Under the ['artifacts'] prefix, so every frame that re-reads the library below
   // (`artifact_update`, a refresh, a reconnect) re-reads this chat's list with it.
-  const { data: artifactData, isFetching: artifactsFetching, isError: artifactsError } = useQuery<{ artifacts: Artifact[] }>({
+  const { data: artifactData, isFetching: artifactsFetching, isError: artifactsError, error: artifactsFailure } = useQuery<{ artifacts: Artifact[] }>({
     queryKey: ['artifacts', 'session-records', slot],
     queryFn: () => api.artifacts({ touchedBy: slot }),
     enabled: !!slot,
@@ -879,7 +880,7 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
   // The whole library, for section B. Its own query key so the session query's
   // invalidations don't force a refetch of the (larger) library list and vice
   // versa; both still refresh on the shared ['artifacts'] invalidation below.
-  const { data: libraryData, isFetching: libraryFetching, isError: libraryError } = useQuery<{ artifacts: Artifact[] }>({
+  const { data: libraryData, isFetching: libraryFetching, isError: libraryError, error: libraryFailure } = useQuery<{ artifacts: Artifact[] }>({
     queryKey: ['artifacts', 'panel-library'],
     queryFn: () => api.artifacts({}),
   })
@@ -983,10 +984,10 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
             "nothing touched yet" hero, which is a claim the panel cannot make.
             Side panel with no draft → hand-off on for all three. */}
         {artifactsError && (
-          <ErrorNotice className="mb-2" message={i18nT('pages.chat.activityViewer.artifacts_load_failed')} askAgent />
+          <ErrorNotice className="mb-2" message={i18nT('pages.chat.activityViewer.artifacts_load_failed')} report={reportForError(artifactsFailure)} askAgent />
         )}
         {libraryError && (
-          <ErrorNotice className="mb-2" message={i18nT('pages.chat.activityViewer.library_load_failed')} askAgent />
+          <ErrorNotice className="mb-2" message={i18nT('pages.chat.activityViewer.library_load_failed')} report={reportForError(libraryFailure)} askAgent />
         )}
         {pinMut.isError && (
           <ErrorNotice
@@ -1229,6 +1230,8 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
   // not fully succeed. Both used to discard their settled results, so a
   // rejected retry or a refused delete was invisible.
   const [batchError, setBatchError] = useState<string | null>(null)
+  // The first refused call behind `batchError`, for its notice's report.
+  const [batchErrorCause, setBatchErrorCause] = useState<unknown>(null)
   const retryFailed = useCallback(() => {
     setRetryingFailed(true)
     setBatchError(null)
@@ -1236,8 +1239,9 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
       .then(results => {
         // A `409 retry_superseded` means the run already has a successor, so it
         // is not a failure to report; an all-benign batch shows no notice.
-        const rejected = results.filter(r => r.status === 'rejected' && !isBenignSupersededRetry(r.reason)).length
-        if (rejected > 0) setBatchError(i18nT('pages.chat.activityViewer.retry_failed_error', { count: rejected }))
+        const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected' && !isBenignSupersededRetry(r.reason))
+        const rejected = refused.length
+        if (rejected > 0) { setBatchError(i18nT('pages.chat.activityViewer.retry_failed_error', { count: rejected })); setBatchErrorCause(refused[0].reason) }
       })
       .finally(() => setRetryingFailed(false))
   }, [failedRetryableIds])
@@ -1256,8 +1260,10 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
       // (a native card from an earlier turn, a run with no folder or log entry),
       // so the local clear was the whole dismissal. Any other refusal leaves a
       // record that can bring the card back, and is reported.
-      if (results.some(r => r.status === 'rejected' && !isNotFoundError(r.reason))) {
+      const refused = results.find((r): r is PromiseRejectedResult => r.status === 'rejected' && !isNotFoundError(r.reason))
+      if (refused) {
         setBatchError(i18nT('pages.chat.activityViewer.dismiss_failed'))
+        setBatchErrorCause(refused.reason)
       }
     })
     dispatchRedux(clearTerminalSubagents({ slot }))
@@ -1268,7 +1274,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
   // states the rule: "never as 'no runs'") and carries the backend body as an
   // ApiError — the journal context the hand-off exists to recover. The raw
   // fetch this replaces mapped a failure to `{ runs: [] }`.
-  const { data: wfRuns = [], isError: wfRunsError } = useQuery<WfRunRow[]>({
+  const { data: wfRuns = [], isError: wfRunsError, error: wfRunsFailure } = useQuery<WfRunRow[]>({
     queryKey: ['workflow-runs'],
     queryFn: () => api.workflowRuns().then(d => (Array.isArray(d?.runs) ? (d.runs as WfRunRow[]) : [])),
     enabled: open,
@@ -1435,7 +1441,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
           {/* Batch-control outcome. Activity panel, no draft → hand-off on. */}
           {batchError && (
             <div className="mx-2 mb-2">
-              <ErrorNotice message={batchError} askAgent onDismiss={() => setBatchError(null)} />
+              <ErrorNotice message={batchError} report={batchErrorCause ? reportForError(batchErrorCause) : undefined} askAgent onDismiss={() => setBatchError(null)} />
             </div>
           )}
           {/* Pending approvals */}
@@ -1493,7 +1499,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
           {/* A failed list read is not "no runs": say so above whatever the
               cache still holds. Status panel, no draft → hand-off on. */}
           {wfRunsError && (
-            <ErrorNotice message={i18nT('pages.chat.activityViewer.workflow_runs_load_failed')} askAgent />
+            <ErrorNotice message={i18nT('pages.chat.activityViewer.workflow_runs_load_failed')} report={reportForError(wfRunsFailure)} askAgent />
           )}
           {wfRunsForSlot.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full text-muted/30 gap-2">

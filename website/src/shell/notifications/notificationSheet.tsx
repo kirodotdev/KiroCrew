@@ -424,7 +424,7 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
         // max-width:767px) — that is where the sensor housing sits beside the
         // sheet's right edge. left-safe-or-3 keeps the desktop 12px gutter
         // and widens to the inset only when there is one.
-        className={`fixed z-[60] pointer-events-none top-safe-offset-[48px] bottom-safe ${isMobile ? 'left-safe right-safe' : 'right-safe left-safe-or-3'}`}
+        className={`fixed z-[60] pointer-events-none top-safe-offset-[calc(48px_+_var(--offline-band-h,0px))] bottom-safe ${isMobile ? 'left-safe right-safe' : 'right-safe left-safe-or-3'}`}
       >
         <ErrorBoundary
           scope="notifications-bell"

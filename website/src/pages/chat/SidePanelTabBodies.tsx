@@ -34,6 +34,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead, fileReadFailureMessage, fileReadQueryKey, FILE_READ_STALE_MS, partialReadCause, type PartialCause } from '../../utils/fileReadQuery'
 import { errMessage } from '../../utils/thunkError'
+import { recordError, reportForError, requestPath, type ErrorReport } from '../../utils/errorReport'
+import { fileReadUrl } from '../../utils/fileReadUrl'
 import { useAppSelector } from '../../store'
 import { mcpAppKey } from '../../store/chatSlice'
 import McpAppFrame from '../../components/McpAppFrame'
@@ -275,6 +277,9 @@ export function HydratingFileTab({ path, slot, onDiskContent }: {
   onDiskContent: (c: string, binary?: boolean, partial?: PartialCause | false, placeholder?: boolean) => void
 }) {
   const [error, setError] = useState<string | null>(null)
+  // The gateway failure behind `error`. The read is a raw fetch the api client
+  // does not journal, so it is recorded here.
+  const [report, setReport] = useState<ErrorReport | undefined>(undefined)
   const qc = useQueryClient()
   // Held in a ref so a new callback identity from the parent's render does not
   // re-trigger the read; only the path does.
@@ -303,12 +308,16 @@ export function HydratingFileTab({ path, slot, onDiskContent }: {
         // The same sentence the chip click reports for a failed read: a human
         // line naming the file, with the status as the detail -- a bare "HTTP
         // 500" is a code machines produce, not something a reader can act on.
-        setError(fileReadFailureMessage(path, r))
+        const message = fileReadFailureMessage(path, r)
+        setError(message)
+        setReport(recordError({ source: 'api', message, status: r.status, code: r.code, endpoint: requestPath(fileReadUrl(path, slot)) }))
       } catch (e) {
         if (!ac.signal.aborted) {
-          setError(i18nT('pages.chatPage.could_not_read_file_reason', {
+          const message = i18nT('pages.chatPage.could_not_read_file_reason', {
             path, reason: errMessage(e) || i18nT('pages.chatPage.unknown_error'),
-          }))
+          })
+          setError(message)
+          setReport(reportForError(e) ?? recordError({ source: 'api', message, endpoint: requestPath(fileReadUrl(path, slot)) }))
         }
       }
     })()
@@ -320,6 +329,7 @@ export function HydratingFileTab({ path, slot, onDiskContent }: {
         <ErrorNotice
           title={i18nT('components.markdownPanel.cannot_read_file')}
           message={error}
+          report={report}
           askAgent
           testId="file-tab-hydration-error"
         />

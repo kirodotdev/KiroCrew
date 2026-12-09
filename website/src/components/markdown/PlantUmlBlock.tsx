@@ -2,10 +2,11 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import ErrorNotice from '../ErrorNotice'
 import { dispatchLightbox } from './Lightbox'
 
-type Render = { svg: string | null; failed: boolean }
+type Render = { svg: string | null; failed: boolean; report?: ErrorReport }
 
 /** Diagrams kept per page; the oldest is dropped past this. */
 const CACHE_LIMIT = 64
@@ -23,7 +24,7 @@ function renderPlantUml(code: string): Promise<Render | null> {
   if (!pending) {
     pending = queue
       .then(() => (shown.has(code) ? api.plantUmlSvg(code) : null))
-      .catch((): Render => { renders.delete(code); return { svg: null, failed: true } })
+      .catch((e: unknown): Render => { renders.delete(code); return { svg: null, failed: true, report: reportForError(e) } })
       .then(result => { if (result === null) renders.delete(code); return result })
     queue = pending
     renders.set(code, pending)
@@ -97,6 +98,7 @@ export const PlantUmlBlock = memo(function PlantUmlBlock({ code, children }: { c
           variant="inline"
           className="mb-2"
           message={i18nT('components.markdownRenderer.mermaid_render_failed')}
+          report={render.report}
           testId="plantuml-render-error"
         />
       )}

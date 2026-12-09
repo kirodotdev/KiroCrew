@@ -20,6 +20,7 @@ import { api, type SafetySwitchKey, type SafetySwitchesState } from '../../api/c
 import { apiErrorCode, FILE_PENDING_REVIEW_CODE, filePendingReviewMessage } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
 
 const PROTECT: SafetySwitchKey = 'mcp.protect_kiro_permission_rules'
@@ -148,6 +149,7 @@ function SafetySwitchesCard() {
           {cfgFailed && (
             <ErrorNotice
               message={i18nT('pages.settings.securityPanel.safetySwitches.read_failed')}
+              report={reportForError(cfgQuery.error)}
               askAgent
               askAgentLabel={i18nT('pages.settings.securityPanel.credential_redaction_ask_agent')}
               testId="safety-switches-config-read-failed"
@@ -217,6 +219,7 @@ function SafetySwitchesCard() {
       ) : isError ? (
         <ErrorNotice
           message={i18nT('pages.settings.securityPanel.safetySwitches.read_failed')}
+          report={reportForError(error)}
           askAgent
           askAgentLabel={i18nT('pages.settings.securityPanel.credential_redaction_ask_agent')}
           testId="safety-switches-read-failed"

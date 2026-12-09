@@ -26,6 +26,7 @@ import type { McpCustomSpec } from '../types'
 
 import { i18nT } from '../i18n/t'
 import { guideAnchor, maybe } from '../uiLocations/targetRegistry'
+import { reportForError } from '../utils/errorReport'
 interface Props {
   open: boolean
   onClose: () => void
@@ -323,6 +324,7 @@ export default function McpCustomServerModal({ open, onClose, editName, askAgent
           variant="inline"
           className="text-xs"
           message={submitError}
+          report={submitError ? reportForError(editing ? updateMutation.error : addMutation.error) : undefined}
           testId="mcp-custom-submit-error"
         />
         {notApplied && <AgentSpecNotRewrittenNotice askAgent={askAgent} />}

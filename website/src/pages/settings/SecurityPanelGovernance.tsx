@@ -19,6 +19,7 @@ import {
   type GovernanceScopeDetail,
 } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { Trans } from 'react-i18next'
 import { fmtDuration, fmtList, fmtUnit, compareText } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -435,7 +436,7 @@ function PolicyDistributionBlock({ posture, pending }: { posture: GovernanceDist
 
 /** Read-only viewer: the effective governance ceiling across every scope. */
 export function GovernancePolicyViewer() {
-  const { data, isLoading, isError } = useQuery<GovernancePolicyData>({
+  const { data, isLoading, isError, error } = useQuery<GovernancePolicyData>({
     queryKey: ['governance-policy'],
     queryFn: api.governancePolicy,
     staleTime: 60_000,
@@ -544,6 +545,7 @@ export function GovernancePolicyViewer() {
           <ErrorNotice
             className="mt-1"
             message={i18nT('pages.settings.securityPanel.governance_status_is_temporarily_unavailable_enf')}
+            report={reportForError(error)}
             askAgent
           />
         ) : /* `!distributionConfigured` is a load-bearing term, not a tidy-up. A host

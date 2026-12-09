@@ -5,6 +5,7 @@ import { api, type WeixinConfigSave } from '../../api/client'
 import { WeixinLogo } from '../../components/WeixinLogo'
 import { SettingsCard, SettingsInput, SettingsSelect, SettingsToggle } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import { useChannelFolderSave } from '../../hooks/useChannelFolderSave'
 import { TagListEditor } from './SlackPanel'
 
@@ -42,7 +43,7 @@ type Phase = 'idle' | 'starting' | 'waiting' | 'scanned' | 'confirmed' | 'expire
 export function WeixinPanel() {
   const ime = useImeGuard()
   const qc = useQueryClient()
-  const { data, isError } = useQuery({
+  const { data, isError, error } = useQuery({
     queryKey: ['weixin-config'],
     queryFn: api.getWeixinConfig,
     retry: false,
@@ -63,7 +64,7 @@ export function WeixinPanel() {
   // fetch gets a fresh retry budget), so it never exceeds 1 and a gate on it
   // would never fire. Cleared by any successful poll and by a fresh login.
   const [qrPollFailures, setQrPollFailures] = useState(0)
-  const { data: qrStatus } = useQuery({
+  const { data: qrStatus, error: qrPollError } = useQuery({
     queryKey: ['weixin-qr-status', sessionId],
     queryFn: async () => {
       try {
@@ -217,7 +218,7 @@ export function WeixinPanel() {
           // the session-folder name, and it commits `onBlur` — moving focus to
           // the hand-off button is itself what saves it (the WhatsApp panel
           // records the same reasoning).
-          <ErrorNotice variant="inline" message={i18nT('pages.settings.weixinPanel.status_unavailable')} askAgent />
+          <ErrorNotice variant="inline" message={i18nT('pages.settings.weixinPanel.status_unavailable')} report={reportForError(error)} askAgent />
         ) : connected ? (
           <>
             <span className="w-1.5 h-1.5 rounded-full bg-ok shrink-0" />
@@ -290,6 +291,7 @@ export function WeixinPanel() {
               <ErrorNotice
                 variant="inline"
                 message={i18nT('pages.settings.weixinPanel.scan_status_poll_failing')}
+                report={reportForError(qrPollError)}
                 askAgent
                 testId="weixin-poll-failing"
               />

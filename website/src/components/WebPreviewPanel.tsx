@@ -14,7 +14,7 @@ import { isScreenSnipSupported } from '../hooks/useScreenSnip'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useNativeBrowser } from '../hooks/useNativeBrowser'
 import { normalizeLocalOrigin, previewAllowsUrl, urlHostPort } from '../utils/localPreviewOrigins'
-import { sendErrorToChat } from '../utils/errorReport'
+import { reportForError, sendErrorToChat } from '../utils/errorReport'
 import {
   PENDING_KEY_PREFIX, PREVIEW_PENDING_EVENT, PREVIEW_URL_EVENT, URL_KEY_PREFIX,
   isDashboardOrigin, isPotentiallyTrustworthyHost,
@@ -250,7 +250,7 @@ function usePreviewOrigins() {
     mutationFn: (origin: string) => api.patchConfig('dashboard.browser_local_origins', [...origins, origin]),
     onSettled: () => { void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }) },
   })
-  return { origins, loaded: q.isSuccess || q.isError, loadError: q.isError, allow }
+  return { origins, loaded: q.isSuccess || q.isError, loadError: q.isError, readError: q.error, allow }
 }
 
 /** The `host:port` an allow click would add for *url*, or null when no list
@@ -301,7 +301,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
   // non-macOS remote gateway (whose native /api/screenshot fallback wouldn't work).
   const canSnip = isScreenSnipSupported() && !isMobile
 
-  const { origins, loaded: originsLoaded, loadError: originsError, allow } = usePreviewOrigins()
+  const { origins, loaded: originsLoaded, loadError: originsError, readError: originsReadError, allow } = usePreviewOrigins()
 
   // ── Native surface (desktop app) ──
   // Scoped by sessionKey: each Preview tab owns its own native view. `enabled`
@@ -824,6 +824,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
               <ErrorNotice
                 variant="inline"
                 message={i18nT('components.webPreviewPanel.origins_unavailable')}
+                report={reportForError(originsReadError)}
                 className="max-w-[360px] text-left"
               />
             ) : originsLoaded && (
@@ -893,6 +894,7 @@ export default function WebPreviewPanel({ sessionKey, active = true }: { session
                 <ErrorNotice
                   variant="inline"
                   message={i18nT('components.webPreviewPanel.origins_unavailable')}
+                  report={reportForError(originsReadError)}
                   className="max-w-[360px] text-left"
                 />
               )}

@@ -54,6 +54,28 @@ const safePattern = (edge: string) => new RegExp(`(?:^|\\s)${edge}-safe(?:-(?:of
  */
 const ALLOWLIST: ReadonlyArray<{ file: string; classes: string; reason: string }> = [
   {
+    file: 'src/components/SideSheet.tsx',
+    classes: 'fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[90] flex justify-end',
+    reason:
+      'The row only places the sheet against the right edge. The sheet carries p-safe itself, so its '
+      + 'background reaches the screen edge while its header, body and footer stay clear of the insets. Its top starts below the offline band (0 when none shows).',
+  },
+  {
+    file: 'src/components/OnboardingChapterShell.tsx',
+    classes: 'fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[120] flex min-h-0 overflow-y-auto',
+    reason:
+      'SCRIM_CLASS. Below sm the panel fills it and pads its own top and sides (PANEL_CLASS '
+      + 'pt-safe px-safe, dropped from sm) while each footer pads the bottom inset; from sm up the scrim '
+      + 'carries sm:p-safe-or-6. OnboardingChapterShell.test.tsx pins both halves. Its top starts below the offline band (0 when none shows).',
+  },
+  {
+    file: 'src/shell/OfflineBand.tsx',
+    classes: 'fixed inset-x-0 z-[2147483647] pt-safe px-safe bg-bg-elevated',
+    reason:
+      'The offline strip at the window top: its background runs edge to edge under the notch, pt-safe '
+      + 'keeps its text below the top inset and px-safe clear of the side insets.',
+  },
+  {
     file: 'src/components/CommandPalette.tsx',
     classes: 'fixed left-0 right-0 z-[9999] flex items-start justify-center',
     reason:
@@ -162,21 +184,6 @@ const laysOutChildren = (literal: string) =>
  * Same contract as ALLOWLIST: each entry is a checkable claim, with a reason.
  */
 const FULL_VIEWPORT_ALLOWLIST: ReadonlyArray<{ file: string; classes: string; reason: string }> = [
-  {
-    file: 'src/components/SideSheet.tsx',
-    classes: 'fixed inset-0 z-[90] flex justify-end',
-    reason:
-      'The row only places the sheet against the right edge. The sheet carries p-safe itself, so its '
-      + 'background reaches the screen edge while its header, body and footer stay clear of the insets.',
-  },
-  {
-    file: 'src/components/OnboardingChapterShell.tsx',
-    classes: 'fixed inset-0 z-[120] flex min-h-0 overflow-y-auto',
-    reason:
-      'SCRIM_CLASS. Below sm the panel fills it and pads its own top and sides (PANEL_CLASS '
-      + 'pt-safe px-safe, dropped from sm) while each footer pads the bottom inset; from sm up the scrim '
-      + 'carries sm:p-safe-or-6. OnboardingChapterShell.test.tsx pins both halves.',
-  },
   {
     file: 'src/pages/overview/memoryPage/MemoryActionSheet.tsx',
     classes: 'fixed inset-0 z-[90] flex items-end',

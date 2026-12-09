@@ -31,6 +31,7 @@ import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurr
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Check, ExternalLink, Lock, Pin, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
+import type { ErrorReport } from '../utils/errorReport'
 import {
   clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
   relayRefusalText, useRelayViewerCrews, RELAY_DOMAIN_SETTING,
@@ -88,7 +89,7 @@ function KiroSignInMenuItem() {
  *  has no close of its own: an open pane past the warm cap closes by itself. */
 function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindowMark = !relayPaneBridge(), pinned = false, onTogglePin }: {
   crew: RelayCrewEntry
-  refusal: { text: string; code?: string } | undefined
+  refusal: { text: string; code?: string; report?: ErrorReport } | undefined
   onOpen: (endpointId: string) => void
   /** Pinned to the header as a chip. */
   pinned?: boolean
@@ -212,7 +213,7 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
       ) : (
         <>
           <div className="px-3 pb-1">
-            <ErrorNotice id={`relay-crew-refusal-${crew.endpointId}`} variant="inline" message={refusal.text} testId="relay-crew-refusal" />
+            <ErrorNotice id={`relay-crew-refusal-${crew.endpointId}`} variant="inline" message={refusal.text} report={refusal.report} testId="relay-crew-refusal" />
           </div>
           <ErrorNoticeMenuItem Item={DropdownMenuItem} message={refusal.text} describedBy={`relay-crew-refusal-${crew.endpointId}`} />
         </>
@@ -239,7 +240,7 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
   const failedText = t(crews.length > 0 ? 'components.relayCrews.refresh_failed' : 'components.relayCrews.refusal_list_generic')
   const offDomainText = t('components.relayCrews.off_domain', { setting: RELAY_DOMAIN_SETTING })
   const dispatch = useAppDispatch()
-  const [refusals, setRefusals] = useState<Record<string, { text: string; code?: string }>>({})
+  const [refusals, setRefusals] = useState<Record<string, { text: string; code?: string; report?: ErrorReport }>>({})
   // The group renders only while the menu is open, so showing it is seeing its
   // new Crews: the gateway is told now, and the marks stay until the menu closes
   // so the person can still tell which rows are new. Only IDs the gateway saved
@@ -286,7 +287,7 @@ export function TeamCrewsGroup({ crews, failed = false, offDomain = false, close
     noteRelayCrewsWatched(queryClient)
     void openRelayCrewTab(endpointId, name, dispatch).then(res => {
       if (res.ok) close()
-      else setRefusals(prev => ({ ...prev, [endpointId]: { text: relayRefusalText(res.error), code: res.error } }))
+      else setRefusals(prev => ({ ...prev, [endpointId]: { text: relayRefusalText(res.error), code: res.error, report: res.report } }))
     })
   }, [close, crews, dispatch, queryClient])
   return (

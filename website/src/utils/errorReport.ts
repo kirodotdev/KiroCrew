@@ -268,6 +268,7 @@ export function recordError(input: {
     route: input.route ?? currentRoute(),
     detail: normalizeDetail(input.detail),
   }
+  if (report.source === 'api') noteGatewayFailure(report.message)
   _journal = [report, ..._journal].slice(0, MAX_JOURNAL)
   for (const fn of _listeners) {
     try { fn(_journal) } catch { /* a bad subscriber must not break error recording */ }
@@ -358,6 +359,9 @@ export function recordTransportRejection(input: {
   // (and no sentinel string is needed, which also keeps this out of the i18n
   // scan). GET and POST on one path are different requests and get their own
   // buckets, so a suppressed poll never answers for the write the user made.
+  // Before the caps below: a rejection they keep out of the journal still came
+  // from the gateway, and its notice must still hide during an outage.
+  noteGatewayFailure(input.message)
   const target = input.endpoint ?? input.message
   const key = `${(input.method ?? 'GET').toUpperCase()} ${target}`
   const now = Date.now()
@@ -481,6 +485,7 @@ export function subscribeErrors(fn: (reports: ErrorReport[]) => void): () => voi
 export function __resetErrorJournalForTests(): void {
   _journal = []
   _seq = 0
+  _gatewayFailures.clear()
   _listeners.clear()
   _rejectionSeenAt.clear()
   _rejectionReportByKey.clear()
@@ -823,6 +828,82 @@ registerModuleStateReset(__resetNavSeamForTests)
 let _gatewayConnected = true
 const _gatewayListeners = new Set<() => void>()
 
+/** When the gateway last came back after a drop (epoch ms), or 0. */
+let _gatewayBackAt = 0
+
+/** How many offline bands (shell/OfflineBand) are mounted in this document. A
+ *  popout or embed window runs its own socket but draws no band, so its notices
+ *  must keep showing there: nothing else would say the gateway is gone. */
+let _offlineBands = 0
+
+/** Mount one offline band; returns its unmount. Notifies the connection
+ *  subscribers, since {@link isOutageCovered} reads it. */
+export function registerOfflineBand(): () => void {
+  _offlineBands += 1
+  _notifyGateway()
+  return () => {
+    _offlineBands = Math.max(0, _offlineBands - 1)
+    _notifyGateway()
+  }
+}
+
+/** True while the gateway is unreachable AND an offline band speaks for the
+ *  page: the only state in which `ErrorNotice` hides a gateway failure (#34355). */
+export function isOutageCovered(): boolean {
+  return !_gatewayConnected && _offlineBands > 0
+}
+
+/** Distinct gateway failure messages kept, newest last. Far more than a page
+ *  shows at once, so a notice that is still up keeps its entry. */
+export const GATEWAY_FAILURE_CAP = 500
+/** Every message a failed gateway call carried, whether or not the journal kept
+ *  it: the journal holds 20 and caps transport rejections, so it cannot say
+ *  where an older notice's failure came from. */
+const _gatewayFailures = new Map<string, true>()
+
+function gatewayFailureKey(message: string): string {
+  return redactThenCap(message, MAX_MESSAGE).trim()
+}
+
+function noteGatewayFailure(message: string): void {
+  const key = gatewayFailureKey(message)
+  if (!key) return
+  // Re-inserted, so the cap drops the failure seen longest ago.
+  _gatewayFailures.delete(key)
+  _gatewayFailures.set(key, true)
+  if (_gatewayFailures.size > GATEWAY_FAILURE_CAP) {
+    const oldest = _gatewayFailures.keys().next().value
+    if (oldest !== undefined) _gatewayFailures.delete(oldest)
+  }
+}
+
+/**
+ * Whether a notice shows a failure a gateway call produced: its pinned report
+ * (`reportForError`) says `api`, or a gateway call carried its exact message.
+ * Only these hide while the offline band is up; a clipboard, a native picker, a
+ * microphone or a check on the person's own input never went to the gateway, so
+ * its notice stays. shortcut: a local failure whose text equals a gateway
+ * failure's (a bare "Failed to fetch" from a non-gateway fetch) hides too; pass
+ * it a report of its own if one ever shows up.
+ */
+export function isGatewayFailure(message: string | null | undefined, report?: ErrorReport): boolean {
+  if (report) return report.source === 'api'
+  if (!message) return false
+  return _gatewayFailures.has(gatewayFailureKey(message))
+}
+
+function _notifyGateway(): void {
+  for (const fn of _gatewayListeners) {
+    try { fn() } catch { /* a bad subscriber must not break connectivity tracking */ }
+  }
+}
+
+/** When the connection last came back, for `ErrorNotice`: a notice the outage
+ *  hid is not replayed, and shows again only for a failure recorded after it. */
+export function gatewayBackAt(): number {
+  return _gatewayBackAt
+}
+
 /**
  * Mirror of the dashboard↔gateway connection flag. Written only by the
  * `markGatewayConnected`/`markGatewayDisconnected` helpers in
@@ -832,9 +913,8 @@ const _gatewayListeners = new Set<() => void>()
 export function setGatewayConnected(connected: boolean): void {
   if (_gatewayConnected === connected) return
   _gatewayConnected = connected
-  for (const fn of _gatewayListeners) {
-    try { fn() } catch { /* a bad subscriber must not break connectivity tracking */ }
-  }
+  if (connected) _gatewayBackAt = Date.now()
+  _notifyGateway()
 }
 
 /** Snapshot for `useSyncExternalStore`. */
@@ -850,6 +930,9 @@ export function subscribeGatewayConnected(fn: () => void): () => void {
 
 /** Test seam — the flag is module state. */
 export function __resetGatewayConnectedForTests(): void {
+  _gatewayBackAt = 0
+  _offlineBands = 0
+  _gatewayFailures.clear()
   _gatewayConnected = true
   _gatewayListeners.clear()
 }

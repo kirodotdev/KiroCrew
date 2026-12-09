@@ -46,7 +46,7 @@ import { api } from '../../api/client'
 import { pathBasename } from '../../utils/pathBasename'
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import { isDeadlineError } from '../../api/queryClient'
-import { parseErrorField, reportForError } from '../../utils/errorReport'
+import { parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
 import CrewSoulCard from './CrewSoulCard'
@@ -339,6 +339,8 @@ export default function CrewEditorNextDialog({
   // failure. Removal is the one editable action in the capabilities view.
   const [removeBusy, setRemoveBusy] = useState<string | null>(null)
   const [removeError, setRemoveError] = useState<string | null>(null)
+  // The gateway failure behind `removeError`: its translated text matches no recorded failure.
+  const [removeErrorReport, setRemoveErrorReport] = useState<ErrorReport | undefined>(undefined)
   // Which Memory sub-tab is showing.
   const [memoryTab, setMemoryTab] = useState<MemoryTab>('profile')
   // Approvals draft state is OWNED HERE, not inside CrewApprovalsEditor, so an
@@ -402,6 +404,7 @@ export default function CrewEditorNextDialog({
     ])
     setRemoveBusy(key)
     setRemoveError(null)
+    setRemoveErrorReport(undefined)
     try {
       const draft: CapabilityDraft = {
         revision,
@@ -416,6 +419,7 @@ export default function CrewEditorNextDialog({
       await crewCapabilitiesApi.save(ctl.editing, { ...draft, preview_token: previewed.preview_token })
       await refresh()
     } catch (e) {
+      setRemoveErrorReport(reportForError(e))
       if (apiErrorCode(e) === 'stale_revision') {
         await refresh()
         setRemoveError(i18nT('crewEditorNext.band_remove_stale'))
@@ -944,7 +948,7 @@ export default function CrewEditorNextDialog({
                             holds the user's unsaved edits in its other sections,
                             which the hand-off navigation would discard. */}
                         {removeError && (
-                          <ErrorNotice message={removeError} variant="inline" askAgent={false} testId="next-builtfrom-remove-error" />
+                          <ErrorNotice message={removeError} report={removeErrorReport} variant="inline" askAgent={false} testId="next-builtfrom-remove-error" />
                         )}
 
                         {!caps.template.available && (

@@ -13,6 +13,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { adoptHostUiPrefsOnNextLoad, pauseUiPrefsSync, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { downloadBlob } from '../../utils/download'
 import { apiTransport } from '../../api/apiTransport'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
 /**
  * Where a settings restore leaves its result for the load it triggers.
@@ -326,6 +327,8 @@ export default function PortabilityTab() {
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
   const [preview, setPreview] = useState<Manifest | null>(null)
   const [previewError, setPreviewError] = useState('')
+  // Set only when the preview request itself failed; a refused archive is the gateway's answer.
+  const [previewErrorReport, setPreviewErrorReport] = useState<ErrorReport>()
   // True while the server checks the chosen archive; a large one takes minutes.
   const [checking, setChecking] = useState(false)
   const [mode, setMode] = useState<'merge' | 'replace'>('merge')
@@ -415,6 +418,7 @@ export default function PortabilityTab() {
     const file = fileRef.current?.files?.[0]
     setPreview(null)
     setPreviewError('')
+    setPreviewErrorReport(undefined)
     setBundledTemplates([])
     setBundledTemplatesMore(0)
     setPickedTemplates([])
@@ -438,7 +442,8 @@ export default function PortabilityTab() {
       } else {
         setPreviewError(refusalText(resp.status, data, i18nT('pages.overview.portabilityTab.invalid_archive')))
       }
-    } catch {
+    } catch (e) {
+      setPreviewErrorReport(reportForError(e))
       setPreviewError(i18nT('pages.overview.portabilityTab.network_error_during_preview'))
     } finally {
       setChecking(false)
@@ -821,7 +826,7 @@ export default function PortabilityTab() {
             `preview`, neither of which is saved anywhere durable. The hand-off
             unmounts this tab, and a `File` cannot be restored programmatically,
             so the user would have to pick the archive again. */}
-        <ErrorNotice variant="inline" message={previewError} className="mt-3" testId="portability-preview-error" />
+        <ErrorNotice variant="inline" message={previewError} report={previewErrorReport} className="mt-3" testId="portability-preview-error" />
 
         {/* No hand-off: same unsaved archive selection as the preview error
             above. Only the failure branch moves to `ErrorNotice`; the success

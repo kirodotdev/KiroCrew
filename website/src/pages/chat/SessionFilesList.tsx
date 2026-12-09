@@ -5,7 +5,7 @@ import { FileText, FilePen, Diff, FolderTree } from 'lucide-react'
 import type { SessionFile } from '../../api/client/files'
 import { refetchWhileFailed } from '../../api/queryClient'
 import { useSessionFilesClient } from './sessionFilesClient'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { EmptyState } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import { fmtRelative } from '../../i18n/format'
@@ -111,10 +111,10 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
           askAgent
           testId="session-files-error"
         />
-        <button
+        <OnlineOnly message={t('pages.chat.filesHome.edited_failed')} report={reportForError(error)}><button
           onClick={() => { void refetch() }}
           className="text-[12px] px-2.5 h-[26px] rounded-md cursor-pointer transition-colors text-muted hover:text-text hover:bg-bg-hover bg-transparent border border-border"
-        >{t('pages.chat.filesHome.retry')}</button>
+        >{t('pages.chat.filesHome.retry')}</button></OnlineOnly>
       </div>
     )
   }

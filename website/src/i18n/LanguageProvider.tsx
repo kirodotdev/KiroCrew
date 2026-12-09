@@ -109,6 +109,8 @@ export interface LanguageContextValue {
    * reconciles it on its own. Showing the failure is what makes that recoverable.
    */
   syncFailed: boolean
+  /** The rejection behind `syncFailed`, for its notice's report. */
+  syncError?: unknown
   /** True when the selected catalog did not load and the previous language remains active. */
   catalogFailed: boolean
 }
@@ -235,6 +237,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, [resolved])
 
   const [syncFailed, setSyncFailed] = useState(false)
+  const [syncError, setSyncError] = useState<unknown>(undefined)
 
   // Tail of the persistence chain — keeps PUTs strictly ordered (see setLanguage).
   const pendingWrite = useRef<Promise<unknown>>(Promise.resolve())
@@ -251,6 +254,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     setLanguageState(code)
     safeSetItem(LANG_STORAGE_KEY, code)
     setSyncFailed(false)
+    setSyncError(undefined)
 
     const seq = ++writeSeq.current
     // Optimistic: local state + cache already reflect the choice, so a transient
@@ -265,8 +269,8 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       .catch(() => {})
       .then(() => api.updateThemeConfig({ language: code }))
       .then(
-        () => { if (seq === writeSeq.current) setSyncFailed(false) },
-        () => { if (seq === writeSeq.current) setSyncFailed(true) },
+        () => { if (seq === writeSeq.current) { setSyncFailed(false); setSyncError(undefined) } },
+        (e: unknown) => { if (seq === writeSeq.current) { setSyncFailed(true); setSyncError(e) } },
       )
   }, [])
 
@@ -314,7 +318,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
     // leave memo() consumers rendering the previous catalog).
     // MemoI18nSubscriptionRatchet.test.ts's format branch counts a useLanguage()
     // read as a valid subscription on exactly this guarantee.
-    <LanguageContext.Provider value={{ language, resolved, detected, setLanguage, syncFailed, catalogFailed }}>
+    <LanguageContext.Provider value={{ language, resolved, detected, setLanguage, syncFailed, syncError, catalogFailed }}>
       {refreshed}
     </LanguageContext.Provider>
   )

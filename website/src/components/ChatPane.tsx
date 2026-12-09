@@ -101,6 +101,7 @@ import { isUntitledSession, sessionDisplayTitle } from '../utils/sessionDisplayT
 import { isComposerSendHeld } from '../utils/composerSendHolds'
 import { i18nT } from '../i18n/t'
 import { answerRejectedMessage } from '../utils/questionAnswers'
+import { reportForError } from '../utils/errorReport'
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import type { ChatPaneProps } from './ChatPaneProps'
 import { useChatPaneDraft } from './useChatPaneDraft'
@@ -1405,6 +1406,7 @@ export default function ChatPane({
           variant="inline"
           className="mx-4 mt-2"
           testId="chat-pane-effort-capabilities-error"
+          report={reportForError(selectionCapabilitiesQ.error)}
           message={provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)
             ? i18nT('pages.chatPage.effort_options_unavailable') : ''}
         />
@@ -1413,6 +1415,7 @@ export default function ChatPane({
           variant="inline"
           className="mx-4 mt-2"
           testId="chat-pane-model-default-error"
+          report={chipDefault.error ? reportForError(chipDefault.error) : undefined}
           message={chipDefault.failed ? i18nT('pages.settings.chatPanel.failed_to_load_config') : ''}
         />
         {/* No hand-off: the composer draft is untouched by a failed stop; the

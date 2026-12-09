@@ -16,6 +16,7 @@ import { closeBusyReasons, openWorkerCount } from '../../lib/closeBusyGate'
 import { closeWorkerCount, jobsLine, reasonLine, reportingJobNames, workersLine } from '../../lib/closeConfirmPrompt'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { deleteSlot } from '../../store/chatSlice'
+import { reportForError } from '../../utils/errorReport'
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
 import type { ChatFolder } from '../../types'
 import type { Slot } from './types'
@@ -101,9 +102,16 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
   // Keyed on the stamped sessions: a worker dispatched meanwhile re-reads the count.
   const stamped = useAppSelector(state => conductors.map(key => `${key}:${state.dashboard.slots
     .filter(s => s.key !== key && (s.crew_root === key || s.mate_root === key)).map(s => s.key).sort().join(',')}`), shallowEqual)
+  // The rejection of each failed count read, for its notice's report.
+  const [workerCountErrors, setWorkerCountErrors] = useState<Record<string, unknown>>({})
   const workerCounts = useQuery({
     queryKey: ['folder-cleanup-close-preview', ...stamped],
-    queryFn: async () => Object.fromEntries(await Promise.all(conductors.map(async key => [key, await closeWorkerCount(key)] as const))),
+    queryFn: async () => {
+      const errors: Record<string, unknown> = {}
+      const counts = Object.fromEntries(await Promise.all(conductors.map(async key => [key, await closeWorkerCount(key, e => { errors[key] = e })] as const)))
+      setWorkerCountErrors(errors)
+      return counts
+    },
     enabled: conductors.length > 0,
     gcTime: 0,
   })
@@ -207,7 +215,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
                   {notes[i] && <div className="text-[11px] text-warn" data-testid="folder-cleanup-busy">{notes[i]}</div>}
                   {workerCountFailed(s.key) && (
                     // Wrapped, so the hand-off takes its own line in this narrow row.
-                    <ErrorNotice message={i18nT('pages.chatSidebar.worker_count_failed')} variant="inline" askAgent className="flex-wrap" messageClassName="grow basis-[calc(100%-2rem)]" testId="folder-cleanup-workers-error" />
+                    <ErrorNotice message={i18nT('pages.chatSidebar.worker_count_failed')} report={s.key in workerCountErrors ? reportForError(workerCountErrors[s.key]) : undefined} variant="inline" askAgent className="flex-wrap" messageClassName="grow basis-[calc(100%-2rem)]" testId="folder-cleanup-workers-error" />
                   )}
                 </div>
               )
@@ -229,7 +237,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
           : preview.isError
             ? (
               <span className="inline-flex items-center gap-2 flex-wrap">
-                <ErrorNotice message={i18nT('pages.chatSidebar.failed_to_load_preview')} variant="inline" askAgent testId="folder-cleanup-preview-error" />
+                <ErrorNotice message={i18nT('pages.chatSidebar.failed_to_load_preview')} report={reportForError(preview.error)} variant="inline" askAgent testId="folder-cleanup-preview-error" />
                 <Btn className="text-[12px] px-2 py-0.5" onClick={() => preview.refetch()}>{i18nT('pages.chatSidebar.retry')}</Btn>
               </span>
             )
@@ -255,7 +263,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
               </>)}
       </div>
       {notice && <div className="text-[12px] text-muted mb-2" role="status" data-testid="folder-cleanup-notice">{notice}</div>}
-      <ErrorNotice message={error} askAgent className="mb-2" testId="folder-cleanup-error" />
+      <ErrorNotice message={error} report={cleanup.error ? reportForError(cleanup.error) : undefined} askAgent className="mb-2" testId="folder-cleanup-error" />
       <div className="flex flex-wrap items-center gap-2 justify-end">
         {/* Disabled mid-run: closing the panel would not stop the run. */}
         <Btn className="text-[12px] px-3 py-1" disabled={cleanup.isPending} onClick={onClose}>{i18nT('pages.chatSidebar.cancel')}</Btn>

@@ -20,6 +20,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { SettingsCard, SettingsSection } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 const QK = ['defaultAgentMcpSets']
 const SETS = ['kirocrew-dashboard', 'kirocrew-debug'] as const
@@ -131,6 +132,7 @@ export function DefaultMcpGrantsSection() {
       {q.isError && (
         <ErrorNotice
           message={i18nT('pages.settings.defaultMcpGrantsSection.failed_to_load')}
+          report={reportForError(q.error)}
           askAgent
           className="mb-2"
           testId="default-mcp-grants-error"
@@ -157,6 +159,7 @@ export function DefaultMcpGrantsSection() {
         {cfgQ.isError && (
           <ErrorNotice
             message={i18nT('pages.settings.defaultMcpGrantsSection.failed_to_load_session_control')}
+            report={reportForError(cfgQ.error)}
             askAgent
             className="mb-2"
             testId="default-mcp-config-error"
@@ -197,6 +200,7 @@ export function DefaultMcpGrantsSection() {
             message={outcome.action === 'add'
               ? i18nT('pages.settings.defaultMcpGrantsSection.failed_add', { reason: outcome.reason })
               : i18nT('pages.settings.defaultMcpGrantsSection.failed_remove', { reason: outcome.reason })}
+            report={mut.error ? reportForError(mut.error) : undefined}
             onDismiss={() => setOutcome(null)}
             askAgent
             className="mt-2"

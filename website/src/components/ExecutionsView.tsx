@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react'
 import { api } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { errMessage } from '../utils/thunkError'
 import { isRunPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { usePagerFocus } from '../hooks/usePagerFocus'
@@ -38,7 +39,7 @@ export default function ExecutionsView({ selectedJobId }: { selectedJobId?: stri
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
   const pager = usePagerFocus()
-  const { data: jobsData, isError: jobsFailed } = useQuery({
+  const { data: jobsData, isError: jobsFailed, error: jobsError } = useQuery({
     queryKey: ['cron-jobs'],
     queryFn: () => api.crons().then(r => r.jobs || []),
   })
@@ -74,6 +75,7 @@ export default function ExecutionsView({ selectedJobId }: { selectedJobId?: stri
       variant="inline"
       askAgent
       testId="executions-jobs-error"
+      report={reportForError(jobsError)}
       className="mb-2"
       message={jobsFailed ? i18nT('components.executionsView.jobs_load_failed') : ''}
     />

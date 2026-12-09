@@ -75,7 +75,7 @@ export function PushSection() {
             {i18nT('pages.settings.notificationsPanel.push_blocked_hint')}
           </div>
         )}
-        {push.error && <ErrorNotice message={push.error} variant="inline" askAgent />}
+        {push.error && <ErrorNotice message={push.error} report={push.errorReport} variant="inline" askAgent />}
       </SettingsCard>
     </SettingsSection>
   )

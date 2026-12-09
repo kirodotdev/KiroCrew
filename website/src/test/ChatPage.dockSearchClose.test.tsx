@@ -438,10 +438,11 @@ describe('ChatPage – the history search is an on-demand tab of the side panel'
     // Only the search's own header (field and Cancel) shows: the strip is not drawn.
     expect(screen.getByTestId('side-panel-strip')).toHaveClass('!hidden')
     expect(screen.queryByTestId('chat-history-sheet')).toBeNull()
-    // It covers the chat's top bar too (title, bell, ⋯): truly full screen.
+    // It covers the chat's top bar too (title, bell, ⋯): truly full screen, below
+    // the offline band when one shows (--offline-band-h, 0 otherwise).
     const overlay = screen.getByTestId('side-panel-inline')
-    expect(overlay).toHaveClass('top-safe', 'z-[60]')
-    expect(overlay).not.toHaveClass('top-safe-offset-[42px]')
+    expect(overlay).toHaveClass('top-safe-offset-[var(--offline-band-h,0px)]', 'z-[60]')
+    expect(overlay).not.toHaveClass('top-safe-offset-[calc(42px_+_var(--offline-band-h,0px))]')
   })
 
   it('on a phone a panel opened normally sits below the top bar', async () => {
@@ -450,7 +451,7 @@ describe('ChatPage – the history search is an on-demand tab of the side panel'
     act(() => { store.dispatch(openActivityPanel()) })
     act(() => { openPanelView('chat-1', 'pins') })
     const overlay = await screen.findByTestId('side-panel-inline')
-    expect(overlay).toHaveClass('top-safe-offset-[42px]')
+    expect(overlay).toHaveClass('top-safe-offset-[calc(42px_+_var(--offline-band-h,0px))]')
   })
 
   it('on a desktop the Search tab sits in the drawn tab strip', async () => {

@@ -39,6 +39,7 @@ import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration, fmtUnit } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { Trans } from 'react-i18next'
 
@@ -275,7 +276,11 @@ function InstanceRow({
 export function InstancesPanel() {
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
-  const [actionErr, setActionErr] = useState<string | null>(null)
+  const [actionErrState, setActionErrState] = useState<{ message: string; report?: ErrorReport } | null>(null)
+  // `cause` is the failed gateway call behind the message, when there is one.
+  const setActionErr = useCallback((message: string | null, cause?: unknown) =>
+    setActionErrState(message === null ? null : { message, report: cause === undefined ? undefined : reportForError(cause) }), [])
+  const actionErr = actionErrState?.message ?? null
   const [diagNote, setDiagNote] = useState<{ kind: 'ok' | 'info' | 'warn'; text: string } | null>(null)
   const [connectedNote, setConnectedNote] = useState<string | null>(null)
   // True after the user toggles the feature flag but before a gateway restart —
@@ -290,7 +295,7 @@ export function InstancesPanel() {
     setActionErr(null)
     setDiagNote(null)
     setConnectedNote(null)
-  }, [])
+  }, [setActionErr])
 
   const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances() })
   // Keyed on the gateway's `instances_disabled` code, not the message text, so
@@ -328,7 +333,7 @@ export function InstancesPanel() {
         setActionErr(st.error || i18nT('pages.settings.instancesPanel.connection_did_not_complete_try_diagnose_for_det'))
       }
     },
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.connect_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.connect_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: () => reload(),
   })
   const disconnectMutation = useMutation({
@@ -338,7 +343,7 @@ export function InstancesPanel() {
     // warm iframe here, together with the backend clearing was_connected, makes
     // the header tab disappear (the tab strip keys on was_connected || warm).
     onSuccess: (_r, id) => dispatch(removeWarm(id)),
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.disconnect_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.disconnect_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: () => reload(),
   })
   const removeMutation = useMutation({
@@ -348,7 +353,7 @@ export function InstancesPanel() {
     },
     onMutate: clearNotices,
     onSuccess: (_r, id) => dispatch(removeWarm(id)),
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.remove_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: () => reload(),
   })
   const diagnoseMutation = useMutation({
@@ -361,7 +366,7 @@ export function InstancesPanel() {
       const kind = code === 'ok' ? 'ok' : code === 'not_connected' ? 'info' : 'warn'
       setDiagNote({ kind, text: `${id}: ${reason}` })
     },
-    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.diagnose_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: (e, id) => setActionErr(i18nT('pages.settings.instancesPanel.diagnose_failed', { id, error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
     onSettled: () => reload(),
   })
   // Toggle the instances.enabled config flag from the UI (no CLI). The change
@@ -374,7 +379,7 @@ export function InstancesPanel() {
       setRestartPending(true)
       reload()
     },
-    onError: e => setActionErr(i18nT('pages.settings.instancesPanel.update_setting_failed', { error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) })),
+    onError: e => setActionErr(i18nT('pages.settings.instancesPanel.update_setting_failed', { error: errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')) }), e),
   })
 
   const busy = connectMutation.isPending
@@ -410,7 +415,7 @@ export function InstancesPanel() {
         <Btn primary onClick={() => setEnabledMutation.mutate(true)} disabled={setEnabledMutation.isPending}>
           <Power className="lucide-inline" /> {setEnabledMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
         </Btn>
-        <ErrorNotice message={actionErr} askAgent className="mt-2" />
+        <ErrorNotice message={actionErr} report={actionErrState?.report} askAgent className="mt-2" />
         <p className="mt-2 text-[12px] text-muted">
           <Trans
             i18nKey="pages.settings.instancesPanel.enable_via_setting"
@@ -456,7 +461,7 @@ export function InstancesPanel() {
       {/* Action failures (connect / disconnect / remove / diagnose / toggle).
           `askAgent` is safe: every input on this page is either persisted (the
           crew records) or store-backed (the add form's values). */}
-      <ErrorNotice message={actionErr} onDismiss={() => setActionErr(null)} askAgent />
+      <ErrorNotice message={actionErr} report={actionErrState?.report} onDismiss={() => setActionErr(null)} askAgent />
       {/* A `warn` diagnosis is a failure report — its text is the backend's
           `diagnosis.reason` or the tunnel's `error` — so it goes through
           ErrorNotice. `ok` / `info` describe a state that has not gone wrong

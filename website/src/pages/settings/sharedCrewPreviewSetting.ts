@@ -40,5 +40,8 @@ export function useSharedCrewPreviewSetting({ poll = false }: { poll?: boolean }
     set: (enabled: boolean) => mutation.mutate(enabled),
     saving: mutation.isPending,
     saveFailed: mutation.isError,
+    /** The rejections behind `loadError` and `saveFailed`, for their notices' reports. */
+    loadErrorCause: query.error,
+    saveErrorCause: mutation.error,
   }
 }

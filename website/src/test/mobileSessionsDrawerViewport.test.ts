@@ -81,17 +81,18 @@ describe('mobile sessions drawer overlay', () => {
     // stay exactly where they were. Restating either in JS is what forced a
     // `calc(env(…))` string, which is neither testable in happy-dom nor a shape
     // the i18n literal gate accepts.
+    // Below the offline band too while one shows (`--offline-band-h`, 0 otherwise).
     expect(call, 'the safe-area top inset must stay on the className')
-      .toMatch(/top-safe-offset-\[42px\]/)
+      .toMatch(/top-safe-offset-\[calc\(42px_\+_var\(--offline-band-h,0px\)\)\]/)
     expect(call, 'the safe-area bottom inset must stay on the className')
       .toMatch(/bottom-safe(?![-\w])/)
-    expect(call, 'the vertical extent must not be restated in JS')
+    expect(call.split('calc(42px_+_var(--offline-band-h,0px))').join(''), 'the vertical extent must not be restated in JS')
       .not.toMatch(/\bcalc\(/)
     // …while the horizontal safe inset is untouched, as is the slide channel.
     // Two top edges: below the shell bar while this page draws its own title
     // row under it, the full safe-area height once that row lives IN the bar
     // (the phone single top bar). Both spell the safe inset as a class.
-    expect(call).toMatch(/mobile-sessions-overlay fixed \$\{titleInTopbar \? 'top-safe' : 'top-safe-offset-\[42px\]'\} bottom-safe left-safe/)
+    expect(call).toMatch(/mobile-sessions-overlay fixed \$\{titleInTopbar \? 'top-safe-offset-\[var\(--offline-band-h,0px\)\]' : 'top-safe-offset-\[calc\(42px_\+_var\(--offline-band-h,0px\)\)\]'\} bottom-safe left-safe/)
   })
 })
 

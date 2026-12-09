@@ -24,7 +24,7 @@ import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import { useAppSelector } from '../../../store'
 import { useSelectInstance } from '../../../hooks/useSelectInstance'
 import { Btn } from '../../../components/ui'
-import ErrorNotice from '../../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../../components/ErrorNotice'
 import { GUIDE_KEEP_CLEAR } from '../../../guide/trustRoot'
 import RemoteBehindBadge from '../../../components/RemoteBehindBadge'
 import Glass from '../../../components/Glass'
@@ -43,6 +43,7 @@ import { DOCK_CLEARANCE_PX, useComposerDockMetrics } from '../composerDockMetric
 import { ReadOnlyCodeCtx } from '../../../components/markdown/contexts'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
+import { recordError, reportForError, requestPath, type ErrorReport } from '../../../utils/errorReport'
 import { errMessage } from '../../../utils/thunkError'
 import type { ChatMessage, ChatSlot } from '../../../types'
 import { capsRetryInterval, closeCrewWindow, crewVersionMismatchText, markCrewWindowShown, readCrewDraft, subscribeCrewDraft, writeCrewDraft, type CrewWindowTarget } from './crewWindowStore'
@@ -166,6 +167,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // Live updates from the peer's event feed, held ONLY while this window is
   // open: the feed carries the peer's whole broadcast, not just this session.
   const [feedLost, setFeedLost] = useState(false)
+  // The feed goes through the gateway's peer proxy, so a lost feed is a gateway
+  // failure; EventSource carries no error to read, so it is recorded here.
+  const [feedLostReport, setFeedLostReport] = useState<ErrorReport | undefined>(undefined)
   const [feedGen, setFeedGen] = useState(0)
   useEffect(() => {
     if (!versionOk) return
@@ -195,7 +199,10 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // for good (CLOSED); a transient drop it retries by itself.
     es.onerror = () => {
       lost = true
-      if (es.readyState === EventSource.CLOSED) setFeedLost(true)
+      if (es.readyState === EventSource.CLOSED) {
+        setFeedLostReport(recordError({ source: 'api', message: i18nT('pages.chat.crewWindow.feed_lost_hint'), endpoint: requestPath(crewPeerUrl(instanceId, 'api/stream')) }))
+        setFeedLost(true)
+      }
     }
     es.addEventListener('slots', (e: MessageEvent) => {
       try {
@@ -605,9 +612,9 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // quiet column stays empty.
   const noticeLines: Array<[boolean, ReactNode]> = [
     // No hand-off: the composer below may hold an unsent draft. The capability read retries in place.
-    [picker.effortCapsFailed, <ErrorNotice key="effort" variant="inline" impact="partial" message={i18nT('pages.chatPage.effort_options_unavailable')} />],
+    [picker.effortCapsFailed, <ErrorNotice key="effort" variant="inline" impact="partial" message={i18nT('pages.chatPage.effort_options_unavailable')} report={reportForError(picker.effortCapsError)} />],
     [agentMode.readFailed.agents, <ErrorNotice key="roster" variant="inline" message={i18nT('components.agentSelector.roster_load_failed')} />],
-    [agentMode.readFailed.mode, <ErrorNotice key="mode" variant="inline" impact="partial" message={i18nT('pages.chat.crewWindow.mode_unknown', { name })} />],
+    [agentMode.readFailed.mode, <ErrorNotice key="mode" variant="inline" impact="partial" message={i18nT('pages.chat.crewWindow.mode_unknown', { name })} report={agentMode.modeReadError ? reportForError(agentMode.modeReadError) : undefined} />],
     [!connected, <div key="offline" className="text-muted">{i18nT('pages.chat.crewWindow.offline', { name })}</div>],
     [!!rewindTs, (
       <div key="rewind" className="flex items-center gap-2 text-muted">
@@ -661,8 +668,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           {/* No hand-off: the composer below may hold an unsent draft. */}
           {feedLost && (
             <div className="flex items-start gap-2">
-              <ErrorNotice title={i18nT('pages.chat.crewWindow.feed_lost', { name })} message={i18nT('pages.chat.crewWindow.feed_lost_hint')} />
-              <Btn onClick={() => { setFeedLost(false); setFeedGen(g => g + 1) }}>{i18nT('pages.chat.crewWindow.retry')}</Btn>
+              <ErrorNotice title={i18nT('pages.chat.crewWindow.feed_lost', { name })} message={i18nT('pages.chat.crewWindow.feed_lost_hint')} report={feedLostReport} />
+              <OnlineOnly message={i18nT('pages.chat.crewWindow.feed_lost_hint')} report={feedLostReport}><Btn onClick={() => { setFeedLost(false); setFeedGen(g => g + 1) }}>{i18nT('pages.chat.crewWindow.retry')}</Btn></OnlineOnly>
             </div>
           )}
           {!loadError && !detailQ.isPending && messages.length === 0 && <div className="text-muted">{i18nT('pages.chat.crewWindow.empty')}</div>}
@@ -724,6 +731,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             <ErrorNotice
               testId="crew-window-unreachable"
               message={i18nT('pages.chat.crewWindow.unreachable', { name })}
+              report={reportForError(action.error)}
               onDismiss={() => action.reset()}
               footer={<Btn onClick={() => selectInstance(instanceId)}>{i18nT('pages.chat.crewWindow.open_crew_dashboard', { name })}</Btn>}
             />

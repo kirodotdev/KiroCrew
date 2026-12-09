@@ -20,6 +20,7 @@ import { useImeGuard } from '../../hooks/useImeGuard'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { servedUploadMb } from '../../utils/fileTokens'
 import { pathBasename } from '../../utils/pathBasename'
+import { reportForError } from '../../utils/errorReport'
 import { pathForFile, canPickFolderNatively } from '../../lib/electron'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
@@ -1017,6 +1018,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                 variant="inline"
                 testId="sources-upload-limit-notice"
                 message={dashCfgError ? i18nT('pages.knowledge.sourcesList.max_file_size_unavailable') : ''}
+                report={dashCfgError ? reportForError(dashCfgError) : undefined}
               />
               {folderOpen && folderForm}
             </>
@@ -1069,6 +1071,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                 variant="inline"
                 testId="sources-web-page-hosts-error"
                 message={urlHostsUnavailable ? i18nT('pages.knowledge.sourcesList.web_page_hosts_unavailable') : ''}
+                report={kbConfigError ? reportForError(kbConfigError) : undefined}
               />
               <ErrorNotice
                 variant="inline"

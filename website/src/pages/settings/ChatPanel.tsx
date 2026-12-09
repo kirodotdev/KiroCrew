@@ -49,12 +49,13 @@ import { capRoleOther, clampRoleOther } from '../../lib/userProfile'
 
 import { i18nT } from '../../i18n/t'
 import { useProvider } from '../../providers'
-import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/modelListHealth'
+import { useModelsAuthRequired, useModelsDegradedReason, useModelsDegradedReport } from '../../providers/modelListHealth'
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
+import { reportForError } from '../../utils/errorReport'
 import { useAppSelector } from '../../store'
 import { GuideTrustRootProvider } from '../../guide/trustRoot'
 import { saveFailureText } from '../../api/apiError'
@@ -422,6 +423,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // availableModelsQ banner, since the dashboard/roster reads do not carry it.
   const kiroSignInRequired = useModelsAuthRequired(provider.id)
   const modelsDegradedReason = useModelsDegradedReason(provider.id)
+  const modelsDegradedReport = useModelsDegradedReport(provider.id)
   const kiroCliSignIn = useKiroCliSignInInTerminal()
   // Settings runs outside every chat, so the app-wide Terminal receiver answers.
   const kiroCliCanRun = useKiroCliCanRunHere(true)
@@ -455,7 +457,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             className="flex-1 min-w-[16rem]"
             {...loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)}
           />
-          <Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <OnlineOnly message={loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message).message}>
+            <Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          </OnlineOnly>
         </div>
       )}
       {(mcQ.isError || agentsQ.isError || resolvedQ.isError || optimizerResolvedQ.isError) && (
@@ -475,16 +479,21 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
             )}
           />
-          <Btn
-            onClick={() => {
-              if (mcQ.isError) mcQ.refetch()
-              if (agentsQ.isError) agentsQ.refetch()
-              if (resolvedQ.isError) resolvedQ.refetch()
-              if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
-            }}
-          >
-            {i18nT('pages.settings.chatPanel.retry')}
-          </Btn>
+          <OnlineOnly message={loadFailure(
+            i18nT('pages.settings.chatPanel.failed_to_load_config'),
+            [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
+          ).message}>
+            <Btn
+              onClick={() => {
+                if (mcQ.isError) mcQ.refetch()
+                if (agentsQ.isError) agentsQ.refetch()
+                if (resolvedQ.isError) resolvedQ.refetch()
+                if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
+              }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </Btn>
+          </OnlineOnly>
         </div>
       )}
       {(availableModelsQ.isError || availableModelsQ.isDegraded) && (
@@ -498,10 +507,16 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
             {...loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)}
+            report={availableModelsQ.error ? reportForError(availableModelsQ.error) : modelsDegradedReport}
           />
-          {kiroSignInRequired && <KiroCliSignInButton signIn={{ run: kiroCliSignIn.askToSignIn, command: kiroCliSignIn.command, canRun: kiroCliCanRun }} />}
           {kiroCliSignIn.dialog}
-          <Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <OnlineOnly
+            message={loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason).message}
+            report={availableModelsQ.error ? reportForError(availableModelsQ.error) : modelsDegradedReport}
+          >
+            {kiroSignInRequired && <KiroCliSignInButton signIn={{ run: kiroCliSignIn.askToSignIn, command: kiroCliSignIn.command, canRun: kiroCliCanRun }} />}
+            <Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          </OnlineOnly>
         </div>
       )}
     </>
@@ -1206,6 +1221,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice
             variant="inline"
             message={tipsQ.isError ? i18nT('pages.settings.chatPanel.failed_to_load_tips_preference') : null}
+            report={tipsQ.isError ? reportForError(tipsQ.error) : undefined}
           />
           {/* Feature-video cache. A READOUT, not a setting: whether the clips play
               at all is `feature_videos.enabled` on the backend, and this row only

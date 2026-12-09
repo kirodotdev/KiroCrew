@@ -7,6 +7,7 @@ import { api } from '../../api/client'
 import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { isBenignSupersededRetry } from '../../api/apiError'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { reportForError } from '../../utils/errorReport'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Glass } from '../../components/Glass'
 import type { SubagentActivity } from '../../types'
@@ -229,11 +230,14 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
   // below still resyncs the cards, but it can only hide a cancel that never
   // landed — it cannot tell the person it never landed.
   const [actionError, setActionError] = useState<string | null>(null)
+  // The refused call behind `actionError`, for its notice's report.
+  const [actionErrorCause, setActionErrorCause] = useState<unknown>(null)
   // A failed liveness read for a gone approval. Unlike a phantom-card sweep,
   // that read is what unblocks the composer and Reload, so a refusal is
   // reported rather than swallowed; the next successful read clears it. It
   // never settles the card: a failed read is not evidence of either outcome.
   const [livenessFailed, setLivenessFailed] = useState(false)
+  const [livenessError, setLivenessError] = useState<unknown>(null)
   // A spawn frame or a card's own re-read can settle the last gone approval
   // without this poll succeeding, so the flag would outlive the cards it was
   // about and greet the next refusal before any read for it had failed.
@@ -242,15 +246,17 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
   // console breadcrumb; it now surfaces on the chip.
   const stopAgent = useCallback((id: string, name: string) => {
     setActionError(null)
-    api.spawnDelete(id).catch(() => {
+    api.spawnDelete(id).catch((e: unknown) => {
       setActionError(i18nT('pages.chat.subagentProgressBar.stop_failed', { name }))
+      setActionErrorCause(e)
     })
   }, [])
   const stopAllMutation = useMutation({
     mutationFn: (targetSlot: string) => api.spawnStopAll(targetSlot),
     onMutate: () => setActionError(null),
-    onError: () => {
+    onError: (e) => {
       setActionError(i18nT('pages.chat.subagentProgressBar.stop_all_failed'))
+      setActionErrorCause(e)
     },
   })
   const stopAll = useCallback(() => {
@@ -283,11 +289,13 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
     // sibling. An all-benign race shows nothing: there was nothing to report.
     Promise.allSettled(failedIds.map(id => api.spawnRetry(id)))
       .then(results => {
-        const failed = results.filter(
-          r => r.status === 'rejected' && !isBenignSupersededRetry(r.reason),
-        ).length
+        const refused = results.filter(
+          (r): r is PromiseRejectedResult => r.status === 'rejected' && !isBenignSupersededRetry(r.reason),
+        )
+        const failed = refused.length
         if (failed > 0) {
           setActionError(i18nT('pages.chat.subagentProgressBar.retry_failed_error', { count: failed }))
+          setActionErrorCause(refused[0].reason)
         }
       })
       .finally(() => setRetrying(false))
@@ -336,7 +344,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
       if (activeListRef.current.some(isSpawnApprovalGone)) {
         read.then(
           () => { if (!cancelled) setLivenessFailed(false) },
-          () => { if (!cancelled) setLivenessFailed(true) },
+          (e: unknown) => { if (!cancelled) { setLivenessError(e); setLivenessFailed(true) } },
         )
       }
     }, 30_000)
@@ -452,6 +460,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
             <ErrorNotice
               variant="inline"
               message={i18nT('pages.chat.subagentProgressBar.liveness_check_failed')}
+              report={reportForError(livenessError)}
               askAgent
               testId="subagent-liveness-error"
             />
@@ -464,6 +473,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
             <ErrorNotice
               variant="inline"
               message={actionError}
+              report={actionErrorCause ? reportForError(actionErrorCause) : undefined}
               askAgent
               onDismiss={() => setActionError(null)}
               testId="subagent-action-error"

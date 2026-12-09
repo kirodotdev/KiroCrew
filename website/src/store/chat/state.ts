@@ -806,7 +806,8 @@ export interface ChatState {
   // menu, Cmd+W) reports it; the sidebar renders it. `historyWrite` is the
   // server's "still saving" refusal; anything else is a plain failed close.
   /** `title` is null for a found, untitled session; the notice localizes it at render. */
-  closeRefused: { key: string; title: string | null; reason: 'historyWrite' | 'failed' } | null
+  /** `report` is the refused close call's report (plain fields), for the notice. */
+  closeRefused: { key: string; title: string | null; reason: 'historyWrite' | 'failed'; report?: ErrorReport } | null
 }
 
 export const initialState: ChatState = {

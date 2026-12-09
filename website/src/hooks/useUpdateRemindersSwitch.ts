@@ -17,20 +17,25 @@ import { i18nT } from '../i18n/t'
 import { UPDATE_REMINDERS_CONFIG_KEY, UPDATE_REMINDERS_PATH, useSavedUpdateReminders } from './useUpdateReminders'
 import type { SwitchState } from './useGatewayAutoUpdate'
 import { saveFailureText } from '../api/apiError'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 
 export function useUpdateRemindersSwitch(): SwitchState {
   const qc = useQueryClient()
   const q = useSavedUpdateReminders()
   const { shown, mutationOpts } = useOptimisticConfigPaths(qc)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveReport, setSaveReport] = useState<ErrorReport>()
   const save = useMutation(mutationOpts<boolean>({
     queryKey: UPDATE_REMINDERS_CONFIG_KEY,
     mutationFn: next => api.patchConfig(UPDATE_REMINDERS_PATH, next),
     path: () => UPDATE_REMINDERS_PATH,
     displayValue: next => next,
     applyToCache: (cached, next) => setConfigPathValue(cached, UPDATE_REMINDERS_PATH, next),
-    onFailure: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.aboutPanel.update_reminders_save_failed'))),
-    onSupersede: () => setSaveError(null),
+    onFailure: (err: unknown) => {
+      setSaveReport(reportForError(err))
+      setSaveError(saveFailureText(err, i18nT('pages.settings.aboutPanel.update_reminders_save_failed')))
+    },
+    onSupersede: () => { setSaveError(null); setSaveReport(undefined) },
   }))
   const readFailed = failedWithNoData(q)
   // A save in flight: the switch shows the click, so no read notice applies.
@@ -43,5 +48,6 @@ export function useUpdateRemindersSwitch(): SwitchState {
     readError: q.error ?? undefined,
     set: next => save.mutate(next),
     saveError,
+    saveReport: saveError ? saveReport : undefined,
   }
 }

@@ -430,6 +430,7 @@ export function LaunchFormCard({
                 message={i18nT(identityChosen
                   ? 'pages.settings.remoteCrewPanel.identity_unknown_chosen'
                   : 'pages.settings.remoteCrewPanel.identity_lookup_failed')}
+                report={reportForError(identityQuery.error)}
                 askAgent
               />
             </>

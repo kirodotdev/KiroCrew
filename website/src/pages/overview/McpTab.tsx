@@ -42,7 +42,7 @@ import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { copyWithOutcome } from '../../utils/clipboard'
 import { SECRETS_GUIDE_ROUTING_URL } from '../../utils/docsLink'
-import { recordError, type ErrorReport } from '../../utils/errorReport'
+import { recordError, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { safeGetSessionItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { guideAnchor } from '../../uiLocations/targetRegistry'
 async function fetchServers(): Promise<McpServer[]> {
@@ -1338,12 +1338,12 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     /* The pressed Test failed, so no probe ran: the wording says the
                        row's status is the last check's. In the wide cell, wrapping its
                        hand-off under the text, so it neither breaks mid-word nor clips. */
-                    <ErrorNotice variant="inline" className="flex-wrap" message={i18nT('pages.overview.mcpTab.test_server_failed')} testId="mcp-test-server-failed" askAgent />
+                    <ErrorNotice variant="inline" className="flex-wrap" message={i18nT('pages.overview.mcpTab.test_server_failed')} report={reportForError(testOne.error)} testId="mcp-test-server-failed" askAgent />
                   )}
                   {resetFailures.isError && resetFailures.variables === s.name && (
                     /* Retry server failed at the clear or at the probe after it, so the
                        row shows the last check's status: say so, like Test does. */
-                    <ErrorNotice variant="inline" className="flex-wrap" message={i18nT('pages.overview.mcpTab.retry_server_failed')} testId="mcp-retry-server-failed" askAgent />
+                    <ErrorNotice variant="inline" className="flex-wrap" message={i18nT('pages.overview.mcpTab.retry_server_failed')} report={reportForError(resetFailures.error)} testId="mcp-retry-server-failed" askAgent />
                   )}
                   {s.tempRefusals?.map(r => (
                     /* The probe still answered with the managed temp, so the status

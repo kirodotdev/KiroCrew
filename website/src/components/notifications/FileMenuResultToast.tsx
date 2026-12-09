@@ -67,7 +67,7 @@ export default function FileMenuResultToast() {
 export function FileMenuResultToastFrame() {
   return (
     <div data-testid="file-menu-result-toast-frame"
-      className="fixed z-[59] pointer-events-none top-safe-offset-1 right-safe-offset-3 left-safe-offset-3 sm:left-auto sm:w-[340px]">
+      className="fixed z-[59] pointer-events-none top-safe-offset-[calc(0.25rem_+_var(--offline-band-h,0px))] right-safe-offset-3 left-safe-offset-3 sm:left-auto sm:w-[340px]">
       <FileMenuResultToast />
     </div>
   )

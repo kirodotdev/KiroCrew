@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 
 /** Decode a base64url VAPID key into the BufferSource applicationServerKey wants.
  *  Backed by an explicit ArrayBuffer (not the ArrayBufferLike a bare
@@ -85,6 +86,8 @@ export interface PushSubscriptionState {
   busy: boolean
   /** Last error message, or null. */
   error: string | null
+  /** The failed gateway call behind `error`, when there is one. */
+  errorReport?: ErrorReport
   subscribe: () => Promise<void>
   unsubscribe: () => Promise<void>
 }
@@ -103,6 +106,8 @@ export function usePushSubscription(): PushSubscriptionState {
   const [subscribed, setSubscribed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The failed gateway call behind `error`, when there is one (a browser refusal has none).
+  const [errorReport, setErrorReport] = useState<ErrorReport>()
 
   // Reflect any existing subscription on mount (no gesture needed to read).
   useEffect(() => {
@@ -135,6 +140,7 @@ export function usePushSubscription(): PushSubscriptionState {
     }
     setBusy(true)
     setError(null)
+    setErrorReport(undefined)
     try {
       const permission = await Notification.requestPermission()
       if (permission !== 'granted') {
@@ -180,9 +186,10 @@ export function usePushSubscription(): PushSubscriptionState {
         throw e
       })
       setSubscribed(true)
-    } catch {
+    } catch (e) {
       // The browser's push-service text is not actionable for the user; the
       // catalog string says what to do next.
+      setErrorReport(reportForError(e))
       setError(i18nT('pages.settings.notificationsPanel.push_error_subscribe'))
     } finally {
       setBusy(false)
@@ -193,6 +200,7 @@ export function usePushSubscription(): PushSubscriptionState {
     if (!supported) return
     setBusy(true)
     setError(null)
+    setErrorReport(undefined)
     try {
       const reg = await serviceWorkerReady()
       const sub = await reg.pushManager.getSubscription()
@@ -217,5 +225,5 @@ export function usePushSubscription(): PushSubscriptionState {
     }
   }, [supported])
 
-  return { supported, needsInstall, subscribed, busy, error, subscribe, unsubscribe }
+  return { supported, needsInstall, subscribed, busy, error, errorReport, subscribe, unsubscribe }
 }

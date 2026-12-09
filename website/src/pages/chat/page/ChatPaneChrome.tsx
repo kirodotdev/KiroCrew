@@ -157,7 +157,7 @@ export default function ChatPaneChrome({
           overlapping tap targets on the app's primary exit. A host that
           embeds one scoped conversation has no sessions list to open. */}
       {isMobile && !embedded && !sidebarOpen && !inlineSidePanelShowing && !titleInTopbar && !(activeSlot && (messages.length > 0 || slotRunning)) && (
-        <div className="fixed top-safe-offset-[42px] left-safe ml-2 z-10">
+        <div className="fixed top-safe-offset-[calc(42px_+_var(--offline-band-h,0px))] left-safe ml-2 z-10">
           <button className="mc-touch-hit p-2 rounded-lg text-muted hover:text-text bg-bg-elevated border border-border shadow-sm cursor-pointer" onClick={openSidebar} aria-label={i18nT('pages.chatPage.toggle_sessions')}>
             {/* Same glyph as the desktop toggle: a control is named by the SURFACE
                 it opens, and this opens the sessions panel. Solid rather than

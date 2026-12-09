@@ -89,7 +89,7 @@ import { relayPaneBridge } from '../lib/relayCrewPanes'
 import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_INSET_PX, winDragReservePx } from '../lib/electron'
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, PANE_SLOT_HINT_PARAM, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { OnlineOnly } from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
@@ -1885,14 +1885,14 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                   testId="instances-viewport-panel-error"
                 />
               )}
-              <button
+              <OnlineOnly message={panelError} report={panelReport ?? undefined}><button
                 type="button"
                 disabled={panelConnecting}
                 onClick={() => retry(activeId)}
                 className="mt-1 inline-flex items-center gap-1.5 text-xs py-1.5 px-3.5 rounded-md bg-accent text-accent-fg disabled:opacity-60"
               >
                 <RefreshCw size={13} className={panelConnecting ? 'animate-spin' : ''} /> {i18nT('components.instancesViewport.retry')}
-              </button>
+              </button></OnlineOnly>
               {/* Retry stays primary — a momentary drop is worth one press. The
                   agent hand-off (inside the ErrorNotice above) is the other half:
                   a first connect fails on SSH config, a remote gateway that is

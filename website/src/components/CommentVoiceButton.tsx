@@ -6,6 +6,7 @@ import { useVoiceInput, voiceInputSupported } from '../hooks/useVoiceInput'
 import { subscribeTranscripts } from '../hooks/voiceTranscriptInbox'
 import { readMicOwner, setMicOwner, sttCanStream, subscribeMic, type SttConfig } from '../chat-core/composer/useComposerVoice'
 import { i18nT } from '../i18n/t'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 
 /**
  * Dictate into a comment box: press to record, press again to stop, and the
@@ -33,7 +34,7 @@ interface Props {
   onText: (text: string) => void
   /** A dictation of this button ended in failure (a message), or a new one
    *  started (null). The host shows it with `ErrorNotice` beside its box. */
-  onError?: (message: string | null) => void
+  onError?: (message: string | null, report?: ErrorReport) => void
   disabled?: boolean
   className?: string
 }
@@ -45,12 +46,18 @@ export function CommentVoiceButton(props: Props) {
   return useContext(QueryClientContext) != null ? <CommentVoiceButtonInner {...props} /> : null
 }
 
+/** Hands the host a failure, with its gateway report only when there is one. */
+function reportFailure(onError: Props['onError'], message: string, report: ErrorReport | undefined): void {
+  if (report) onError?.(message, report)
+  else onError?.(message)
+}
+
 function CommentVoiceButtonInner({ onText, onError, disabled, className = '' }: Props) {
   const id = useId()
   const slot = SLOT_PREFIX + id
   // While the settings load, the button stays hidden. A failed read hides it
   // too, and says so once through the host's notice.
-  const { data: cfg, isError: cfgFailed } = useQuery({
+  const { data: cfg, isError: cfgFailed, error: cfgError } = useQuery({
     queryKey: ['sttConfig'],
     queryFn: () => api.sttConfig() as Promise<SttConfig>,
   })
@@ -59,8 +66,8 @@ function CommentVoiceButtonInner({ onText, onError, disabled, className = '' }: 
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
   useEffect(() => {
-    if (cfgFailed && !cfg) onErrorRef.current?.(i18nT('components.commentVoiceButton.settings_unavailable'))
-  }, [cfgFailed, cfg])
+    if (cfgFailed && !cfg) reportFailure(onErrorRef.current, i18nT('components.commentVoiceButton.settings_unavailable'), reportForError(cfgError))
+  }, [cfgFailed, cfg, cfgError])
   // A streaming final can arrive after unmount; it belongs to a box that is gone.
   const aliveRef = useRef(true)
   const deliver = useCallback((text: string, sid: string | null) => {
@@ -75,18 +82,19 @@ function CommentVoiceButtonInner({ onText, onError, disabled, className = '' }: 
   // From this button's press until its dictation is over. Only then is the
   // engine's error this button's: the inbox also broadcasts chat failures.
   const [mine, setMine] = useState(false)
-  const { recording, transcribing, sessionOwner, error, clearError } = voice
+  const { recording, transcribing, sessionOwner, error, clearError, keptRecording } = voice
   useEffect(() => {
     // Let go of the lock once this button's capture and transcription are over.
     if (readMicOwner() === id && !startingRef.current && !recording && !transcribing) setMicOwner(null)
     if (!mine || startingRef.current || recording || sessionOwner === slot) return
     setMine(false)
     if (error) {
-      onErrorRef.current?.(error)
+      // A kept recording carries the gateway failure behind it; a mic failure has none.
+      reportFailure(onErrorRef.current, error, keptRecording?.report)
       // The comment box offers no Retry, so the failed audio is let go too.
       clearError()
     }
-  }, [tick, mine, id, slot, recording, transcribing, sessionOwner, error, clearError])
+  }, [tick, mine, id, slot, recording, transcribing, sessionOwner, error, clearError, keptRecording])
   // Closing the box (or moving it to another target) discards a dictation
   // that is starting, recording or still streaming its final. A layout cleanup,
   // so it runs before the engine's own unmount, which would otherwise finish

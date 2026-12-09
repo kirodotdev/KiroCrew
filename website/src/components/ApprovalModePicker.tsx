@@ -10,6 +10,7 @@ import { changeApprovalMode } from '../store/dashboardSlice'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import { safeSetItem } from '../utils/safeStorage'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { settingsPath } from './settingsPath'
@@ -209,9 +210,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // `disabled_approval_modes` is still undefined and every mode renders: without
   // this the click does nothing at all, silently.
   const [policyRefused, setPolicyRefused] = useState('')
+  // The failure behind a remote write's refusal, which may be a dropped link rather than policy.
+  const [policyRefusedReport, setPolicyRefusedReport] = useState<ErrorReport | undefined>(undefined)
   // Why turning Approve for me on failed (a running turn, a refused write, the
   // network): shown in the menu, which re-opens, so the click never does nothing.
   const [approveForMeFailed, setApproveForMeFailed] = useState('')
+  // The gateway's refusal behind `approveForMeFailed`: its translated text matches no recorded failure.
+  const [approveForMeFailedReport, setApproveForMeFailedReport] = useState<ErrorReport | undefined>(undefined)
   const approveForMeFailedId = useId()
   const [afmDetailsOpen, setAfmDetailsOpen] = useState(false)
   const afmDetailsId = useId()
@@ -310,13 +315,15 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
 
   const pick = (m: ApprovalModeKey) => {
     setPolicyRefused('')
+    setPolicyRefusedReport(undefined)
     setApproveForMeFailed('')
+    setApproveForMeFailedReport(undefined)
     setYoloAckSaveFailed(false)
     if (remote) {
       // YOLO is never offered remotely. Every other pick is written, even one
       // matching the shown mode: an earlier pick may still be on its way.
       if (m !== 'yolo' && m !== 'approve_for_me') {
-        remote.write(m).catch(() => { setPolicyRefused(m); onOpenChange(true) })
+        remote.write(m).catch((e: unknown) => { setPolicyRefusedReport(reportForError(e)); setPolicyRefused(m); onOpenChange(true) })
       }
       closingFromPickRef.current = true
       onOpenChange(false)
@@ -330,6 +337,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         const body = e instanceof ApiError ? e.body : ''
         let code = ''
         try { code = JSON.parse(body || '{}')?.code ?? '' } catch { /* not JSON */ }
+        setApproveForMeFailedReport(reportForError(e))
         if (code === 'mode_disabled_by_policy') setPolicyRefused(m)
         else if (code === 'turn_in_flight') setApproveForMeFailed(i18nT('components.approvalModePicker.approve_for_me_busy'))
         else if (code === 'approve_for_me_not_owners') setApproveForMeFailed(i18nT('components.approvalModePicker.approve_for_me_not_owners'))
@@ -483,6 +491,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               variant="inline"
               className="px-2 py-1.5"
               message={i18nT('components.approvalModePicker.mode_disabled_by_policy')}
+              report={policyRefusedReport}
             />
             <ErrorNoticeMenuItem
               Item={DropdownMenuItem}
@@ -498,6 +507,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               variant="inline"
               className="px-2 py-1.5"
               message={approveForMeFailed}
+              report={approveForMeFailedReport}
             />
             <ErrorNoticeMenuItem
               Item={DropdownMenuItem}

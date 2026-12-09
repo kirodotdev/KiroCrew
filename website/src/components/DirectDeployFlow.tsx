@@ -9,7 +9,7 @@ import { useState } from 'react'
 import { AlertTriangle, Check, Copy, ExternalLink, Rocket } from 'lucide-react'
 import PublicPublishAckModal from './PublicPublishAckModal'
 import ErrorDetails from './ErrorDetails'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { OnlineOnly } from './ErrorNotice'
 import { Btn } from './ui'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { copyToClipboard } from '../utils/clipboard'
@@ -38,11 +38,11 @@ export default function DirectDeployFlow({
           permanent needs no infrastructure at all, and the install command is
           exact. The stack names live behind Details. */}
       {phase.kind === 'refused' && phase.refusal.code === 'reaper_required' && (
-        <div className="mt-2 flex flex-col gap-2 rounded border border-warn/30 bg-warn-subtle p-2.5">
+        <OnlineOnly message={phase.refusal.error} report={phase.report}><div className="mt-2 flex flex-col gap-2 rounded border border-warn/30 bg-warn-subtle p-2.5">
           {/* Through ErrorNotice, not a hand-written box: it carries the
               structured surface and the agent hand-off a dead-end error needs
               (errors-use-error-notice, blocking for new tsx files). */}
-          <ErrorNotice variant="inline" message={phase.refusal.error} askAgent />
+          <ErrorNotice variant="inline" message={phase.refusal.error} report={phase.report} askAgent />
           <div className="flex gap-2 flex-wrap">
             <Btn primary onClick={() => {
               // Re-ACKNOWLEDGE rather than confirm. The exposure window is part
@@ -67,7 +67,7 @@ export default function DirectDeployFlow({
             <Btn onClick={reset} className="border-border-strong bg-bg-elevated">{i18nT('components.publishHub.cancel')}</Btn>
           </div>
           <ErrorDetails details={phase.refusal.details} remediation={phase.refusal.remediation} />
-        </div>
+        </div></OnlineOnly>
       )}
 
       {/* No built static root: this flow cannot publish the app at all. The
@@ -75,7 +75,7 @@ export default function DirectDeployFlow({
           only explains why. */}
       {phase.kind === 'refused' && phase.refusal.code === 'webapp_root_unavailable' && (
         <div className="mt-2 flex flex-col gap-1.5 rounded border border-border bg-bg p-2.5">
-          <ErrorNotice variant="inline" message={phase.refusal.error} askAgent />
+          <ErrorNotice variant="inline" message={phase.refusal.error} report={phase.report} askAgent />
           <ErrorDetails details={phase.refusal.details} remediation={phase.refusal.remediation} />
         </div>
       )}
@@ -84,7 +84,7 @@ export default function DirectDeployFlow({
           button there would teach the user to click past the one refusal that
           does not bend. */}
       {phase.kind === 'scan-blocked' && (
-        <div className="mt-2 flex flex-col gap-2 rounded border border-warn/30 bg-warn-subtle p-2.5">
+        <OnlineOnly message={phase.block.findings} report={phase.report}><div className="mt-2 flex flex-col gap-2 rounded border border-warn/30 bg-warn-subtle p-2.5">
           {/* Through ErrorNotice like every sibling refusal in this file, so the
               scan rejection carries the same structured hand-off: a secret the
               scanner found is exactly the case where a reader wants the agent's
@@ -93,6 +93,7 @@ export default function DirectDeployFlow({
             variant="inline"
             title={i18nT('components.publishHub.scan_blocked_finding', { count: phase.block.count })}
             message={phase.block.findings}
+            report={phase.report}
             messageClassName="whitespace-pre-line"
             askAgent
           />
@@ -124,12 +125,12 @@ export default function DirectDeployFlow({
               <Btn onClick={reset} className="border-border-strong bg-bg-elevated">{i18nT('components.publishHub.cancel')}</Btn>
             </div>
           )}
-        </div>
+        </div></OnlineOnly>
       )}
 
       {phase.kind === 'failed' && (
         <div className="mt-2">
-          <ErrorNotice message={phase.message} onDismiss={reset} askAgent />
+          <ErrorNotice message={phase.message} report={phase.report} onDismiss={reset} askAgent />
         </div>
       )}
 

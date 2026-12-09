@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query'
 import ErrorNotice from '../components/ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { cardsApi, type CrewmateImportFiles } from '../api/cards'
+import { reportForError } from '../utils/errorReport'
 import { CardRow, type KindBodyProps } from './kindBodies'
 
 // A failed card can be retried, so its staged copy is still kept.
@@ -41,7 +42,7 @@ export function ImportFilesBody({ card }: KindBodyProps) {
   if (error) {
     return (
       <CardRow label={i18nT('components.changeCards.field_carried_files')}>
-        <ErrorNotice message={i18nT('components.changeCards.carried_unavailable')} testId="import-files-unavailable" askAgent />
+        <ErrorNotice message={i18nT('components.changeCards.carried_unavailable')} report={reportForError(error)} testId="import-files-unavailable" askAgent />
       </CardRow>
     )
   }

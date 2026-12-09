@@ -22,6 +22,7 @@ import type { ArtifactComment } from '../types'
 
 import { i18nT } from '../i18n/t'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
+import { reportForError } from '../utils/errorReport'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { useFrameSrc } from '../hooks/useFrameSrc'
 import { useFrameAliveRecovery } from '../hooks/useFrameAliveRecovery'
@@ -268,7 +269,7 @@ export default function RemoteArtifactDetailPage() {
   // A gateway-served document, not a `blob:` URL — the same reason the artifact
   // and widget frames moved: some WebKit-based in-app browsers refuse a blob
   // load outright and can take the whole page down with it.
-  const { url: blobUrl, failed, pending, retry } = useSandboxDoc(srcdoc)
+  const { url: blobUrl, failed, error: mintError, pending, retry } = useSandboxDoc(srcdoc)
   // Later documents replace the first in place (hooks/useFrameSrc.ts).
   const frameSrc = useFrameSrc(iframeRef, blobUrl)
   // The browser can reload this frame by itself onto its spent url: re-mint when
@@ -565,6 +566,7 @@ export default function RemoteArtifactDetailPage() {
                         testId="remote-artifact-silent-mint-error"
                         className="min-w-0"
                         message={i18nT('components.artifactBody.could_not_render')}
+                        report={reportForError(mintError)}
                       />
                     ) : (
                       // Silent load (or a re-mint in flight): a frame that did

@@ -109,7 +109,7 @@ export default function AgentSwitchNoticeBanner({ notice }: { notice: AgentSwitc
     }
   }
   return (
-    <div role={notice.error ? undefined : 'status'} data-testid="agent-switch-notice" className="fixed z-[70] top-safe-offset-14 left-safe-offset-4 right-safe-offset-4 sm:left-auto sm:w-[440px] bg-bg-elevated border rounded-lg p-3 flex items-start gap-3 shadow-xl animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
+    <div role={notice.error ? undefined : 'status'} data-testid="agent-switch-notice" className="fixed z-[70] top-safe-offset-[calc(3.5rem_+_var(--offline-band-h,0px))] left-safe-offset-4 right-safe-offset-4 sm:left-auto sm:w-[440px] bg-bg-elevated border rounded-lg p-3 flex items-start gap-3 shadow-xl animate-rise" style={{ borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}>
       {/* Wraps so the new-chat button moves under the text on a narrow screen
           instead of crushing it; the dismiss X keeps its own column. */}
       <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-3 gap-y-2">

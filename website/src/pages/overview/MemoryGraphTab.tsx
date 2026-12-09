@@ -6,7 +6,7 @@ import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
 import { Btn, Card, CardTitle } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { fmtNumber } from '../../i18n/format'
@@ -1677,7 +1677,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   if (failed) return withDetail(<Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {pic.refreshing ? <GraphLoading progress={pic.bar} steps={pic.steps} />
       : <ErrorNotice askAgent testId="memory-graph-load-error" {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)} messagePlacement="below" className="w-full" />}
-    <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
+    <OnlineOnly message={noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error).message}><Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn></OnlineOnly>
   </div>{detailRoom}</Card>)
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.

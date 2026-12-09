@@ -263,7 +263,7 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
       </div>
       {reveal.error && (
         <div className="px-3 py-2 border-b border-border">
-          <ErrorNotice variant="inline" className="whitespace-normal" message={reveal.error} askAgent onDismiss={reveal.clear} testId="files-home-reveal-error" />
+          <ErrorNotice variant="inline" className="whitespace-normal" message={reveal.error} report={reveal.report} askAgent onDismiss={reveal.clear} testId="files-home-reveal-error" />
         </div>
       )}
       {externalCheckError && !externalCheckDismissed && (

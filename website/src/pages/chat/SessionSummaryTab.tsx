@@ -3,12 +3,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronRight, ChevronUp, ListChecks, ListTree, RefreshCw, Clock, RotateCcw, MoveUpRight, Sparkles, Loader2 } from 'lucide-react'
 
 import { api, ApiError } from '../../api/client'
-import { parseErrorCode } from '../../utils/errorReport'
+import { parseErrorCode, reportForError } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 import { fmtRelative } from '../../i18n/format'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { Btn, PanelSectionHeader } from '../../components/ui'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { useAppSelector } from '../../store'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import {
@@ -451,16 +451,17 @@ export default function SessionSummaryTab({ slot }: { slot: string }) {
         <ErrorNotice
           title={i18nT('pages.chat.sessionSummary.failed_title')}
           message={i18nT('pages.chat.sessionSummary.failed')}
+          report={reportForError(error)}
           askAgent
           className="w-full max-w-[420px]"
         />
-        <Btn
+        <OnlineOnly message={i18nT('pages.chat.sessionSummary.failed')} report={reportForError(error)}><Btn
           onClick={() => refetch()}
           className="mt-1 text-[12px] border-border-strong bg-card"
         >
           <RefreshCw className={`lucide-inline ${isFetching ? 'animate-spin' : ''}`} />
           {i18nT('pages.chat.sessionSummary.retry')}
-        </Btn>
+        </Btn></OnlineOnly>
       </Centered>
     )
   }

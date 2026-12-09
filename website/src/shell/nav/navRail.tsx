@@ -458,7 +458,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
                 key="mobile-nav-drawer"
                 ref={mobileNavPanelRef}
                 style={{ width: MOBILE_NAV_WIDTH, x: mobileNavX }}
-                className="bg-bg-elevated border border-border rounded-xl flex flex-col mx-2 mt-2 mb-2 shadow-sm z-50 overflow-hidden fixed top-safe left-safe bottom-safe"
+                className="bg-bg-elevated border border-border rounded-xl flex flex-col mx-2 mt-2 mb-2 shadow-sm z-50 overflow-hidden fixed top-safe-offset-[var(--offline-band-h,0px)] left-safe bottom-safe"
                 role="navigation"
                 aria-label={i18nT('app.main_navigation')}
                 // Drawn over the page with a scrim behind it: while OPEN a chat

@@ -21,6 +21,7 @@ import { SettingsToggle } from '../../components/settings'
 import { CREWMATE_THREADS_CONFIG_KEY } from '../../hooks/useCrewmateThreadsFlag'
 import { i18nT } from '../../i18n/t'
 import { saveFailureText } from '../../api/apiError'
+import { reportForError } from '../../utils/errorReport'
 
 type KirocrewConfigShape = { dashboard?: { crewmate_threads?: boolean } }
 
@@ -58,6 +59,7 @@ export function ReplyThreadsRow() {
       {cfgQ.isError && (
         <ErrorNotice
           message={i18nT('pages.settings.crewmatesSection.failed_to_load')}
+          report={reportForError(cfgQ.error)}
           askAgent
           className="mt-2"
           testId="crewmates-config-error"

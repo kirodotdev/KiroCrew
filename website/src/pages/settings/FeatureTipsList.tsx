@@ -8,6 +8,7 @@ import { tipActionRoute } from '../../components/TipCard'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { localizedTip } from '../../utils/curatedTips'
+import { reportForError } from '../../utils/errorReport'
 
 /**
  * Settings → Chat → Discovery: every curated tip, dismissed ones included, so a
@@ -22,7 +23,7 @@ export function FeatureTipsList() {
   // No hand-off: ChatPanel's `localRoleOther` / `localBudget` / `localKeepChars`
   // drafts would be unmounted by the navigation.
   if (q.isError) {
-    return <ErrorNotice variant="inline" message={i18nT('pages.settings.featureTipsList.failed_to_load')} />
+    return <ErrorNotice variant="inline" message={i18nT('pages.settings.featureTipsList.failed_to_load')} report={reportForError(q.error)} />
   }
   const tips = q.data?.tips ?? []
   if (!tips.length) return null

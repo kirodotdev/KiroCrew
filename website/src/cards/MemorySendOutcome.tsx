@@ -21,6 +21,7 @@ import { i18nT } from '../i18n/t'
 import type { Card } from '../api/cards'
 import { REASON_KEYS } from '../lib/memoryCopyReasons'
 import type { MemoryCopyReason } from '../types/memoryEditing'
+import { reportForError } from '../utils/errorReport'
 import { useCardAuthor } from './cardAuthor'
 import { memoryRows } from './MemoryChangesBody'
 
@@ -93,6 +94,7 @@ export function MemorySendOutcome({ card }: { card: Card }) {
   const readError = (
     <ErrorNotice impact="partial" className="mt-2" testId="change-card-send-read-error"
       message={jobs.isError && !notices.isClosed(readKey, 1) ? i18nT('components.changeCards.send_outcome_unread') : ''}
+      report={reportForError(jobs.error)}
       onDismiss={() => notices.close(readKey, 1)}
       actions={(
         <button type="button" aria-disabled={jobs.isFetching || undefined} data-testid="change-card-send-read-retry"

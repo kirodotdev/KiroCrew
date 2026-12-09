@@ -19,6 +19,7 @@ import ErrorNotice from './ErrorNotice'
 import { Btn } from './ui'
 import { useTerminalSearch } from '../hooks/useTerminalSearch'
 import { copyToClipboard } from '../utils/clipboard'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { attachOsc52Copy, type Osc52CopyHandle } from '../lib/terminalOsc52'
 
 import { i18nT } from '../i18n/t'
@@ -371,6 +372,7 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
     }
   }, [sessionId])
   const [sending, setSending] = useState<'idle' | 'busy' | 'failed'>('idle')
+  const [sendReport, setSendReport] = useState<ErrorReport | undefined>(undefined)
   const toolbarRef = useRef<HTMLDivElement>(null)
   // The soft keys exist for one reason — no physical keyboard.
   const touchDevice = useIsTouchDevice()
@@ -686,7 +688,8 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
       })
       if (!res.ok) throw new Error(`redact ${res.status}`)
       redacted = (await res.json()).text
-    } catch {
+    } catch (e) {
+      setSendReport(reportForError(e))
       setSending('failed')
       return // keep the selection + toolbar so the user can retry
     }
@@ -932,6 +935,7 @@ function TerminalView({ sessionId, cwd, remoteSlot, chatSlot, visible, onSendToC
               variant="inline"
               askAgent
               testId="cli-panel-send-error"
+              report={sendReport}
               className="basis-full px-2 pb-1"
               message={i18nT('components.cliPanel.redaction_failed_retry')}
             />

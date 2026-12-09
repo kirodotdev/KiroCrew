@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 import type { StatusData } from '../types'
+import { reportForError } from '../utils/errorReport'
 import ErrorNotice from './ErrorNotice'
 
 /** Re-read the data home's owner at most once a minute while a reader is mounted. */
@@ -62,7 +63,7 @@ export function DataHomeOwnerNotice({ home, owner, helpUrl, testId = 'data-home-
 
 /** The same notice, shown only while `/api/status` reports the problem. */
 export function DataHomeOwnerStatusNotice() {
-  const { data, isError } = useQuery({
+  const { data, isError, error } = useQuery({
     queryKey: ['data-home-access'],
     queryFn: async () => ((await api.status()) as StatusData).data_home_access ?? null,
     staleTime: DATA_HOME_ACCESS_STALE_MS,
@@ -74,6 +75,7 @@ export function DataHomeOwnerStatusNotice() {
             hand-off would navigate away and discard it; the read retries in place. */}
         <ErrorNotice
           message={i18nT('components.dataHomeOwnerNotice.check_failed')}
+          report={reportForError(error)}
           variant="inline"
           testId="settings-data-home-owner-check-failed"
         />

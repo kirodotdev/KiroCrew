@@ -14,6 +14,7 @@ import type { AgentToolGrant } from '../components/appstore/agentTools'
 import { askAppConfirm } from '../lib/appConfirm'
 import { Card, CardTitle, Toggle } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
 
@@ -40,6 +41,7 @@ export default function AppDetailAgentTools({ appName, enabled, grant, onChanged
 }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [errorReport, setErrorReport] = useState<ErrorReport>()
   const enableFirstId = useId()
   // One order by name, whatever the switch says: a row that flips stays under the pointer.
   const tools = [
@@ -53,6 +55,7 @@ export default function AppDetailAgentTools({ appName, enabled, grant, onChanged
   const change = async (tool: AgentToolGrant, on: boolean) => {
     setBusy(tool.entry)
     setError('')
+    setErrorReport(undefined)
     try {
       if (on) {
         if (!(await confirmTurnOn(tool))) return
@@ -62,6 +65,7 @@ export default function AppDetailAgentTools({ appName, enabled, grant, onChanged
       }
       onChanged?.()
     } catch (e) {
+      setErrorReport(reportForError(e))
       setError(i18nT('pages.appDetailPage.agent_tool_change_failed', { tool: tool.name, error: e instanceof Error ? e.message : String(e) }))
     } finally {
       setBusy(null)
@@ -93,7 +97,7 @@ export default function AppDetailAgentTools({ appName, enabled, grant, onChanged
       {heldByDisabledApp && (
         <div id={enableFirstId} className="mt-2 text-[12px] text-muted">{i18nT('pages.appDetailPage.agent_tool_enable_app_first')}</div>
       )}
-      {error && <ErrorNotice message={error} variant="inline" askAgent />}
+      {error && <ErrorNotice message={error} report={errorReport} variant="inline" askAgent />}
     </Card>
   )
 }

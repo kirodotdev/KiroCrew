@@ -219,6 +219,10 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   // The login a signed-in status dropped whose cancel did not settle: the
   // gateway keeps it open, so the signed-in view says so and offers a retry.
   const [unsettledLoginId, setUnsettledLoginId] = useState<string | null>(null)
+  // The rejection behind `unsettledLoginId`, for its notice's report.
+  const [unsettledError, setUnsettledError] = useState<unknown>(undefined)
+  // The last rejection `settleCancel` turned into 'unknown'.
+  const lastSettleError = useRef<unknown>(undefined)
   const statusQuery = useKasLoginStatus({ poll: STATUS_POLL_INTERVAL_MS })
   // A flow that goes away (its dialog closed) with a login still pending cancels
   // it, so no unwatched poll is left to land a credential later.
@@ -399,7 +403,8 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     try {
       if (reauth) before = await api.kasLoginStatus()
       await api.kasLoginCancel(loginId)
-    } catch {
+    } catch (e) {
+      lastSettleError.current = e
       return 'unknown'
     }
     // An independent request, not fetchQuery: fetchQuery joins a status refetch
@@ -420,7 +425,8 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
       if (landed) invalidateSignInCaches()
       if (landed && reauth) void closeRelayCrews()
       return landed ? 'signed_in' : 'signed_out'
-    } catch {
+    } catch (e) {
+      lastSettleError.current = e
       return 'unknown'
     }
   }
@@ -492,7 +498,11 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   // is never restored, so an unsettled cancel does not resume the poll.
   const cancelDropped = async (loginId: string) => {
     setUnsettledLoginId(null)
-    if ((await settleCancel(loginId)) === 'unknown') setUnsettledLoginId(loginId)
+    setUnsettledError(undefined)
+    if ((await settleCancel(loginId)) === 'unknown') {
+      setUnsettledLoginId(loginId)
+      setUnsettledError(lastSettleError.current)
+    }
   }
   useEffect(() => {
     if (!status?.authenticated || reauth || !session || settling) return
@@ -581,6 +591,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     settling,
     settleError,
     unsettledLoginId,
+    unsettledError,
     retryDroppedCancel: (loginId: string) => void cancelDropped(loginId),
     dismissUnsettled: () => setUnsettledLoginId(null),
     pollQuery,

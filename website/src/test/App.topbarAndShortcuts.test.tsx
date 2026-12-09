@@ -180,7 +180,8 @@ describe('mobile nav drawer insets', () => {
     // and the literal class name is not.
     const classes = mobileDrawerClasses()
     expect(classes).toContain('fixed')
-    expect(classes.some(c => c === 'top-0' || c === 'top-safe'), `expected a top anchor, got: ${classes.join(' ')}`).toBe(true)
+    // While the offline band shows, the drawer starts below it (`--offline-band-h`, 0 otherwise).
+    expect(classes.some(c => c === 'top-0' || c === 'top-safe' || c === 'top-safe-offset-[var(--offline-band-h,0px)]'), `expected a top anchor, got: ${classes.join(' ')}`).toBe(true)
     expect(classes.some(c => c === 'bottom-0' || c === 'bottom-safe'), `expected a bottom anchor, got: ${classes.join(' ')}`).toBe(true)
   })
 })

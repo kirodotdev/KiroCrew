@@ -33,6 +33,7 @@ import { activeElementIsEditable } from '../../utils/editableTarget'
 import type { SideMessage, SideQueueEntry } from '../../store/chatSlice'
 import type { ChatMessage } from '../../types'
 import { searchableText } from '../../utils/searchableText'
+import { reportForError } from '../../utils/errorReport'
 
 import { i18nT } from '../../i18n/t'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
@@ -1108,6 +1109,7 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
               Retry is the recovery; until it lands, a send hands its text back. */}
           <ErrorNotice
             message={i18nT('pages.chat.sideChat.restore_failed')}
+            report={reportForError(restoreQ.error)}
             testId="side-chat-restore-failed"
             footer={
               <button
@@ -1269,6 +1271,7 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
               variant="inline"
               className="px-1 pt-1.5 text-[11px] leading-4"
               message={i18nT('pages.chat.sideChat.context_only_tools_unknown')}
+              report={reportForError(sideToolsQ.error)}
               testId="side-chat-tools-unknown"
             />
           ) : sideToolsQ.isSuccess ? (

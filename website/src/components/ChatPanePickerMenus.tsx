@@ -18,6 +18,7 @@ import { jevRouteShownModel } from '../lib/jevRoute'
 import { i18nT } from '../i18n/t'
 import { sessionMemoryTag } from '../lib/agentMemorySource'
 import { acpBackendName } from '../api/acpBackend'
+import { reportForError } from '../utils/errorReport'
 import type { NavigateFunction } from 'react-router-dom'
 import type { RootState } from '../store'
 import type { useChatPanePickerActions, useChatPanePickerModels } from './useChatPanePickers'
@@ -145,6 +146,7 @@ export function ChatPaneModelMenu({ slotKey, paneSlot, models, actions, navigate
                 className="min-w-0 flex-1"
                 variant="inline"
                 message={i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config')}
+                report={reportForError(hiddenModelsQ.error)}
               />
               <Btn type="button" className="shrink-0" onClick={() => hiddenModelsQ.refetch()}>
                 {i18nT('pages.settings.chatPanel.retry')}
@@ -158,6 +160,7 @@ export function ChatPaneModelMenu({ slotKey, paneSlot, models, actions, navigate
               <ErrorNotice
                 className="min-w-0 flex-1"
                 variant="inline"
+                report={reportForError(ownModelsQuery.error)}
                 message={i18nT('components.modelEffortDropdown.harness_models_failed', { harness: acpBackendName({ id: selectionCapabilitiesQ.data?.models_backend ?? '' }) })}
               />
               <Btn

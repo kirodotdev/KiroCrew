@@ -586,7 +586,7 @@ export default function FolderPanel({ path, projectDir, onClose, onFileOpen, onA
     >
       {reveal.error && (
         <div className="mx-2 mt-1.5">
-          <ErrorNotice variant="inline" className="whitespace-normal" message={reveal.error} askAgent onDismiss={reveal.clear} testId="folder-panel-reveal-error" />
+          <ErrorNotice variant="inline" className="whitespace-normal" message={reveal.error} report={reveal.report} askAgent onDismiss={reveal.clear} testId="folder-panel-reveal-error" />
         </div>
       )}
       {/* A contributed row's endpoint refused or never answered. askAgent on for the

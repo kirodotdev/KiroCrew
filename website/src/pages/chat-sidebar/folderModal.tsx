@@ -2,11 +2,12 @@
  *  write and closes only on success, and an edit sends only the fields the
  *  person touched. */
 import type React from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import FolderConfigModal from '../../components/FolderConfigModal'
 import { foldByName } from '../../hooks/useAgents'
 import { requestFolderReveal } from '../../store/chatSlice'
+import { reportForError } from '../../utils/errorReport'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { safeSetItem } from '../../utils/safeStorage'
 import { FLAT_VIEW_LS_KEY } from './persistence'
@@ -29,12 +30,19 @@ function FolderConfigModalWithCrews(props: React.ComponentProps<typeof FolderCon
     staleTime: 30_000,
     retry: false,
   })
+  // The tag read's failure arrives as a boolean prop; its error is the shared
+  // `['chat-tags']` entry's, read here at render (this renders again whenever
+  // that prop changes).
+  const tagsError = useQueryClient().getQueryState(['chat-tags'])?.error
+  const destinationCrewsFailed = !!error && !isInstancesDisabledError(error)
   return (
     <FolderConfigModal
       {...props}
+      availableTagsReport={props.availableTagsFailed && tagsError ? reportForError(tagsError) : undefined}
       destinationCrews={data?.instances ?? []}
       globalDestinationCrew={data?.default_destination ?? ''}
-      destinationCrewsFailed={!!error && !isInstancesDisabledError(error)}
+      destinationCrewsFailed={destinationCrewsFailed}
+      destinationCrewsReport={destinationCrewsFailed ? reportForError(error) : undefined}
       onRetryDestinationCrews={() => { void refetch() }}
     />
   )

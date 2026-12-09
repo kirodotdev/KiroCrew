@@ -57,6 +57,7 @@ import { useBranding } from '../hooks/useBranding'
 import { useGatewayPlatform } from '../hooks/useGatewayPlatform'
 import { api, ApiError } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { canOpenFileInEditor, openFileInEditor } from '../lib/electron'
 import { parentDir } from '../utils/parentDir'
 import { i18nT } from '../i18n/t'
@@ -103,7 +104,11 @@ type FilePathKind = 'file' | 'dir'
 export async function revealOrOpen(
   filePath: string,
   action: 'open' | 'reveal',
-  { onError }: { onError: (message: string) => void },
+  { onError, onCause }: {
+    onError: (message: string) => void
+    /** The failed gateway call behind the next `onError`, so a notice can carry its report. */
+    onCause?: (error: unknown) => void
+  },
 ): Promise<void> {
   try {
     const r = await api.revealPath(filePath, action)
@@ -117,6 +122,8 @@ export async function revealOrOpen(
     // eslint-disable-next-line no-console -- surface reveal failures for diagnostics
     console.error('revealPath failed', err)
     const blockedByPolicy = err instanceof ApiError && err.status === 403 && !err.authRequired
+    // A policy refusal is an explanation, not a failed call, so it carries no report.
+    if (!blockedByPolicy) onCause?.(err)
     onError(i18nT(blockedByPolicy
       ? 'components.filePathMenu.reveal_blocked'
       : 'components.filePathMenu.reveal_failed'))
@@ -132,13 +139,21 @@ export async function revealOrOpen(
  */
 export function useRevealFailure(subject?: string) {
   const [error, setError] = useState<string | null>(null)
+  // The report of the failed call behind `error`; undefined for a copy fallback or a policy refusal.
+  const [report, setReport] = useState<ErrorReport | undefined>(undefined)
+  const cause = useRef<unknown>(undefined)
   // A failure belongs to the path it was raised for: when the caller moves on
   // to another file / folder, a late rejection for the old one must not be
   // shown under the new one.
   useEffect(() => { setError(null) }, [subject])
-  const onError = useCallback((message: string) => setError(message), [])
+  const onCause = useCallback((e: unknown) => { cause.current = e }, [])
+  const onError = useCallback((message: string) => {
+    setError(message)
+    setReport(cause.current === undefined ? undefined : reportForError(cause.current))
+    cause.current = undefined
+  }, [])
   const clear = useCallback(() => setError(null), [])
-  return { error, onError, clear }
+  return { error, report, onError, onCause, clear }
 }
 
 /**

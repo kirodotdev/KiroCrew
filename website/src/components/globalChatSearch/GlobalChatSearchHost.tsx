@@ -30,7 +30,7 @@ function NoticeFrame() {
     closeGlobalChatSearch()
   }, ESCAPE_PRIORITY.dialog)
   return (
-    <div hidden={!open} className="fixed left-safe right-safe top-safe-offset-4 z-50 flex justify-center pointer-events-none">
+    <div hidden={!open} className="fixed left-safe right-safe top-safe-offset-[calc(1rem_+_var(--offline-band-h,0px))] z-50 flex justify-center pointer-events-none">
       {/* An opaque card behind the notice, as dialogs have, so the page does not show through it.
           It is empty while the loaded dialog draws in its own portal. */}
       <div ref={frame} className="pointer-events-auto max-w-[640px] rounded-xl bg-card shadow-2xl empty:hidden">

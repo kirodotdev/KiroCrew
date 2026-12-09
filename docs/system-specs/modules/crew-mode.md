@@ -2678,9 +2678,8 @@ passes input through
 two side cells (the drawer toggle; the channel chip and panel opener) sit above
 the stack (`relative z-40`, passing input through to their controls only), so
 where a long chip still reaches a side control the control takes the tap. The
-shell's phone offline strip (`mobile-offline-strip`, z-40, the same stacking
-context) paints over the hanging chip while it shows, so the phone's only
-offline message is never hidden behind the stack;
+offline band (`shell/OfflineBand.tsx`) sits at the top of the content area, below
+the bar, so the stack never covers the phone's offline message;
 the transcript's inset is how far the measured stack reaches past the bar. The
 bar's stacking context (the shell header, z-45) paints the stack over every
 page overlay that opens under the bar, so the whole stack steps out while

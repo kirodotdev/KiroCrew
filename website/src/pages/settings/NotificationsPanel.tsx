@@ -10,6 +10,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
 import { api } from '../../api/client'
 import type { NotificationChannel } from '../../types'
+import { reportForError } from '../../utils/errorReport'
 import {
   SOUND_PRESETS, SOUND_CATEGORIES, type SoundPreset, type SoundChoice, type SoundCategory, type SoundSettings, type ToneStep,
   type CustomTones, type CustomFiles, type CustomFileMeta, type StoredFileMeta, validateCustomTone, validateCustomFile, allCustomSounds,
@@ -307,7 +308,7 @@ function ChannelsSection({ patch }: { patch: (channel: string, settings: Channel
     return (
       <SettingsSection title={i18nT('pages.settings.notificationsPanel.sources')}>
         {/* askAgent on: a failed list load — the page holds no draft. */}
-        <ErrorNotice message={i18nT('pages.settings.notificationsPanel.failed_to_load_channels')} askAgent />
+        <ErrorNotice message={i18nT('pages.settings.notificationsPanel.failed_to_load_channels')} report={reportForError(channelsQuery.error)} askAgent />
       </SettingsSection>
     )
   }
@@ -879,6 +880,7 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
     <ErrorNotice
       className="mb-2 animate-rise"
       message={i18nT('pages.settings.notificationsPanel.failed_to_save_channel_setting')}
+      report={reportForError(patchMut.error)}
       onDismiss={() => patchMut.reset()}
       askAgent
     />

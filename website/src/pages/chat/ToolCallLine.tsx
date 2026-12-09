@@ -11,6 +11,7 @@ import { deriveToolCallTitle, relDisplayPath } from '../../utils/toolCallTitle'
 import { LoaderCircle, CircleSlash, CircleAlert, CircleDot, Lock, PanelRight, ChevronDown, AppWindow } from 'lucide-react'
 import { SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import { lazyRetry } from '../../components/lazyRetry'
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion'
 import type { ChatMessage } from '../../types'
@@ -648,6 +649,8 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
   // The refused End-wait press. Previously the button only rolled back to its
   // idle label, so a transport failure looked like a press that did nothing.
   const [endWaitError, setEndWaitError] = useState<string | null>(null)
+  // The refused call behind `endWaitError`, for its notice's report.
+  const [endWaitCause, setEndWaitCause] = useState<unknown>(null)
 
   // Re-arm the button for a NEW sleep. Left latched otherwise: after a
   // successful request the row lives on for up to one poll interval, and a
@@ -666,12 +669,13 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
     if (!waitSlotKey || !waitState || endingWait) return
     setEndingWait(true)
     setEndWaitError(null)
-    void api.endWait(waitSlotKey, waitState.wait_id).catch(() => {
+    void api.endWait(waitSlotKey, waitState.wait_id).catch((e: unknown) => {
       // Roll back so a transport failure is retryable, and say so. A 409 also
       // lands here, and re-enabling is still right: the countdown it referred
       // to is gone — the row leaves on the next poll and takes the notice.
       setEndingWait(false)
       setEndWaitError(i18nT('pages.chat.toolCallLine.end_wait_failed'))
+      setEndWaitCause(e)
     })
   }, [waitSlotKey, waitState, endingWait])
 
@@ -1474,7 +1478,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
           {/* askAgent on: a transcript row holds no draft of its own, the
               composer draft is persisted per slot, and an in-chat hand-off
               opens a fresh slot rather than navigating away. */}
-          <ErrorNotice variant="inline" message={endWaitError} askAgent testId="wait-end-error" />
+          <ErrorNotice variant="inline" message={endWaitError} report={endWaitCause ? reportForError(endWaitCause) : undefined} askAgent testId="wait-end-error" />
         </div>
       </StatusRow>
 

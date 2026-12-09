@@ -9,7 +9,8 @@ import { api } from '../../api/client'
 import type { ComputerUseConfigData, ComputerUseConfigSave, ComputerUsePermissions } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
-import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from '../../components/AgentSpecNotRewrittenNotice'
 import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
 import { SETUP_QUERY_PARAM } from './computerUseSetup'
@@ -118,8 +119,8 @@ function MacUpstreamRecovery({
   if (setupQ.isError && !doc) {
     return (
       <div className="flex flex-wrap items-center gap-3 pt-2" data-testid="cu-mac-recovery-error">
-        <ErrorNotice className="flex-1 min-w-[16rem]" askAgent message={i18nT('pages.settings.computerUseSetup.status_load_error')} />
-        <Btn onClick={() => void setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
+        <ErrorNotice className="flex-1 min-w-[16rem]" askAgent message={i18nT('pages.settings.computerUseSetup.status_load_error')} report={reportForError(setupQ.error)} />
+        <OnlineOnly message={i18nT('pages.settings.computerUseSetup.status_load_error')} report={reportForError(setupQ.error)}><Btn onClick={() => void setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn></OnlineOnly>
       </div>
     )
   }
@@ -268,11 +269,12 @@ export function ComputerUsePanel() {
             <ErrorNotice
               className="flex-1 min-w-[16rem]"
               message={i18nT('pages.settings.computerUsePanel.could_not_load_computer_use_settings')}
+              report={reportForError(cfgQ.error)}
               askAgent
             />
             {/* Retry stays beside the notice: a refetch is the cheap first move,
                 the hand-off is for when it keeps failing. */}
-            <Btn onClick={() => cfgQ.refetch()}>{i18nT('pages.settings.computerUsePanel.retry')}</Btn>
+            <OnlineOnly message={i18nT('pages.settings.computerUsePanel.could_not_load_computer_use_settings')} report={reportForError(cfgQ.error)}><Btn onClick={() => cfgQ.refetch()}>{i18nT('pages.settings.computerUsePanel.retry')}</Btn></OnlineOnly>
           </div>
         </SettingsCard>
       </SettingsSection>
@@ -297,10 +299,11 @@ export function ComputerUsePanel() {
         <ErrorNotice
           className="flex-1 min-w-[16rem]"
           message={i18nT('pages.sessionsTab.could_not_refresh')}
+          report={reportForError(cfgQ.error)}
           askAgent={askAgent}
           testId="cu-reread-error"
         />
-        <Btn onClick={() => cfgQ.refetch()}>{i18nT('pages.settings.computerUsePanel.retry')}</Btn>
+        <OnlineOnly message={i18nT('pages.sessionsTab.could_not_refresh')} report={reportForError(cfgQ.error)}><Btn onClick={() => cfgQ.refetch()}>{i18nT('pages.settings.computerUsePanel.retry')}</Btn></OnlineOnly>
       </div>
     ) : null
 
@@ -335,7 +338,7 @@ export function ComputerUsePanel() {
           hand-off click blurs the field, which commits the draft and STARTS the
           save — if that save then fails after the navigation has unmounted this
           panel, the typed limit is gone with nothing on screen to say so. */}
-      <ErrorNotice message={saveError} className="mb-4 animate-rise" />
+      <ErrorNotice message={saveError} report={saveMut.error ? reportForError(saveMut.error) : undefined} className="mb-4 animate-rise" />
 
       {/* A hand-edited keystone whose app lists could not be parsed. The page
           renders anyway — on purpose, because this is the only UI that can repair

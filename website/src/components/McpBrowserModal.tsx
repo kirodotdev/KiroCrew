@@ -14,7 +14,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Download, Check, ExternalLink, Loader2, RefreshCw, ArrowLeft, KeyRound, Terminal } from 'lucide-react'
 import { api, ApiError } from '../api/client'
 import Modal from './Modal'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { OnlineOnly } from './ErrorNotice'
 import AgentSpecNotRewrittenNotice, { agentSpecNotRewritten } from './AgentSpecNotRewrittenNotice'
 import { errMessage } from '../utils/thunkError'
 import { Btn } from './ui'
@@ -78,10 +78,10 @@ function ProviderFailureNotice({
         askAgent
         testId={allFailed ? 'mcp-browser-provider-error' : 'mcp-browser-provider-warning'}
       />
-      <Btn onClick={onRetry} disabled={busy}>
+      <OnlineOnly message={message}><Btn onClick={onRetry} disabled={busy}>
         <RefreshCw size={14} className={busy ? 'animate-spin' : ''} aria-hidden="true" />
         {i18nT('components.mcpBrowserModal.retry')}
-      </Btn>
+      </Btn></OnlineOnly>
     </div>
   )
 }

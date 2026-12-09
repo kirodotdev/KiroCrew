@@ -17,6 +17,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtDateTime, fmtList } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
+import { reportForError } from '../../utils/errorReport'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
 
 /* ── SSH agent forwarding consent ───────────────────────────────────────────
@@ -317,10 +318,10 @@ export function SshAgentConsentCard() {
           testId="ssh-agent-owner-only"
         />
       ) : isError && (
-        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.ssh_agent_load_failed')} askAgent />
+        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.ssh_agent_load_failed')} report={reportForError(error)} askAgent />
       )}
       {(grant.isError || revoke.isError) && (
-        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.ssh_agent_save_failed')} askAgent />
+        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.ssh_agent_save_failed')} report={reportForError(grant.error ?? revoke.error)} askAgent />
       )}
     </SettingsCard>
   )

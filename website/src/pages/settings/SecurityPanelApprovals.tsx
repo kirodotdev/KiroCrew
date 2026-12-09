@@ -13,6 +13,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtTimeNumeric } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
+import { reportForError } from '../../utils/errorReport'
 
 /* ── Ad-hoc auto-approve duration ── */
 
@@ -34,7 +35,7 @@ export function YoloDurationCard() {
   const dispatch = useAppDispatch()
   const status = useAppSelector(s => s.dashboard.status)
   const untilShutdownPermitted = status?.yolo_until_shutdown_permitted ?? true
-  const { data, isError: cfgError } = useQuery<KirocrewCfgShape>({ queryKey: ['kirocrewConfig'], queryFn: api.kirocrewConfig })
+  const { data, isError: cfgError, error: cfgReadError } = useQuery<KirocrewCfgShape>({ queryKey: ['kirocrewConfig'], queryFn: api.kirocrewConfig })
   const configured = data?.agent?.yolo_duration
   const current: YoloDurationKey =
     YOLO_DURATION_KEYS.find(k => k === configured) ?? '6h'
@@ -124,10 +125,10 @@ export function YoloDurationCard() {
           highlighted option is the '6h' default rather than what is stored; the
           save failure means the click did not persist. */}
       {cfgError && (
-        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.yolo_duration_load_failed')} askAgent />
+        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.yolo_duration_load_failed')} report={reportForError(cfgReadError)} askAgent />
       )}
       {save.isError && (
-        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.failed_to_save_yolo_duration')} askAgent />
+        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.failed_to_save_yolo_duration')} report={reportForError(save.error)} askAgent />
       )}
     </SettingsCard>
   )

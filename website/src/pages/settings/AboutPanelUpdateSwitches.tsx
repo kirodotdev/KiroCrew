@@ -35,7 +35,7 @@ function SwitchNotices({ state, unreadable, testIdPrefix, onHandoff }: {
           askAgent onHandoff={onHandoff} testId={`${testIdPrefix}-refresh-error`} />
       )}
       {state.saveError && (
-        <ErrorNotice variant="inline" message={state.saveError} askAgent onHandoff={onHandoff}
+        <ErrorNotice variant="inline" message={state.saveError} report={state.saveReport} askAgent onHandoff={onHandoff}
           testId={`${testIdPrefix}-save-error`} />
       )}
     </>

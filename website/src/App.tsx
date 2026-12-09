@@ -119,7 +119,7 @@ import { guideTarget } from './uiLocations/targetRegistry'
 import { useAppShell } from './shell/appShell'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
-import { RelayReconnectingView } from './shell/RelayReconnectingView'
+import { OfflineBand } from './shell/OfflineBand'
 import { FOCUSABLE, useDialogFocusTrap } from './hooks/useDialogFocusTrap'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
@@ -454,12 +454,12 @@ const MainRoutes = memo(function MainRoutes() {
 export default function App() {
   const shell = useAppShell()
   const {
-    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, updateAvailable, settingsDotLabel, terminalEnabled, terminalPoppedOut,
+    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, connected, updateAvailable, settingsDotLabel, terminalEnabled, terminalPoppedOut,
     bottomTerminalOpen, mobileConnect, getActiveSlotProject, terminalPosition, navigate, mayLeaveForNavigation,
     colorTheme, onboarded, markOnboarded, markImportOnboarded, firstRun,
     lookPreviewFrame, branding, avatar, isMobile, bottomDock, activeInstanceId, macFullscreen, macInset,
     topReservePx, focusActive, topPeek, railPeek, topPeekTrigger, railPeekTrigger, topChromeShown,
-    gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, offlineCoverKind, focusModeExitMsg, focusChromeInert,
+    gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, offlineBand, offlineCause, focusModeExitMsg, focusChromeInert,
     localHeaderDragGaps, shellEntered, setShellEntered, shellRef, setMembersBar, advertisedNavItems,
     sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
@@ -473,8 +473,6 @@ export default function App() {
   // A relay Crew pane whose desktop app did not ask for a header: an older app,
   // whose own top bar is the only one in the window.
   const paneWithoutHeader = relayCrewPane && !relayPaneHeader
-  // A calm offline view covers <main> and the docked terminal (see `offlineCover`).
-  const contentCovered = offlineCoverKind !== null
   // The first-run sign-in hides this app behind it, so the local layers hide too.
   const signInHeld = useFirstRunSignInHeld()
   // "Run in terminal" from a code block outside every chat, on any route.
@@ -769,6 +767,13 @@ export default function App() {
     <div className="h-screen supports-[height:100dvh]:h-dvh w-full flex flex-col overflow-hidden bg-bg"
       data-testid="app-frame"
       style={topReservePx ? { paddingTop: topReservePx } : undefined}>
+      {/* The offline band's strip sits above the frame: the frame starts below it. */}
+      <div aria-hidden="true" className="shrink-0" style={{ height: 'var(--offline-band-h, 0px)' }} />
+      {/* The one place the page says the gateway cannot be reached: mounted once,
+          for the page's life (so its live region exists before a drop), and
+          drawn in a strip on <body> above every layer (shell/OfflineBand). Not
+          while the first-run sign-in holds the app: that screen is the page. */}
+      {!signInHeld && <OfflineBand offline={offlineBand} connected={connected} cause={offlineCause} relayCrewWindow={relayCrewWindow} announce={isMobile} topPx={topReservePx} macInset={macInset} />}
       {/* Embedded remote panes receive their switcher model from the parent via
           this bridge (option B) — no-op in the top-level dashboard. */}
       <EmbeddedHostBridge />
@@ -996,22 +1001,16 @@ export default function App() {
           : { gridArea: 'content' }}
       >
         <div className={`relative flex min-h-0 min-w-0 flex-1 ${terminalPosition === 'right' ? 'flex-row' : 'flex-col'}`}>
-        {/* Mounted for the page's life in a relay Crew window, so its live
-            region exists before the drop; the host view joins it on a drop. */}
-        {(relayCrewWindow || offlineCoverKind === 'host') && <RelayReconnectingView cover={offlineCoverKind} />}
         {/* `outline-hidden`: main is a programmatic focus target (the skip
             link, and focus mode's hand-off when the chrome hides), not a
             control, so it opts out of the global :focus-visible ring the way
-            the tabIndex={-1} page headings do. Inert while the reconnecting
-            view covers it, so focus and keystrokes cannot reach a composer
-            the user cannot see. */}
-        {/* Exactly <main>'s box, so the relay connecting cover takes its size by CSS alone. */}
+            the tabIndex={-1} page headings do. */}
         <div className="relative flex flex-col min-h-0 min-w-0 flex-1">
         {relayPanesOn && <Suspense fallback={null}><RelayCrewPaneHost /></Suspense>}
-        <main id="main-content" tabIndex={-1} {...hiddenChromeProps(contentCovered || relayActive !== null)} style={relayActive !== null ? { visibility: 'hidden' } : undefined} className={`outline-hidden ${mainStackingClass({ isTerminalFullscreen: terminalFullscreen, terminalEnabled, terminalPoppedOut, relayRetrying: contentCovered })} flex flex-col min-h-0 min-w-0 flex-1 overflow-x-hidden ${needsFixedHeight ? 'overflow-hidden p-0' : 'overflow-y-auto'}`}>
+        <main id="main-content" tabIndex={-1} {...hiddenChromeProps(relayActive !== null)} style={relayActive !== null ? { visibility: 'hidden' } : undefined} className={`outline-hidden ${mainStackingClass({ isTerminalFullscreen: terminalFullscreen, terminalEnabled, terminalPoppedOut })} flex flex-col min-h-0 min-w-0 flex-1 overflow-x-hidden ${needsFixedHeight ? 'overflow-hidden p-0' : 'overflow-y-auto'}`}>
           {/* Inert does not reach what main portals out (the guide pill, a
               link preview, a page's Modal): take those off screen with it. */}
-          <OffScreenOverlayScope offScreen={contentCovered || relayActive !== null}>
+          <OffScreenOverlayScope offScreen={relayActive !== null}>
           <MigrationCheck />
           {/* Route-independent, unlike MigrationCheck: "you crashed" is true of
               the app, not of the page, and the launch after a crash rarely lands
@@ -1070,11 +1069,7 @@ export default function App() {
             below it (bottom). The detached bar (popped-out state) always renders
             below the flex wrapper as a full-width strip regardless of position. */}
         {terminalEnabled && !terminalPoppedOut && (
-          // Inert under the reconnecting view like <main>. A maximized panel
-          // (z-[51]) paints above that view's z-40, so it is left alone.
-          <div className="contents" {...hiddenChromeProps(contentCovered && !terminalFullscreen)}>
-            <BottomTerminalPanel />
-          </div>
+          <BottomTerminalPanel />
         )}
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}

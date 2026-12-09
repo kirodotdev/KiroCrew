@@ -17,6 +17,7 @@ import {
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
@@ -549,6 +550,7 @@ export function AgentBackendTab() {
             there is no draft and not even a highlight to keep. */}
         <ErrorNotice
           message={i18nT('pages.developer.agentBackendTab.could_not_load_the_agent_backend')}
+          report={reportForError(cfgQ.error)}
           askAgent
         />
         <button
@@ -1030,6 +1032,7 @@ export function AgentBackendTab() {
           <ErrorNotice
             className="mt-3"
             message={value === KIRO && prereqQ.isError ? i18nT('components.kiroPrerequisiteGate.could_not_check_kiro_cli') : null}
+            report={reportForError(prereqQ.error)}
             askAgent
             footer={value === KIRO && prereqQ.isError ? (
               <Btn type="button" onClick={() => void prereqQ.refetch()}>{i18nT('components.kiroPrerequisiteGate.try_again')}</Btn>
@@ -1334,6 +1337,7 @@ export function AgentBackendTab() {
           the structured context `ErrorNotice` recovers. */}
       <ErrorNotice
         message={actionError}
+        report={patchMut.error ? reportForError(patchMut.error) : undefined}
         askAgent
         onDismiss={() => setActionError('')}
       />

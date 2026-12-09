@@ -12,6 +12,7 @@ import { Input, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
 
 const PATH = {
@@ -159,7 +160,7 @@ export function PeopleAdvanced() {
         {config.isError && (
           <div className="py-2">
             {/* No hand-off: People holds unsaved invite emails, name, picture and API key. */}
-            <ErrorNotice variant="inline" message={i18nT('sharedCrew.adv_load_failed')} testId="people-advanced-load-error" />
+            <ErrorNotice variant="inline" message={i18nT('sharedCrew.adv_load_failed')} report={reportForError(config.error)} testId="people-advanced-load-error" />
           </div>
         )}
         <Row label={i18nT('sharedCrew.adv_admission')}>
@@ -195,7 +196,7 @@ export function PeopleAdvanced() {
         {save.isError && (
           <div className="py-2">
             {/* No hand-off: People holds unsaved invite emails, name, picture and API key. */}
-            <ErrorNotice variant="inline" message={i18nT('sharedCrew.adv_save_failed')} testId="people-advanced-save-error" />
+            <ErrorNotice variant="inline" message={i18nT('sharedCrew.adv_save_failed')} report={reportForError(save.error)} testId="people-advanced-save-error" />
           </div>
         )}
       </div>

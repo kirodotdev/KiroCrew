@@ -6,7 +6,7 @@ import { api } from '../../api/client'
 import type { FeatureVideo, FeatureVideoLibrary } from '../../api/client/featureDiscovery'
 import { useAppSelector } from '../../store'
 import ErrorNotice from '../ErrorNotice'
-import { recordError } from '../../utils/errorReport'
+import { recordError, reportForError } from '../../utils/errorReport'
 
 /** Share of the clip after which it counts as watched. */
 const SEEN_AT = 0.8
@@ -146,7 +146,7 @@ export default function ExploreIntroVideo({ className }: { className?: string })
       {/* The panel holds no draft, so handing a failure to the agent loses nothing. */}
       {libraryQ.isError && (
         <div className="mt-2">
-          <ErrorNotice message={i18nT('milestones.video_failed')} variant="inline" askAgent testId="explore-intro-video-status-error" />
+          <ErrorNotice message={i18nT('milestones.video_failed')} report={reportForError(libraryQ.error)} variant="inline" askAgent testId="explore-intro-video-status-error" />
         </div>
       )}
       {saveFailed && (

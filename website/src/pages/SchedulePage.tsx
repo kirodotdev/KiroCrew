@@ -37,6 +37,7 @@ import { isAutoPaused } from '../appRunState'
 import { useSortableTable } from '../hooks/useSortableTable'
 import { ResizableTableHead, SortableTableHead } from '../components/SortableHeader'
 import ExecutionsView from '../components/ExecutionsView'
+import { reportForError } from '../utils/errorReport'
 import { sanitizeLlmOutput } from '../utils/sanitize'
 import { SCHEDULE_PRESETS, templateUpdate, presetCanonicalPrompt, type CronPrefill, type SchedulePreset } from '../utils/schedulePresets'
 import { contentHash } from '../lib/contentHash'
@@ -303,7 +304,7 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
   const dispatch = useAppDispatch()
-  const { agents, error: rosterError, reload: reloadRoster, reloading: rosterReloading } = useAgents(0)
+  const { agents, error: rosterError, loadError: rosterLoadError, reload: reloadRoster, reloading: rosterReloading } = useAgents(0)
   // A recovered roster must not be recovered for this form alone. `useAgents`
   // holds PER-INSTANCE state, and the app shell keeps its own copy
   // (shell/shortcuts/shellKeyboard.ts feeds it to the agent-cycle shortcuts), so a retry that refreshed only this
@@ -391,6 +392,8 @@ export default function SchedulePage() {
   const [batchConfirm, setBatchConfirm] = useState(false)
   const [batchDeleting, setBatchDeleting] = useState(false)
   const [batchError, setBatchError] = useState<string | null>(null)
+  // The rejected delete call behind `batchError`, for its notice's report.
+  const [batchErrorCause, setBatchErrorCause] = useState<unknown>(null)
   const [confirmText, setConfirmText] = useState('')
   const sanitizedJobs = useMemo(() => jobs.map(j => ({ ...j, safeMessage: sanitizeLlmOutput(j.message) })), [jobs])
 
@@ -660,7 +663,7 @@ export default function SchedulePage() {
   const runBatchDelete = useCallback(async () => {
     const ids = Array.from(selectedIds)
     if (ids.length === 0) return
-    setBatchDeleting(true); setBatchError(null)
+    setBatchDeleting(true); setBatchError(null); setBatchErrorCause(null)
     try {
       const res = await api.batchDeleteCron(ids)
       const failed: string[] = Array.isArray(res?.failed) ? res.failed : []
@@ -679,6 +682,7 @@ export default function SchedulePage() {
       }
     } catch (e) {
       setBatchError(e instanceof Error ? e.message : i18nT('pages.schedulePage.batch_delete_failed'))
+      setBatchErrorCause(e)
     } finally {
       setBatchDeleting(false)
     }
@@ -763,7 +767,7 @@ export default function SchedulePage() {
               one report would be noise. */}
           {rosterError && !detailDialogOpen && (
             <div className="flex flex-wrap items-center gap-2 mb-3">
-              <ErrorNotice className="flex-1 min-w-0" message={i18nT('components.agentSelector.roster_load_failed')} askAgent testId="schedule-roster-error" />
+              <ErrorNotice className="flex-1 min-w-0" message={i18nT('components.agentSelector.roster_load_failed')} report={reportForError(rosterLoadError)} askAgent testId="schedule-roster-error" />
               {/* `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
                   order and drops a keyboard user's focus to the page while it runs. */}
               <Btn
@@ -1431,7 +1435,7 @@ export default function SchedulePage() {
             {/* askAgent on: the only input here is the typed confirm token,
                 which is a safety gesture, not a draft worth protecting — the
                 jobs it guards are already persisted. */}
-            <ErrorNotice className="mt-2" message={batchError} askAgent testId="schedule-batch-delete-error" />
+            <ErrorNotice className="mt-2" message={batchError} report={batchErrorCause ? reportForError(batchErrorCause) : undefined} askAgent testId="schedule-batch-delete-error" />
           </DialogBody>
           <DialogFooter>
             <Btn onClick={closeBatchConfirm} disabled={batchDeleting}>{i18nT('pages.schedulePage.cancel')}</Btn>
@@ -1620,7 +1624,7 @@ export function JobSecretsPanel({ job, onSaved }: { job: CronJob; onSaved: () =>
             </>
           )}
           {source.isError && (
-            <ErrorNotice message={i18nT('pages.schedulePage.secrets_pending_source_failed')} askAgent />
+            <ErrorNotice message={i18nT('pages.schedulePage.secrets_pending_source_failed')} report={reportForError(source.error)} askAgent />
           )}
           {/* Truncated / unreviewable are verdicts on a fetch that SUCCEEDED —
               the source arrived, it just cannot be approved as shown. That is

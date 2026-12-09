@@ -31,6 +31,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { openExternal } from '../hooks/useFrameOpenLink'
 import { i18nT } from '../i18n/t'
 import { copyToClipboard } from '../utils/clipboard'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import {
   isRelayMessage,
   MAX_HOST_MESSAGE_BYTES,
@@ -164,6 +165,8 @@ export function MessageActionPopover({ req, reasonRef, onClose }: {
   const [payload] = useState(() => messageTextFor(source, action.format, action.maxChars))
   // An unreadable bubble refuses up front: no frame is minted, nothing is sent.
   const [status, setStatus] = useState<Status>(payload ? 'loading' : 'unreadable')
+  /** The gateway's refusal of the frame mint, when that is why it `failed`; a frame that never got ready has none. */
+  const [failReport, setFailReport] = useState<ErrorReport | undefined>(undefined)
   const [height, setHeight] = useState(DEFAULT_HEIGHT)
   const [offers, setOffers] = useState<{ copy?: string; open?: string }>({})
   const [copied, setCopied] = useState<'idle' | 'ok' | 'failed'>('idle')
@@ -301,8 +304,9 @@ export function MessageActionPopover({ req, reasonRef, onClose }: {
         },
       })
       renewal = window.setInterval(() => { void renew() }, renewIntervalMs(minted.ttl))
-    }, () => {
+    }, (err: unknown) => {
       window.clearTimeout(readyTimer)
+      setFailReport(reportForError(err))
       fail()
     })
     return () => {
@@ -375,6 +379,7 @@ export function MessageActionPopover({ req, reasonRef, onClose }: {
               : status === 'unreadable'
                 ? i18nT('components.messageActions.text_unreadable', { app: action.appLabel })
                 : i18nT('components.messageActions.app_error', { app: action.appLabel })}
+            report={status === 'failed' ? failReport : undefined}
           />
         </div>
       )}

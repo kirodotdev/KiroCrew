@@ -4,6 +4,7 @@ import { ChevronRight, ShieldCheck } from 'lucide-react'
 import { api } from '../../api/client'
 import { ApiError, isTerminalApprovalRefusal } from '../../api/apiError'
 import { useAppSelector } from '../../store'
+import { reportForError } from '../../utils/errorReport'
 import { Btn } from '../ui'
 import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
@@ -88,6 +89,8 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
   // The last list read, kept through a failed re-read: each card keeps its task
   // line, and the notice below says the newest read did not land.
   const { lastWorkers, failed } = useCrewWorkerSummary(root)
+  // The summary keeps only a flag; the read's error is in the shared cache.
+  const workersError = useQueryClient().getQueryState(crewWorkersQueryKey(root))?.error
   const tasks = new Map((lastWorkers ?? []).map(w => [w.key, w.summary ?? ''] as const))
   const requests = crewApprovalRequests(slots, root, tasks, Date.now(), tree)
   if (requests.length === 0) return null
@@ -106,7 +109,7 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
           newest read failed this says so, and the cards still show the exact
           tool input, so the person can decide. Nothing to lose on hand-off: the
           requests are on the server and the draft is saved per chat. */}
-      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} askAgent testId="crew-approval-workers-error" />}
+      {failed && <ErrorNotice variant="inline" message={i18nT('commandCenter.workers_error')} report={reportForError(workersError)} askAgent testId="crew-approval-workers-error" />}
       {requests.map(r => <CrewApprovalCard key={requestKey(r.worker, r.approval)} root={root} request={r} compact={compact} tree={tree} />)}
     </section>
   )

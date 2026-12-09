@@ -16,6 +16,7 @@ import { api } from '../api/client'
 import { isNotFoundError } from '../api/apiError'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { errMessage } from '../utils/thunkError'
 import AppHost from './AppHost'
 import ErrorBoundary from './ErrorBoundary'
@@ -142,11 +143,13 @@ function useReleaseReplacedApps(store: KeptAppPagesStore) {
 /** A hidden page whose app was turned off or uninstalled is released. The shell
  *  announces both with `mc:apps-changed`; only the newest re-read per app counts,
  *  so a slow reply from before the app came back on cannot stop it. */
+type AppStatusError = { message: string; report?: ErrorReport }
+
 function useReleaseRemovedApps(store: KeptAppPagesStore, hidden: readonly KeptAppPage[]) {
-  const [statusErrors, setStatusErrors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [statusErrors, setStatusErrors] = useState<ReadonlyMap<string, AppStatusError>>(() => new Map())
   const statusErrorsRef = useRef(statusErrors)
   statusErrorsRef.current = statusErrors
-  const replaceStatusErrors = (next: ReadonlyMap<string, string>) => {
+  const replaceStatusErrors = (next: ReadonlyMap<string, AppStatusError>) => {
     statusErrorsRef.current = next
     setStatusErrors(next)
   }
@@ -181,7 +184,7 @@ function useReleaseRemovedApps(store: KeptAppPagesStore, hidden: readonly KeptAp
               store.releaseHidden(name)
               return
             }
-            replaceStatusErrors(new Map(statusErrorsRef.current).set(name, errMessage(e)))
+            replaceStatusErrors(new Map(statusErrorsRef.current).set(name, { message: errMessage(e), report: reportForError(e) }))
           })
       }
     }
@@ -212,7 +215,7 @@ function KeptAppPagesIndicator({
 }: {
   store: KeptAppPagesStore
   hidden: readonly KeptAppPage[]
-  statusErrors: ReadonlyMap<string, string>
+  statusErrors: ReadonlyMap<string, AppStatusError>
   dismissStatusError: (name: string) => void
 }) {
   const navigate = useNavigate()
@@ -245,7 +248,8 @@ function KeptAppPagesIndicator({
                 impact="partial"
                 askAgent
                 gate={leave}
-                message={i18nT('components.keptAppPages.status_check_failed', { name, error: statusError })}
+                message={i18nT('components.keptAppPages.status_check_failed', { name, error: statusError.message })}
+                report={statusError.report}
                 onDismiss={() => dismissStatusError(page.app.name)}
                 testId={`kept-app-status-error-${page.app.name}`}
                 className="basis-full"

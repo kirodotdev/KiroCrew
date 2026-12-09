@@ -53,6 +53,7 @@ import { usePopoutPageCheck } from '../pages/corePopoutPages'
 import { navigatePopout } from '../utils/appPopout'
 import { appRouteOf } from '../utils/appPopoutRoute'
 import { i18nT } from '../i18n/t'
+import { reportForError } from '../utils/errorReport'
 import { freshRate, isRelayMessage, messageBytes, MAX_HOST_MESSAGE_BYTES, readInvocationMessage, takeMessage, type OfferKind } from '../appFrame/frameProtocol'
 import { HostInvocation } from '../appFrame/invocation'
 import {
@@ -284,6 +285,8 @@ function LinkOpenPanel({ held, onClose }: { held: HeldLink; onClose: () => void 
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const [frameRefs, setFrameRefs] = useState<{ current: HTMLIFrameElement | null }[]>([])
   const [state, setState] = useState<PanelState>('loading')
+  // The failed mint's rejection, so the failure notice can tell a gateway call from the app's own failure.
+  const [mintError, setMintError] = useState<unknown>(null)
   // What the app offered for this open: host menu items, acted on only on a click.
   const [offers, setOffers] = useState<Partial<Record<OfferKind, string>>>({})
   const [copyFailed, setCopyFailed] = useState(false)
@@ -353,7 +356,7 @@ function LinkOpenPanel({ held, onClose }: { held: HeldLink; onClose: () => void 
         })
         renewal = window.setInterval(() => { void renew() }, renewIntervalMs(minted.ttl))
       },
-      () => { if (!disposed) fail('mint') },
+      (e: unknown) => { if (!disposed) { setMintError(e); fail('mint') } },
     )
 
     const onMessage = (e: MessageEvent) => {
@@ -471,7 +474,7 @@ function LinkOpenPanel({ held, onClose }: { held: HeldLink; onClose: () => void 
         {state === 'failed' ? (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6" data-testid="link-open-failed">
             {/* No hand-off: the chat composer's unsent draft sits behind this dialog, and the hand-off navigates away from it. */}
-            <ErrorNotice variant="inline" message={i18nT('components.linkOpen.failed', { app })} />
+            <ErrorNotice variant="inline" message={i18nT('components.linkOpen.failed', { app })} report={mintError ? reportForError(mintError) : undefined} />
             <Btn primary onClick={() => openExternal(held.href)}>{i18nT('components.linkOpen.open_in_browser')}</Btn>
           </div>
         ) : null}

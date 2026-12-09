@@ -28,6 +28,7 @@ import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { renderWithProviders } from './helpers'
 import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import App from '../App'
+import en from '../i18n/locales/en.manual.json'
 import { api } from '../api/client'
 import { useMobileNavRail, useMobileRosterBar } from '../components/MobileNavRailContext'
 import { NavigationLeaveGuardProvider, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard'
@@ -383,34 +384,24 @@ describe('phone chat page: one top bar', () => {
     }
   })
 
-  it('shows a reconnecting strip under the bar while the socket is down, since the phone has no capsule dot', async () => {
+  it('shows the offline band under the bar while the socket is down, and speaks it, since the phone has no capsule dot', async () => {
     localStorage.setItem('mc-onboarded', '1')
     const { store } = renderWithProviders(<App />, { route: '/settings' })
     await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
     // The page's first socket is still opening: nothing has failed yet (#34947).
-    expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+    expect(screen.queryByTestId('offline-band')).toBeNull()
     // Drive the transport state explicitly rather than resting on the store's
-    // initial value. The strip is the only generic
-    // offline signal below the breakpoint, and it hangs off the bar out of
-    // its grid flow.
+    // initial value.
     act(() => { store.dispatch(sseDisconnected()) })
-    const strip = screen.getByTestId('mobile-offline-strip')
-    expect(strip).toHaveTextContent('Gateway offline')
-    // An ErrorNotice that announces itself: nothing else on the phone speaks the outage.
-    expect(strip).toHaveAttribute('role', 'alert')
-    // Its words sit on the danger tint, so they take the tint's contrast-safe text token.
-    expect(within(strip).getByText(/Gateway offline/)).toHaveClass('text-danger-text')
-    expect(strip.parentElement).toBe(header())
-    expect(strip).toHaveClass('absolute')
-    // It hangs over the top of <main>: a readout must not swallow the taps
-    // and scroll starts that land there.
-    expect(strip).toHaveClass('pointer-events-none')
-    // Above the Crewmates identity stack (fixed, z-30, same stacking context),
-    // whose hanging name chip would otherwise hide the centred message.
-    expect(strip).toHaveClass('z-40')
-    expect(strip).not.toHaveClass('z-[1]')
-    await act(async () => { store.dispatch(sseConnected()) })
+    expect(screen.getByTestId('offline-band')).toHaveTextContent(en.app.offline_band_title)
+    // The old strip is gone; the band's own polite region speaks the drop once.
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+    const live = screen.getByTestId('offline-band-live')
+    expect(live).toHaveAttribute('role', 'status')
+    expect(live).toHaveTextContent(en.app.offline_band_title)
+    await act(async () => { store.dispatch(sseConnected()) })
+    expect(screen.queryByTestId('offline-band')).toBeNull()
+    expect(live).toHaveTextContent(en.app.offline_band_back_online)
   })
 
   it('stays quiet while the socket is down for an expired session, which has its own banner', async () => {
@@ -425,7 +416,7 @@ describe('phone chat page: one top bar', () => {
       act(() => { store.dispatch(sseDisconnected()) })
       // "Reconnecting" would point the user at the transport when pasting a
       // token is the fix; the auth banner carries that message.
-      expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+      expect(screen.queryByTestId('offline-band')).toBeNull()
       // ...visibly. The banner has no live region, so the phone keeps the
       // capsule's sr-only announcement of the auth-specific cause.
       expect(screen.getByTestId('mobile-offline-sr')).toHaveAttribute('role', 'status')

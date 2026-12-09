@@ -57,6 +57,14 @@ export type PreviewFlagWriteError = {
 
 let writeError: PreviewFlagWriteError | null = null
 const writeErrorListeners = new Set<() => void>()
+/** The rejection behind each refused toggle, kept beside it so the notice can
+ *  pass its report without changing the {@link PreviewFlagWriteError} shape. */
+const writeErrorCauses = new WeakMap<PreviewFlagWriteError, unknown>()
+
+/** The rejection the gateway gave for *error*, for the notice's report. */
+export function previewFlagWriteErrorCause(error: PreviewFlagWriteError): unknown {
+  return writeErrorCauses.get(error)
+}
 
 function setWriteError(next: PreviewFlagWriteError | null): void {
   if (writeError === next) return
@@ -158,7 +166,9 @@ function persist(qc: QueryClient, flag: string, on: boolean): void {
       // back" under it would be wrong. The revert happens here rather than in
       // the refetch: with no config body to read, reconcile keeps the cache.
       if (pending.get(flag) === 1) {
-        setWriteError({ flag, denied })
+        const next = { flag, denied }
+        writeErrorCauses.set(next, e)
+        setWriteError(next)
         cachePreviewFlag(flag, baselines.get(flag) ?? !on)
       }
     })

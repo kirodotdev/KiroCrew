@@ -83,7 +83,7 @@ import {
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
 import { isPermanentRefusal } from '../overview/McpShareRefusedNotice'
 import { retryPolicy } from '../../api/queryClient'
-import { reportForError } from '../../utils/errorReport'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
 /** The query param that asks the Sharing view to open its Review dialog. */
 export const REVIEW_PARAM = 'review'
@@ -145,7 +145,11 @@ export function McpManagement({
   // outside the Customize → Connections panel's provider.
   const handoffWouldLoseEdits = useMcpHandoffWouldLoseEdits()
   const handoffHint = useMcpHandoffHint()
-  const [error, setError] = useState<string | null>(null)
+  const [errorState, setErrorState] = useState<{ message: string; report?: ErrorReport } | null>(null)
+  // `cause` is the failed gateway call behind the message, when there is one.
+  const setError = (message: string | null, cause?: unknown) =>
+    setErrorState(message === null ? null : { message, report: cause === undefined ? undefined : reportForError(cause) })
+  const error = errorState?.message ?? null
   const [notice, setNotice] = useState<string | null>(null)
   // A change that waits for a restart is information, not a failure.
   const [restartNotice, setRestartNotice] = useState<string | null>(null)
@@ -243,9 +247,9 @@ export function McpManagement({
       invalidate()
       void qc.invalidateQueries({ queryKey: ['mcpGatewayFootprint'] })
     },
-    onError: () => {
+    onError: e => {
       invalidate()
-      setError(i18nT('pages.mcpManagement.sharing_failed'))
+      setError(i18nT('pages.mcpManagement.sharing_failed'), e)
     },
   })
 
@@ -290,7 +294,7 @@ export function McpManagement({
     onError: (err, vars) => {
       invalidate()
       if (keepCurrentLaunch(vars.name, vars.refused, err)) setLaunchMovedFor(vars.name)
-      else setError(i18nT(stubErrorKey(err), { name: vars.name }))
+      else setError(i18nT(stubErrorKey(err), { name: vars.name }), err)
     },
   })
 
@@ -309,7 +313,7 @@ export function McpManagement({
       }
     },
     onError: (err, { name }) => {
-      setError(i18nT(launchPreviewErrorKey(err), { name }))
+      setError(i18nT(launchPreviewErrorKey(err), { name }), err)
     },
   })
 
@@ -356,7 +360,7 @@ export function McpManagement({
       setCwdAsk(null)
       invalidate()
       if (vars.answer === 'not_used' && asksForLaunch(err)) previewLaunch.mutate({ name: vars.name, cwdUse: 'not_used' })
-      else setError(i18nT(stubErrorKey(err), { name: vars.name }))
+      else setError(i18nT(stubErrorKey(err), { name: vars.name }), err)
     },
   })
 
@@ -399,7 +403,7 @@ export function McpManagement({
         setResolveNotice(i18nT('pages.mcpManagement.resolve_already_running'))
         return
       }
-      setError(i18nT('pages.mcpManagement.resolve_failed'))
+      setError(i18nT('pages.mcpManagement.resolve_failed'), err)
     },
   })
 
@@ -442,6 +446,7 @@ export function McpManagement({
     auto: Array<{ name: string; expected: string }>
     skipped: string[]
     failed: string[]
+    failedCause?: unknown
   } | null>(null)
   const prepareSharing = useMutation({
     mutationFn: async () => {
@@ -453,24 +458,27 @@ export function McpManagement({
       // A read that failed is an error, not "cannot be approved": kept apart
       // so the confirm shows it through the error notice.
       const failed: string[] = []
+      let failedCause: unknown
       const candidates = autoShareCandidates(fresh?.servers ?? [], freshStatus?.launch_refused)
       // A candidate its env keeps unshared once sharing is on is named as
       // skipped: the write after the switch would skip it anyway.
       const envBlocked = candidates.filter(s => s.pooling_blocked_by_env_when_shared === true)
       skipped.push(...envBlocked.map(s => s.name))
       const names = candidates.filter(s => s.pooling_blocked_by_env_when_shared !== true).map(s => s.name)
-      for (const { name, preview } of await readLaunchPreviews(names)) {
-        if (!preview) failed.push(name)
-        else if (launchIsApprovable(preview)) auto.push({ name, expected: preview.expected_launch as string })
+      for (const { name, preview, error } of await readLaunchPreviews(names)) {
+        if (!preview) {
+          failed.push(name)
+          failedCause ??= error
+        } else if (launchIsApprovable(preview)) auto.push({ name, expected: preview.expected_launch as string })
         else skipped.push(name)
       }
-      return { auto, skipped, failed }
+      return { auto, skipped, failed, failedCause }
     },
     onSuccess: plan => {
       setSharePlan(plan)
       setConfirmSharing(true)
     },
-    onError: () => setError(i18nT('pages.mcpManagement.sharing_failed')),
+    onError: e => setError(i18nT('pages.mcpManagement.sharing_failed'), e),
   })
   // Sharing goes on FIRST, so each write is checked against the bar for a
   // pooled copy; then each auto server is written, pinned to its launch. The
@@ -501,9 +509,9 @@ export function McpManagement({
       }
       if (r.restart) setRestartNotice(i18nT('pages.mcpManagement.stub_restart_required'))
     },
-    onError: () => {
+    onError: e => {
       invalidate()
-      setError(i18nT('pages.mcpManagement.sharing_failed'))
+      setError(i18nT('pages.mcpManagement.sharing_failed'), e)
     },
   })
 
@@ -613,7 +621,7 @@ export function McpManagement({
       setAllPlan(r.plan)
       setAllSkipped(r.unreadable)
     },
-    onError: () => setError(i18nT('pages.mcpManagement.stub_failed')),
+    onError: e => setError(i18nT('pages.mcpManagement.stub_failed'), e),
   })
   const enableAll = useMutation({
     mutationFn: async (plan: Array<{ name: string; expected: string }>) => {
@@ -649,9 +657,9 @@ export function McpManagement({
       if (!r.sharingOn && r.shared > 0 && supported) void askToTurnOnSharing()
       if (r.restart) setRestartNotice(i18nT('pages.mcpManagement.stub_restart_required'))
     },
-    onError: () => {
+    onError: e => {
       invalidate()
-      setError(i18nT('pages.mcpManagement.stub_failed'))
+      setError(i18nT('pages.mcpManagement.stub_failed'), e)
     },
   })
 
@@ -1126,7 +1134,7 @@ export function McpManagement({
         askAgent={!handoffWouldLoseEdits}
         handoffHint={handoffHint}
       />
-      <ErrorNotice message={error} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} onDismiss={() => setError(null)} />
+      <ErrorNotice message={error} report={errorState?.report} askAgent={!handoffWouldLoseEdits} handoffHint={handoffHint} onDismiss={() => setError(null)} />
       {restartNotice && (
         <div
           role="status"
@@ -1221,6 +1229,7 @@ export function McpManagement({
         marked={[...willShare.map(s => s.name), ...(sharePlan?.auto.map(a => a.name) ?? [])]}
         skipped={sharePlan?.skipped ?? []}
         failed={sharePlan?.failed ?? []}
+        failedCause={sharePlan?.failedCause}
         unsupported={contraryMarked}
         busy={turnOff.isPending || setStub.isPending || turnOn.isPending}
         // A stale or failed list must not be what the press confirms.
@@ -1277,6 +1286,7 @@ function ConfirmSharing({
   marked,
   skipped,
   failed,
+  failedCause,
   unsupported,
   ready,
   busy,
@@ -1291,6 +1301,8 @@ function ConfirmSharing({
   skipped: string[]
   /** Servers whose launch could not be read at all: a request failure. */
   failed: string[]
+  /** The first of those failures, for the notice's report. */
+  failedCause?: unknown
   unsupported: string[]
   /** False while the list it shows is being re-read, or could not be. */
   ready: boolean
@@ -1334,6 +1346,7 @@ function ConfirmSharing({
                 ? i18nT('pages.mcpManagement.enable_all_review_failed_names', { names: fmtList(failed, { style: 'narrow' }) })
                 : null
             }
+            report={reportForError(failedCause)}
             askAgent={!handoffWouldLoseEdits}
             handoffHint={handoffHint}
           />

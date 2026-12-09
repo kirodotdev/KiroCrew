@@ -9,6 +9,7 @@ import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { isTouchDevice } from '../utils/isTouchDevice'
+import { reportForError } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
@@ -161,6 +162,7 @@ export default function AgentSkillsEditor({ agentName, skills, unmanaged = [], o
     data: catalog = [],
     isSuccess: catalogLoaded,
     isError: catalogFailed,
+    error: catalogError,
   } = useQuery<CatalogSkill[]>({
     queryKey: ['skills-catalog'],
     queryFn: async () => {
@@ -360,6 +362,7 @@ export default function AgentSkillsEditor({ agentName, skills, unmanaged = [], o
       <ErrorNotice
         askAgent={false}
         testId="agent-skills-catalog-error"
+        report={reportForError(catalogError)}
         message={
           catalogFailed
             ? i18nT('components.agentSkillsEditor.could_not_load_the_skill_catalog')

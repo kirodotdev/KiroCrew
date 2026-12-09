@@ -2,6 +2,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { isEdgeChallengeError, isPermissionRefusal } from './apiError'
 import { edgeThrottleDelayMs } from './edgeThrottleRetry'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
+import { isGatewayConnected, subscribeGatewayConnected } from '../utils/errorReport'
 
 /**
  * True when the error is an HTTP 429 (edge/proxy rate limit). When the
@@ -173,6 +174,7 @@ export function newQueryClient(): QueryClient {
  */
 export const queryClient = newQueryClient()
 
+
 /**
  * Clients the host's own recovery paths sweep besides the dashboard's.
  *
@@ -235,6 +237,24 @@ export function refetchQueriesThatNeverLoaded(): void {
     predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
   })
 }
+
+/**
+ * When the gateway is back after an outage, run the same sweep a sign-in
+ * recovery runs (`refetchQueriesThatNeverLoaded`): every watched query the
+ * outage left in error with no data is read again at once, on the dashboard's
+ * client and on each app's, so its failure does not wait for that poll's next
+ * tick and the offline band leaves nothing stale behind (#34355).
+ */
+export function refetchNeverLoadedOnReconnect(): () => void {
+  let wasConnected = isGatewayConnected()
+  return subscribeGatewayConnected(() => {
+    const connected = isGatewayConnected()
+    if (connected && !wasConnected) refetchQueriesThatNeverLoaded()
+    wasConnected = connected
+  })
+}
+
+refetchNeverLoadedOnReconnect()
 
 type DefaultMemoryMode = 'persistent' | 'incognito' | 'temporary'
 type DashboardConfigMemoryMode = { default_memory_mode?: unknown }

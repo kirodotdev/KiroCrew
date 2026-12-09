@@ -8,12 +8,13 @@ import AwsConsentGate from '../../components/AwsConsentGate'
 
 import { i18nT } from '../../i18n/t'
 import { Info } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import SpeechProviderNotice from '../../components/SpeechProviderNotice'
 import { parseSpeechProviders, speechProviderNotice, speechProviderOptions } from '../../lib/speechProviders'
 import { languageOptionLabel } from '../../lib/sttProviders'
 import { VOICE_RATE_OPTIONS } from '../../lib/voiceSpeed'
+import { reportForError } from '../../utils/errorReport'
 type VoiceConfig = {
   enabled: boolean; provider: string; voice: string; engine: string; rate: string
   autoSpeak: boolean; aws_profile: string; region: string
@@ -189,7 +190,7 @@ export function VoicePanel() {
     <>
       {/* No hand-off: a failed save leaves the profile or region draft in the
           fields so it can be retried. */}
-      <ErrorNotice message={saveError} onDismiss={() => setSaveError('')} className="mb-4 animate-rise" />
+      <ErrorNotice message={saveError} report={voiceMut.error ? reportForError(voiceMut.error) : undefined} onDismiss={() => setSaveError('')} className="mb-4 animate-rise" />
 
       <SettingsSection title={i18nT('pages.settings.voicePanel.text_to_speech')}>
         <SettingsCard>
@@ -197,8 +198,8 @@ export function VoicePanel() {
             // Load failure: no control is mounted in this branch, so the
             // hand-off is on. Retry stays as a sibling.
             <div className="flex flex-wrap items-center gap-2 mb-2">
-              <ErrorNotice variant="inline" message={i18nT('pages.settings.voicePanel.failed_to_load_voice_config')} askAgent />
-              <Btn danger disabled={voiceQ.isFetching} onClick={() => voiceQ.refetch()}>{i18nT('pages.settings.voicePanel.retry')}</Btn>
+              <ErrorNotice variant="inline" message={i18nT('pages.settings.voicePanel.failed_to_load_voice_config')} report={reportForError(voiceQ.error)} askAgent />
+              <OnlineOnly message={i18nT('pages.settings.voicePanel.failed_to_load_voice_config')} report={reportForError(voiceQ.error)}><Btn danger disabled={voiceQ.isFetching} onClick={() => voiceQ.refetch()}>{i18nT('pages.settings.voicePanel.retry')}</Btn></OnlineOnly>
             </div>
           ) : !voiceQ.isSuccess ? (
             <FormSkeleton rows={['toggle', 'field', 'field', 'field', 'field', 'field']} />
@@ -236,10 +237,10 @@ export function VoicePanel() {
                       {/* askAgent ON: this branch mounts no editable field —
                           both selects below commit on change, so there is no
                           draft the navigation could destroy. */}
-                      <ErrorNotice variant="inline" message={i18nT('pages.settings.voicePanel.could_not_read_the_hosts_voice_list_only_the_operat')} askAgent />
+                      <ErrorNotice variant="inline" message={i18nT('pages.settings.voicePanel.could_not_read_the_hosts_voice_list_only_the_operat')} report={reportForError(systemVoicesQ.error)} askAgent />
                       {/* Same label as the no-engine branch: both trigger the
                           same one refetch, so one term covers the one act. */}
-                      <Btn danger disabled={systemVoicesQ.isFetching} onClick={() => systemVoicesQ.refetch()}>{i18nT('pages.settings.voicePanel.retry')}</Btn>
+                      <OnlineOnly message={i18nT('pages.settings.voicePanel.could_not_read_the_hosts_voice_list_only_the_operat')} report={reportForError(systemVoicesQ.error)}><Btn danger disabled={systemVoicesQ.isFetching} onClick={() => systemVoicesQ.refetch()}>{i18nT('pages.settings.voicePanel.retry')}</Btn></OnlineOnly>
                     </div>
                   )}
                   <SettingsSelect label={i18nT('pages.settings.voicePanel.voice')} hint={i18nT('pages.settings.voicePanel.voice_from_the_hosts_built_in_speech_engine')} value={voiceCfg.system_voice} options={systemVoiceOptions} optionLabels={systemVoiceLabels} onChange={v => setVoice({ system_voice: v })} disabled={voiceDisabled || systemUnavailable || systemVoicesLoading} />
@@ -256,7 +257,7 @@ export function VoicePanel() {
                       region inputs further down commit on blur, so a click here
                       mid-edit would drop what is in them. */}
                   {voicesQ.isError && (
-                    <ErrorNotice variant="inline" className="mb-2" message={i18nT('pages.settings.voicePanel.voice_catalogue_unavailable')} />
+                    <ErrorNotice variant="inline" className="mb-2" message={i18nT('pages.settings.voicePanel.voice_catalogue_unavailable')} report={reportForError(voicesQ.error)} />
                   )}
                   <SettingsSelect label={i18nT('pages.settings.voicePanel.voice')} hint={i18nT('pages.settings.voicePanel.amazon_polly_voice_for_tts')} value={voiceCfg.voice} options={voiceOptions.map(o => o.value)} optionLabels={voiceOptions.map(o => o.label)} onChange={v => { const engines = voiceOptions.find(o => o.value === v)?.engines ?? ENGINE_OPTIONS; const patch: Partial<VoiceConfig> = { voice: v }; if (!engines.includes(voiceCfg.engine)) patch.engine = engines[0]; setVoice(patch) }} disabled={voiceDisabled} />
                   <SettingsSelect label={i18nT('pages.settings.voicePanel.engine')} hint={i18nT('pages.settings.voicePanel.polly_engine_type')} value={voiceCfg.engine} options={selectedVoiceEngines} onChange={v => setVoice({ engine: v })} disabled={voiceDisabled} />

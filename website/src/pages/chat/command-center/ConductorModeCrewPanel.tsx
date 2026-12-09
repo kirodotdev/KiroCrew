@@ -804,7 +804,7 @@ function PersonAskRow({ root, item, options, onAct, back }: { root: string; item
             className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium conductor-mode-accent hover:bg-bg-hover">
             <ChevronLeft size={12} aria-hidden="true" />{back.label}
           </button>
-          {back.reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
+          {back.reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} report={back.reopenError ? reportForError(back.reopenError) : undefined} askAgent />}
         </div>
       )}
     </article>
@@ -840,6 +840,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   // Same query key and read as the side panel's Summary tab, so one cache serves both.
   const summary = useQuery({ queryKey: ['session-summary', root], queryFn: () => api.sessionSummary(root), enabled: !!root, staleTime: 30_000, retry: false })
   const [reopenFailed, setReopenFailed] = useState(false)
+  const [reopenError, setReopenError] = useState<unknown>(undefined)
   // The main chat's own question is answered on its card in the chat: bring
   // the main chat on screen if a crew member is, then scroll to that card.
   const answerInChat = useCallback(() => {
@@ -860,7 +861,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const open = useCallback((w: CrewWorker) => {
     setReopenFailed(false)
     if (w.status !== 'closed') { openCrewSession(dispatch, w.key, !isMobile); return }
-    void reopenCrewWorker(dispatch, store.getState, w.key, w.title, !isMobile).then(ok => { if (!ok) setReopenFailed(true) })
+    setReopenError(undefined)
+    void reopenCrewWorker(dispatch, store.getState, w.key, w.title, !isMobile, e => setReopenError(() => e)).then(ok => { if (!ok) setReopenFailed(true) })
   }, [dispatch, store, isMobile])
   // The List's search (from CREW_WORKER_SEARCH_MIN members up) filters live and
   // finished members alike; while it is on, finished matches show unfolded.
@@ -1072,7 +1074,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
       {viewing && viewing !== root && <CrewPanelBack root={root} />}
       {/* A failed crew read, shown in both views; a gateway that does not serve
           the route is not a failure (the live rows stand in). */}
-      {listed.isError && !crewRouteNotServed(listed.error) && <div className="shrink-0 px-3 pt-3"><ErrorNotice variant="inline" impact={live.length ? 'partial' : 'blocking'} message={i18nT(live.length ? 'commandCenter.workers_error_live' : 'commandCenter.workers_error')} askAgent /></div>}
+      {listed.isError && !crewRouteNotServed(listed.error) && <div className="shrink-0 px-3 pt-3"><ErrorNotice variant="inline" impact={live.length ? 'partial' : 'blocking'} message={i18nT(live.length ? 'commandCenter.workers_error_live' : 'commandCenter.workers_error')} report={reportForError(listed.error)} askAgent /></div>}
       <div className="shrink-0 px-3 pt-3">
         <RadioChipGroup ariaLabel={i18nT('commandCenter.workers_view_label')} className="flex gap-1 rounded-lg border border-border bg-bg-hover/40 p-0.5" data-testid="conductor-mode-view-switch">
           {(['status', 'list'] as const).map(v => (
@@ -1167,7 +1169,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
         {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">
-          {reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
+          {reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} report={reopenError ? reportForError(reopenError) : undefined} askAgent />}
           {searching && shown.length === 0 && <p role="status" className="text-sm text-muted" data-testid="crew-search-empty">{i18nT('commandCenter.workers_search_empty', { query: query.trim() })}</p>}
           <h3 className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{`${i18nT('components.crewMode.conductor_mode_crew')} · ${i18nT('components.crewMode.conductor_mode_row_sessions', { count: c.total, running: c.running })}`}</h3>
           <ul className="space-y-1.5">

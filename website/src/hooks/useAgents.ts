@@ -59,6 +59,7 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  *   swallowed its rejection and left `agents` empty, so every caller rendered a
  *   failed load as a legitimately short list (#5990). Callers that cannot
  *   otherwise recover must surface it and offer `reload`.
+ * @returns `loadError` — the rejection behind `error`, for a notice's report.
  * @returns `reload` — re-run the fetch. `refreshTrigger` cannot serve as the
  *   retry on a surface that passes a constant (the schedule form passes `0`),
  *   because the effect then never runs again for the life of the mount.
@@ -139,6 +140,8 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
   })
   const defaultWorkspace = defaultWorkspaceQuery.data ?? DEFAULT_WORKSPACE
   const [error, setError] = useState(false)
+  // The rejection behind the last `error`, for a notice's report.
+  const [loadError, setLoadError] = useState<unknown>(undefined)
   const [reloading, setReloading] = useState(false)
   const [reloadTick, setReloadTick] = useState(0)
   // The catalog's Crew Mode facts as a string, so the picker memos below re-run
@@ -208,12 +211,13 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
       setDefaultAgent(d.default_agent || '')
       setError(false)
       setReloading(false)
-    }).catch(() => {
+    }).catch((e: unknown) => {
       // Still swallowed as far as throwing goes — a rejected catalog fetch must
       // not break the surface that asked for it — but no longer silent: the
       // list is left as-is (a failed REFRESH keeps the roster it already had)
       // and the failure becomes readable state.
       if (cancelled) return
+      setLoadError(e)
       setError(true)
       // Cleared on the failing path too, so a retry that fails again still
       // resolves visibly instead of leaving the caller pinned in "trying".
@@ -250,7 +254,7 @@ export function useAgents(refreshTrigger: number, sessionKey?: string, projectDi
     [displayChoices, memberChoices, defaultWorkspace, crewCatalogKey, crewMode],
   )
 
-  return { agents, displayAgents, choices: pickerChoices, displayChoices: displayPickerChoices, defaultAgent, error, reload, reloading }
+  return { agents, displayAgents, choices: pickerChoices, displayChoices: displayPickerChoices, defaultAgent, error, loadError, reload, reloading }
 }
 
 /**

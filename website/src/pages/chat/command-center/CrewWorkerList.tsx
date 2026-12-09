@@ -250,16 +250,19 @@ export function openCrewSession(dispatch: ReturnType<typeof useAppDispatch>, key
  *  transcript could not be reopened. */
 export async function reopenCrewWorker(
   dispatch: ReturnType<typeof useAppDispatch>, getState: () => RootState, key: string, title: string, keepPanel = false,
+  onError?: (error: unknown) => void,
 ): Promise<boolean> {
-  return (await reopenCrewSession(dispatch, getState, key, title, keepPanel)).ok
+  return (await reopenCrewSession(dispatch, getState, key, title, keepPanel, onError)).ok
 }
 
 /** `reopenCrewWorker`, saying also whether the reopened session took the view
  *  (`activated`) and under which key. A caller that moves the person somewhere
  *  after the reopen moves them only when `activated` is true: false means they
- *  picked another session while it was pending, and that newer pick wins. */
+ *  picked another session while it was pending, and that newer pick wins.
+ *  `onError` receives the rejection when the resume call itself failed. */
 export async function reopenCrewSession(
   dispatch: ReturnType<typeof useAppDispatch>, getState: () => RootState, key: string, title: string, keepPanel = false,
+  onError?: (error: unknown) => void,
 ): Promise<{ ok: boolean; activated: boolean; key: string }> {
   try {
     const resuming = dispatch(resumeFromHistory({ key: `dashboard_${key}`, title }))
@@ -274,7 +277,8 @@ export async function reopenCrewSession(
     if (getState().chat.lastResumeActivation?.requestId !== resuming.requestId) return { ok: true, activated: false, key: opened }
     openCrewSession(dispatch, opened, keepPanel)
     return { ok: true, activated: true, key: opened }
-  } catch {
+  } catch (error) {
+    onError?.(error)
     return { ok: false, activated: false, key }
   }
 }

@@ -16,6 +16,7 @@ import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { i18nT } from '../../i18n/t'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { slotRowByKey } from '../../store/slotIndex'
+import { reportForError } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import { loadInitialPrompt } from './initialPrompt'
 import { startFromInitialPrompt } from './startFromInitialPrompt'
@@ -72,7 +73,7 @@ export default function InitialPromptSubmenu({ slotKey, mode, onStarted }: {
   const isTouch = useIsTouchDevice()
   const isNarrow = useNoRoomForFlyout()
   const isPhone = isTouch || isNarrow
-  const { data: prompt = '', isPending, isError, isFetching, refetch } = useQuery<string>({
+  const { data: prompt = '', isPending, isError, error, isFetching, refetch } = useQuery<string>({
     queryKey: ['initial-prompt', slotKey],
     queryFn: () => loadInitialPrompt(slotKey, (key, limit, before) => api.chatSlotDetail(key, limit, before)),
     enabled: open,
@@ -159,6 +160,7 @@ export default function InitialPromptSubmenu({ slotKey, mode, onStarted }: {
               className="flex-wrap"
               title={i18nT('pages.chat.initialPrompt.load_failed')}
               message={i18nT('pages.chat.initialPrompt.load_failed_detail')}
+              report={reportForError(error)}
               messagePlacement="below"
               testId="initial-prompt-load-error"
             />

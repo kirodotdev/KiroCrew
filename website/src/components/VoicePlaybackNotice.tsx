@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { voiceFailureMessage, type VoiceFailure } from '../lib/voiceFailure'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { OnlineOnly } from './ErrorNotice'
 import { SettingsLink } from './SettingsLink'
 
 /** Playback can fail after the synthesize HTTP request has already succeeded. */
@@ -49,7 +49,8 @@ export default function VoicePlaybackNotice({ slot, onBlockedSlotChange, askAgen
   }, [blockedSlot, onBlockedSlotChange])
   const message = currentFailure ? voiceFailureMessage(currentFailure.code) : null
   if (!message) return null
-  return <div className="mx-4 mt-2 mb-0 rounded-lg border border-danger/40 bg-danger/10" data-testid="voice-playback-error">
+  // The whole box hides with its notice, so no empty red frame is left offline.
+  return <OnlineOnly message={message} report={currentFailure?.report}><div className="mx-4 mt-2 mb-0 rounded-lg border border-danger/40 bg-danger/10" data-testid="voice-playback-error">
     <ErrorNotice
       variant="inline"
       className={`w-full px-3 pt-2 ${currentFailure?.code === 'voice_playback_blocked' ? 'pb-2' : ''} [@media(hover:none)]:[&_button]:min-h-10 [@media(hover:none)]:[&_button]:min-w-10`}
@@ -69,5 +70,5 @@ export default function VoicePlaybackNotice({ slot, onBlockedSlotChange, askAgen
         })}
       </SettingsLink>
     )}
-  </div>
+  </div></OnlineOnly>
 }

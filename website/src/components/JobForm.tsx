@@ -16,6 +16,7 @@ import { useFolderSortMode } from '../hooks/useFolderSortMode'
 import type { CronPrefill } from '../utils/schedulePresets'
 import { SaveCreateLabel, expandDow } from '../utils/cronUtils'
 import { adviseCronMode } from '../utils/cronModeAdvice'
+import { reportForError } from '../utils/errorReport'
 import { LOCAL_ZONE, isLocalZone } from '../utils/tz'
 import { cronZonesQuery } from '../api/cronZonesQuery'
 
@@ -540,7 +541,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // guards jsdom, which has no scrollIntoView.
   const errorRef = useRef<HTMLDivElement | null>(null)
   const [errorTick, setErrorTick] = useState(0)
-  const setError = (e: string) => { setErrorState(e); if (e) setErrorTick(t => t + 1) }
+  // The thrown save failure behind `error`, for the notice's report: its
+  // "failed to save" text matches no recorded gateway failure.
+  const [errorCause, setErrorCause] = useState<unknown>(null)
+  const setError = (e: string) => { setErrorState(e); setErrorCause(null); if (e) setErrorTick(t => t + 1) }
   // A "required" refusal is stale once its field has a value, so typing clears
   // it rather than leaving it on screen until the next submit.
   const editRequired = (set: (v: string) => void, key: string) => (value: string) => {
@@ -584,6 +588,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const {
     data: chatFolders = [],
     isError: chatFoldersFailed,
+    error: chatFoldersError,
     isSuccess: chatFoldersLoaded,
     refetch: refetchChatFolders,
   } = useQuery<ChatFolder[]>({
@@ -828,7 +833,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       // above: a 4xx is the server deciding, a 5xx or a transport failure is not.
       const decided = e instanceof ApiError && e.status >= 400 && e.status < 500
       // The host shows this after the form is gone, so it gets the server's reason.
-      setError(msg); onSubmitError?.(e instanceof Error ? e.message : msg, decided, f.name); setSaving(false)
+      setError(msg); setErrorCause(e); onSubmitError?.(e instanceof Error ? e.message : msg, decided, f.name); setSaving(false)
     }
   }
 
@@ -1070,7 +1075,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             would discard. The picker says "Default zone" meanwhile, and an
             untouched picker sends no zone, so the job still takes the default. */}
         {zonesError && (schedMode === 'weekly' || schedMode === 'cron' || (schedMode === 'once' && !job)) && (
-          <ErrorNotice variant="inline" message={i18nT('components.jobForm.timezone_default_unavailable')} />
+          <ErrorNotice variant="inline" report={reportForError(zonesError)} message={i18nT('components.jobForm.timezone_default_unavailable')} />
         )}
         {!vertical && !externalSubmit && <SendBtn onClick={submit} disabled={saving}>{saving ? i18nT('components.jobForm.saving') : (job ? i18nT('components.jobForm.save') : i18nT('components.jobForm.add'))}</SendBtn>}
       </div>
@@ -1197,6 +1202,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             <div className="flex items-center justify-between gap-2">
               <ErrorNotice
                 variant="inline"
+                report={reportForError(chatFoldersError)}
                 message={i18nT('components.jobForm.chat_folder_list_unavailable')}
               />
               <Btn
@@ -1340,7 +1346,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       {/* No hand-off: the notice sits beside unsaved form input, and the button
           navigates away — which would discard what the user typed. */}
       <div ref={errorRef}>
-        <ErrorNotice message={error} />
+        <ErrorNotice message={error} report={error && errorCause ? reportForError(errorCause) : undefined} />
       </div>
     </div>
   )

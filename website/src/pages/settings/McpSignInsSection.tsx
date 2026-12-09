@@ -4,6 +4,7 @@ import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredB
 import ErrorNotice from '../../components/ErrorNotice'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 /** The gateway config value the MCP sign-ins switch writes. */
 const KAS_PERSIST_MCP_SIGN_IN = 'agent.kas_persist_mcp_sign_in'
@@ -35,7 +36,7 @@ export function McpSignInsSection() {
       {/* No hand-off: a Connections card above may hold a typed OAuth client ID
           or secret that is not saved yet, and the hand-off's navigation drops it. */}
       {cfgQ.isError && (
-        <ErrorNotice message={i18nT('pages.settings.connectionsPanel.remember_sign_ins_load_failed')} />
+        <ErrorNotice message={i18nT('pages.settings.connectionsPanel.remember_sign_ins_load_failed')} report={reportForError(cfgQ.error)} />
       )}
       {typeof stored === 'boolean' && (
         <SettingsCard>
@@ -57,6 +58,7 @@ export function McpSignInsSection() {
           {saveMut.isError && (
             <ErrorNotice
               message={i18nT('pages.settings.connectionsPanel.remember_sign_ins_save_failed')}
+              report={reportForError(saveMut.error)}
               variant="inline"
               onDismiss={() => saveMut.reset()}
             />

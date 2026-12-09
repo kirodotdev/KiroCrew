@@ -55,6 +55,7 @@ import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { useGuardedMutation } from '../../hooks/sharedCrew/useGuardedMutation'
 import { fmtDateTime, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { useConfirm } from '../../components/ConfirmDialog'
 
 export const tailscaleInvitesKey = [...sharedCrewKeys.all, 'tailscale-invites'] as const
@@ -138,8 +139,10 @@ export function useFirstShareGate(transport: InviteTransport = 'tailscale') {
   const qc = useQueryClient()
   const { confirm, confirmDialog } = useConfirm()
   const [shareError, setShareError] = useState('')
+  const [shareErrorReport, setShareErrorReport] = useState<ErrorReport>()
   const confirmShare = useCallback(async () => {
     setShareError('')
+    setShareErrorReport(undefined)
     // A fresh read at the moment of sharing: the warning is due only while
     // nobody else has access. A gateway without the route reads as null; a
     // failed read stops here with its own notice, and the draft stays.
@@ -147,6 +150,7 @@ export function useFirstShareGate(transport: InviteTransport = 'tailscale') {
     try {
       view = await qc.fetchQuery({ queryKey: sharedCrewAccessKey, queryFn: () => api.sharedCrewAccess(), staleTime: 0 })
     } catch (err) {
+      setShareErrorReport(reportForError(err))
       setShareError(inviteErrorCode(err) || 'error')
       return false
     }
@@ -165,13 +169,14 @@ export function useFirstShareGate(transport: InviteTransport = 'tailscale') {
     } catch (err) {
       // The server would refuse the invite unacknowledged, so stop with the
       // acknowledgment's own notice.
+      setShareErrorReport(reportForError(err))
       setShareError(inviteErrorCode(err) || 'error')
       return false
     }
     await qc.invalidateQueries({ queryKey: sharedCrewAccessKey })
     return true
   }, [confirm, qc, transport])
-  return { confirmShare, firstShareDialog: confirmDialog, shareError }
+  return { confirmShare, firstShareDialog: confirmDialog, shareError, shareErrorReport }
 }
 
 /** One friendly sentence per gateway refusal code. Route refusals carry the
@@ -251,11 +256,11 @@ function ExtLink({ href, label, testId }: { href: string; label: string; testId:
   )
 }
 
-function ErrorLine({ code, testId }: { code: string; testId: string }) {
+function ErrorLine({ code, testId, report }: { code: string; testId: string; report?: ErrorReport }) {
   if (!code) return null
   // No hand-off: each line sits beside a form whose unsaved draft (key, emails,
   // picture) the hand-off would leave behind.
-  return <ErrorNotice variant="inline" message={inviteErrorText(code)} testId={testId} />
+  return <ErrorNotice variant="inline" message={inviteErrorText(code)} report={report} testId={testId} />
 }
 
 /** A client-side check on a field, not a failure: plain text, not an `ErrorNotice`. */
@@ -299,7 +304,7 @@ function ConnectForm() {
             {connect.isPending ? i18nT('sharedCrew.invite_key_connecting') : i18nT('sharedCrew.invite_key_connect')}
           </Btn>
         </form>
-        <ErrorLine code={connect.isError ? inviteErrorCode(connect.error) || 'error' : ''} testId="invite-key-error" />
+        <ErrorLine code={connect.isError ? inviteErrorCode(connect.error) || 'error' : ''} report={connect.isError ? reportForError(connect.error) : undefined} testId="invite-key-error" />
       </div>
     </div>
   )
@@ -329,7 +334,7 @@ function EmailInviteResult() {
 
 function InviteForm({ disabled }: { disabled: boolean }) {
   const qc = useQueryClient()
-  const { confirmShare, firstShareDialog, shareError } = useFirstShareGate()
+  const { confirmShare, firstShareDialog, shareError, shareErrorReport } = useFirstShareGate()
   const [mode, setMode] = useState<'email' | 'link'>('email')
   const [emails, setEmails] = useState('')
   const [alias, setAlias] = useState('')
@@ -428,12 +433,12 @@ function InviteForm({ disabled }: { disabled: boolean }) {
         </div>
       </div>
       <FieldHint code={avatarHint} id="invite-avatar-hint" />
-      <ErrorLine code={avatarErr} testId="invite-avatar-error" />
+      <ErrorLine code={avatarErr} report={avatarErr && upload.error ? reportForError(upload.error) : undefined} testId="invite-avatar-error" />
       <Btn type="submit" primary className="self-start" disabled={!canSend || draftLocked || upload.isPending} data-testid="invite-send">
         <UserPlus size={14} className="lucide-inline" aria-hidden /> {mode === 'email' ? i18nT('sharedCrew.invite_send') : i18nT('sharedCrew.invite_make_link')}
       </Btn>
-      <ErrorLine code={shareError} testId="invite-share-error" />
-      <ErrorLine code={create.isError ? inviteErrorCode(create.error) || 'error' : ''} testId="invite-send-error" />
+      <ErrorLine code={shareError} report={shareErrorReport} testId="invite-share-error" />
+      <ErrorLine code={create.isError ? inviteErrorCode(create.error) || 'error' : ''} report={create.isError ? reportForError(create.error) : undefined} testId="invite-send-error" />
       {lastLink && (
         <div className="flex flex-wrap items-center gap-2 min-w-0" data-testid="invite-link-result">
           <code className="text-[12px] break-all min-w-0 flex-1">{lastLink}</code>
@@ -497,7 +502,7 @@ export function RevokeControl({ inviteId, name, link = false, state = 'sent', ch
         )}
       </div>
       {confirming && <p className="text-[12px] text-muted w-full">{link || !name.trim() ? i18nT('sharedCrew.invite_revoke_link_body') : i18nT(REVOKE_BODY[state], { name })}</p>}
-      <ErrorLine code={revoke.isError ? inviteErrorCode(revoke.error) || 'error' : ''} testId="invite-revoke-error" />
+      <ErrorLine code={revoke.isError ? inviteErrorCode(revoke.error) || 'error' : ''} report={revoke.isError ? reportForError(revoke.error) : undefined} testId="invite-revoke-error" />
     </>
   )
 }
@@ -542,7 +547,7 @@ export function InviteRow({ invite, chip }: { invite: InviteRecord; chip?: React
           </Btn>
         )}
       </RevokeControl>
-      <ErrorLine code={resend.isError ? inviteErrorCode(resend.error) || 'error' : ''} testId="invite-row-error" />
+      <ErrorLine code={resend.isError ? inviteErrorCode(resend.error) || 'error' : ''} report={resend.isError ? reportForError(resend.error) : undefined} testId="invite-row-error" />
     </li>
   )
 }
@@ -569,7 +574,7 @@ function Connected({ status }: { status: TailscaleInvitesStatus }) {
         <Btn type="button" onClick={() => { void removal.run() }} disabled={removal.isPending} data-testid="invite-disconnect">{i18nT('sharedCrew.invite_key_remove')}</Btn>
         {confirmDialog}
       </div>
-      <ErrorLine code={disconnect.isError ? inviteErrorCode(disconnect.error) || 'error' : ''} testId="invite-disconnect-error" />
+      <ErrorLine code={disconnect.isError ? inviteErrorCode(disconnect.error) || 'error' : ''} report={disconnect.isError ? reportForError(disconnect.error) : undefined} testId="invite-disconnect-error" />
       {status.key_expires && (
         <p className="text-[12px] text-muted" data-testid="invite-key-expiry">
           {i18nT('sharedCrew.invite_key_expires_at', { when: fmtDateTime(Date.parse(status.key_expires)) })}

@@ -7,6 +7,7 @@ import DetailPanel from './DetailPanel'
 import Clickable from './Clickable'
 import SelectionToolbar, { type SelectionAction } from './SelectionToolbar'
 import { isTouchDevice } from '../utils/isTouchDevice'
+import { reportForError } from '../utils/errorReport'
 import { SubmitBar, type SubmitVerdict } from './ArtifactSubmitBar'
 import ErrorNotice from './ErrorNotice'
 import { ArtifactBodyNative, ArtifactBodyIframe, ArtifactBodyImage } from './ArtifactBody'
@@ -359,6 +360,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           <ErrorNotice
             askAgent
             testId="artifact-panel-load-error"
+            report={reportForError(detailQuery.error)}
             message={i18nT('components.artifactPanel.couldn_t_load_this_artifact_it_may_have_been_del')}
           />
         </div>
@@ -489,7 +491,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
     </DetailPanel>
     {fullscreen && <OverlayPortal>{
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- `dialog` is a structural role, and this onKeyDown is the modal focus trap the house a11y contract requires, not an activation: it only redirects a boundary Tab back inside. The operable controls are the buttons and the artifact body within.
-      <div className="fixed inset-0 z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.artifactPanel.full_screen_artifact_preview')}
+      <div className="fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.artifactPanel.full_screen_artifact_preview')}
         ref={el => { fsRootRef.current = el; if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
         onKeyDown={e => {
           if (e.key !== 'Tab') return

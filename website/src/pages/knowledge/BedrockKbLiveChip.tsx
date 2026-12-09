@@ -3,6 +3,7 @@ import { hashKey, notifyManager, useQuery, useQueryClient } from '@tanstack/reac
 import { api, type AwsConsentStatus } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import type { Source } from './types'
 
 /** The (profile, region) a saved bedrock_kb row retains in its properties. */
@@ -140,6 +141,7 @@ export default function BedrockKbLiveChip({ source, onReviewConsent }: {
         className="min-w-0"
         testId="bedrock-kb-grant-check-error"
         message={i18nT('pages.knowledge.sourcesList.grant_check_failed')}
+        report={reportForError(consentQ.error ?? queryClient.getQueryState(['knowledge-sources'])?.error)}
       />
     </>
   )

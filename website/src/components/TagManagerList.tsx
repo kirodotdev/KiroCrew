@@ -5,6 +5,7 @@ import { Bot, Check, Plus, Repeat2, UserRound, X, Zap } from 'lucide-react'
 import type { AgentTagPolicy, ChatTag } from '../types'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { api } from '../api/client'
+import { reportForError } from '../utils/errorReport'
 import ErrorNotice from './ErrorNotice'
 import { useConfirm } from './ConfirmDialog'
 import SegmentedControl from './SegmentedControl'
@@ -105,7 +106,7 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
   const createInputRef = useRef<HTMLInputElement>(null)
   const descriptionIdPrefix = useId()
   const policyUnavailableId = `${descriptionIdPrefix}-tag-policy-unavailable`
-  const { data: tagsData, errorUpdateCount, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags() })
+  const { data: tagsData, error: tagsError, errorUpdateCount, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags() })
   const tags = tagsData ?? []
   // A read failed and no tags are in hand. Still set while Retry asks again
   // (a fetch with no data puts the status back to pending), so Retry stays on
@@ -296,7 +297,7 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
           A mouse press on Retry leaves focus where it was. */}
       {tagsUnread && (
         <span className="flex items-center gap-1.5 flex-wrap px-1 py-1">
-          <ErrorNotice variant="inline" className="text-[11px]" message={i18nT('components.folderConfigModal.tags_error_hint')} testId="tag-list-load-error" />
+          <ErrorNotice variant="inline" className="text-[11px]" message={i18nT('components.folderConfigModal.tags_error_hint')} report={reportForError(tagsError)} testId="tag-list-load-error" />
           <button type="button" onMouseDown={e => e.preventDefault()}
             onClick={e => {
               retryHadFocus.current = document.activeElement === e.currentTarget

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 
@@ -27,6 +28,8 @@ export function useDesktopGatewayRestart() {
   const [pending, setPending] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [error, setError] = useState('')
+  // Set only when the gateway's own work-running read failed, not the app's restart.
+  const [errorReport, setErrorReport] = useState<ErrorReport>()
 
   useEffect(() => {
     const bridge = window.gatewayRestartAPI
@@ -44,8 +47,11 @@ export function useDesktopGatewayRestart() {
     if (!bridge) return
     setPending(true)
     setError('')
+    setErrorReport(undefined)
+    let asked = false
     try {
       await api.confirmRestartIfWorkRunning()
+      asked = true
       // "restarting" replaces this page with the app's splash, so the button
       // stays busy until the page goes.
       if ((await bridge.restart()) === 'restarting') {
@@ -56,17 +62,18 @@ export function useDesktopGatewayRestart() {
     } catch (err) {
       // Declining the "work is running" question is a quiet cancel.
       if (err instanceof WorkConfirmDeclined) return
+      if (!asked) setErrorReport(reportForError(err))
       setError(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
     } finally {
       setPending(false)
     }
   }, [])
 
-  return { available, pending, restarting, error, restart }
+  return { available, pending, restarting, error, errorReport, restart }
 }
 
 export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof useDesktopGatewayRestart> }) {
-  const { available, pending, restarting, error, restart } = state
+  const { available, pending, restarting, error, errorReport, restart } = state
   if (!available) return null
   return (
     <>
@@ -88,7 +95,7 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
         </p>
       </div>
       {/* askAgent on, as on the browser row: nothing on this card is a draft. */}
-      <ErrorNotice message={error} askAgent testId="desktop-gateway-restart-error" />
+      <ErrorNotice message={error} report={errorReport} askAgent testId="desktop-gateway-restart-error" />
     </>
   )
 }

@@ -10,6 +10,7 @@ import { api } from '../../api/client'
 import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { type KirocrewConfigShape, TITLE_INSTRUCTIONS_PATH } from './chatPanelOptions'
 import { PromptInstructionsEditor } from './PromptInstructionsEditor'
 import { setConfigPathValue } from './useOptimisticConfigPaths'
@@ -72,6 +73,7 @@ export function TitleInstructionsSetting() {
       <ErrorNotice
         variant="inline"
         message={save.isError ? i18nT('pages.settings.chatPanel.failed_to_save_title_instructions') : null}
+        report={reportForError(save.error)}
       />
     </>
   )

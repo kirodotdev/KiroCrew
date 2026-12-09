@@ -31,7 +31,7 @@ import {
   providerLabel,
   unavailableMessage,
 } from '../../lib/sttProviders'
-import { parseErrorCode, parseErrorField, reportForError, sendErrorToChat } from '../../utils/errorReport'
+import { parseErrorCode, parseErrorField, reportForError, sendErrorToChat, type ErrorReport } from '../../utils/errorReport'
 import { PttTestStrip } from '../../components/PttTestStrip'
 import { PointerHoldConfig } from './SttPointerHoldSettings'
 import AwsConsentGate from '../../components/AwsConsentGate'
@@ -831,6 +831,7 @@ export default function SttSettings({ cardIndex }: {
   // and a file that is not in the models folder is exactly the case worth handing
   // to an agent.
   const [customErr, setCustomErr] = useState('')
+  const [customErrReport, setCustomErrReport] = useState<ErrorReport>()
   // Which row the refusal is about, so that row is marked invalid: its box keeps
   // the refused text for correction, and must not read as saved.
   const [customErrField, setCustomErrField] = useState<'path' | 'sha' | ''>('')
@@ -950,6 +951,7 @@ export default function SttSettings({ cardIndex }: {
       if ('custom_model_sha256' in patch) setLocalCustomSha(data.custom_model_sha256 || '')
       if ('custom_model_path' in patch || 'custom_model_sha256' in patch) {
         setCustomErr('')
+        setCustomErrReport(undefined)
         setCustomErrField('')
       }
       // Provider, model and enablement all change what the availability probe
@@ -971,6 +973,7 @@ export default function SttSettings({ cardIndex }: {
       if ('custom_model_path' in patch || 'custom_model_sha256' in patch) {
         const inUse = stt?.model === CUSTOM_MODEL ? (stt.custom_model_path || CUSTOM_MODEL) : (stt?.model || '')
         setCustomErr(i18nT('pages.settings.sttSettings.custom_model_refused', { reason: message, model: inUse }))
+        setCustomErrReport(reportForError(e))
         setCustomErrField('custom_model_path' in patch ? 'path' : 'sha')
       } else {
         setErr(message)
@@ -1492,6 +1495,7 @@ export default function SttSettings({ cardIndex }: {
                     actionPlacement="below-on-phone"
                     id={CUSTOM_MODEL_ERROR_ID}
                     message={customErr}
+                    report={customErrReport}
                     askAgent
                     testId="stt-custom-model-error"
                   />

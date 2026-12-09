@@ -1396,6 +1396,7 @@ function KasLoginFlow({
             className={chrome.card ? 'mb-3' : 'mb-4 max-w-lg'}
             askAgent
             message={i18nT('components.kasLogin.pending_cancel_unsettled')}
+            report={flow.unsettledError ? reportForError(flow.unsettledError) : undefined}
             footer={
               <Btn type="button" onClick={() => flow.retryDroppedCancel(unsettledLoginId)}>
                 {i18nT('components.kiroPrerequisiteGate.try_again')}

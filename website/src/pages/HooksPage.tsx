@@ -10,7 +10,8 @@ import { crewmateForJob } from './ScheduleBotSections'
 import { useProvider } from '../providers'
 import SkillsMultiSelect from '../components/HookSkillsSelect'
 import { Card, CardTitle, PageHeader, StatCard, Btn, SendBtn, Input, Badge, SearchInput, EmptyState } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../components/ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../components/ui/dropdown-menu'
 import InfoTip from '../components/InfoTip'
 import TruncatedText from '../components/TruncatedText'
@@ -858,13 +859,14 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 row never holds more than two controls (max-two-buttons-per-row). */}
             <ErrorNotice
               message={(error && open('hooks', hooksErrAt) ? error : null) || mutError}
+              report={error && open('hooks', hooksErrAt) ? reportForError(hooksErr) : undefined}
               onDismiss={error && open('hooks', hooksErrAt) ? closer('hooks', hooksErrAt) : () => { createMut.reset(); updateMut.reset(); deleteMut.reset(); toggleMut.reset(); testMut.reset() }}
               askAgent={handoffSafe}
               className="flex-1"
               testId="hooks-error"
             />
             {error && !open('hooks', hooksErrAt) && !mutError && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: i18nT('pages.hooksPage.hooks') }), 'blocking')}
-            {hooksErr && <Btn onClick={() => refresh()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>}
+            {hooksErr && <OnlineOnly message={(error && open('hooks', hooksErrAt) ? error : null) || mutError} report={reportForError(hooksErr)}><Btn onClick={() => refresh()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></OnlineOnly>}
           </div>
         )}
 
@@ -879,7 +881,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
               onDismiss={closer('lanes', laneErrAt)}
               className="flex-1"
             />
-            <Btn onClick={() => refetchLanes()} className={`shrink-0 ${PHONE_CONTROL}`}>{i18nT('pages.hooksPage.retry')}</Btn>
+            <OnlineOnly message={laneErr instanceof Error ? laneErr.message : String(laneErr)}><Btn onClick={() => refetchLanes()} className={`shrink-0 ${PHONE_CONTROL}`}>{i18nT('pages.hooksPage.retry')}</Btn></OnlineOnly>
           </div>
         )}
 
@@ -895,7 +897,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
               onDismiss={() => setRosterErrClosed(rosterErrAt)}
               className="flex-1"
             />
-            <Btn onClick={() => { void refetchRoster() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn>
+            <OnlineOnly message={rosterErr instanceof Error ? rosterErr.message : String(rosterErr)}><Btn onClick={() => { void refetchRoster() }} className="shrink-0">{i18nT('pages.hooksPage.retry')}</Btn></OnlineOnly>
           </div>
         )}
 
@@ -1199,7 +1201,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className="flex-1"
               />
               {!open('unsent', unsentHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load_unsent'), 'partial')}
-              <Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
+              <OnlineOnly message={open('unsent', unsentHookErrAt) ? (unsentHookErr instanceof Error ? unsentHookErr.message : String(unsentHookErr)) : null}><Btn onClick={() => refetchUnsentHooks()} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></OnlineOnly>
             </div>
           )}
           {providerHookErr ? (
@@ -1215,7 +1217,7 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
                 className="flex-1"
               />
               {!open('provider', providerHookErrAt) && closedReason(i18nT('pages.hooksPage.failed_to_load', { section: provider.labels.hooksSection }), 'partial')}
-              <Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn>
+              <OnlineOnly message={open('provider', providerHookErrAt) ? (providerHookErr instanceof Error ? providerHookErr.message : String(providerHookErr)) : null}><Btn onClick={() => { void refetchProviderHooks(); void refetchUnsentHooks() }} className={`shrink-0 ${phone ? PHONE_CONTROL : ''}`}>{i18nT('pages.hooksPage.retry')}</Btn></OnlineOnly>
             </div>
           ) : phone && (Object.values(providerHooks).some(entries => entries.length > 0) || unsentHooks.length > 0) ? (
             // On a phone the read-only table's 700px of columns become one stacked block

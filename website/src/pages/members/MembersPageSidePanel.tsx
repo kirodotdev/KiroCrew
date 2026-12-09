@@ -317,6 +317,7 @@ export function useMembersPageSidePanel({
   const {
     on: threadsOn,
     failed: threadsFlagFailed,
+    error: threadsFlagError,
     retrying: threadsFlagRetrying,
     retry: retryThreadsFlag,
   } = useCrewmateThreadsFlag()
@@ -580,7 +581,7 @@ export function useMembersPageSidePanel({
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
     activeThreadRunning: activeLiveSlot?.running === true,
-    openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
+    openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagError, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
@@ -879,9 +880,9 @@ export function MembersPageSidePanel({
                       transition={instantPlacement ? { duration: 0 } : { duration: 0.18, ease: [0.2, 0, 0, 1] }}
                       className={panelSlides
                         ? isMobile
-                          ? `fixed ${historySearchOnScreen ? 'top-safe z-[60]' : 'top-safe-offset-[42px] z-40'} bottom-safe left-safe right-safe flex justify-end`
+                          ? `fixed ${historySearchOnScreen ? 'top-safe-offset-[var(--offline-band-h,0px)] z-[60]' : 'top-safe-offset-[calc(42px_+_var(--offline-band-h,0px))] z-40'} bottom-safe left-safe right-safe flex justify-end`
                           // Desktop drag: no scrim, and the uncovered chat keeps its pointer.
-                          : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
+                          : 'fixed top-safe-offset-[calc(42px_+_var(--offline-band-h,0px))] bottom-safe left-safe right-safe z-40 flex justify-end pointer-events-none [&>*]:pointer-events-auto'
                         : beside
                         ? 'h-full overflow-visible flex justify-end shrink-0'
                         /* Both placements are dismissable, and the overlay carries a
@@ -893,8 +894,8 @@ export function MembersPageSidePanel({
                         // The history search in front covers the topbar too on a
                         // phone, so only its own field and Cancel are at the top.
                         : isMobile && historySearchOnScreen
-                        ? 'fixed top-safe bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
-                        : 'fixed top-safe-offset-[42px] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
+                        ? 'fixed top-safe-offset-[var(--offline-band-h,0px)] bottom-safe left-safe right-safe z-[60] flex justify-end bg-bg'
+                        : 'fixed top-safe-offset-[calc(42px_+_var(--offline-band-h,0px))] bottom-safe left-safe right-safe z-40 flex justify-end bg-bg/60 backdrop-blur-xs'}
                       style={sidePanelHiddenNow ? { display: 'none' } : undefined}
                       // The scrim dismisses only the side panel. The Profile card is a
                       // sibling and stays mounted, including any schedule draft it holds.

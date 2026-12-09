@@ -22,6 +22,7 @@ import { fmtDateTime } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { reportForError } from '../../utils/errorReport'
 
 const QUERY_KEY = ['mcp-body-fields']
 
@@ -88,6 +89,7 @@ function BodyFieldsCard() {
           message={i18nT(isOwnerGateRefusal(error)
             ? 'pages.settings.securityPanel.bodyFields.owner_only'
             : 'pages.settings.securityPanel.bodyFields.load_failed')}
+          report={isOwnerGateRefusal(error) ? undefined : reportForError(error)}
           testId="body-fields-read-failed"
         />
       )}
@@ -95,6 +97,7 @@ function BodyFieldsCard() {
         variant="inline"
         askAgent
         message={allow.isError || remove.isError ? i18nT('pages.settings.securityPanel.bodyFields.write_failed') : null}
+        report={reportForError(allow.error ?? remove.error)}
         onDismiss={() => { allow.reset(); remove.reset() }}
       />
       {!isLoading && view && (

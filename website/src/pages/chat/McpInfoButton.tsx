@@ -8,6 +8,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SESSION_DOT_CLASS } from './McpToolsPanel'
 
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 export default function McpInfoButton({ agent, slot }: { agent?: string; slot?: string }) {
   const [open, setOpen] = useState(false)
   const btnRef = useRef<HTMLButtonElement>(null)
@@ -95,10 +96,10 @@ export default function McpInfoButton({ agent, slot }: { agent?: string; slot?: 
               the default when the probe failed, so say so rather than let it
               pass as a measurement. */}
           {configFailed && (
-            <ErrorNotice variant="inline" className="mb-2" message={i18nT('pages.chat.mcpInfoButton.mode_load_failed')} askAgent />
+            <ErrorNotice variant="inline" className="mb-2" message={i18nT('pages.chat.mcpInfoButton.mode_load_failed')} report={reportForError(toolSearchQ.error)} askAgent />
           )}
           {serversFailed && (
-            <ErrorNotice variant="inline" className="mb-2" message={i18nT('pages.chat.mcpInfoButton.load_failed')} askAgent />
+            <ErrorNotice variant="inline" className="mb-2" message={i18nT('pages.chat.mcpInfoButton.load_failed')} report={reportForError(serversQ.error)} askAgent />
           )}
           {!serversFailed && (servers.length === 0 ? <div className="text-muted text-[13px] italic">{i18nT('pages.chat.mcpInfoButton.none_loaded')}</div> : servers.map(s => (
             <div key={s.name} className={`flex items-center gap-2 py-1 text-[13px] ${s.enabled === false ? 'opacity-40' : ''}`}>

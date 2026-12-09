@@ -300,7 +300,7 @@ export default function WindowsTitlebarMenu() {
         // lose them without a prompt. `errors-use-error-notice` allows the
         // hand-off only where it cannot destroy anything.
         <OverlayPortal>
-          <div className="pointer-events-auto fixed left-1/2 top-safe-offset-12 z-50 w-[min(28rem,calc(100vw-max(2rem,var(--safe-area-x)+var(--safe-area-x))))] -translate-x-1/2">
+          <div className="pointer-events-auto fixed left-1/2 top-safe-offset-[calc(3rem_+_var(--offline-band-h,0px))] z-50 w-[min(28rem,calc(100vw-max(2rem,var(--safe-area-x)+var(--safe-area-x))))] -translate-x-1/2">
             <ErrorNotice
               variant="inline"
               message={i18nT('app.titlebar_menu_refused_notice', { item: refusedItemLabel })}

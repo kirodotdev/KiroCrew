@@ -6,7 +6,8 @@ import { ArrowUpRight, LayoutDashboard } from 'lucide-react'
 import { api } from '../../../api/client'
 import { useAppSelector } from '../../../store'
 import { Badge, Btn, Card, CardTitle, EmptyState, PageHeader, PanelSectionHeader, SearchInput } from '../../../components/ui'
-import ErrorNotice from '../../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../../components/ErrorNotice'
+import { reportForError } from '../../../utils/errorReport'
 import { fmtDateTime, fmtNumber } from '../../../i18n/format'
 import { lastActivityEpoch } from '../sessionOrder'
 import { missingSourcesNotice, useCommandCenter, type CommandCenterData } from './useCommandCenter'
@@ -25,8 +26,8 @@ function SavedSummary({ slot, active }: { slot: string; active: boolean }) {
   return <section className="space-y-2">
     <PanelSectionHeader label={t('pages.chat.sessionSummary.title')} />
     {/* No hand-off: sibling AttentionCards hold unsent answer drafts. */}
-    <ErrorNotice message={summary.error ? t('pages.chat.sessionSummary.failed_title') : undefined} />
-    {summary.isError && <Btn onClick={() => void summary.refetch()} disabled={summary.isFetching}>{t('pages.chat.sessionSummary.retry')}</Btn>}
+    <ErrorNotice message={summary.error ? t('pages.chat.sessionSummary.failed_title') : undefined} report={summary.error ? reportForError(summary.error) : undefined} />
+    {summary.isError && <OnlineOnly message={summary.error ? t('pages.chat.sessionSummary.failed_title') : undefined} report={summary.error ? reportForError(summary.error) : undefined}><Btn onClick={() => void summary.refetch()} disabled={summary.isFetching}>{t('pages.chat.sessionSummary.retry')}</Btn></OnlineOnly>}
     {summary.isPending ? <p role="status" className="text-sm text-muted">{t('pages.chat.sessionSummary.loading')}</p>
       : !intents.length && !summary.isError ? <p className="text-sm text-muted">{t(summary.data?.enabled === false ? 'pages.chat.sessionSummary.off_title' : 'pages.chat.sessionSummary.empty_title')}</p> : null}
     {summary.data?.generated_at != null && <p className="text-[11px] text-muted">{summary.data.stale

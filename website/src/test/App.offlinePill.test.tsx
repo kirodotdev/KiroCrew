@@ -16,7 +16,7 @@
  * the generic "Gateway offline" that points a screen-reader user at
  * reconnection when pasting a token is the fix (issue #9692).
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { QueryClient } from '@tanstack/react-query'
 import { renderWithProviders } from './helpers'
@@ -26,7 +26,8 @@ import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { relayPaneOpened, setActiveId } from '../store/instancesSlice'
 import App from '../App'
 import en from '../i18n/locales/en.manual.json'
-import { QUIET_RECONNECT_GRACE_MS } from '../utils/reconnectBackoff'
+import { START_HINT_AFTER_MS } from '../shell/OfflineBand'
+import { isOutageCovered, setGatewayConnected } from '../utils/errorReport'
 
 // Match the App.test.tsx mock setup. Differ only in `isAuthBannerShown`
 // where each test controls it explicitly.
@@ -242,39 +243,68 @@ describe('App connection indicator — the shape carries the state, not colour a
   })
 })
 
-describe('App offline notice — visible at desktop width, worded by the cause (#34355)', () => {
+describe('App offline band — one place says it, at every width (#34355)', () => {
   beforeEach(() => {
     isAuthBannerShownMock.mockReset()
     isAuthBannerShownMock.mockReturnValue(false)
   })
 
   it.each([
-    [undefined, en.app.gateway_offline_reconnecting],
+    [undefined, en.app.offline_band_title],
     ['session_ended', en.app.relay_session_ended],
     ['refused', en.app.relay_access_refused],
-  ] as const)('shows the cause %s in words beside the connection dot', async (cause, text) => {
+  ] as const)('shows the cause %s in the band, and nothing else says it', async (cause, text) => {
     const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
     // Explicit transport state: the mount-time status read turns `connected`
     // on, and whether it lands first is a race.
     act(() => { store.dispatch(sseDisconnected(cause)) })
-    const notice = screen.getByTestId('topbar-offline-notice')
-    expect(notice).toHaveTextContent(text)
-    // In flow in the actions group, where the collapse ladder makes room for
-    // it, not hanging below the bar where the rail and panes paint over it.
-    expect(notice.closest('.tb-right')).not.toBeNull()
-    expect(notice.querySelector('.tb-offline-notice-msg')).toHaveTextContent(text)
-    // The shared error surface (ErrorNotice, inline), whose icon rung tbr-6
-    // drops by the `.tb-offline-notice` class, with no hand-off: the gateway
-    // it would hand to is the thing that is down.
-    expect(notice).toHaveClass('tb-offline-notice')
-    expect(notice.querySelector(':scope > svg')).not.toBeNull()
-    expect(within(notice).queryByRole('button')).toBeNull()
-    // The dot's sr-only span is the live region; the notice is not a second one.
-    expect(notice).not.toHaveAttribute('role')
-    // The phone strip stays a phone-only element.
-    expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
-    act(() => { store.dispatch(sseConnected()) })
+    const bands = screen.getAllByTestId('offline-band')
+    expect(bands).toHaveLength(1)
+    expect(bands[0]).toHaveTextContent(text)
+    // Not a live region: the dot's status span speaks the change once.
+    expect(bands[0]).not.toHaveAttribute('role')
+    expect(bands[0]).not.toHaveAttribute('aria-live')
+    // The top bar notice and the phone strip are gone.
     expect(screen.queryByTestId('topbar-offline-notice')).toBeNull()
+    expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
+    // The page under it stays visible and reachable, with its last data.
+    const main = document.getElementById('main-content')
+    expect(main).not.toHaveAttribute('inert')
+    expect(screen.getByTestId('chat-page')).toBeVisible()
+    // The band is a strip on <body>, above every layer; the frame and the
+    // layers anchored to the top move down by its height while it shows.
+    expect(screen.getByTestId('offline-top-strip').parentElement).toBe(document.body)
+    expect(document.documentElement.style.getPropertyValue('--offline-band-h')).toMatch(/^\d+px$/)
+    act(() => { store.dispatch(sseConnected()) })
+    expect(screen.queryByTestId('offline-band')).toBeNull()
+    await shellSettled(queryClient)
+  })
+
+  it('stays on screen over a remote instance tab, where the local pane is display:none (design row 2)', async () => {
+    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    act(() => { store.dispatch(setActiveId('remote-1')) })
+    act(() => { store.dispatch(sseDisconnected()) })
+    // The local pane, with the page and its notices, is hidden behind the instance...
+    expect(screen.getByTestId('chat-page')).not.toBeVisible()
+    // ...and the band is not inside it: it is still on screen.
+    expect(screen.getByTestId('offline-band')).toBeVisible()
+    act(() => { store.dispatch(setActiveId(null)) })
+    act(() => { store.dispatch(sseConnected()) })
+    await shellSettled(queryClient)
+  })
+
+  it('sits outside the app frame at the top z-index, so no in-frame layer covers it (design rows 4 and 7)', async () => {
+    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    act(() => { store.dispatch(sseDisconnected()) })
+    const strip = screen.getByTestId('offline-top-strip')
+    // A maximized terminal (`absolute inset-0 z-[51]`) and the phone nav drawer
+    // live inside the frame; the strip is a sibling of the frame on <body>.
+    expect(screen.getByTestId('app-frame').contains(strip)).toBe(false)
+    expect(strip).toHaveClass('fixed', 'z-[2147483647]')
+    // The frame starts below the strip: its first child is the spacer that takes
+    // the strip's height (`--offline-band-h`, App.tsx; happy-dom drops a var() height).
+    expect(screen.getByTestId('app-frame').firstElementChild).toHaveAttribute('aria-hidden', 'true')
+    act(() => { store.dispatch(sseConnected()) })
     await shellSettled(queryClient)
   })
 
@@ -282,7 +312,44 @@ describe('App offline notice — visible at desktop width, worded by the cause (
     isAuthBannerShownMock.mockReturnValue(true)
     const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
     act(() => { store.dispatch(sseDisconnected()) })
-    expect(screen.queryByTestId('topbar-offline-notice')).toBeNull()
+    expect(screen.queryByTestId('offline-band')).toBeNull()
+    await shellSettled(queryClient)
+  })
+
+  it('does not say "Back online." when the session-expired banner takes over a still-down page', async () => {
+    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    act(() => { store.dispatch(sseConnected()) })
+    // Restored however the test ends: the mirror is module state.
+    onTestFinished(() => { setGatewayConnected(true) })
+    // The socket layer moves the store flag and its context-free mirror together.
+    act(() => { store.dispatch(sseDisconnected()); setGatewayConnected(false) })
+    expect(screen.getByTestId('offline-band')).toBeInTheDocument()
+    expect(isOutageCovered()).toBe(true)
+    act(() => { window.dispatchEvent(new CustomEvent('mc-auth-required')) })
+    expect(screen.queryByTestId('offline-band')).toBeNull()
+    expect(screen.queryByText(en.app.offline_band_back_online)).toBeNull()
+    // No band on screen, so nothing is hidden on its account.
+    expect(isOutageCovered()).toBe(false)
+    act(() => { window.dispatchEvent(new CustomEvent('mc-auth-cleared')); setGatewayConnected(true) })
+    await shellSettled(queryClient)
+  })
+
+  it('names the command that starts the gateway after a minute on this machine, then leaves when it is back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    // Restored however the test ends, a timeout included: a `finally` would not run then.
+    onTestFinished(() => { vi.useRealTimers() })
+    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    act(() => { store.dispatch(sseConnected()) })
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(screen.queryByTestId('offline-band-start')).toBeNull()
+    act(() => { vi.advanceTimersByTime(START_HINT_AFTER_MS + 1_000) })
+    expect(screen.getByTestId('offline-band-start')).toHaveTextContent('kirocrew gateway')
+    act(() => { store.dispatch(sseConnected()) })
+    // Its leaving is the sign: no "Back online." on screen (a desktop's top bar speaks it).
+    expect(screen.queryByTestId('offline-band')).toBeNull()
+    expect(screen.queryByText(en.app.offline_band_back_online)).toBeNull()
+    // No strip, no offset: the frame and the top layers are back where they were.
+    expect(document.documentElement.style.getPropertyValue('--offline-band-h')).toBe('')
     await shellSettled(queryClient)
   })
 })
@@ -293,20 +360,20 @@ describe('App before the first socket opens — connecting, not offline (#34947)
     isAuthBannerShownMock.mockReturnValue(false)
   })
 
-  it('says it is connecting, with no outage notice or danger tint, until the first socket opens', async () => {
+  it('says it is connecting, with no band or danger tint, until the first socket opens', async () => {
     const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
     expect(statusText(connDot())).toBe(en.app.gateway_connecting)
     expect(connDot().getAttribute('aria-label')).toContain(en.app.gateway_connecting)
     expect(connDot().querySelector('svg')?.getAttribute('data-conn-state')).toBe('connecting')
     expect(connDot().closest('.tb-capsule')).not.toHaveClass('glass-danger')
-    expect(screen.queryByTestId('topbar-offline-notice')).toBeNull()
+    expect(screen.queryByTestId('offline-band')).toBeNull()
     act(() => { store.dispatch(sseConnected()) })
     expect(statusText(connDot())).toBe(en.app.gateway_connected)
     // A drop after that first open is a real outage, worded as one.
     act(() => { store.dispatch(sseDisconnected()) })
     expect(statusText(connDot())).toBe(en.app.gateway_offline_reconnecting)
     expect(connDot().closest('.tb-capsule')).toHaveClass('glass-danger')
-    expect(screen.getByTestId('topbar-offline-notice')).toHaveTextContent(en.app.gateway_offline_reconnecting)
+    expect(screen.getByTestId('offline-band')).toHaveTextContent(en.app.offline_band_title)
     await shellSettled(queryClient)
   })
 
@@ -314,12 +381,12 @@ describe('App before the first socket opens — connecting, not offline (#34947)
     const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
     act(() => { store.dispatch(sseDisconnected()) })
     expect(statusText(connDot())).toBe(en.app.gateway_offline_reconnecting)
-    expect(screen.getByTestId('topbar-offline-notice')).toHaveTextContent(en.app.gateway_offline_reconnecting)
+    expect(screen.getByTestId('offline-band')).toHaveTextContent(en.app.offline_band_title)
     await shellSettled(queryClient)
   })
 })
 
-describe('App in a relay Crew window — a calm reconnecting view while it retries', () => {
+describe('App in a relay Crew window — the band says it is reconnecting', () => {
   const RELAY_UA = 'Mozilla/5.0 (Macintosh) Electron/44 kiroCrewRelayWindow'
   beforeEach(() => {
     isAuthBannerShownMock.mockReset()
@@ -328,64 +395,21 @@ describe('App in a relay Crew window — a calm reconnecting view while it retri
   })
   afterEach(() => { vi.restoreAllMocks() })
 
-  it('shows the centre view and a warn connecting dot, with no danger styling, while retrying', async () => {
+  it('shows the band and a warn reconnecting dot, with no danger styling, while retrying', async () => {
     const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    const view = screen.getByTestId('relay-reconnecting')
-    // Mounted before the drop, so its polite region announces it.
-    expect(view).toHaveAttribute('role', 'status')
-    expect(view).toHaveAttribute('aria-live', 'polite')
-    expect(view).toHaveTextContent('')
     act(() => { store.dispatch(sseConnected()) })
     act(() => { store.dispatch(sseDisconnected()) })
-    expect(view).toHaveTextContent(en.app.relay_crew_reconnecting)
-    expect(view).toHaveTextContent(en.app.relay_crew_dropped)
-    expect(view).toHaveTextContent('reconnecting on its own')
-    // The covered content is out of the focus order, so keystrokes cannot reach a hidden composer.
+    expect(screen.getByTestId('offline-band')).toHaveTextContent(en.app.relay_crew_reconnecting)
+    // The page stays reachable under the band.
     const main = document.getElementById('main-content')
-    expect(main).toHaveAttribute('inert')
-    expect(main).toHaveClass('isolate')
-    const spinner = view.querySelector('svg')
-    expect(spinner?.classList.contains('animate-spin')).toBe(true)
-    expect(spinner?.classList.contains('motion-reduce:animate-none')).toBe(true)
-    // The top bar: no red capsule, no error notice, a spinning warn glyph and the quiet word.
-    expect(connDot().closest('.tb-capsule')).not.toHaveClass('glass-danger')
-    expect(connDot().querySelector('svg')?.getAttribute('data-conn-state')).toBe('reconnecting')
-    expect(screen.queryByTestId('topbar-offline-notice')).toBeNull()
-    expect(screen.getByTestId('topbar-reconnecting')).toHaveTextContent(en.app.relay_crew_connecting)
-    // One live region speaks the state: the capsule's stays quiet.
-    expect(statusText(connDot())).toBe('')
-    // Reconnected: the view empties and the capsule speaks again.
-    act(() => { store.dispatch(sseConnected()) })
-    expect(view).toHaveTextContent('')
     expect(main).not.toHaveAttribute('inert')
     expect(main).not.toHaveClass('isolate')
+    expect(connDot().closest('.tb-capsule')).not.toHaveClass('glass-danger')
+    expect(connDot().querySelector('svg')?.getAttribute('data-conn-state')).toBe('reconnecting')
     expect(screen.queryByTestId('topbar-reconnecting')).toBeNull()
+    act(() => { store.dispatch(sseConnected()) })
+    expect(screen.queryByTestId('offline-band')).toBeNull()
     expect(statusText(connDot())).toBe(en.app.gateway_connected)
-    await shellSettled(queryClient)
-  })
-
-  it('gives focus back to the element the retry made inert once it reconnects', async () => {
-    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    act(() => { store.dispatch(sseConnected()) })
-    const composer = document.createElement('textarea')
-    document.getElementById('main-content')!.appendChild(composer)
-    composer.focus()
-    act(() => { store.dispatch(sseDisconnected()) })
-    // jsdom has no inert focus fixup; stand in for the browser dropping focus to <body>.
-    composer.blur()
-    expect(document.activeElement).toBe(document.body)
-    act(() => { store.dispatch(sseConnected()) })
-    expect(document.activeElement).toBe(composer)
-    // Focus the user moved elsewhere during the retry is left where they put it.
-    const elsewhere = document.createElement('button')
-    document.body.appendChild(elsewhere)
-    act(() => { store.dispatch(sseDisconnected()) })
-    composer.blur()
-    elsewhere.focus()
-    act(() => { store.dispatch(sseConnected()) })
-    expect(document.activeElement).toBe(elsewhere)
-    composer.remove()
-    elsewhere.remove()
     await shellSettled(queryClient)
   })
 
@@ -395,63 +419,10 @@ describe('App in a relay Crew window — a calm reconnecting view while it retri
   ] as const)('keeps the danger styling for a real failure (%s)', async (cause, text) => {
     const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
     act(() => { store.dispatch(sseDisconnected(cause)) })
-    expect(screen.getByTestId('relay-reconnecting')).toHaveTextContent('')
+    expect(screen.getByTestId('offline-band')).toHaveTextContent(text)
     expect(connDot().closest('.tb-capsule')).toHaveClass('glass-danger')
     expect(connDot().querySelector('svg')?.getAttribute('data-conn-state')).toBe('offline')
-    expect(screen.getByTestId('topbar-offline-notice')).toHaveTextContent(text)
-    expect(screen.queryByTestId('topbar-reconnecting')).toBeNull()
     expect(statusText(connDot())).toBe(text)
-    await shellSettled(queryClient)
-  })
-})
-
-describe('App on this machine with the gateway gone — one calm view over every panel', () => {
-  beforeEach(() => {
-    isAuthBannerShownMock.mockReset()
-    isAuthBannerShownMock.mockReturnValue(false)
-  })
-
-  it('covers the panels while offline and shows them again once the gateway is back', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    act(() => { store.dispatch(sseConnected()) })
-    const main = document.getElementById('main-content')!
-    expect(screen.queryByTestId('host-offline')).toBeNull()
-    expect(main).not.toHaveAttribute('inert')
-    // The panels show while connected: the gate covers them only offline.
-    expect(screen.getByTestId('chat-page')).toBeVisible()
-    act(() => { store.dispatch(sseDisconnected()) })
-    // A drop shorter than the quiet-reconnect grace covers nothing.
-    expect(screen.queryByTestId('host-offline')).toBeNull()
-    act(() => { vi.advanceTimersByTime(QUIET_RECONNECT_GRACE_MS) })
-    vi.useRealTimers()
-    const view = screen.getByTestId('host-offline')
-    expect(view).toHaveTextContent("The gateway isn't running on this machine.")
-    // It names the way back, not just a wait.
-    expect(view).toHaveTextContent('kirocrew gateway')
-    expect(view).toHaveTextContent(en.app.host_offline_sessions_kept)
-    // No second live region: the top bar's status already speaks the drop,
-    // and its "Gateway offline — reconnecting" stays.
-    expect(view).not.toHaveAttribute('aria-live')
-    expect(statusText(connDot())).toBe(en.app.gateway_offline_reconnecting)
-    expect(screen.getByTestId('topbar-offline-notice')).toHaveTextContent(en.app.gateway_offline_reconnecting)
-    // Every panel under it (folders, board columns, the guide, the composer) is hidden and inert.
-    expect(main).toHaveAttribute('inert')
-    expect(main).toHaveAttribute('aria-hidden', 'true')
-    // What the panels portal out of main (the guide's error pill) goes with them.
-    expect(screen.queryByTestId('chat-page-layer')).toBeNull()
-    act(() => { store.dispatch(sseConnected()) })
-    expect(screen.queryByTestId('host-offline')).toBeNull()
-    expect(main).not.toHaveAttribute('inert')
-    expect(screen.getByTestId('chat-page-layer')).toBeInTheDocument()
-    await shellSettled(queryClient)
-  })
-
-  it('leaves a relay reason to its own surface', async () => {
-    const { store, queryClient } = renderWithProviders(<App />, { route: '/chat' })
-    act(() => { store.dispatch(sseDisconnected('refused')) })
-    expect(screen.queryByTestId('host-offline')).toBeNull()
-    expect(document.getElementById('main-content')).not.toHaveAttribute('inert')
     await shellSettled(queryClient)
   })
 })

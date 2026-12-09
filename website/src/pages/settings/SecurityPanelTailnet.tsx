@@ -15,6 +15,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtTimeNumeric, joinSentences } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import { copyToClipboard } from '../../utils/clipboard'
+import { reportForError } from '../../utils/errorReport'
 import { CODE_BASE, StatusChip } from './SecurityPanelPosture'
 
 /**
@@ -67,7 +68,7 @@ const TAILNET_STATE_VARIANT: Record<TailnetStatusData['state'], 'ok' | 'warn' | 
  */
 export function TailnetOriginCard() {
   const qc = useQueryClient()
-  const { data, isLoading, isError } = useQuery<TailnetStatusData>({
+  const { data, isLoading, isError, error } = useQuery<TailnetStatusData>({
     queryKey: ['tailnet-status'],
     queryFn: api.tailnetStatus,
     // The reported host is the STARTUP resolution, so it cannot change while the
@@ -109,6 +110,7 @@ export function TailnetOriginCard() {
           variant="inline"
           className="mt-1"
           message={i18nT('pages.settings.securityPanel.tailnet_unavailable')}
+          report={reportForError(error)}
           askAgent
         />
       </SettingsCard>
@@ -286,7 +288,7 @@ export function TailnetOriginCard() {
         />
       )}
       {save.isError && (
-        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.third_party_apps_save_failed')} askAgent />
+        <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.third_party_apps_save_failed')} report={reportForError(save.error)} askAgent />
       )}
     </SettingsCard>
   )

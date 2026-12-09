@@ -14,6 +14,7 @@ import { Badge, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { api, type SlackConfigData, type SlackManifestChange, type SlackManifestStatus } from '../../api/client'
 import { copyToClipboard } from '../../utils/clipboard'
+import { reportForError } from '../../utils/errorReport'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { SLACK_CODE_SWITCHES, SLACK_CODE_SWITCH_LABEL, isSlackCodeSwitch } from './slackCodeSwitches'
@@ -248,11 +249,14 @@ export function SlackManifestUpdate({ data, manifestText }: {
 
   const qc = useQueryClient()
   const [recheckFailed, setRecheckFailed] = useInstallRecheckFailed(statusQ.dataUpdatedAt)
+  // The rejection behind a failed Check again, for the notice's report.
+  const [recheckError, setRecheckError] = useState<unknown>(null)
   // "Check again" bypasses the server's short cache: it is what a user presses
   // right after reinstalling, when a cached "Needs update" would be wrong.
   const recheck = useCallback(async () => {
     setChecking(true)
     setRecheckFailed(false)
+    setRecheckError(null)
     const generation = generationOf(qc)
     try {
       const reading = await api.getSlackManifestStatus(true)
@@ -265,9 +269,9 @@ export function SlackManifestUpdate({ data, manifestText }: {
       await qc.invalidateQueries({ queryKey: ['slack-config'] })
       // A switch changed elsewhere (the CLI) also changes the YAML to copy.
       await qc.invalidateQueries({ queryKey: ['slack-manifest'] })
-    } catch {
+    } catch (e) {
       // A failed read of the old app says nothing about the new one.
-      if (generationOf(qc) === generation) setRecheckFailed(true)
+      if (generationOf(qc) === generation) { setRecheckFailed(true); setRecheckError(e) }
     } finally {
       setChecking(false)
     }
@@ -424,7 +428,7 @@ export function SlackManifestUpdate({ data, manifestText }: {
       {/* No hand-off: the check is retried in place with Check again, and the
           hand-off would navigate away from the unsaved Slack draft. */}
       {(statusQ.isError || recheckFailed) && (
-        <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.status_load_failed')} />
+        <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.status_load_failed')} report={reportForError(statusQ.error ?? recheckError)} />
       )}
 
       {/* A fixed feature order, so a box never moves when a switch flips. The

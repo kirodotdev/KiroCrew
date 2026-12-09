@@ -180,6 +180,7 @@ export default function VoiceStatusBar({ recording, level, muted = false, onTogg
           variant="inline"
           className="flex-1 min-w-0"
           message={error}
+          report={kept?.report}
           onDismiss={kept ? undefined : onDismissError}
           testId="voice-status-error"
         />

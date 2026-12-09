@@ -6,6 +6,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SecretField } from '../../components/SecretField'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { DECISIONS_API_KEY_SECRET } from './decisionsPreview'
 
 /** Masked stand-in for a stored credential; the value itself is never sent back. */
@@ -151,6 +152,7 @@ export function DecisionsHostedKeyField({
           message={i18nT('settings.secrets.load_error', {
             error: (secretsQ.error as Error).message,
           })}
+          report={reportForError(secretsQ.error)}
         />
       )}
       {/* No hand-off: a save failure is exactly when the draft holds a credential the
@@ -159,6 +161,7 @@ export function DecisionsHostedKeyField({
         <ErrorNotice
           variant="inline"
           message={i18nT('pages.developer.featurePreviewsTab.decisions_save_failed')}
+          report={reportForError(saveMut.error ?? deleteMut.error)}
         />
       )}
     </div>

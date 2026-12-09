@@ -23,6 +23,7 @@ import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { fmtList, fmtTimeNumeric } from '../i18n/format'
 import ErrorNotice from './ErrorNotice'
+import { reportForError } from '../utils/errorReport'
 import { orderByReview } from './appstore/registryOrder'
 import { registryRefreshFailureMessage, type RegistryRefreshResult } from './appstore/registryRefreshMessage'
 // ``trust`` selects the credential posture for cloning a registry's apps, and it
@@ -119,7 +120,11 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
   const [editName, setEditName] = useState('')
   const [editRepo, setEditRepo] = useState('')
   const [editBranch, setEditBranch] = useState('')
-  const [error, setError] = useState('')
+  const [error, setErrorText] = useState('')
+  // The rejected write behind `error`, for the notice's report: a fallback
+  // text matches no recorded gateway failure. Null for the form's own checks.
+  const [errorCause, setErrorCause] = useState<unknown>(null)
+  const setError = (message: string, cause: unknown = null) => { setErrorText(message); setErrorCause(cause) }
   const [trustNotice, setTrustNotice] = useState<string[]>([])
   const [lastSyncedAt, setLastSyncedAt] = useState('')
   // Add, remove, refresh and sync all write to the gateway, so each is refused
@@ -182,7 +187,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
       // so echo the backend's authoritative newlyTrustedHosts list here.
       setTrustNotice(res?.newlyTrustedHosts && res.newlyTrustedHosts.length > 0 ? res.newlyTrustedHosts : [])
     },
-    onError: (e: unknown) => setError(e instanceof Error ? e.message : i18nT('components.registryManager.failed_to_update_registries')),
+    onError: (e: unknown) => setError(e instanceof Error ? e.message : i18nT('components.registryManager.failed_to_update_registries'), e),
   })
 
   const refreshMutation = useMutation({
@@ -196,7 +201,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
       // dropping the registry's apps, so the user must know it didn't sync.
       setError(registryRefreshFailureMessage(res))
     },
-    onError: (e: unknown) => setError(e instanceof Error ? e.message : i18nT('components.registryManager.failed_to_refresh_registries')),
+    onError: (e: unknown) => setError(e instanceof Error ? e.message : i18nT('components.registryManager.failed_to_refresh_registries'), e),
   })
 
   const handleAdd = () => {
@@ -262,7 +267,7 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
 
       {/* No hand-off: the notice sits beside unsaved form input, and the button
           navigates away — which would discard what the user typed. */}
-      <ErrorNotice message={error} onDismiss={() => setError('')} className="mb-3 animate-rise" />
+      <ErrorNotice message={error} report={errorCause ? reportForError(errorCause) : undefined} onDismiss={() => setError('')} className="mb-3 animate-rise" />
 
       {trustNotice.length > 0 && (
         <div className="mb-3 bg-accent/10 border border-accent/20 rounded-lg p-2.5 flex items-start gap-2 animate-rise">

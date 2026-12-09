@@ -399,7 +399,7 @@ export default function NotificationBanner({ bellRef, popoverOpen, onOpenNote, a
       aria-live={anyCritical ? 'assertive' : 'polite'}
       data-testid="notification-banner-region"
       data-banner-count={pending.length}
-      className={`fixed z-[59] pointer-events-none top-safe-offset-[50px] ${isMobile ? 'left-safe-offset-3 right-safe-offset-3' : 'right-safe-offset-3 w-[340px]'}`}
+      className={`fixed z-[59] pointer-events-none top-safe-offset-[calc(50px_+_var(--offline-band-h,0px))] ${isMobile ? 'left-safe-offset-3 right-safe-offset-3' : 'right-safe-offset-3 w-[340px]'}`}
     >
       <div
         ref={stackRef}

@@ -10,6 +10,7 @@ import { documentBodyEpochNow } from '../hooks/usePanelTabs'
 import { copyToClipboard } from '../utils/clipboard'
 import { i18nT } from '../i18n/t'
 import type { ReportError } from './useMarkdownPanelFileState'
+import { recordError, type ErrorReport } from '../utils/errorReport'
 
 /**
  * `MarkdownPanel`'s two answers about the file behind the buffer.
@@ -32,13 +33,20 @@ type DiskRead =
   /** The file is not on disk (404): a real answer, rendered as the same
    *  placeholder the chip click and the cold-tab hydration show for it. */
   | { kind: 'missing' }
-  | { kind: 'failed' }
+  /** `status` is the answer's, absent when the read got none. */
+  | { kind: 'failed'; status?: number }
   | { kind: 'superseded' }
 
 /** How often a visible tab whose file is gone asks the disk whether it is
  *  back: `api_file_watch`'s own poll cadence (1 s), so a recreated file lands
  *  as fast as a change would through the stream the tab cannot hold meanwhile. */
 export const MISSING_FILE_RETRY_MS = 1_000
+
+/** The report for a disk read that could not answer, made where it is shown: `fetchFileRead`
+ *  is a plain `fetch`, which records no failure, and a quiet retry must not fill the journal. */
+export function fileReadFailureReport(status: number | undefined): ErrorReport {
+  return recordError({ source: 'api', message: i18nT('components.markdownPanel.cannot_read_file'), status, endpoint: '/api/file-read' })
+}
 /** The ceiling the retry backs off to: each attempt doubles the wait, so a
  *  file that stays gone costs one GET (and one SEL `not_found` record) every
  *  30 s, not every second, until the tab is hidden or the file is back. */
@@ -116,7 +124,7 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
         if (partial && diffStartTickRef.current < tick) setPatchOwedTick(tick)
         return { kind: 'ok', text: r.text, binary: r.binary, partial }
       }
-      return r.status === 404 ? { kind: 'missing' } : { kind: 'failed' }
+      return r.status === 404 ? { kind: 'missing' } : { kind: 'failed', status: r.status }
     } catch {
       return ac.signal.aborted ? { kind: 'superseded' } : { kind: 'failed' }
     } finally {
@@ -293,7 +301,7 @@ export function useMarkdownPanelDisk({ filePath, content, binary, partial, place
       settleCatchUp(catchUpRef)
       // The retry reports its first failure and is quiet after: the banner
       // already stands, and a notice per tick would only repeat it.
-      if (!opts?.quietFailure) reportActionError(i18nT('components.markdownPanel.cannot_read_file'))
+      if (!opts?.quietFailure) reportActionError(i18nT('components.markdownPanel.cannot_read_file'), fileReadFailureReport(disk.status))
       return disk.kind
     }
     // The disk says what the tab already shows -- the common outcome of a

@@ -48,6 +48,7 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { Card, CardTitle, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 /** Mirrors `kiro_crew.changelog.Release`. */
 interface Release {
@@ -174,7 +175,7 @@ function ReleaseNotes({ release, older, alwaysLinkCommits, summarize }: {
 }
 
 export default function ReleasesPanel() {
-  const { data, isLoading, isError } = useQuery({
+  const { data, isLoading, isError, error } = useQuery({
     queryKey: ['releases'],
     queryFn: () => api.releases() as Promise<ReleasesPayload>,
   })
@@ -281,7 +282,7 @@ export default function ReleasesPanel() {
       <Card>
         {isError
           // Nothing to lose: the archive is read-only, so the hand-off is on.
-          ? <ErrorNotice message={i18nT('pages.settings.releases.load_failed')} askAgent />
+          ? <ErrorNotice message={i18nT('pages.settings.releases.load_failed')} report={reportForError(error)} askAgent />
           : <p className="text-sm text-muted">{i18nT('pages.settings.releases.unavailable')}</p>}
       </Card>
     )

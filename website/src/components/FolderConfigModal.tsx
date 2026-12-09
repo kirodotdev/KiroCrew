@@ -11,7 +11,7 @@ import { FOLDER_COLOR_PALETTE } from './folderColorCatalog'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import { ApiError } from '../api/apiError'
-import { parseErrorCode } from '../utils/errorReport'
+import { parseErrorCode, reportForError, type ErrorReport } from '../utils/errorReport'
 import { resolveFolderAgent, resolveFolderChatExpiryHours, resolveFolderProjectDir, resolveFolderSteeringDirs } from '../utils/folderAgent'
 import { ChatFolder, ChatTag } from '../types'
 import { folderAgentOptions, type FolderAgentRow } from './folderAgentOptions'
@@ -83,6 +83,8 @@ interface Props {
   /** True when the chat-tags query FAILED (vs still loading) — renders an
    *  error line instead of asserting an in-progress state indefinitely. */
   availableTagsFailed?: boolean
+  /** The failed tag read's report, for the error line's notice. */
+  availableTagsReport?: ErrorReport
   /** Retries the failed tag-vocabulary query in place — rendered as an inline
    *  Retry action on the error line so recovery never requires dismissing the
    *  modal (closing would discard a mid-draft form). */
@@ -97,6 +99,8 @@ interface Props {
    *  field stays, with an error line and Retry, instead of hiding as if no crew
    *  were registered. */
   destinationCrewsFailed?: boolean
+  /** The failed crew-list read's report, for the error line's notice. */
+  destinationCrewsReport?: ErrorReport
   /** Retries the failed crew-list query in place, like {@link onRetryTags}. */
   onRetryDestinationCrews?: () => void
   /** Resolves on a persisted save; REJECTS on failure so the modal can stay
@@ -168,8 +172,8 @@ function sameDirs(a: string[], b: string[]): boolean {
  * spatial cue the inline input got for free from its own indentation.
  */
 export default function FolderConfigModal({
-  open, onClose, mode, parentId, folder, folders, installedAgents, loadProjectAgents, globalDefaultAgent, availableTags, availableTagsFailed, onRetryTags, onSubmit, destinationCrews, globalDestinationCrew,
-  destinationCrewsFailed, onRetryDestinationCrews, onPreviewIcon,
+  open, onClose, mode, parentId, folder, folders, installedAgents, loadProjectAgents, globalDefaultAgent, availableTags, availableTagsFailed, availableTagsReport, onRetryTags, onSubmit, destinationCrews, globalDestinationCrew,
+  destinationCrewsFailed, destinationCrewsReport, onRetryDestinationCrews, onPreviewIcon,
 }: Props) {
   const [draft, setDraft] = useState<FolderConfigDraft>(EMPTY)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -199,6 +203,7 @@ export default function FolderConfigModal({
   const [generating, setGenerating] = useState(false)
   const [genInflight, setGenInflight] = useState(false)
   const [genErr, setGenErr] = useState(false)
+  const [genReport, setGenReport] = useState<ErrorReport | undefined>(undefined)
   const genSeq = useRef(0)
   const shownIcons = useRef<string[]>([])
   // What the draft looked like when the modal opened — the baseline for
@@ -331,6 +336,7 @@ export default function FolderConfigModal({
   const rosterDir = useDebouncedValue(liveDir, 300)
   const [projectRoster, setProjectRoster] = useState<{ dir: string; agents: FolderAgentRow[] } | null>(null)
   const [rosterFailedDir, setRosterFailedDir] = useState('')
+  const [rosterReport, setRosterReport] = useState<ErrorReport | undefined>(undefined)
   const [rosterTick, setRosterTick] = useState(0)
   useEffect(() => {
     if (!rosterDir || !loadProjectAgents) return
@@ -341,7 +347,7 @@ export default function FolderConfigModal({
         setProjectRoster({ dir: rosterDir, agents })
         setRosterFailedDir(d => (d === rosterDir ? '' : d))
       },
-      () => { if (!cancelled) setRosterFailedDir(rosterDir) },
+      (e: unknown) => { if (!cancelled) { setRosterReport(reportForError(e)); setRosterFailedDir(rosterDir) } },
     )
     return () => { cancelled = true }
   }, [rosterDir, loadProjectAgents, rosterTick])
@@ -465,8 +471,8 @@ export default function FolderConfigModal({
       if (!icon) throw new Error('no icon')
       if (!shownIcons.current.includes(icon)) shownIcons.current.push(icon)
       setDraft(d => ({ ...d, icon, regenerateIcon: false }))
-    } catch {
-      if (seq === genSeq.current) setGenErr(true)
+    } catch (e) {
+      if (seq === genSeq.current) { setGenReport(reportForError(e)); setGenErr(true) }
     } finally {
       setGenInflight(false)
       if (seq === genSeq.current) setGenerating(false)
@@ -641,6 +647,7 @@ export default function FolderConfigModal({
                 variant="inline"
                 className="text-[11px]"
                 message={i18nT('components.folderConfigModal.icon_generate_failed')}
+                report={genReport}
                 testId="folder-config-icon-generate-error"
               />
             ) : iconErr ? (
@@ -697,6 +704,7 @@ export default function FolderConfigModal({
                     variant="inline"
                     className="text-[11px]"
                     message={i18nT('components.folderConfigModal.tags_error_hint')}
+                    report={availableTagsReport}
                     testId="folder-config-tags-error"
                   />
                   <button
@@ -897,6 +905,7 @@ export default function FolderConfigModal({
                   variant="inline"
                   className="text-[11px]"
                   message={i18nT('components.agentSelector.roster_load_failed')}
+                  report={rosterReport}
                   testId="folder-config-agents-error"
                 />
                 <button
@@ -970,6 +979,7 @@ export default function FolderConfigModal({
                     variant="inline"
                     className="text-[11px]"
                     message={i18nT('components.folderConfigModal.default_destination_load_failed')}
+                    report={destinationCrewsReport}
                     testId="folder-config-destination-error"
                   />
                   {onRetryDestinationCrews && (

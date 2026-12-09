@@ -115,7 +115,7 @@ export const SECTION_CLASS =
 // `sm` up the panel is a card inside the scrim, and the scrim's own gutter
 // (`sm:p-safe-or-6`) keeps that card clear of every edge.
 export const SCRIM_CLASS =
-  'fixed inset-0 z-[120] flex min-h-0 overflow-y-auto bg-bg/70 backdrop-blur-xs p-0 text-text sm:items-center sm:justify-center sm:p-safe-or-6'
+  'fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[120] flex min-h-0 overflow-y-auto bg-bg/70 backdrop-blur-xs p-0 text-text sm:items-center sm:justify-center sm:p-safe-or-6'
 export const PANEL_CLASS =
   'relative flex min-h-svh w-full flex-col overflow-clip bg-card shadow-xl pt-safe px-safe sm:h-[calc(100vh-48px)] sm:max-h-[760px] sm:min-h-0 sm:pt-0 sm:px-0 sm:max-w-6xl sm:flex-row sm:rounded-2xl sm:border sm:border-border'
 

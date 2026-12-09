@@ -96,13 +96,15 @@ export interface CloseConfirmOptions { settingOn: boolean; checkBusy?: boolean; 
 /**
  * How many open sessions closing `slotKey` would close with it, as the server's
  * own close selection answers (`GET .../close-preview`): only the server knows
- * which stamped sessions it still manages. `null` when that read fails.
+ * which stamped sessions it still manages. `null` when that read fails;
+ * `onError` then receives the rejection, so a notice can carry its report.
  */
-export async function closeWorkerCount(slotKey: string): Promise<number | null> {
+export async function closeWorkerCount(slotKey: string, onError?: (error: unknown) => void): Promise<number | null> {
   try {
     const { workers } = await api.chatSlotClosePreview(slotKey)
     return typeof workers === 'number' && workers >= 0 ? workers : null
-  } catch {
+  } catch (error) {
+    onError?.(error)
     return null
   }
 }

@@ -65,10 +65,15 @@ const SILENCED: Record<string, string> = {
 
 /** The second kind of pairing: a silenced notice whose twin is a `role="status"` live region in
  *  the same file rendering the same value, not the toast. Each entry is the file and that value. */
-const SIBLING_LIVE: Record<string, string> = {
-  // The top bar's offline notice; the connection dot's sr-only status span announces the cause.
-  // `gatewayStatusAnnounce` is the cause, blank only while a relay Crew window's centre view speaks.
-  'shell/topbar/shellHeader.tsx': 'gatewayStatusAnnounce',
+// The top bar's silenced offline notice was the one entry; the offline band
+// (shell/OfflineBand) replaced it (#34355). The check below still runs for any new one.
+const SIBLING_LIVE: Record<string, string> = {}
+
+/** A silenced notice that is the page's own status line, spoken by a region elsewhere: file -> where. */
+const SPOKEN_ELSEWHERE: Record<string, string> = {
+  // The offline band's words: the top bar's connection status speaks the drop on a
+  // desktop, the band's own polite region (`offline-band-live`) on a phone.
+  'shell/OfflineBand.tsx': 'offline-band-live',
 }
 
 describe('nothing sets a silenced in-place error except through the helper', () => {
@@ -82,8 +87,14 @@ describe('nothing sets a silenced in-place error except through the helper', () 
     // A new consumer must be added here deliberately, and must report through
     // reportSlotWriteFailure. Silencing a notice with no floating twin would
     // leave the failure unannounced.
-    expect(found).toEqual([...Object.values(SILENCED), ...Object.keys(SIBLING_LIVE)].sort())
+    expect(found).toEqual([...Object.values(SILENCED), ...Object.keys(SIBLING_LIVE), ...Object.keys(SPOKEN_ELSEWHERE)].sort())
   })
+
+  for (const [file, region] of Object.entries(SPOKEN_ELSEWHERE)) {
+    it(`${file} keeps the live region (${region}) that speaks its silenced notice`, () => {
+      expect(readFileSync(join(SRC, file), 'utf8')).toMatch(new RegExp(`role="status"[^>]*data-testid="${region}"`))
+    })
+  }
 
   for (const [file, value] of Object.entries(SIBLING_LIVE)) {
     it(`${file} silences only a notice whose ${value} a role="status" span already announces`, () => {

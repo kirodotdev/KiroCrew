@@ -35,11 +35,6 @@ describe('mainStackingClass', () => {
   it('isolates <main> when a maximized dock panel is actually on screen', () => {
     expect(mainStackingClass({ isTerminalFullscreen: true, ...docked })).toBe('isolate')
   })
-  it('isolates <main> while relay retrying even without a maximized terminal, but not otherwise', () => {
-    const opts = { isTerminalFullscreen: false, ...docked }
-    expect(mainStackingClass({ ...opts, relayRetrying: true })).toBe('isolate')
-    expect(mainStackingClass({ ...opts, relayRetrying: false })).toBe('')
-  })
   it('adds no stacking class when the terminal is not fullscreen', () => {
     // Docked but not maximized: a page-level inline modal must paint over the dock.
     expect(mainStackingClass({ isTerminalFullscreen: false, ...docked })).toBe('')

@@ -9,7 +9,7 @@
 import { Fragment, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff } from 'lucide-react'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import FolderGlyph from '../../components/FolderGlyph'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation } from 'react-router-dom'
@@ -1324,11 +1324,13 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
             askAgent
             testId="chat-folders-error"
           />
-          <div>
-            <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
-              {i18nT('pages.chatSidebar.retry')}
-            </Btn>
-          </div>
+          <OnlineOnly message={errMessage(foldersError) || i18nT('components.errorBoundary.something_went_wrong')}>
+            <div>
+              <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchFolders()}>
+                {i18nT('pages.chatSidebar.retry')}
+              </Btn>
+            </div>
+          </OnlineOnly>
         </div>
       )}
       {columnsFailed && !isPermissionRefusal(columnsError) && (
@@ -1339,11 +1341,13 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
             askAgent
             testId="tag-columns-error"
           />
-          <div>
-            <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
-              {i18nT('pages.chatSidebar.retry')}
-            </Btn>
-          </div>
+          <OnlineOnly message={errMessage(columnsError) || i18nT('components.errorBoundary.something_went_wrong')}>
+            <div>
+              <Btn type="button" className="text-[12px] px-2 py-0.5" onClick={() => void refetchColumns()}>
+                {i18nT('pages.chatSidebar.retry')}
+              </Btn>
+            </div>
+          </OnlineOnly>
         </div>
       )}
       {/* Folder writes (create / delete / update) and local "New chat" creates.
@@ -1358,6 +1362,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         message={closeRefused
           ? i18nT(closeRefused.reason === 'historyWrite' ? 'pages.chatSidebar.close_refused' : 'pages.chatSidebar.close_refused_other', { title: closeRefused.title ?? sessionDisplayTitle({ key: closeRefused.key, title: null }) })
           : null}
+        report={closeRefused?.report}
         askAgent={closeRefused?.reason === 'failed'}
         onDismiss={() => dispatch(setCloseRefused(null))}
         className="mx-2 mt-2 shrink-0"

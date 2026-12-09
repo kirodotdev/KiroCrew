@@ -15,6 +15,7 @@ import { useListboxKeyboard } from '../../hooks/useListboxKeyboard'
 import { partitionBulkSwitch } from '../../lib/bulkModelSwitch'
 import { i18nT } from '../../i18n/t'
 import { fmtList, fmtNumber } from '../../i18n/format'
+import { reportForError } from '../../utils/errorReport'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import type { Slot } from './types'
 import type { SidebarScope } from './scope'
@@ -233,6 +234,7 @@ export function renderBulkModelPanel(shell: SidebarScope): React.ReactNode {
               <ErrorNotice
                 className="flex-1 min-w-[12rem]"
                 message={i18nT('pages.chatSidebar.model_list_failed')}
+                report={bulkModelsQuery.error ? reportForError(bulkModelsQuery.error) : undefined}
                 testId="bulk-model-roster-error"
               />
               {/* Busy through aria-disabled and the click guard, never native

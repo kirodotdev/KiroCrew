@@ -10,6 +10,7 @@ import { askAppConfirm } from '../lib/appConfirm'
 
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { reportForError, type ErrorReport } from '../utils/errorReport'
 import ErrorNotice from './ErrorNotice'
 import TruncatedText from './TruncatedText'
 /* ── CSS variable groups for the color picker ── */
@@ -173,7 +174,11 @@ export function useThemeEditor() {
   const [jsonText, setJsonText] = useState('')
   const [cssText, setCssText] = useState('')
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setErrorText] = useState('')
+  // The failed gateway call behind `error`, for the notice's report: its
+  // translated fallback text matches no recorded gateway failure.
+  const [errorReport, setErrorReport] = useState<ErrorReport | undefined>(undefined)
+  const setError = (message: string, cause?: unknown) => { setErrorText(message); setErrorReport(cause ? reportForError(cause) : undefined) }
   // A save refused by the editor's own checks (bad JSON, no name). It is a
   // hint about the draft, not a failure, so it never reaches `error` or
   // `ErrorNotice`.
@@ -234,8 +239,8 @@ export function useThemeEditor() {
       lastCssMeta.current = {}
       setEditingSlug(slug); setEditorOpen(true); setCreatorMode('picker')
       openedWith.current = fingerprint(data.name || '', data.emoji || '🎨', data.dark || {}, data.light || {}, json)
-    } catch {
-      setError(i18nT('components.themeEditor.failed_to_load_theme_for_editing'))
+    } catch (e: unknown) {
+      setError(i18nT('components.themeEditor.failed_to_load_theme_for_editing'), e)
       setEditorOpen(true)
       // Nothing was written before the throw (the fetch is awaited first), so
       // the values still on screen ARE what this failed open shows.
@@ -304,7 +309,7 @@ export function useThemeEditor() {
       }
       closeEditor()
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : i18nT('components.themeEditor.failed_to_save_theme'))
+      setError(e instanceof Error ? e.message : i18nT('components.themeEditor.failed_to_save_theme'), e)
     } finally { setSaving(false) }
   }
 
@@ -325,7 +330,7 @@ export function useThemeEditor() {
     } finally { setConfirmingDelete(false) }
     if (!ok) return
     try { await deleteCustomTheme(target); closeEditor() }
-    catch (e: unknown) { setError(e instanceof Error ? e.message : i18nT('components.themeEditor.failed_to_delete_theme')) }
+    catch (e: unknown) { setError(e instanceof Error ? e.message : i18nT('components.themeEditor.failed_to_delete_theme'), e) }
   }
 
   const syncJsonToPicker = (text: string) => {
@@ -363,7 +368,7 @@ export function useThemeEditor() {
     editorOpen, isEditing, editingSlug, creatorMode, setCreatorMode, isDirty, confirmingDelete,
     themeName, setThemeName, themeEmoji, setThemeEmoji,
     darkVars, lightVars, updateDarkVar, updateLightVar,
-    jsonText, setJsonText, cssText, changeCss, cssImport, saving, error, hint,
+    jsonText, setJsonText, cssText, changeCss, cssImport, saving, error, errorReport, hint,
     openNewTheme, openEditTheme, closeEditor, saveTheme, handleDelete,
     syncJsonToPicker, switchMode,
   }
@@ -493,7 +498,7 @@ export function ThemeEditorPanel({ editor }: { editor: ReturnType<typeof useThem
     darkVars, lightVars, updateDarkVar, updateLightVar,
     jsonText, setJsonText, syncJsonToPicker,
     cssText, changeCss, cssImport,
-    error, hint, saving, saveTheme, closeEditor, handleDelete,
+    error, errorReport, hint, saving, saveTheme, closeEditor, handleDelete,
   } = editor
 
   const tabClass = (mode: CreatorMode) =>
@@ -552,7 +557,7 @@ export function ThemeEditorPanel({ editor }: { editor: ReturnType<typeof useThem
 
       {/* No hand-off: the notice sits beside unsaved form input, and the button
           navigates away — which would discard what the user typed. */}
-      <ErrorNotice message={error} className="mb-3 animate-rise" />
+      <ErrorNotice message={error} report={errorReport} className="mb-3 animate-rise" />
       {/* A refusal from the editor's own checks: guidance about the draft,
           announced politely, never styled as a failure. */}
       <div role="status" className="text-[13px] text-warn empty:hidden mb-3">{hint}</div>

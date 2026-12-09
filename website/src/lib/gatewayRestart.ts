@@ -17,6 +17,11 @@ export function noteGatewayRestart(now: number = Date.now(), { keepTab = false }
   keepsTab = keepTab
 }
 
+/** When the pending restart was asked for (epoch ms), or null. */
+export function gatewayRestartRequestedAt(): number | null {
+  return requestedAt
+}
+
 export function clearGatewayRestart(): void {
   requestedAt = null
   keepsTab = false
@@ -31,7 +36,7 @@ export function takeRestartKeepsTab(): boolean {
 
 /** How much longer a requested restart counts as pending, in ms (0 when none).
  *  shortcut: bounded by the update latch's TTL, so a restart that never comes
- *  back holds the host cover off that long; upgrade to a status probe if that
+ *  back keeps the offline band saying "restarting" that long; upgrade to a status probe if that
  *  wait shows up in practice. */
 export function gatewayRestartPendingMs(now: number = Date.now()): number {
   if (requestedAt === null) return 0

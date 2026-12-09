@@ -30,7 +30,7 @@ import {
 import { toolMeta } from './toolMeta'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
-import { parseErrorCode, parseErrorField } from '../../utils/errorReport'
+import { parseErrorCode, parseErrorField, reportForError } from '../../utils/errorReport'
 import ErrorNotice from '../ErrorNotice'
 
 /** How a grant participates in the server/verb hierarchy. */
@@ -394,7 +394,7 @@ export default function CrewApprovalsEditor({
     // No hand-off: the approvals read failing leaves no unsaved draft to lose,
     // and the hand-off would navigate away from the open editor, discarding the
     // enclosing crew fields — so keep it off explicitly.
-    return <ErrorNotice message={i18nT('crewApprovalsEditor.load_error')} askAgent={false} testId="next-approvals-error" />
+    return <ErrorNotice message={i18nT('crewApprovalsEditor.load_error')} report={reportForError(query.error)} askAgent={false} testId="next-approvals-error" />
   }
   if (!view.template.available) {
     // No hand-off: a removed/unresolvable parent template is a read-side

@@ -9,6 +9,7 @@ import {
 } from '../../components/PrivacyDisclosure'
 import { isKiroTelemetryRow } from '../../components/privacyNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { fmtList } from '../../i18n/format'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 
@@ -169,6 +170,7 @@ function MetricRecordingToggle() {
           className="mt-1"
           askAgent
           message={i18nT('pages.settings.privacyPanel.recordMetricsStatusUnavailable')}
+          report={reportForError(statusQ.error)}
         />
       )}
       {/* Nothing to lose: the switch rolls back to the server value on failure
@@ -183,6 +185,7 @@ function MetricRecordingToggle() {
           message={isEgressRefusal(mut.error)
             ? i18nT('pages.settings.privacyPanel.recordMetricsSaveRefusedEgress')
             : i18nT('pages.settings.privacyPanel.recordMetricsSaveFailed')}
+          report={reportForError(mut.error)}
         />
       )}
       {/* The egress fact carries body weight, not muted fine print: it contradicts

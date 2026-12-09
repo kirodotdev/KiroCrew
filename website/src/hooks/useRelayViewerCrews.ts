@@ -12,7 +12,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api, ApiError, type RelayCrewEntry, type RelayViewerAccount } from '../api/client'
-import { parseErrorCode } from '../utils/errorReport'
+import { parseErrorCode, reportForError, type ErrorReport } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
 import { timeAgo } from '../utils/timeAgo'
@@ -24,11 +24,12 @@ import { forgetRelayCrewsOpened } from '../lib/crewWarmSet'
 /** The dev setting a relay domain mismatch names (`offDomain`); a key, so never translated. */
 export const RELAY_DOMAIN_SETTING = 'tunnel.relay_viewer_relay_domain'
 
-export type RelayCrewOpenResult = { ok: boolean; error?: string }
+/** `report` is the gateway failure behind a refused open, when the gateway refused it. */
+export type RelayCrewOpenResult = { ok: boolean; error?: string; report?: ErrorReport }
 type RelayCrewBridge = { open: (endpointId: string) => Promise<RelayCrewOpenResult> }
 
 /** Read lazily, not at module load, so a test can stub `window.relayCrewAPI` per case. */
-function relayCrewBridge(): RelayCrewBridge | null {
+export function relayCrewBridge(): RelayCrewBridge | null {
   const b = (window as { relayCrewAPI?: Partial<RelayCrewBridge> }).relayCrewAPI
   return typeof b?.open === 'function' ? (b as RelayCrewBridge) : null
 }
@@ -83,7 +84,7 @@ export function openRelayCrewInBrowser(endpointId: string, dispatch: AppDispatch
     },
     (err: unknown) => {
       tab.close()
-      return { ok: false, error: parseErrorCode(err instanceof ApiError ? err.body : undefined) || 'UNAVAILABLE' }
+      return { ok: false, error: parseErrorCode(err instanceof ApiError ? err.body : undefined) || 'UNAVAILABLE', report: reportForError(err) }
     },
   ).finally(() => browserOpening.delete(endpointId))
   browserOpening.set(endpointId, opening)

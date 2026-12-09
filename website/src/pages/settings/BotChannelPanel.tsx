@@ -11,6 +11,7 @@ import { TagListEditor } from './SlackPanel'
 import { i18nT } from '../../i18n/t'
 import { joinSentences } from '../../i18n/format'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
+import { reportForError } from '../../utils/errorReport'
 import { parseWholeNumber } from '../../utils/wholeNumber'
 /** Config shape shared by every bot-token channel (Discord, Telegram, …). */
 export interface BotChannelConfigData {
@@ -439,7 +440,7 @@ function connectionHint(spec: BotChannelSpec, config: BotChannelConfigData): str
  */
 export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
   const qc = useQueryClient()
-  const { data, isLoading, isError } = useQuery<BotChannelConfigData>({
+  const { data, isLoading, isError, error: loadError } = useQuery<BotChannelConfigData>({
     queryKey: [spec.queryKey],
     queryFn: spec.getConfig,
     retry: false,
@@ -613,6 +614,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
       <ErrorNotice
         className="m-4"
         message={i18nT('pages.settings.botChannelPanel.cannot_load_channel_config', { channel: spec.name })}
+        report={loadError ? reportForError(loadError) : undefined}
         askAgent
       />
     )

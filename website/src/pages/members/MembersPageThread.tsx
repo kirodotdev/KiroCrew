@@ -33,7 +33,7 @@ import { useFirstGreeting } from './useFirstGreeting'
 import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey, type MemberThreadOutcome } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
-import { findReport, type ErrorReport } from '../../utils/errorReport'
+import { findReport, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { selectSlotStreamState } from '../../store/chatSlice'
 import { markSlotRead, confirmOrphanUnread } from '../../store/dashboardSlice'
@@ -49,7 +49,7 @@ import MateEntrance from './MateEntrance'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
 import ErrorBoundary from '../../components/ErrorBoundary'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { OnlineOnly } from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { useConnected } from '../../hooks/useConnected'
 import { hasNoCrewmates } from './rosterFilter'
@@ -646,7 +646,7 @@ export function MembersPageThreadColumn({
   // cannot stream in under the entrance; it fades back as the face lands.
   const entranceOnStage = !!entrance && entrance.phase === 'stage'
   const {
-    openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
+    openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagError,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
     openFileGuarded, openFolderGuarded, openSessionGuarded,
   } = sidePanel
@@ -686,13 +686,14 @@ export function MembersPageThreadColumn({
           stay reachable below md. */}
       <ErrorNotice
         message={t('pages.membersPage.create_roster_failed', { name: postCreateError.created.name })}
+        report={rosterQuery.error ? reportForError(rosterQuery.error) : undefined}
         variant="inline"
         onDismiss={postCreateDismissable ? () => setPostCreateError(null) : undefined}
         className="min-w-0"
       />
-      <Btn onClick={retryPostCreate} className="shrink-0" data-testid="member-post-create-retry">
+      <OnlineOnly message={t('pages.membersPage.create_roster_failed', { name: postCreateError.created.name })} report={rosterQuery.error ? reportForError(rosterQuery.error) : undefined}><Btn onClick={retryPostCreate} className="shrink-0" data-testid="member-post-create-retry">
         {t('pages.membersPage.create_retry_roster')}
-      </Btn>
+      </Btn></OnlineOnly>
     </div>
   )
   return (
@@ -754,6 +755,7 @@ export function MembersPageThreadColumn({
               <div className="hidden md:flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center" data-testid="member-column-load-error">
                 <ErrorNotice
                   message={t('pages.membersPage.roster_load_failed')}
+                  report={rosterQuery.error ? reportForError(rosterQuery.error) : undefined}
                   variant="inline"
                   askAgent
                   // Named, not "the agent": on a page of crewmates a bare "agent"
@@ -763,14 +765,14 @@ export function MembersPageThreadColumn({
                 {/* Same shape as the post-create roster notice: the plain retry
                     under the sentence, the hand-off link beside it as the second
                     option, never the only one. */}
-                <Btn
+                <OnlineOnly message={t('pages.membersPage.roster_load_failed')} report={rosterQuery.error ? reportForError(rosterQuery.error) : undefined}><Btn
                   onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
                   aria-disabled={rosterQuery.isFetching || undefined}
                   className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
                   data-testid="member-column-load-retry"
                 >
                   {t('pages.membersPage.roster_load_retry')}
-                </Btn>
+                </Btn></OnlineOnly>
               </div>
             )}
             {/* The team view takes the pane a chat would: the manager's desk for
@@ -1037,11 +1039,12 @@ export function MembersPageThreadColumn({
                   <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-flag-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_flag_failed')}
+                      report={threadsFlagError ? reportForError(threadsFlagError) : undefined}
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-flag-error"
                     />
-                    <Btn
+                    <OnlineOnly message={t('pages.chat.thread.err_flag_failed')} report={threadsFlagError ? reportForError(threadsFlagError) : undefined}><Btn
                       disabled={threadsFlagRetrying}
                       onClick={retryThreadsFlag}
                       className="shrink-0"
@@ -1049,7 +1052,7 @@ export function MembersPageThreadColumn({
                     >
                       <RotateCw className="lucide-inline" aria-hidden />
                       {t('pages.chat.thread.retry')}
-                    </Btn>
+                    </Btn></OnlineOnly>
                   </div>
                 )}
                 {threadsOn && threadsQuery.isError && (
@@ -1061,11 +1064,12 @@ export function MembersPageThreadColumn({
                   <div className="px-4 py-2 flex items-start gap-2" data-testid="member-threads-error-row">
                     <ErrorNotice
                       message={t('pages.chat.thread.err_summary_failed')}
+                      report={threadsQuery.error ? reportForError(threadsQuery.error) : undefined}
                       variant="inline"
                       className="flex-1 min-w-0"
                       testId="member-threads-error"
                     />
-                    <Btn
+                    <OnlineOnly message={t('pages.chat.thread.err_summary_failed')} report={threadsQuery.error ? reportForError(threadsQuery.error) : undefined}><Btn
                       disabled={threadsQuery.isFetching}
                       onClick={() => { void threadsQuery.refetch() }}
                       className="shrink-0"
@@ -1073,7 +1077,7 @@ export function MembersPageThreadColumn({
                     >
                       <RotateCw className="lucide-inline" aria-hidden />
                       {t('pages.chat.thread.retry')}
-                    </Btn>
+                    </Btn></OnlineOnly>
                   </div>
                 )}
                 {activeThreadFailed && threadOutcome?.ownerOnly && (

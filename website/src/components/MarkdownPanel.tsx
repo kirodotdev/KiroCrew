@@ -7,6 +7,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import DetailPanel from './DetailPanel'
 import ErrorNotice from './ErrorNotice'
 import { errMessage } from '../utils/thunkError'
+import type { ErrorReport } from '../utils/errorReport'
 import { useConfirm } from './ConfirmDialog'
 import Clickable from './Clickable'
 import { formatCommentsMessage, instructionDraftKeyFor, type InlineComment } from './CommentOverlay'
@@ -36,7 +37,7 @@ import type { PartialCause } from '../utils/fileReadQuery'
 import { findCoords, findUniqueCoords, resolveSourcePos, selectedMarkdownSource, selectionIn } from './markdownPanelSourcePos'
 import { useMarkdownPanelEditAtLine } from './useMarkdownPanelEditAtLine'
 import { FindHighlightCtor, cssHighlights, FIND_HL_SUPPORTED, useMarkdownPanelFind } from './useMarkdownPanelFind'
-import { useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
+import { fileReadFailureReport, useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
 
 export { breadcrumbSegments, FileHeaderBreadcrumb, OverflowMenu, type BreadcrumbSegment } from './MarkdownPanelHeader'
 export { findCoords, resolveSourcePos } from './markdownPanelSourcePos'
@@ -288,7 +289,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
   // Scoped to the file it was raised for: a late rejection from the previous
   // file's action must not render under the file now open.
   useEffect(() => { setActionError(null) }, [filePath])
-  const reportActionError = useCallback<ReportError>((message) => setActionError(message), [])
+  // The gateway failure behind `actionError`, when there is one: its text is often the panel's own.
+  const [actionErrorReport, setActionErrorReport] = useState<ErrorReport | undefined>(undefined)
+  const reportActionError = useCallback<ReportError>((message, report) => { setActionError(message); setActionErrorReport(report) }, [])
   // Editor view preferences — persisted so they survive tab switches/reloads.
   const [lineNums, setLineNums] = usePersistedBool('mc-file-linenums', true)
   const [wordWrap, setWordWrap] = usePersistedBool('mc-file-wordwrap', true)
@@ -469,7 +472,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       {partialPreview && !lastCopy && <div role="status" className="text-[12px] text-muted" data-testid="markdown-panel-partial-notice">{i18nT('components.markdownPanel.partial_copy_preview', { reason: partialReason(partialPreview) })}</div>}
       {/* No hand-off: the editor buffer holds the unsaved edits this save failed to write. */}
       <ErrorNotice message={saveError} onDismiss={() => setSaveError(null)} testId="markdown-panel-save-error" />
-      <ErrorNotice message={actionError} askAgent={!dirty} onDismiss={() => setActionError(null)} testId="markdown-panel-action-error" />
+      <ErrorNotice message={actionError} report={actionErrorReport} askAgent={!dirty} onDismiss={() => setActionError(null)} testId="markdown-panel-action-error" />
       <ErrorNotice
         message={knowledge.queryError ? (errMessage(knowledge.queryError) || i18nT('components.markdownPanel.knowledge_status_failed')) : null}
         askAgent={!dirty}
@@ -502,7 +505,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         // the exits that keep the buffer -- so only a read that could not
         // answer at all goes through the panel's action notice.
         if (disk.kind === 'missing') { setMissingOnDisk(true); return }
-        if (disk.kind === 'failed') { reportActionError(i18nT('components.markdownPanel.cannot_read_file')); return }
+        if (disk.kind === 'failed') { reportActionError(i18nT('components.markdownPanel.cannot_read_file'), fileReadFailureReport(disk.status)); return }
         // The read is async, and the dirty check above ran at click time:
         // anything typed while it was in flight made the buffer dirty, and
         // these disk bytes must not clobber that work.
@@ -544,7 +547,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
         // offers to keep; a read that could not answer is reported. Either way
         // the user is left exactly where they were.
         if (disk.kind === 'missing') { setMissingOnDisk(true); return }
-        if (disk.kind === 'failed') { reportActionError(i18nT('components.markdownPanel.cannot_read_file')); return }
+        if (disk.kind === 'failed') { reportActionError(i18nT('components.markdownPanel.cannot_read_file'), fileReadFailureReport(disk.status)); return }
         applyDiskRead(disk)
       }
       setDirty(false)
@@ -1514,7 +1517,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       // The onKeyDown here implements a focus trap for the modal dialog; a
       // role="dialog"/aria-modal container legitimately owns keyboard handling.
       // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
-      <div className="fixed inset-0 z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.markdownPanel.full_screen_file_preview')}
+      <div className="fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[9999] bg-bg flex flex-col p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.markdownPanel.full_screen_file_preview')}
         ref={el => { if (el && !el.dataset.focused) { el.dataset.focused = '1'; const first = el.querySelector<HTMLElement>('button:not([disabled]),textarea,input,a[href],select,[tabindex]:not([tabindex="-1"])'); first?.focus() } }}
         onKeyDown={e => {
           if (e.key !== 'Tab') return

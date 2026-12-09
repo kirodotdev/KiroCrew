@@ -7,6 +7,7 @@ import { ApiError } from '../api/apiError'
 import { isDeadlineError, refetchWhileFailed, retryThroughRestart } from '../api/queryClient'
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
+import { reportForError } from '../utils/errorReport'
 import ErrorNotice from './ErrorNotice'
 import TruncatedText from './TruncatedText'
 
@@ -282,6 +283,7 @@ export function ProjectAwsProfileSection({ project, errorHandoff = false, onHand
             ? i18nT(typedSave ? 'components.projectAwsProfile.save_failed_typed' : 'components.projectAwsProfile.save_failed')
             : null}
           messageTooltip={save.error ? save.error.message : undefined}
+          report={save.error ? reportForError(save.error) : undefined}
         />
       </div>
     </div>

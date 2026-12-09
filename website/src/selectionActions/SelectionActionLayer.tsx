@@ -26,6 +26,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { Btn } from '../components/ui'
 import { i18nT } from '../i18n/t'
 import { copyToClipboard } from '../utils/clipboard'
+import { reportForError } from '../utils/errorReport'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { closeSelectionLayer, openSelectionItem, setSelectionActionsAvailable, useSelectionLayerState, type Anchor } from './selectionActionStore'
 import { resolveSelectionActions, type ResolvedSelectionAction } from './selectionActionRegistry'
@@ -87,7 +88,7 @@ function useDismiss(ref: React.RefObject<HTMLElement | null>, close: () => void)
   }, [ref, close])
 }
 
-type MenuRead = { phase: 'loading' } | { phase: 'failed' } | { phase: 'ready'; items: ResolvedSelectionAction[] }
+type MenuRead = { phase: 'loading' } | { phase: 'failed'; error: unknown } | { phase: 'ready'; items: ResolvedSelectionAction[] }
 
 /** One fresh read of the app list: the items for `source` and nothing cached. */
 async function readMenuItems(source: SelectionSourceKind): Promise<ResolvedSelectionAction[]> {
@@ -106,7 +107,7 @@ function AppsMenu({ source, text, anchor }: { source: SelectionSourceKind; text:
     setRead({ phase: 'loading' })
     readMenuItems(source).then(
       (items) => { if (live) setRead({ phase: 'ready', items }) },
-      () => { if (live) setRead({ phase: 'failed' }) },
+      (error: unknown) => { if (live) setRead({ phase: 'failed', error }) },
     )
     return () => { live = false }
   }, [source, attempt])
@@ -143,7 +144,7 @@ function AppsMenu({ source, text, anchor }: { source: SelectionSourceKind; text:
         <div className="m-1 flex items-center justify-between gap-2">
           {/* No hand-off: the menu floats over a chat whose composer may hold an
               unsent draft, and the hand-off navigates away from it. */}
-          <ErrorNotice variant="inline" message={i18nT('components.selectionActions.load_failed')} />
+          <ErrorNotice variant="inline" message={i18nT('components.selectionActions.load_failed')} report={reportForError(read.error)} />
           <Btn className="text-[12px] px-2 py-1 shrink-0" onClick={() => setAttempt((n) => n + 1)}>
             {i18nT('components.selectionActions.retry')}
           </Btn>

@@ -219,6 +219,7 @@ export function useModelPickerHiddenModelsQuery() {
     // React Query re-renders the caller for every fetch-state flip.
     get data() { return query.data ?? NO_HIDDEN_MODELS },
     get isError() { return query.isError },
+    get error() { return query.error },
     refetch: query.refetch,
   }
 }

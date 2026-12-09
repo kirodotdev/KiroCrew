@@ -30,6 +30,7 @@ import {
   type SecretsListResponse,
 } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { SecretsOwnerOnlyNotice, useSecretsOwnerOnly } from './secretsOwnerOnly'
 import { RotateByNote, RotationDueChip } from './RotateByNote'
 import { fmtDateTime } from '../../i18n/format'
@@ -511,7 +512,7 @@ function ItemForm({
         </div>
         {/* No hand-off: navigation would discard the unsaved value. */}
         {save.isError && (
-          <ErrorNotice variant="inline" message={i18nT('settings.secrets.save_error', { error: (save.error as Error).message })} />
+          <ErrorNotice variant="inline" message={i18nT('settings.secrets.save_error', { error: (save.error as Error).message })} report={reportForError(save.error)} />
         )}
       </form>
     </Form>
@@ -722,10 +723,10 @@ function ManagedPane({
       )}
       {/* No hand-off while this editor holds an unsaved value. */}
       {setMutation.isError && (
-        <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.save_error', { error: (setMutation.error as Error).message })} />
+        <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.save_error', { error: (setMutation.error as Error).message })} report={reportForError(setMutation.error)} />
       )}
       {deleteMutation.isError && (
-        <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} />
+        <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} report={reportForError(deleteMutation.error)} />
       )}
       {/* The WakaTime report, where an account is connected, has no summary
           card on Usage, so the key's pane carries the way in. */}
@@ -908,7 +909,7 @@ function ItemPane({
       )}
       {/* No hand-off while the confirmation is open: leaving the pane drops it. */}
       {deleteMutation.isError && (
-        <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !deleteConfirm} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} />
+        <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !deleteConfirm} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} report={reportForError(deleteMutation.error)} />
       )}
       {/* Same hand-off rule as the delete error: withheld while any draft is
           open (allowAgentHandoff) or the confirmation is, which leaving drops. */}
@@ -1201,7 +1202,7 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
   const banner = isError || data?.managed_error ? (
     <div className="space-y-3 pb-3">
       {/* Keep the Add path available; only agent navigation is unsafe with a draft. */}
-      {isError && <ErrorNotice askAgent={!hasAnyDraft} message={i18nT('settings.secrets.load_error', { error: (listError as Error).message })} />}
+      {isError && <ErrorNotice askAgent={!hasAnyDraft} message={i18nT('settings.secrets.load_error', { error: (listError as Error).message })} report={reportForError(listError)} />}
       {data?.managed_error && <ErrorNotice variant="inline" askAgent={!hasAnyDraft} message={i18nT('settings.secrets.managed_config_error')} />}
     </div>
   ) : undefined

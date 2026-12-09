@@ -775,36 +775,8 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               </motion.div>
             )
           })()}
-          {/* Desktop: the offline cause in words, beside the dot it explains.
-              The dot carries the cause only in its tooltip and sr-only text,
-              and the phone's strip below cannot do this job here: the header
-              is its own stacking layer, so the rail and the chat panes paint
-              over anything hanging below it. In flow in the actions group, so
-              the collapse ladder makes room for it (shell-chrome.css). The
-              same inline ErrorNotice as MetricsErrorNotice beside it, with
-              `announce` off: the dot's `role="status"` span already announces
-              `gatewayStatusAnnounce`. Quiet while the session-expired banner speaks,
-              and while the first socket is still opening. */}
-          {/* A relay Crew window still retrying says so quietly: a warn dot and
-              one muted word, no error surface. The window's centre view
-              (RelayReconnectingView) explains it and is the live region. */}
-          {!isMobile && !tabStripOnly && relayRetrying && (
-            <span data-testid="topbar-reconnecting" className="tb-offline-notice shrink-0 flex items-center gap-1.5 text-xs text-muted min-w-0">
-              <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[var(--warn)] shrink-0" />
-              <span className="tb-offline-notice-msg truncate">{i18nT('app.relay_crew_connecting')}</span>
-            </span>
-          )}
-          {!isMobile && !tabStripOnly && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
-            <ErrorNotice
-              variant="inline"
-              announce={false}
-              noHandoffReason="The gateway is offline, so a hand-off to the agent cannot be delivered."
-              message={gatewayStatusAnnounce}
-              messageClassName="tb-offline-notice-msg"
-              className="tb-offline-notice shrink-0"
-              testId="topbar-offline-notice"
-            />
-          )}
+          {/* The offline cause in words is the offline band's (shell/OfflineBand),
+              under the bar at every width; the dot's tooltip names it here. */}
           {!isMobile && !tabStripOnly && <MetricsErrorNotice metrics={metrics} />}
           {/* Explore (RFC "Milestones for New-User Feature Discovery" 4.6): its
               own pill next to the readout capsule (after the capsule's own
@@ -878,32 +850,6 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             <NotificationsBellButton hidden={tabStripOnly} dndBadge={false} />
             <div id="mobile-topbar-trail-slot" data-testid="mobile-topbar-trail-slot" className="flex items-center empty:hidden" style={tabStripOnly ? { display: 'none' } : undefined} />
           </div>
-        )}
-        {/* Phone: the generic offline signal. The readout capsule (whose dot
-            turned red on a transport drop) is not rendered below 768px, so a
-            phone would otherwise show nothing while the socket is down. One
-            strip hanging off the bar, driven by the same `connected` state the
-            capsule read; auth expiry keeps its own banner (api/client.ts), so
-            this stays quiet then rather than saying "reconnecting" over a fix
-            that is pasting a token. Absolute (out of the bar's grid flow) so
-            the three-track invariant holds. The same ErrorNotice as the
-            desktop notice, announced: nothing else on the phone speaks it.
-            `pointer-events-none`: the strip hangs over the top 24px of
-            whatever <main> paints; a readout must not swallow the taps and
-            scroll starts that land there while the socket is down. */}
-        {isMobile && !tabStripOnly && !connected && !gatewayConnecting && !authRequired && !relayRetrying && (
-          <ErrorNotice
-            variant="inline"
-            noHandoffReason="The gateway is offline, so a hand-off to the agent cannot be delivered."
-            message={gatewayStatusAnnounce}
-            messageClassName="text-danger-text"
-            // z-40: on the Crewmates page the identity stack hangs its name
-            // chip below the bar (fixed, z-30, in this header's stacking
-            // context: `.topbar-glass` has a transform). The offline message
-            // is the transient one and the phone's only one, so it wins.
-            className="absolute left-0 right-0 top-full z-40 pointer-events-none justify-center h-6 font-medium bg-danger-subtle border-b border-danger/30"
-            testId="mobile-offline-strip"
-          />
         )}
         {/* Session expired on the phone: the auth banner (api/client.ts) is the
             visible message and has no live region, and the capsule's sr-only

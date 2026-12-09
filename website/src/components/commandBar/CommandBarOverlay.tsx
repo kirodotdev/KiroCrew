@@ -6,7 +6,7 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { selectSlotsWithLiveLastTs } from '../../store/slotLastTs'
 import { selectPersonSlots } from '../../store/dashboardSlice'
 import { selectSlotStreamState } from '../../store/chatSlice'
-import { findReport } from '../../utils/errorReport'
+import { findReport, type ErrorReport } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useSettingsSearchGovernance } from '../../components/commandPalette/useSettingsSearchGovernance'
@@ -124,6 +124,13 @@ export default function CommandBarOverlay({
   // cached answers only: the root issues no request.
   const settingsGovernance = useSettingsSearchGovernance({ fetch: false })
   const [actionError, setActionError] = useState<string | null>(null)
+  // The gateway failure behind a failed row action, kept with its message so the
+  // bar's own argument checks, which set `actionError` directly, never carry it.
+  const [actionFailure, setActionFailure] = useState<{ message: string; report?: ErrorReport } | null>(null)
+  const reportActionFailure = useCallback((message: string | null, report?: ErrorReport) => {
+    setActionError(message)
+    setActionFailure(message ? { message, report } : null)
+  }, [])
   /**
    * What the last copy did, held until the reader moves.
    *
@@ -347,7 +354,7 @@ export default function CommandBarOverlay({
 
   const { seedNewSession, activateIndex } = useCommandBarOverlayActivation({
     open, onClose: closeFromRow, scope, setScope, query, setQuery, setDebounced, selected, setSelected, inputRef,
-    setUsage, setArgCommand, pendingRow, setPendingRow, setActionError, dialogRunRef,
+    setUsage, setArgCommand, pendingRow, setPendingRow, setActionError: reportActionFailure, dialogRunRef,
     commandById, commandByIdRef, chatFoldersRef, dispatch, navigate, queryClient,
     slots, rowsAnswerTheQuery, scopeLoading, scopeFetching,
     refetchSessions, refetchArtifacts, refetchFolders, refetchMates,
@@ -812,7 +819,7 @@ export default function CommandBarOverlay({
             navigation would close the bar and take it along. */}
         {actionError && (
           <div className="px-3 py-2 border-t border-border">
-            <ErrorNotice message={actionError} variant="inline" />
+            <ErrorNotice message={actionError} report={actionFailure?.message === actionError ? actionFailure.report : undefined} variant="inline" />
           </div>
         )}
 

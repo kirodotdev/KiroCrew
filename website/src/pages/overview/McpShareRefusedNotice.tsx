@@ -13,6 +13,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { waitingForApproval, type GatewayStatus } from '../settings/mcpManagementModel'
 import { MCP_GATEWAY_STATUS_QUERY_KEY, STATUS_POLL_MS, isPermanentRefusal, refusedShares } from './mcpShareRefusedQuery'
 
@@ -52,6 +53,7 @@ export default function McpShareRefusedNotice({
       <ErrorNotice
         className={className}
         message={i18nT('pages.overview.mcpTab.share_status_failed')}
+        report={reportForError(error)}
         askAgent={!stagedChanges}
         testId="mcp-share-status-error"
       />

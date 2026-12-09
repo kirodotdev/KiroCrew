@@ -210,7 +210,8 @@ describe('ChatPage on the phone: its share of the single top bar', () => {
     const drawer = await screen.findByTestId('mobile-split-drawer')
     // Full safe-area height: the title row is in the bar, so nothing above the
     // panel needs to stay visible.
-    expect(document.querySelector('.mobile-sessions-overlay')).toHaveClass('top-safe')
+    // At the window top, below the offline band when one shows (--offline-band-h, 0 otherwise).
+    expect(document.querySelector('.mobile-sessions-overlay')).toHaveClass('top-safe-offset-[var(--offline-band-h,0px)]')
     expect(within(drawer).getByTestId('sidebar-stub')).toBeInTheDocument()
     // Rail before pane: the rail is the drawer's left column.
     const rail = within(drawer).getByTestId('rail-stub')

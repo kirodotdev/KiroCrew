@@ -8,6 +8,7 @@ import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
 import ErrorNotice from '../../components/ErrorNotice'
 import HoverTip from '../../components/HoverTip'
+import { reportForError } from '../../utils/errorReport'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { metricColor } from '../../utils/metricColor'
 import { isMetricNumber, metricNumber } from '../../utils/metrics'
@@ -123,7 +124,7 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   const metricsCardAnchor = metricsPopoverAnchor ?? metricsHoverAnchor
   const metricsCardOpen = metricsCardAnchor !== null
   const metricsCardId = 'topbar-metrics-card'
-  const { data: sysMetrics, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
+  const { data: sysMetrics, error: sysMetricsQueryError, isError, errorUpdatedAt, dataUpdatedAt: sysMetricsUpdatedAt } = useQuery({ queryKey: ['system-metrics'], queryFn: () => api.system().then((d): SysMetricsFrame => ({ memUsed: d.mem_used_gb, memTotal: d.mem_total_gb, cpuPct: d.cpu_pct, diskTotal: d.disk_total_gb, diskFree: d.disk_free_gb, posture: d.resource_posture as 'ample' | 'tight' | 'critical' | 'unknown' | undefined, availableGb: d.resource_available_gb as number | undefined, subagentCap: d.subagent_cap as number | undefined, identity: machineIdentity(d.hostname, d.os, d.cpu_count) })), refetchInterval: metricsOpen || metricsCardOpen ? 30_000 : 60_000, enabled: true })
   // A failing query that never produced a frame refetches through `pending`,
   // which clears `isError` for the length of each retry: the readout and the
   // failure notice would blink on every poll, and the desktop bar re-collapse
@@ -221,7 +222,7 @@ export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, a
   return {
     metricsOpen, setMetricsOpen, metricsInlineFits, metricsPopoverOpen, metricsProbeRef, metricsGroupRef, metricsBtnRef,
     metricsPopoverRef, capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, metricsHover,
-    metricsHoverAnchor, metricsCardAnchor, metricsCardOpen, metricsCardId, sysMetrics, sysMetricsError, sysMetricsStale,
+    metricsHoverAnchor, metricsCardAnchor, metricsCardOpen, metricsCardId, sysMetrics, sysMetricsError, sysMetricsQueryError, sysMetricsStale,
     metricsCardRole, metricsDescribedBy, toggleMetricsPopover, closeMetricsPopover,
   }
 }
@@ -362,7 +363,7 @@ export function metricsSegment(metrics: MetricsReadout, seg: string): ReactNode 
 
 /** The read-failure hand-off that follows the desktop capsule. */
 export function MetricsErrorNotice({ metrics }: { metrics: MetricsReadout }) {
-  const { capsuleCollapsed, metricsOpen, sysMetrics, sysMetricsError } = metrics
+  const { capsuleCollapsed, metricsOpen, sysMetrics, sysMetricsError, sysMetricsQueryError } = metrics
   if (capsuleCollapsed || !metricsOpen || sysMetrics || !sysMetricsError) return null
   const message = i18nT('app.metrics_unavailable')
   return (
@@ -370,6 +371,7 @@ export function MetricsErrorNotice({ metrics }: { metrics: MetricsReadout }) {
       variant="inline"
       askAgent
       message={message}
+      report={reportForError(sysMetricsQueryError)}
       messageClassName="tb-metrics-notice-msg"
       className="tb-metrics-notice shrink-0"
       testId="topbar-metrics-error"
@@ -381,7 +383,7 @@ export function MetricsErrorNotice({ metrics }: { metrics: MetricsReadout }) {
 export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
   const {
     metricsOpen, metricsInlineFits, metricsPopoverOpen, metricsPopoverRef, metricsHover, metricsCardAnchor, metricsCardOpen,
-    metricsCardId, sysMetrics, sysMetricsError, sysMetricsStale, metricsCardRole, closeMetricsPopover,
+    metricsCardId, sysMetrics, sysMetricsError, sysMetricsQueryError, sysMetricsStale, metricsCardRole, closeMetricsPopover,
   } = metrics
   // The pinned card closes on a Crew switch like a click outside; its own
   // listeners live in useMetricsReadout, above the overlay root.
@@ -475,6 +477,7 @@ export function MetricsCard({ metrics }: { metrics: MetricsReadout }) {
           variant="inline"
           askAgent
           message={i18nT('app.metrics_card_fetch_failed')}
+          report={reportForError(sysMetricsQueryError)}
         />
       )}
     </div>

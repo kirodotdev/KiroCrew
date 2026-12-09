@@ -21,6 +21,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { fmtDate, fmtDateNumeric, fmtNumber, fmtTime, fmtWeekday } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { pinnedImageUrl } from '../../utils/pinnedPrompt'
 import { usableRanges } from '../globalChatSearch/highlight'
 import CrewAvatar from '../CrewAvatar'
@@ -388,14 +389,14 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
               {enabled && countsRead.isError && (
                 <div className="px-3 pt-2">
                   {/* Only the tab numbers are missing: the list below still works. */}
-                  <ErrorNotice variant="inline" impact="minor" message={i18nT('components.chatHistorySearch.counts_error')} askAgent onHandoff={onClose} testId="chat-history-counts-error" />
+                  <ErrorNotice variant="inline" impact="minor" message={i18nT('components.chatHistorySearch.counts_error')} report={reportForError(countsRead.error)} askAgent onHandoff={onClose} testId="chat-history-counts-error" />
                 </div>
               )}
               {status && <p role="status" className="px-4 py-6 text-center text-[13px] text-muted">{status}</p>}
               {enabled && search.isError && (
                 <div className="px-3 py-2">
                   {/* The hand-off loses nothing: the panel holds only a search. */}
-                  <ErrorNotice variant="inline" message={i18nT('components.chatHistorySearch.error')} askAgent onHandoff={onClose} testId="chat-history-search-error" />
+                  <ErrorNotice variant="inline" message={i18nT('components.chatHistorySearch.error')} report={reportForError(search.error)} askAgent onHandoff={onClose} testId="chat-history-search-error" />
                 </div>
               )}
               {hits.map((hit, i) => (

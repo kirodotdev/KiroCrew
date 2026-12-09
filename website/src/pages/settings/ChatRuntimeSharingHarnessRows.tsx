@@ -21,6 +21,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { SettingsToggle } from '../../components/settings'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 
 /** One row per harness that may share: its backend name, default, label and line. */
 export const CHAT_SHARING_HARNESSES: ReadonlyArray<{
@@ -107,6 +108,7 @@ export function ChatRuntimeSharingHarnessRows() {
       {cfgQ.isError && (
         <ErrorNotice
           message={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_load_failed')}
+          report={reportForError(cfgQ.error)}
           askAgent
           className="mt-2"
           testId="chat-sharing-harness-load-error"
@@ -120,6 +122,7 @@ export function ChatRuntimeSharingHarnessRows() {
       {saveFailed && (
         <ErrorNotice
           message={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_save_failed')}
+          report={mut.error ? reportForError(mut.error) : undefined}
           onDismiss={() => setSaveFailed(false)}
           askAgent
           className="mt-2"

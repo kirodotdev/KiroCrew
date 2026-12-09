@@ -28,6 +28,7 @@ import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
 import { i18nT } from '../../i18n/t'
 import type { Notification } from '../../types'
+import { reportForError } from '../../utils/errorReport'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 
 export interface NoteMember { slug: string; name: string }
@@ -46,7 +47,7 @@ function useCrewmateRoster() {
   const { data, refetch, isFetching } = query
   // queryReadFailed, not `isError`: a retry with nothing cached clears `error`,
   // which would unmount the error and its Retry under the reader's focus.
-  return { rows: Array.isArray(data) ? data : [], failed: queryReadFailed(query), retry: refetch, retrying: isFetching }
+  return { rows: Array.isArray(data) ? data : [], failed: queryReadFailed(query), error: query.error, retry: refetch, retrying: isFetching }
 }
 
 function useCrewmateRow(member: NoteMember): MemberRosterRow | null {
@@ -62,7 +63,7 @@ function useCrewmateRow(member: NoteMember): MemberRosterRow | null {
  * so without this a failed read would look like "no crewmate sent these".
  */
 export function CrewmateRosterError({ className = '' }: { className?: string }) {
-  const { failed, retry, retrying } = useCrewmateRoster()
+  const { failed, error, retry, retrying } = useCrewmateRoster()
   if (!failed) return null
   return (
     <div className={`flex items-center gap-2 flex-wrap ${className}`}>
@@ -73,6 +74,7 @@ export function CrewmateRosterError({ className = '' }: { className?: string }) 
         variant="inline"
         className="flex-1 min-w-0"
         message={i18nT('components.notifications.crewmateNoteFace.roster_load_failed')}
+        report={reportForError(error)}
         testId="notification-crewmate-roster-error"
       />
       {/* The error stays up while its retry runs (see `useCrewmateRoster`),

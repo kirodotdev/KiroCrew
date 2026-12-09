@@ -9,6 +9,7 @@ import { useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio, selectSlotMessages } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { ApiError } from '../../api/apiError'
 import { VoicePcmPlayer, voiceBoundary, createVoiceRequestId } from '../../lib/voicePlayback'
 import { reportVoiceFailure } from '../../lib/voiceFailure'
 import { voiceSpeedMultiplier } from '../../lib/voiceSpeed'
@@ -292,11 +293,11 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         if (epoch !== voiceEpochRef.current || voiceMutedRef.current) return
         try {
           await api.voiceSynthesize(slot, request.text, { request_id, clientFallback })
-        } catch {
+        } catch (err) {
           if (!voiceRequestsRef.current.delete(request_id)) return
           audioSettled(request_id)
           if (epoch === voiceEpochRef.current && slot === storeFocusedSlot()) {
-            reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' })
+            reportVoiceFailure({ slot, request_id, code: 'voice_synthesis_failed' }, { status: err instanceof ApiError ? err.status : undefined })
           }
         }
       })
@@ -524,7 +525,8 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
             // decision is made here. tryClientFallback deletes the entry, so the
             // two signals never both speak.
             if (tryClientFallback(detail.request_id, detail.slot, detail.code, detail.speakable, wasPaused)) return
-            reportVoiceFailure(detail)
+            // The synthesize request's own failure: a gateway call that failed.
+            reportVoiceFailure(detail, {})
           }
         }
         const onVoiceConfigChanged = (e: Event) => {

@@ -9,6 +9,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { TagListEditor } from './SlackPanel'
 import { api, type TeamsConfigData, type TeamsConfigSave } from '../../api/client'
+import { reportForError } from '../../utils/errorReport'
 
 import { i18nT } from '../../i18n/t'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
@@ -200,7 +201,7 @@ function connectionHint(config: TeamsConfigData): string {
 /** Microsoft Teams channel-integration settings. */
 export function TeamsPanel() {
   const qc = useQueryClient()
-  const { data, isLoading, isError } = useQuery<TeamsConfigData>({
+  const { data, isLoading, isError, error: readError } = useQuery<TeamsConfigData>({
     queryKey: ['teams-config'],
     queryFn: api.getTeamsConfig,
     retry: false,
@@ -327,7 +328,7 @@ export function TeamsPanel() {
   if (isLoading) return <p className="text-[13px] text-muted p-4">{i18nT('pages.settings.teamsPanel.loading_teams_config')}</p>
   // Nothing to lose here: the form is not mounted in this branch.
   if (isError || !data || !draft)
-    return <ErrorNotice className="m-4" message={i18nT('pages.settings.teamsPanel.cannot_load_teams_config_is_the_gateway_running')} askAgent />
+    return <ErrorNotice className="m-4" message={i18nT('pages.settings.teamsPanel.cannot_load_teams_config_is_the_gateway_running')} report={reportForError(readError)} askAgent />
 
   const upd = (patch: Partial<Draft>) => setDraft(d => (d ? { ...d, ...patch } : d))
   const ro = data.read_only

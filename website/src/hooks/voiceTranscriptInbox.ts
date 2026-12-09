@@ -38,6 +38,8 @@
  * that slot's persisted draft; a pane: drop) then decides.
  */
 
+import type { ErrorReport } from '../utils/errorReport'
+
 /** A transcription request in flight. */
 export interface PendingTranscription {
   id: number
@@ -70,6 +72,8 @@ export interface TranscriptResult {
   text?: string
   /** Already-localized failure message, surfaced as the hook's `error`. */
   error?: string
+  /** The gateway failure behind `error`, when the request to the gateway failed. */
+  report?: ErrorReport
   sessionId: string | null
   /**
    * The audio of a failed request. Settling a result that carries one makes it

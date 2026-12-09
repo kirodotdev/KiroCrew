@@ -244,7 +244,7 @@ export default function DiagramLightbox({ svg, onClose }: { svg: string; onClose
       role="dialog"
       aria-modal="true"
       aria-label={t('components.diagramLightbox.diagram_viewer')}
-      className="fixed inset-0 z-[9999] bg-bg/95 backdrop-blur-xs flex flex-col p-safe"
+      className="fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[9999] bg-bg/95 backdrop-blur-xs flex flex-col p-safe"
       initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.15 }}

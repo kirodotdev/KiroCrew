@@ -10,6 +10,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { type KirocrewConfigShape, OPTIMIZER_INSTRUCTIONS_PATH } from './chatPanelOptions'
 import { PromptInstructionsEditor } from './PromptInstructionsEditor'
 import { setConfigPathValue } from './useOptimisticConfigPaths'
@@ -49,6 +50,7 @@ export function OptimizerInstructionsSetting() {
       <ErrorNotice
         variant="inline"
         message={i18nT('pages.settings.chatPanel.failed_to_load_optimize_prompt_instructions')}
+        report={reportForError(prompt.error)}
       />
     ) : null
   }
@@ -72,6 +74,7 @@ export function OptimizerInstructionsSetting() {
       <ErrorNotice
         variant="inline"
         message={save.isError ? i18nT('pages.settings.chatPanel.failed_to_save_optimize_prompt_instructions') : null}
+        report={reportForError(save.error)}
       />
     </>
   )

@@ -30,6 +30,7 @@ import ErrorNotice from './ErrorNotice'
 
 import { i18nT } from '../i18n/t'
 import { useVisualViewport } from '../hooks/useVisualViewport'
+import { reportForError } from '../utils/errorReport'
 import { focusComposerNow } from '../pages/chat/composerFocus'
 import { isQuickSearchToggleEvent } from '../lib/quickSearchShortcut'
 /**
@@ -404,7 +405,7 @@ export default function CommandPalette({
   // The Sessions and All tabs rank open tabs first from the server's `open`
   // flag, so a tab opening or closing must re-run their search too.
   const openTabsKey = activeProvider.id === 'sessions' || activeProvider.id === 'all' ? openSessionsKey : ''
-  const { data: results = [], isLoading: loading, isError, refetch } = useQuery({
+  const { data: results = [], isLoading: loading, isError, error: searchError, refetch } = useQuery({
     queryKey: ['palette', 'search', activeProvider.id, debouncedQuery, liveFingerprint, openTabsKey, activeProvider.scope ?? ''],
     queryFn: () => Promise.resolve(activeProvider.search(debouncedQuery)),
     enabled: open,
@@ -539,6 +540,7 @@ export default function CommandPalette({
         variant="inline"
         askAgent
         testId="command-palette-search-error"
+        report={reportForError(searchError)}
         message={i18nT('components.commandPalette.search_failed')}
       />
       <button

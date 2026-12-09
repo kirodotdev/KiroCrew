@@ -13,6 +13,7 @@ import { copyToClipboard } from '../../utils/clipboard'
 import { i18nT } from '../../i18n/t'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
 import ErrorNotice from '../../components/ErrorNotice'
+import { reportForError } from '../../utils/errorReport'
 import InfoTip from '../../components/InfoTip'
 import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
 import { SlackCodeSection, slackCodeDraftFrom, slackCodePayload, type SlackCodeDraft, type SlackCodeFlip } from './SlackCodePanel'
@@ -369,7 +370,7 @@ export function TagListEditor({ label, description, hint, values, placeholder, o
 /** Slack channel-integration settings. */
 export function SlackPanel() {
   const qc = useQueryClient()
-  const { data, isLoading, isError, dataUpdatedAt } = useQuery<SlackConfigData>({
+  const { data, isLoading, isError, error: readError, dataUpdatedAt } = useQuery<SlackConfigData>({
     queryKey: ['slack-config'],
     queryFn: api.getSlackConfig,
     retry: false,
@@ -650,7 +651,7 @@ export function SlackPanel() {
   // Only while there is nothing to show: a later read that fails keeps the form
   // (it holds typed fields) and says so in the header. Nothing to lose here:
   // the form is not mounted in this branch.
-  if (!data || !form) return <ErrorNotice className="m-4" message={i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running')} askAgent />
+  if (!data || !form) return <ErrorNotice className="m-4" message={i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running')} report={reportForError(readError)} askAgent />
 
   const { draft, base } = form
   const upd = (patch: Partial<Draft>) => setForm(f => f && { ...f, draft: { ...f.draft, ...patch } })
@@ -755,7 +756,7 @@ export function SlackPanel() {
           <ErrorNotice message={startupError} className="mt-2" />
           {/* The last read of the config failed: what is shown is the read before
               it. No hand-off, for the same unsaved fields. */}
-          <ErrorNotice message={isError ? i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running') : ''} className="mt-2" />
+          <ErrorNotice message={isError ? i18nT('pages.settings.slackPanel.cannot_load_slack_config_is_the_gateway_running') : ''} report={reportForError(readError)} className="mt-2" />
           {reconnectOutcome?.connected && (
             <p className="text-[12px] text-ok mt-1 flex items-center gap-1.5">
               <Check size={12} className="flex-none" />
@@ -839,7 +840,7 @@ export function SlackPanel() {
               share this panel, and navigating to the chat would discard them. The
               setup-guide link beside them is the recovery path. */}
           {manifestQ.isError && (
-            <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackPanel.manifest_unavailable')} />
+            <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackPanel.manifest_unavailable')} report={reportForError(manifestQ.error)} />
           )}
           {manifestCopyFailed && (
             <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackPanel.copy_manifest_failed')} onDismiss={() => setManifestCopyFailed(false)} />

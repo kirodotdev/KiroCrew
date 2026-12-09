@@ -5,6 +5,7 @@ import { KeyRound } from 'lucide-react'
 import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { readAgentEnvMap } from './agentEnvMap'
 import { CONFIG_QUERY_KEY, SECRETS_QUERY_KEY, VaultEnvField } from './VaultEnvField'
 
@@ -62,7 +63,7 @@ export function DeepSeekKeyCard() {
       </p>
       {/* No hand-off: the field below may hold an unsaved key. */}
       {(configQ.isError || secretsQ.isError) && (
-        <ErrorNotice message={i18nT('pages.developer.deepseekKey.read_failed')} variant="inline" />
+        <ErrorNotice message={i18nT('pages.developer.deepseekKey.read_failed')} report={reportForError(configQ.error ?? secretsQ.error)} variant="inline" />
       )}
       <VaultEnvField
         target={{

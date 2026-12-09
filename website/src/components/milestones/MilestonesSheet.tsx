@@ -13,6 +13,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../chat-input/escapeOwners'
 import { i18nT } from '../../i18n/t'
 import { fmtDate, fmtNumber } from '../../i18n/format'
+import { reportForError } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
 import type { MilestoneFeatureItem, MilestoneUsageItem } from '../../api/client/featureDiscovery'
 import { FEATURE_COPY, GETTING_STARTED_TITLE, QUICK_ROWS, USAGE_COPY } from './copy'
@@ -219,7 +220,7 @@ export default function MilestonesSheet() {
 
   return (
     <OverlayPortal>
-      <div className={`fixed z-[60] pointer-events-none top-safe-offset-[48px] bottom-safe ${isMobile ? 'left-safe right-safe' : 'right-safe left-safe-or-3'}`}>
+      <div className={`fixed z-[60] pointer-events-none top-safe-offset-[calc(48px_+_var(--offline-band-h,0px))] bottom-safe ${isMobile ? 'left-safe right-safe' : 'right-safe left-safe-or-3'}`}>
         <motion.div
           ref={sheetRef}
           role="dialog"
@@ -253,6 +254,7 @@ export default function MilestonesSheet() {
           <div className="px-4 pt-3 flex flex-col gap-2 empty:hidden">
           <ErrorNotice
             message={error || (loadFailed && !loadDismissed ? i18nT('milestones.load_failed') : null)}
+            report={!error && loadFailed ? reportForError(loadError) : undefined}
             variant="inline"
             askAgent
             onDismiss={() => { if (error) setError(''); else setLoadDismissed(true) }}
@@ -261,6 +263,7 @@ export default function MilestonesSheet() {
           {failedArrival && (
             <ErrorNotice
               message={i18nT('milestones.arrival_failed')}
+              report={reportForError(failedArrival.error)}
               askAgent
               onDismiss={dismissArrival}
               footer={<Btn className="text-[12px] px-2 py-0.5" data-testid="milestones-arrival-retry" onClick={() => { void retryArrival() }}>{i18nT('milestones.retry')}</Btn>}

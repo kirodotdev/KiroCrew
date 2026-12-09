@@ -16,6 +16,7 @@ import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scr
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { TouchLayoutSetting } from './TouchLayoutSetting'
 import { saveFailureText } from '../../api/apiError'
+import { reportForError } from '../../utils/errorReport'
 
 /** Why the tray icon switch is locked on, which the switch's description points at. */
 const TRAY_ICON_LOCKED_NOTE_ID = 'tray-icon-locked-note'
@@ -35,7 +36,7 @@ type GeneralCfg = {
  * The desktop app's window choices follow, shown only in the desktop app.
  */
 export function GeneralSettings() {
-  const { language, detected: detectedLanguage, setLanguage, syncFailed: langSyncFailed, catalogFailed: langCatalogFailed } = useLanguage()
+  const { language, detected: detectedLanguage, setLanguage, syncFailed: langSyncFailed, syncError: langSyncError, catalogFailed: langCatalogFailed } = useLanguage()
   const { closeAction, closeActionSupported, closeActionPending, closeActionFailed, setCloseAction } = useCloseAction()
   const { trayIcon, trayIconSupported, trayIconPending, trayIconFailed, setTrayIcon } = useTrayIcon(closeAction)
   const {
@@ -136,7 +137,7 @@ export function GeneralSettings() {
             <ErrorNotice variant="inline" message={i18nT('settings.display.language.catalog_failed')} />
           )}
           {langSyncFailed && (
-            <ErrorNotice variant="inline" message={i18nT('settings.display.language.sync_failed')} />
+            <ErrorNotice variant="inline" message={i18nT('settings.display.language.sync_failed')} report={langSyncError ? reportForError(langSyncError) : undefined} />
           )}
         </SettingsCard>
       </SettingsSection>
@@ -180,6 +181,7 @@ export function GeneralSettings() {
           {mcQ.isError && (
             <ErrorNotice
               message={i18nT('settings.advanced.load_error')}
+              report={reportForError(mcQ.error)}
               actions={<button type="button" onClick={() => { void mcQ.refetch() }} disabled={mcQ.isFetching}>
                 {i18nT('pages.settings.aboutPanel.retry')}
               </button>}

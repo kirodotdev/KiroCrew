@@ -812,7 +812,7 @@ export function Lightbox() {
           up behind the toolbar. On a frameless desktop window it drops below
           the caption band (#11732). */}
       <div
-        className="fixed top-safe-offset-4 right-safe-offset-4 flex items-center gap-0.5 rounded-full bg-black/60 backdrop-blur-md ring-1 ring-white/15 shadow-lg px-1 py-1"
+        className="fixed top-safe-offset-[calc(1rem_+_var(--offline-band-h,0px))] right-safe-offset-4 flex items-center gap-0.5 rounded-full bg-black/60 backdrop-blur-md ring-1 ring-white/15 shadow-lg px-1 py-1"
         style={captionClearanceStyle()}
         data-testid="lightbox-toolbar"
       >

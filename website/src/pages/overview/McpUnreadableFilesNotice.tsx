@@ -10,6 +10,7 @@ import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
 import type { McpUnreadableFile } from '../../types'
+import { reportForError } from '../../utils/errorReport'
 import { isPermanentRefusal } from './McpShareRefusedNotice'
 
 export default function McpUnreadableFilesNotice({
@@ -39,6 +40,7 @@ export default function McpUnreadableFilesNotice({
       <ErrorNotice
         className={className}
         message={i18nT('pages.overview.mcpTab.unreadable_files_failed')}
+        report={reportForError(error)}
         askAgent={!stagedChanges}
         testId="mcp-unreadable-files-error"
       />

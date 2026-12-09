@@ -7,6 +7,7 @@ import type { ChatFolderRow } from './sessionFolder'
 import type { AppDispatch } from '../../store'
 import { createSlot, requestSlotFolderOpen, setPendingInput, stagePendingSend, switchSlot } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 
 import { recordUse, type UsageMap } from './frecency'
 import type { RankedRow } from './rootIndex'
@@ -86,7 +87,8 @@ export function useCommandBarOverlayActivation({
   setArgCommand: Dispatch<SetStateAction<ContributedCommand | null>>
   pendingRow: string | null
   setPendingRow: Dispatch<SetStateAction<string | null>>
-  setActionError: Dispatch<SetStateAction<string | null>>
+  /** `report` is the gateway failure behind the message, when there is one. */
+  setActionError: (message: string | null, report?: ErrorReport) => void
   dialogRunRef: MutableRefObject<number>
   commandById: Map<string, ContributedCommand>
   commandByIdRef: MutableRefObject<Map<string, ContributedCommand>>
@@ -269,10 +271,10 @@ export function useCommandBarOverlayActivation({
               if (owned()) setPendingRow(null)
             }
           },
-          () => {
+          (err: unknown) => {
             if (!owned()) return
             setPendingRow(null)
-            setActionError(i18nT('apps.commandBar.action_failed', { action: failureLabel }))
+            setActionError(i18nT('apps.commandBar.action_failed', { action: failureLabel }), reportForError(err))
           },
         )
     },
@@ -337,11 +339,11 @@ export function useCommandBarOverlayActivation({
             setPendingRow(null)
             onClose()
           },
-          () => {
+          (err: unknown) => {
             setPendingRow(null)
             // Name the row and the way out: the bar deliberately stays open so Enter
             // retries, but that is invisible unless the copy says so.
-            setActionError(i18nT('apps.commandBar.action_failed', { action: row.title }))
+            setActionError(i18nT('apps.commandBar.action_failed', { action: row.title }), reportForError(err))
           },
         )
         return

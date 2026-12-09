@@ -49,7 +49,7 @@ function Sheet({ onClose, label, header, headerActions, footer, width, paused, c
   useDialogFocusTrap(dialogRef, onClose, { enabled: !paused })
 
   return (
-    <div className="fixed inset-0 z-[90] flex justify-end">
+    <div className="fixed inset-x-0 bottom-0 top-[var(--offline-band-h,0px)] z-[90] flex justify-end">
       {/* Backdrop is a SIBLING of the dialog, never a wrapper — wrapping would
           put the dialog's own controls inside a role="button". */}
       <Clickable

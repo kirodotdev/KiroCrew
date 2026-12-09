@@ -9,6 +9,7 @@ import { useImeGuard } from '../../hooks/useImeGuard'
 import { api, type SlackSharedAccessData, type SlackSharedUser } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { i18nT } from '../../i18n/t'
+import { reportForError } from '../../utils/errorReport'
 import { splitOnPlaceholder } from '../../lib/splitOnPlaceholder'
 import { fmtList } from '../../i18n/format'
 
@@ -275,7 +276,7 @@ export function SlackSharedAccess() {
     // The inline notice draws no action row, so Try again sits beside it; it re-reads the section.
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <ErrorNotice message={i18nT('pages.settings.slackSharedAccess.load_failed')} variant="inline" />
+        <ErrorNotice message={i18nT('pages.settings.slackSharedAccess.load_failed')} variant="inline" report={reportForError(loadError)} />
         <Btn onClick={() => { void refresh() }}>{i18nT('components.errorBoundary.try_again')}</Btn>
       </div>
     )

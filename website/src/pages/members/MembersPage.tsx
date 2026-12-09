@@ -865,7 +865,7 @@ export default function MembersPage() {
             // The full safe-area height, over the shell's bar, as the chat
             // page's drawer does: the rail is sized for that height, and its
             // brand mark then sits where the bar's logo was.
-            className="fixed top-safe bottom-safe left-safe z-50 bg-bg-elevated !py-0 rounded-r-xl shadow-lg"
+            className="fixed top-safe-offset-[var(--offline-band-h,0px)] bottom-safe left-safe z-50 bg-bg-elevated !py-0 rounded-r-xl shadow-lg"
           >
             <div className="flex h-full min-h-0 w-full" data-testid="roster-drawer">
               {mobileNavRail?.({ onActivate: () => closeRosterDrawer() })}

@@ -27,7 +27,7 @@ export function useSettingsDefaultModel(
   agentName: string,
   stripEffort: boolean,
   agentKind: ChatSlot['agent_kind'] = '',
-): { settingsDefault: string | null; agentPinned: boolean; agentModel?: string; failed: boolean } {
+): { settingsDefault: string | null; agentPinned: boolean; agentModel?: string; failed: boolean; error?: unknown } {
   const configQ = useQuery({
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
@@ -41,15 +41,17 @@ export function useSettingsDefaultModel(
   const failed = (
     (configQ.isError && !configQ.data) || (!!agentName && resolvedQ.isError && !resolvedQ.data)
   )
+  // The read behind `failed`, for the host notice's report; absent when not failed.
+  const error = !failed ? undefined : configQ.isError && !configQ.data ? configQ.error : resolvedQ.error
   const ownModel = (agentName && resolvedQ.data?.agent_model && resolvedQ.data.model) || ''
   const agentModel = ownModel ? (stripEffort ? modelWithoutEffort(ownModel) : ownModel) : undefined
   const agentPinned = !!agentName && (!!resolvedQ.data?.pinned || !!agentModel)
   if (!configQ.data || (agentName && !resolvedQ.data)) {
-    return { settingsDefault: null, agentPinned, agentModel, failed }
+    return { settingsDefault: null, agentPinned, agentModel, failed, error }
   }
   const model = (configQ.data as { agent?: { model?: unknown } }).agent?.model
   const settingsDefault = typeof model === 'string' && model !== 'auto'
     ? (stripEffort ? modelWithoutEffort(model) : model)
     : ''
-  return { settingsDefault, agentPinned, agentModel, failed }
+  return { settingsDefault, agentPinned, agentModel, failed, error }
 }

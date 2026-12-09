@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { isLookPreviewFrame } from '../utils/lookPreview'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppSelector, useAppDispatch, useAppStore } from '../store'
 import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
-import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
-import { useHostOfflineCover } from './useHostOfflineCover'
+import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, isRelayRetrying, offlineReason } from '../utils/offlineReason'
+import { clearGatewayRestart } from '../lib/gatewayRestart'
 import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
@@ -278,11 +278,6 @@ export function useAppShell() {
       : gatewayConnecting
         ? i18nT('app.gateway_connecting')
         : offlineReason(offlineCause)
-  // A relay Crew window still retrying a dropped connection shows the calm
-  // reconnecting view (RelayReconnectingView) instead of the outage styling;
-  // a refusal, an ended session and an expired sign-in keep theirs. That view
-  // is then the one live region speaking the state, so the capsule's region
-  // and the focus-mode stand-in say nothing until the state changes again.
   const relayCrewWindow = useRef(isRelayCrewWindow()).current
   // A relay Crew shown inside the desktop app's main window: that window's own
   // top bar is the only one, so App leaves this page's header out.
@@ -290,33 +285,17 @@ export function useAppShell() {
   // ...unless that window asked for it: then the page draws its header in the
   // pane form, and the window keeps only its tab strip above it.
   const relayPaneHeader = useRef(isRelayCrewPaneHeader()).current
-  // The calm view over the content area while the connection is down (the
-  // relay window's reconnecting view, or the host's "not running" view): the
-  // one gate that hides every panel's own fetch error behind a single state.
-  const offlineCoverKind = useHostOfflineCover(offlineCover({
-    connected, connecting: gatewayConnecting, authRequired, cause: offlineCause,
-    relayCrewWindow, relayCrewPane, hostname: window.location.hostname,
-  }), connected)
-  const relayRetrying = offlineCoverKind === 'relay'
-  const contentCovered = offlineCoverKind !== null
-  const gatewayStatusAnnounce = relayRetrying ? '' : gatewayStatusMsg
-  // The retry makes <main> and the docked terminal inert, which drops their
-  // focused element (usually the composer) to <body>. Remember it as the retry
-  // starts and give it focus back when the connection returns, unless the user
-  // has focused something else meanwhile. A layout effect, like focus mode's
-  // hand-off, so the read lands before the browser's focus fixup for inert.
-  const relayFocusReturn = useRef<HTMLElement | null>(null)
-  useLayoutEffect(() => {
-    if (contentCovered) {
-      const active = document.activeElement
-      relayFocusReturn.current = active instanceof HTMLElement && active !== document.body ? active : null
-      return
-    }
-    const el = relayFocusReturn.current
-    relayFocusReturn.current = null
-    const focusLost = !document.activeElement || document.activeElement === document.body
-    if (el && el.isConnected && focusLost) el.focus({ preventScroll: true })
-  }, [contentCovered])
+  // The one offline band (`OfflineBand`): the gateway is down, the first socket
+  // has opened or failed, and an expired sign-in (which has its own banner) is
+  // not the cause. The capsule's live region stays the one that speaks the
+  // change, once in and once out; the band has none.
+  const offlineBand = !connected && !gatewayConnecting && !authRequired
+  // A relay Crew window still retrying its dropped connection: the band says it
+  // is reconnecting and the dot spins; a refusal or an ended session does not.
+  const relayRetrying = offlineBand && relayCrewWindow && isRelayRetrying(offlineCause, true)
+  const gatewayStatusAnnounce = gatewayStatusMsg
+  // A restart this tab asked for is over once the gateway answers again.
+  useEffect(() => { if (connected) clearGatewayRestart() }, [connected])
   // The chord that turns focus mode off, as the user has it bound RIGHT NOW. In
   // focus mode the top bar (and its toggle) is inert, so this chord is the only
   // keyboard route back; it is spoken when focus mode turns on and declared on
@@ -1163,7 +1142,7 @@ export function useAppShell() {
   return {
     tabTitle,
     isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, updatePillShown, settingsDotLabel, authRequired, terminalEnabled,
-    gatewayStatusMsg, gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, relayRetrying, offlineCoverKind,
+    gatewayStatusMsg, gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, relayRetrying, offlineBand, offlineCause,
     focusModeChord, focusModeExitMsg, focusModeExitMsgVisible, focusChromeInert,
     terminalPoppedOut, bottomTerminalOpen, mobileConnect, mobileConnectOpen, setMobileConnectOpen,
     hasRenderableMobileConnect, getActiveSlotProject, terminalPosition, navigate, mayLeaveForNavigation,

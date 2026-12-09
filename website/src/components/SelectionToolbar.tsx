@@ -3,6 +3,7 @@ import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
 import { motion, AnimatePresence } from 'framer-motion'
 import { MessageSquareQuote, MessageCircleQuestionMark, MessageSquarePlus, X, Copy, Check, Loader2 } from 'lucide-react'
 import { copyToClipboard } from '../utils/clipboard'
+import type { ErrorReport } from '../utils/errorReport'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { containedSelectionRange } from '../utils/selectionContainment'
 import { selectionTouchesHostOnly } from '../utils/visibleText'
@@ -1588,6 +1589,8 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
   const submittingRef = useRef(submitting)
   submittingRef.current = submitting
   const [voiceError, setVoiceError] = useState<string | null>(null)
+  // The gateway failure behind `voiceError` (the voice settings read, a transcription); none for the mic.
+  const [voiceErrorReport, setVoiceErrorReport] = useState<ErrorReport | undefined>(undefined)
   // A notice about a dictation for another passage does not belong here.
   const [errorTarget, setErrorTarget] = useState(voiceTarget)
   if (errorTarget !== voiceTarget) { setErrorTarget(voiceTarget); setVoiceError(null) }
@@ -1650,7 +1653,7 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
       <CommentVoiceButton
         key={voiceTarget}
         disabled={submitting}
-        onError={setVoiceError}
+        onError={(message, report) => { setVoiceError(message); setVoiceErrorReport(report) }}
         onText={t => {
           if (submittingRef.current) return
           onTextChange(spliceDictationText(textRef.current, t.trim(), null).value)
@@ -1750,6 +1753,7 @@ export function ComposerBox({ inputRef, autoFocus, actions, copiedId, hintIdBase
           variant="inline"
           className="basis-full"
           message={voiceError}
+          report={voiceErrorReport}
           onDismiss={() => setVoiceError(null)}
         />
       )}

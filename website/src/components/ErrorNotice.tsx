@@ -1,8 +1,8 @@
 import type { AriaAttributes, ComponentType, ReactNode } from 'react'
-import { useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { AlertCircle, AlertTriangle, Info, Sparkles, X } from 'lucide-react'
 import AskAgentButton, { handoffErrorToAgent } from './AskAgentButton'
-import { isGatewayConnected, subscribeGatewayConnected, type ErrorReport } from '../utils/errorReport'
+import { findReport, gatewayBackAt, isGatewayConnected, isGatewayFailure, isOutageCovered, subscribeErrors, subscribeGatewayConnected, type ErrorReport } from '../utils/errorReport'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -110,6 +110,79 @@ export type ErrorNoticeNoHandoff =
     onStage?: never
     gate?: never
   }
+
+/**
+ * How long a notice the outage hid stays hidden after the gateway is back, at
+ * most, while the queries the outage left in error are read again
+ * (`refetchNeverLoadedOnReconnect`). A failure recorded again after the reconnect
+ * ends it sooner.
+ */
+export const OUTAGE_REREAD_MS = 10_000
+
+/**
+ * True while this notice must draw nothing because of a gateway outage (#34355).
+ *
+ * While the gateway is unreachable and the one offline band (shell/OfflineBand)
+ * is on the page, it speaks for every panel: a notice whose failure came from a
+ * gateway call (`isGatewayFailure`: its report, or a message a gateway call
+ * carried) draws nothing. Every other failure stays, because the person caused
+ * it and nothing else says so. A window without a band (a
+ * popout, an embed) keeps its notices. A notice the outage hid is not replayed when the
+ * gateway is back: it shows again only when the same failure is recorded after
+ * the reconnect (its re-read failed too), its message changes, or the re-read
+ * window ends with it still mounted. Online, a notice that was never hidden
+ * shows at once, as before.
+ */
+function useOutageHidden(message: string | null | undefined, report: ErrorReport | undefined): boolean {
+  // Offline AND a band on this page says so: a popout or embed window has no
+  // band, so its notices keep showing there. Only a failure a gateway call
+  // produced hides; one the browser or the person's own input produced stays.
+  const exempt = !isGatewayFailure(message, report)
+  const covered = useSyncExternalStore(subscribeGatewayConnected, isOutageCovered) && !exempt
+  // Hidden by an outage and not yet shown again.
+  const [carried, setCarried] = useState(covered)
+  // State is set only when it changes, so an online notice renders exactly as before.
+  useEffect(() => { if (covered && !carried) setCarried(true) }, [covered, carried])
+  // A new message is a new failure: hidden only if it arrives during an outage.
+  const shownMessage = useRef(message)
+  useEffect(() => {
+    if (shownMessage.current === message) return
+    shownMessage.current = message
+    const now = isOutageCovered() && !exempt
+    if (now !== carried) setCarried(now)
+  }, [message, carried, exempt])
+  useEffect(() => {
+    if (covered || !carried) return
+    const backAt = gatewayBackAt()
+    const again = () => {
+      const r = report ?? findReport(message)
+      if (r && r.at > backAt) setCarried(false)
+    }
+    // A failure recorded before this effect ran (a fresh `report` prop) counts too.
+    again()
+    const unsubscribe = subscribeErrors(again)
+    const timer = setTimeout(() => setCarried(false), OUTAGE_REREAD_MS)
+    return () => { unsubscribe(); clearTimeout(timer) }
+  }, [covered, carried, message, report])
+  return covered || carried
+}
+
+/**
+ * A retry or recovery control a host draws beside its notice, outside it: hidden
+ * with the notice while the gateway is unreachable, so the page is not left with
+ * a "Retry" for an error it no longer shows (#34355). Pass the notice's own
+ * `message` (and `report`, when the notice has one) so the control also stays
+ * hidden exactly as long as the notice does after the reconnect. A control that
+ * can go in the notice's own `actions` belongs there instead.
+ */
+export function OnlineOnly({ message, report, children }: {
+  message?: string | null
+  report?: ErrorReport
+  children: ReactNode
+}) {
+  const hidden = useOutageHidden(message, report)
+  return hidden ? null : <>{children}</>
+}
 
 export type ErrorNoticeImpact = 'blocking' | 'partial' | 'minor'
 
@@ -277,8 +350,8 @@ export default function ErrorNotice({
   /**
    * The host's own buttons for this failure (Retry, Refresh), rendered in the
    * action row before "Ask the agent" with a real-button look. Pass `<button>`
-   * elements (or components that render one) as direct children. Block
-   * variant only.
+   * elements (or components that render one) as direct children. In the inline
+   * variant they follow the message in the same row, as the host styles them.
    */
   actions?: ReactNode
   /**
@@ -426,7 +499,11 @@ export default function ErrorNotice({
   // caches this element while its props are unchanged, so without its own
   // subscription the notice would keep the previous language's text.
   useLanguageGeneration()
+  const outageHidden = useOutageHidden(message, report)
   if (!message) return null
+  // The gateway is unreachable and this is a failure of a gateway call: the one
+  // offline band says so for every panel.
+  if (outageHidden) return null
   const level = LEVELS[impact]
   const LevelIcon = level.Icon
   const ink = nested ? level.inkNested : level.ink
@@ -469,6 +546,7 @@ export default function ErrorNotice({
         <span ref={messageRef} className={`min-w-0 ${messageBelow ? `basis-full text-[11px] font-normal ${body}` : ''}${phoneBelow ? ' grow basis-[calc(100%-2rem)] sm:grow-0 sm:basis-auto' : ''} ${messageClassName}`} style={{ overflowWrap: 'anywhere' }} title={messageTooltip}>{withOriginLink(message)}</span>
         {/* shrink-0: the button inside never shrinks, so a wrapper that did
             would let the hand-off overflow the row; the message wraps instead. */}
+        {actions && <span className="inline-flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-notice-actions="">{actions}</span>}
         {handoff && <span className={`inline-flex shrink-0 ${link}`}>{handoff}</span>}
         {!askAgent && handoffHint && (
           <span className="min-w-0 text-[11px] font-normal text-muted" data-testid="error-notice-handoff-hint">{handoffHint}</span>

@@ -362,14 +362,14 @@ target degrades to yesterday's layout, never to no title.
 metrics, credits) is not rendered on the phone at all: a phone user does not act on
 a resource readout, and the bar's right side holds two controls (bell + overflow
 menu) by the max-two-buttons-per-row rule. The capsule's one generic job -- the
-connection glyph switching to an unplugged plug (the capsule also tinting danger) on a transport drop -- is taken by `mobile-offline-strip`: a 24px
-`Gateway offline -- reconnecting` strip, an announced inline `ErrorNotice`, hanging off the bar (absolute, so the
-header's three-child invariant holds), rendered while `isMobile && !connected &&
-!gatewayConnecting && !authRequired`, `pointer-events-none` because it hangs over the top 24px of whatever
-`<main>` paints. `gatewayConnecting` (`useGatewayConnecting`) is the page's first socket
-still opening: nothing has failed yet, so neither the strip nor the desktop capsule reports
-an outage then. Auth expiry keeps its own banner from `api/client.ts`, so the strip
-stays quiet then rather than pointing at the transport when pasting a token is the
+connection glyph switching to an unplugged plug (the capsule also tinting danger) on a transport drop -- is taken by
+the offline band (`shell/OfflineBand.tsx`), the one offline message at every width: it sits at the top of
+the content area under the bar while `!connected && !gatewayConnecting && !authRequired`, and on the phone,
+where no capsule speaks, its own polite `role="status"` region (`offline-band-live`) announces the drop
+and the return. `gatewayConnecting` (`useGatewayConnecting`) is the page's first socket
+still opening: nothing has failed yet, so neither the band nor the desktop capsule reports
+an outage then. Auth expiry keeps its own banner from `api/client.ts`, so the band
+stays hidden then rather than pointing at the transport when pasting a token is the
 fix -- visibly: the banner has no live region and the capsule's sr-only carrier is not
 rendered on the phone, so an sr-only `role="status"` span (`mobile-offline-sr`) announces
 the auth-specific cause. `App.mobileSingleTopbar.test.tsx` pins both states. The search square moved off the bar into the two phone drawers, same

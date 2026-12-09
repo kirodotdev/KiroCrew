@@ -32,11 +32,14 @@ export const voiceFailureMessage = (code: string) => {
 }
 
 /** Journal at the playback owner: ChatPage may be unmounted when audio fails.
- * The notice receives this same report, so presenting it never records it twice. */
-export function reportVoiceFailure(detail: Omit<VoiceFailure, 'report'>): void {
+ * The notice receives this same report, so presenting it never records it twice.
+ * `gateway` is set when the synthesize request itself failed: that is a failed
+ * gateway call (`api`), so its notice hides under the offline band. A
+ * `voice_error` frame or a playback failure stays `system`. */
+export function reportVoiceFailure(detail: Omit<VoiceFailure, 'report'>, gateway?: { status?: number }): void {
   const report = recordError({
-    source: 'system', message: voiceFailureMessage(detail.code),
-    code: detail.code, endpoint: '/api/voice/synthesize',
+    source: gateway ? 'api' : 'system', message: voiceFailureMessage(detail.code),
+    code: detail.code, status: gateway?.status, endpoint: '/api/voice/synthesize',
   })
   window.dispatchEvent(new CustomEvent<VoiceFailure>('voice-error', { detail: { ...detail, report } }))
 }

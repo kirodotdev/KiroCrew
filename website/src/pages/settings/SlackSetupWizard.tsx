@@ -20,6 +20,7 @@ import { Input, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { api, type SlackConfigData, type SlackConfigSave } from '../../api/client'
 import { i18nT } from '../../i18n/t'
+import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { useSlackManifestStatus, forgetSlackInstallReading, checkFailed } from './SlackManifestUpdate'
 import { SlackWizardDiagram } from './SlackWizardDiagram'
@@ -137,6 +138,8 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
   const [ownerId, setOwnerId] = useState('')
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  // Set only for a save or Reconnect request that failed; a Slack connect error is the gateway's answer.
+  const [errorReport, setErrorReport] = useState<ErrorReport>()
   const [gotReply, setGotReply] = useState(false)
   const name: Step = WIZARD_STEPS[step]
   const guide = safeGuideUrl(orgGuideUrl)
@@ -158,8 +161,8 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
 
   const saveMut = useMutation({
     mutationFn: (body: Partial<SlackConfigSave>) => api.saveSlackConfig(body),
-    onMutate: () => { setError(''); setNotice('') },
-    onError: (e: unknown) => setError(errorText(e)),
+    onMutate: () => { setError(''); setErrorReport(undefined); setNotice('') },
+    onError: (e: unknown) => { setError(errorText(e)); setErrorReport(reportForError(e)) },
     onSuccess: (res, body) => {
       onSaved({
         ...(body.owner_id !== undefined ? { owner_id: body.owner_id } : {}),
@@ -188,7 +191,7 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
 
   const reconnectMut = useMutation({
     mutationFn: () => api.reconnectSlack(),
-    onMutate: () => setError(''),
+    onMutate: () => { setError(''); setErrorReport(undefined) },
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['slack-config'] })
       if (res.connected && !res.connect_error) {
@@ -202,7 +205,7 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
         setError(i18nT('pages.settings.slackWizard.reconnect_failed', { reason: describeConnectError(res.connect_error) }))
       }
     },
-    onError: (e: unknown) => setError(errorText(e)),
+    onError: (e: unknown) => { setError(errorText(e)); setErrorReport(reportForError(e)) },
   })
 
   const busy = saveMut.isPending || reconnectMut.isPending
@@ -217,7 +220,7 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
       setStep(WIZARD_STEPS.indexOf('test'))
     }
   }, [name, data.owner_id, data.connected])
-  const go = (i: number) => { setError(''); setNotice(''); setStep(i) }
+  const go = (i: number) => { setError(''); setErrorReport(undefined); setNotice(''); setStep(i) }
 
   let body: ReactNode = null
   if (name === 'workspace') {
@@ -256,7 +259,7 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
             {/* No hand-off: the typed alias and the token and owner inputs of the
                 later steps live in this wizard's local state; the chat hand-off
                 unmounts it and would lose them. */}
-            {aliasOk && createQ.isError && <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackWizard.manifest_unavailable')} />}
+            {aliasOk && createQ.isError && <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackWizard.manifest_unavailable')} report={reportForError(createQ.error)} />}
             {aliasOk && manifestAppName(createQ.data?.manifest) && (
               <p className="text-[12px] text-muted mt-2">{i18nT('pages.settings.slackWizard.app_name_will_be', { name: manifestAppName(createQ.data?.manifest) })}</p>
             )}
@@ -388,11 +391,11 @@ export function SlackSetupWizard({ data, onSaved, orgGuideUrl, describeConnectEr
               token, app-level token or member ID the user just typed in this
               wizard's local state; the chat hand-off unmounts it and would lose
               them. The step stays put so the user can correct and retry. */}
-          <ErrorNotice variant="inline" className="mt-2" message={error} />
+          <ErrorNotice variant="inline" className="mt-2" message={error} report={errorReport} />
           {/* No hand-off, for the same unsaved wizard inputs as above. Without
               the install reading the Basic Information and DM links stay off. */}
           {statusFailed && (name === 'app_token' || name === 'test') && (
-            <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackPanel.slackCode.status_load_failed')} />
+            <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.slackPanel.slackCode.status_load_failed')} report={reportForError(statusQ.error)} />
           )}
           <div className="flex items-center gap-2 mt-3">
             {step > 0 && <Btn onClick={() => go(step - 1)}>{i18nT('pages.settings.slackWizard.back')}</Btn>}

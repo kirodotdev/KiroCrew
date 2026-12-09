@@ -238,6 +238,10 @@
     "gateway_connected": "Gateway connected",
     "gateway_connecting": "Connecting to the gateway…",
     "gateway_restarting_reconnecting": "Gateway is restarting — reconnecting…",
+    "offline_band_back_online": "Back online.",
+    "offline_band_restarting": "Restarting the gateway…",
+    "offline_band_start_hint": "To start it on this machine, run {{command}}",
+    "offline_band_title": "Can't reach the gateway.",
     "hide_full_changelog": "▾ Hide Full Changelog",
     "i_d_like_to_request_a_feature": "I’d like to request a feature!",
     "iam_identity_center": "IAM Identity Center",
@@ -272,12 +276,6 @@
     "relay_access_refused": "Relay refused the connection — retrying",
     "relay_session_ended": "Relay session ended — reopen this Crew",
     "relay_crew_reconnecting": "Reconnecting…",
-    "relay_crew_dropped": "The connection dropped for a moment.",
-    "relay_crew_reconnects_on_its_own": "{{productName}} is reconnecting on its own. You don't need to do anything.",
-    "relay_crew_connecting": "connecting…",
-    "host_offline_title": "The gateway isn't running on this machine.",
-    "host_offline_reconnects": "Start it from a terminal with {{command}}. This page reconnects when it's back.",
-    "host_offline_sessions_kept": "Your sessions are kept.",
     "gateway_offline_session_expired_see_banner_above": "Gateway offline — session expired, see banner above",
     "signed_in_with": "Signed in with {{provider}}",
     "updates": "updates",
@@ -310,8 +308,7 @@
     "metrics_card_cores_one": "{{count}} core",
     "metrics_card_cores_other": "{{count}} cores",
     "relay_remote_control_off": "Remote access to this Crew is off",
-    "relay_remote_control_off_detail": "The Crew's owner turned off remote access. Only they can turn it back on, from the Crew's computer.",
-    "relay_remote_control_off_waits": "This page reconnects by itself once it's back on."
+    "relay_remote_control_off_detail": "The Crew's owner turned off remote access. Only they can turn it back on, from the Crew's computer."
   },
   "appSdk": {
     "chatEmbed": {
