@@ -178,6 +178,12 @@ cross-home flake three tests later.
    * ``mcp_gateway.overlay_refresh._refresher`` -- the running broker's
      overlay-refresh hook, bound to that boot's orchestrator; the broker stop
      clears it, and this covers a boot whose teardown did not reach the stop.
+   * ``kas_workflows.chat._DASHBOARD_WIRING`` -- the start's KAS workflow
+     hooks install, a task of that boot's event loop that a dashboard chat's
+     session start waits for while it runs. The shutdown ends the task but
+     keeps the handle, and the next boot records its own only after its bind,
+     so a session start in between would read the last boot's; a fresh
+     process has none.
    * ``metrics.inventory_gauges`` TTL cache, loader singletons and
      install-reporter claim, through its own ``reset_for_testing()`` -- the
      cached counts are the home's, and each boot claims the reporter role
@@ -370,6 +376,7 @@ from kiro_crew.dashboard import (
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.dashboard.handlers import updates as dashboard_updates
 from kiro_crew.diag import threads as diag_threads
+from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.mcp_gateway import overlay_refresh
 from kiro_crew.metrics import inventory_gauges
 from kiro_crew.notifications import resource_pressure
@@ -921,6 +928,9 @@ def _reset_home_bound_globals() -> None:
     # The ingress a boot publishes for the relay provider belongs to that
     # boot's app; the next boot publishes its own.
     relay_provider.publish_gateway_ingress(None)
+    # The KAS workflow hooks install a boot's start records is a task of that
+    # boot's event loop; the next boot records its own.
+    kas_chat.note_dashboard_wiring(None)
     # Cleared in place, never rebound: the security facade re-exports
     # ``_path_resolve_degraded`` by identity, and the second-boot witness
     # compares each container's identity.
