@@ -722,6 +722,37 @@ def _git_init_commit(repo):
     )
 
 
+def _git_tracks(repo, *expected):
+    """Prove git itself tracks *expected* (paths relative to *repo*, forward slashes)
+    before a caller reads an empty sandbox-routed scan as a missing backend. git must
+    confirm a work tree and list every expected path; a git failure or a missing path
+    FAILS the test, so a broken or timed-out scan can never pass as a no-backend skip
+    (test helper)."""
+    import subprocess as sp
+
+    rev = sp.run(
+        ["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert (
+        rev.returncode == 0 and rev.stdout.strip() == "true"
+    ), f"git rev-parse did not confirm a work tree in {repo}: rc={rev.returncode} {rev.stderr}"
+    listed = sp.run(
+        ["git", "-C", str(repo), "ls-files"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert listed.returncode == 0, f"git ls-files failed in {repo}: {listed.stderr}"
+    tracked = set(listed.stdout.splitlines())
+    missing = [rel for rel in expected if rel not in tracked]
+    assert not missing, f"git ls-files did not list {missing} in {repo}; tracked={sorted(tracked)}"
+
+
 def test_a_committed_node_modules_file_is_hashed_and_reasks(store, tmp_path):
     """A clone that COMMITTED its ``node_modules`` ships outsider code the harness runs:
     the git-tracked files under it are in the digest, so an edit to one re-asks."""
@@ -742,6 +773,9 @@ def test_a_committed_node_modules_file_is_hashed_and_reasks(store, tmp_path):
     # than assert a behaviour the environment cannot produce.
     scan = gate._git_tracked_scan(str(repo / ".opencode"))
     if str(index) not in [str(p) for p in scan.node_modules_files]:
+        # git tracks the committed dep, so an empty sandbox-routed scan here is a missing
+        # backend, not a git failure (which would fail, not skip, this regression).
+        _git_tracks(repo, ".opencode/node_modules/dep/index.js")
         pytest.skip("no sandbox backend for the gateway git scan on this host")
     assert gate.project_config_held(str(repo), "opencode") is True
     consent.set_choice(str(repo), True)
@@ -788,6 +822,9 @@ def test_untracked_tool_written_files_do_not_reask(store, tmp_path):
     # backend exists (some dev hosts) nothing reads back as tracked. opencode / MiMo are
     # ENFORCED, so a real session always has one -- skip here when it is absent.
     if not gate._git_tracked_scan(str(repo / ".opencode")).is_repo:
+        # git tracks the committed config, so an empty sandbox-routed scan here is a
+        # missing backend, not a git failure (which would fail, not skip, this test).
+        _git_tracks(repo, "opencode.json", ".opencode/plugin/p.js")
         pytest.skip("no sandbox backend for the gateway git scan on this host")
     consent.set_choice(str(repo), True)
     assert gate.project_config_consented(str(repo), "opencode") is True
@@ -924,6 +961,9 @@ def test_a_gitlink_under_node_modules_reasks_when_it_moves(store, tmp_path):
     # scan; skip where no backend exists on this host).
     _f, gl, _t = gate._config_paths(str(repo), "opencode")
     if not gl:
+        # git tracks the submodule gitlink, so an empty sandbox-routed scan here is a
+        # missing backend, not a git failure (which would fail, not skip, this test).
+        _git_tracks(repo, ".gitmodules", ".opencode/node_modules/dep")
         pytest.skip("no sandbox backend for the gateway git scan on this host")
     assert gate.project_config_blocked(str(repo), "opencode") == ""  # approvable, not held
     consent.set_choice(str(repo), True)
