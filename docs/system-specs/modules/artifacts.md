@@ -1756,7 +1756,12 @@ worded as a pairing rule, when the page sets more than two distinct font
 families (a role variable and its generic families count as one: sans, serif
 or mono) or names a typeface instead of a role variable or a generic family;
 an `@font-face` that loads an inline `data:` font counts as the family it
-names. The frame's base styles carry three type role variables built only from
+names. A theme token counts as a family only when its name holds `font` and no
+other font property as a word of the name (size, weight, style, spacing and the
+like); a value that opens as a number or a numeric function, or carries a size,
+is read as the `font` shorthand, whose families follow the size (a length or a
+numeric function), so a `--font-size-lg: 1.25rem` type scale is not read as a
+typeface. The frame's base styles carry three type role variables built only from
 CSS generic families, never a named typeface: `--font-sans: system-ui,
 sans-serif` (the body default), `--font-serif: ui-serif, serif` and
 `--font-mono: ui-monospace, monospace`.

@@ -501,7 +501,14 @@ _FONT_KEYWORDS: Final[frozenset[str]] = frozenset(
 #: The value class has no overlap with what precedes it, so a scan stays linear.
 _FONT_DECL = re.compile(r"(?<![-\w])(font-family|font)\s*:([^;}<>]*)")
 #: In the shorthand, the families follow the size (``600 14px/1.3 var(--font-sans)``).
-_SHORTHAND_SIZE = re.compile(r"(?:^|\s)[\d.]+(?:px|em|rem|pt|%|vw|vh|ch|ex)(?:\s*/\s*[\w.%]+)?\s+")
+#: A size may be a numeric function (``clamp(1rem, 2vw, 3rem) Inter``); its arguments are
+#: bounded, one level of nesting deep, so a page full of unclosed ``calc(`` stays linear.
+_SHORTHAND_SIZE = re.compile(
+    r"(?:^|\s)(?:[\d.]+(?:px|em|rem|pt|%|vw|vh|ch|ex)"
+    r"|(?:calc|clamp|min|max)\((?:[^()]|\([^()]{0,64}\)){0,128}\))"
+    r"(?:\s*/\s*[\w.%]+)?\s+",
+    re.I,
+)
 
 
 def _font_families(value: str, shorthand: bool) -> list[str]:
@@ -522,6 +529,37 @@ def _font_families(value: str, shorthand: bool) -> list[str]:
     return names
 
 
+#: A word in a font token's name that names a font property other than the family
+#: (``--font-size-lg``, ``--font-weight-bold``), whose value is never a typeface. Matched
+#: as a whole segment of the name, so ``--font-family-featured`` is still a family.
+_NOT_FAMILY_WORDS: Final = frozenset(
+    "size sizes sizing weight weights style styles stretch variant variants numeric"
+    " feature features kerning optical synthesis palette variation variations smooth"
+    " smoothing scale leading tracking spacing height".split()
+)
+#: Where a token name breaks into words: punctuation, and a camelCase boundary (``fontWeight``).
+_NAME_WORDS = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+#: A value that opens as a number, a length or a numeric function does, which an unquoted
+#: family name (a CSS identifier) never does.
+_NUMERIC_VALUE = re.compile(r"\s*(?:[-+]?[\d.]|(?:calc|clamp|min|max)\s*\()", re.I)
+
+
+def _token_declaration(name: Any, value: str) -> str:
+    """The declaration a theme token stands for in the type check, or ``""``.
+
+    A token whose name says font and no other font property holds a family list, or,
+    when its value opens like a number or carries a size (``600 1rem/1.4 Inter, serif``,
+    ``italic 1rem Inter``), the ``font`` shorthand, whose families follow the size; a bare
+    size or weight then names no family at all.
+    """
+    words = {w.casefold() for w in _NAME_WORDS.split(str(name))}
+    if "font" not in str(name).casefold() or not _NOT_FAMILY_WORDS.isdisjoint(words):
+        return ""
+    if _NUMERIC_VALUE.match(value) or _SHORTHAND_SIZE.search(value):
+        return f"font: {value};"
+    return f"font-family: {value};"
+
+
 def font_warnings(text: str, html: str, tokens: Mapping[str, Any]) -> list[str]:
     """A soft warning when a page sets more than two families, or names a typeface.
 
@@ -532,9 +570,7 @@ def font_warnings(text: str, html: str, tokens: Mapping[str, Any]) -> list[str]:
     (sans, serif, mono). Any family that is neither, anywhere in a list, is a named
     typeface. Never refuses the save.
     """
-    token_text = " ".join(
-        f"font-family: {v};" for k, v in tokens.items() if isinstance(v, str) and "font" in str(k)
-    )
+    token_text = " ".join(_token_declaration(k, v) for k, v in tokens.items() if isinstance(v, str))
     scope = f"{text}\n{html}\n{token_text}"
     roles: list[str] = []
     named: list[str] = []
