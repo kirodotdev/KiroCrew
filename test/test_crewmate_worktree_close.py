@@ -1059,9 +1059,11 @@ def test_kept_moves_are_bounded(monkeypatch):
 #: first read of it: ``(module, function, read)``, where ``read`` is a call name or
 #: ``slot.project``. A worker turn reads it in ``scope_worker_turn`` itself.
 _PROJECT_READERS_AHEAD_OF_A_TURN = [
-    ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn", "_slot_binding"),
+    # Its first read is in the start it shares with the Kiro Workflows launch route.
+    ("kiro_crew.dashboard.chat_turn.eager_spawn", "_eager_spawn", "_slot_session_start"),
     ("kiro_crew.dashboard.chat_threads", "_thread_turn_body", "slot.project"),
     ("kiro_crew.dashboard.handlers.side", "_run_side_turn", "slot.project"),
+    ("kiro_crew.dashboard.handlers.kas_workflows", "api_kas_run_start", "slot.project"),
 ]
 
 
