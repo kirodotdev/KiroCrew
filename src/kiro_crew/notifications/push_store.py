@@ -240,7 +240,9 @@ class PushSubscriptionStore:
         the file. A file that still is not usable JSON is moved aside
         (:func:`_move_unreadable_aside`) and the write starts empty. A read that
         fails again raises :class:`PushStoreUnreadable`: the bytes may be a good
-        store, so the file stays as it is and nothing is written.
+        store, so the file stays as it is and nothing is written. A rebase that
+        succeeds settles the load too, so no later call reads the file again and
+        replaces what the write is about to save.
         """
         if self._in_sync:
             return
@@ -256,6 +258,7 @@ class PushSubscriptionStore:
             subs = {}
         self._subs = subs
         self._in_sync = True
+        self._loaded = True
 
     def all(self) -> list[dict[str, Any]]:
         """Snapshot of every stored subscription (lock-free once loaded)."""

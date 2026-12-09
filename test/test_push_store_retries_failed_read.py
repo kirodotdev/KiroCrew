@@ -85,3 +85,31 @@ def test_a_file_that_is_not_json_is_read_once(store_file, monkeypatch) -> None:
     assert store.all() == []
     assert store.all() == []
     assert len(reads) == 1
+
+
+def test_a_save_that_recovers_the_store_settles_the_load(store_file, monkeypatch) -> None:
+    # Read 1 (the first load) fails and read 2 (the save's own read) succeeds. Every
+    # read after that would fail, so the snapshot the save recovered has to stand.
+    real = pathlib.Path.read_text
+    reads: list[int] = []
+
+    def read_text(self, *args, **kwargs):
+        if self.name == "subscriptions.json":
+            reads.append(len(reads) + 1)
+            if reads[-1] != 2:
+                raise PermissionError("EACCES: held by a scanner")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    monkeypatch.setattr(
+        "kiro_crew.link_unfurl._default_resolve", lambda _host, _port: ["93.184.216.34"]
+    )
+    tablet = {
+        "endpoint": "https://push.example.com/tablet",
+        "keys": {"p256dh": "tablet-p256dh", "auth": "tablet-auth"},
+    }
+    store = PushSubscriptionStore()
+    store.add(tablet)
+
+    assert {entry["endpoint"] for entry in store.all()} == set(_SAVED) | {tablet["endpoint"]}
+    assert reads == [1, 2]
