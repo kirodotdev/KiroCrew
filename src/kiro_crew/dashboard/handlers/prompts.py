@@ -191,4 +191,5 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.skills import PendingDismissRefused  # noqa: F401
     from kiro_crew.skills import SkillHasNestedSkills  # noqa: F401
     from kiro_crew.skills import SkillReadRefusal  # noqa: F401
+    from kiro_crew.user_json import wide_bom_reason  # noqa: F401
     from kiro_crew.validation import MAX_SKILL_KEY_CHARS  # noqa: F401

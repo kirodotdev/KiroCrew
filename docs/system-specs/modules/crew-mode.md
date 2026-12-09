@@ -2620,10 +2620,12 @@ identity pill. Pills float over the text; they never push it. Each pill sits in
 its own `motion.div` row inside an `AnimatePresence`: it grows in from the row
 above (height and opacity, 220 ms) and shrinks out the same way when its thread
 is read; the gap above a pill rides inside the animated row. Reduced motion
-cuts to the end state. The column shares the chip's slot rule: desktop only (a phone's
-Back returns to the full roster with its unread dots) and faded out with the
-chip while the roster column is pinned. The chip's own corner dot stays
-reserved for needs-you.
+cuts to the end state. The column shares the chip's slot rule: desktop only, and faded
+out with the chip while the roster column is pinned. A phone gets one dot instead,
+on the header's drawer toggle (`member-back-unread-dot`, the `--ok` green of the
+roster row dots, not the accent of the pill dot). The toggle is named "Toggle bots,
+Unread message" through `fmtList`, and `unreadOthers`, the helper the column also
+uses, decides who counts. The chip's own corner dot stays reserved for needs-you.
 
 The thread header (`member-thread-header`: the switcher, the identity pill, the
 panel opener) floats OVER the top of the thread: an absolute row with no
@@ -2666,7 +2668,8 @@ never goes below the chip's 7rem floor. The lead gives way to that floor
 instead: the same measurement publishes a budget for the crew switcher's pinned
 chips, which keep only the whole chips that leave the drawer toggle's touch
 target 4px short of the floor, and list the rest in the switcher menu as
-*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
+*no room* ([instances](instances.md), Pinned crew chips). The drawer toggle's unread dot is
+absolute, so it does not change the toggle's width or the cap. The cap is measured again when the bar or a
 control in it changes size, when a control comes or goes, and on a resize, and
 `max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
 or activity line truncates instead of reaching the side controls, and the button
