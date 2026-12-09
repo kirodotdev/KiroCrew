@@ -165,12 +165,14 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   module-level `None` a function fills through `global`, or a module-level empty dict
   a function stores keys into, in `src/kiro_crew` that no floor resets).
   A cache keyed by a path under `tmp_path` is not isolated by that key: with
-  `tmp_path_retention_policy = failed` pytest removes a passing test's `tmp_path`, so
-  the next parametrized case of the same test gets the same path back and reads the
-  entry the last case wrote. A change that makes production code READ a cache still
-  listed in `test/process_cache_floor_baseline.txt` ships its floor reset and deletes
-  that line in the same commit: a listed cache has no reset, so each new reader turns
-  an earlier test's entry into a later test's answer. Wrong: `auth.store` starts
+  `tmp_path_retention_policy = failed` pytest removes a passing test's `tmp_path`, and
+  it names that directory from the first 30 characters of the test's node name, so a
+  later test sharing that prefix (a parametrized sibling of a long-named test) gets the
+  same path back and reads the entry the earlier one wrote. A change that makes
+  production code READ a cache still listed in `test/process_cache_floor_baseline.txt`
+  ships its floor reset and deletes that line in the same commit: a listed cache has
+  no reset, so each new reader turns an earlier test's entry into a later test's
+  answer. Wrong: `auth.store` starts
   answering from `_REFUSED_IN_PROCESS[(str(kas_dir), slot)]` while the name is still a
   baseline row, so a `refused` case of a parametrized test makes the next case, given
   the same `tmp_path`, read `sign_in_expired` with no issuer call. Right: the same diff
