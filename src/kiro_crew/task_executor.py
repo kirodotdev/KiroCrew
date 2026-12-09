@@ -389,13 +389,14 @@ async def execute_single_task(
     session_key: str = "",
     taskq: "Admitted | None" = None,
     require_verification: bool = False,
+    stopping: Callable[[], bool] | None = None,
 ) -> bool:
     """Execute one task with approval gate, self-review, and memory update.
 
     ``taskq`` is the step's admitted task-queue row (``taskq.adapters.runner``)
     when the runner has one attached; it carries the stop-reason recovery and
     the dependency / input waits through the shared store. ``None`` is the
-    legacy path.
+    legacy path. ``stopping`` is the runner's ``_stopping``.
     """
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
@@ -535,11 +536,6 @@ async def execute_single_task(
             task.status = TaskStatus.FAILED
             success = False
             review_unverified = True
-            await on_notify(
-                f"Error: Task {task.index}/{len(run.tasks)} failed",
-                f"{task.title}\n{task.error}",
-                run=run,
-            )
         elif not review_ok:
             if committed and run.branch_name:
                 try:
@@ -576,16 +572,19 @@ async def execute_single_task(
             f"{task.title}\n\n{result_preview}" if result_preview else task.title,
             run=run,
         )
-    elif task.status != TaskStatus.PENDING and not review_unverified:
-        # A first run or a review's re-run that failed. PENDING: an [OPTIONS:] ask
-        # paused the run (_pause_on_options); nothing failed. An unverified review
-        # sent its own notice above and teaches no lesson.
+    elif task.status != TaskStatus.PENDING and not (
+        stopping is not None and run.status == "running" and stopping()
+    ):
+        # A first run, a review's re-run or an unverified review that failed. PENDING: an
+        # [OPTIONS:] ask paused the run (_pause_on_options). Once the gateway began to stop,
+        # a still ``running`` run is the restart's to run again (``begin_shutdown``).
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
             run=run,
         )
-        await extract_lesson_fn(task, run)
+        if not review_unverified:  # nothing was judged, so nothing to learn
+            await extract_lesson_fn(task, run)
 
     if task.status != TaskStatus.PENDING:
         task.finished_at = _time.time()
