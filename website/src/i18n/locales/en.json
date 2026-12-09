@@ -3012,7 +3012,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc to cancel, Shift-click keeps a draft, click the mic to send",
       "esc_to_cancel_enter_to_send": "Esc to cancel, Enter to send",
       "listening": "Listening",
-      "muted": "Muted"
+      "muted": "Muted",
+      "no_sound_from_microphone": "No sound from your microphone. Is it muted?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Enable it under",
@@ -3031,7 +3032,8 @@
     },
     "voiceStatusBar": {
       "recording": "Recording",
-      "muted": "Muted"
+      "muted": "Muted",
+      "no_sound_from_microphone": "No sound from your microphone. Is it muted?"
     },
     "webAppArtifactCard": {
       "acct": "acct",

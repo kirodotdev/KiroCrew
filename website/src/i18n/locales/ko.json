@@ -6201,7 +6201,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc로 취소, Shift+클릭으로 초안 유지, 마이크를 클릭하면 전송",
       "esc_to_cancel_enter_to_send": "Esc로 취소, Enter로 전송",
       "listening": "듣는 중",
-      "muted": "음소거됨"
+      "muted": "음소거됨",
+      "no_sound_from_microphone": "마이크에서 소리가 들어오지 않습니다. 음소거되어 있나요?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "다음에서 사용 설정하세요:",
@@ -6219,6 +6220,7 @@
       "voice_input_cannot_run": "음성 입력을 실행할 수 없습니다"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "마이크에서 소리가 들어오지 않습니다. 음소거되어 있나요?",
       "default_microphone": "기본 마이크",
       "dictation_kept_for_model": "녹음한 음성은 보관되어 텍스트로 변환됩니다.",
       "dictation_kept_or_discard": "녹음한 음성은 보관되어 텍스트로 변환됩니다. 기다리지 않으려면 버리세요.",

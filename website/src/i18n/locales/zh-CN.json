@@ -6201,7 +6201,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc 取消，Shift+点击保留草稿，点击麦克风发送",
       "esc_to_cancel_enter_to_send": "Esc 取消，Enter 发送",
       "listening": "正在聆听",
-      "muted": "已静音"
+      "muted": "已静音",
+      "no_sound_from_microphone": "麦克风没有声音。是不是静音了？"
     },
     "voiceDisabledModal": {
       "enable_it_under": "在",
@@ -6219,6 +6220,7 @@
       "voice_input_cannot_run": "语音输入无法运行"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "麦克风没有声音。是不是静音了？",
       "default_microphone": "默认麦克风",
       "dictation_kept_for_model": "你的录音已保留，准备好后会自动转写。",
       "dictation_kept_or_discard": "你的录音已保留，准备好后会自动转写；不想等就放弃这段口述。",

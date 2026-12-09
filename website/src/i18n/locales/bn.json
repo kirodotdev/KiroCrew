@@ -6313,7 +6313,8 @@
       "esc_to_cancel_click_mic_to_send": "বাতিল করতে Esc, খসড়া রাখতে Shift-ক্লিক, পাঠাতে মাইকে ক্লিক করো",
       "esc_to_cancel_enter_to_send": "বাতিল করতে Esc, পাঠাতে Enter",
       "listening": "শোনা হচ্ছে",
-      "muted": "মিউট করা"
+      "muted": "মিউট করা",
+      "no_sound_from_microphone": "মাইক্রোফোন থেকে কোনো শব্দ আসছে না। এটা কি মিউট করা?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "এটি চালু করুন এখানে:",
@@ -6331,6 +6332,7 @@
       "voice_input_cannot_run": "ভয়েস ইনপুট চালানো যাচ্ছে না"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "মাইক্রোফোন থেকে কোনো শব্দ আসছে না। এটা কি মিউট করা?",
       "default_microphone": "ডিফল্ট মাইক্রোফোন",
       "dictation_kept_for_model": "তোমার ডিক্টেশন সংরক্ষিত আছে এবং পরে ট্রান্সক্রাইব করা হবে।",
       "dictation_kept_or_discard": "তোমার ডিক্টেশন সংরক্ষিত আছে ও ট্রান্সক্রাইব করা হবে, অবশ্য অপেক্ষা থামাতে সেটা বাতিল করো।",

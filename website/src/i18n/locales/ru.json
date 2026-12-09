@@ -6537,7 +6537,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc — отмена, Shift+клик — оставить черновик, нажми на микрофон, чтобы отправить",
       "esc_to_cancel_enter_to_send": "Esc — отмена, Enter — отправить",
       "listening": "Слушаю",
-      "muted": "Микрофон выключен"
+      "muted": "Микрофон выключен",
+      "no_sound_from_microphone": "С микрофона не идёт звук. Может, он выключен?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Включите его в",
@@ -6555,6 +6556,7 @@
       "voice_input_cannot_run": "Голосовой ввод не может работать"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "С микрофона не идёт звук. Может, он выключен?",
       "default_microphone": "Микрофон по умолчанию",
       "dictation_kept_for_model": "Записанная речь сохранена и будет расшифрована.",
       "dictation_kept_or_discard": "Записанная речь сохранена и будет расшифрована, либо отмени диктовку, чтобы не ждать.",

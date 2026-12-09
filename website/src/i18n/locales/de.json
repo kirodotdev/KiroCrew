@@ -6313,7 +6313,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc zum Abbrechen, Shift-Klick behält Entwurf, Mikrofon klicken zum Senden",
       "esc_to_cancel_enter_to_send": "Esc zum Abbrechen, Enter zum Senden",
       "listening": "Hört zu",
-      "muted": "Stumm"
+      "muted": "Stumm",
+      "no_sound_from_microphone": "Kein Ton von deinem Mikrofon. Ist es stummgeschaltet?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Aktiviere es unter",
@@ -6331,6 +6332,7 @@
       "voice_input_cannot_run": "Spracheingabe kann nicht ausgeführt werden"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "Kein Ton von deinem Mikrofon. Ist es stummgeschaltet?",
       "default_microphone": "Standardmikrofon",
       "dictation_kept_for_model": "Deine Aufnahme bleibt erhalten und wird transkribiert.",
       "dictation_kept_or_discard": "Deine Aufnahme bleibt erhalten und wird transkribiert, oder verwirf sie, um die Wartezeit zu beenden.",

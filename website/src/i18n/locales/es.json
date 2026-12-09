@@ -6425,7 +6425,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc para cancelar, Shift+clic guarda un borrador, haz clic en el micrófono para enviar",
       "esc_to_cancel_enter_to_send": "Esc para cancelar, Enter para enviar",
       "listening": "Escuchando",
-      "muted": "Silenciado"
+      "muted": "Silenciado",
+      "no_sound_from_microphone": "No llega sonido de tu micrófono. ¿Está silenciado?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Actívala en",
@@ -6443,6 +6444,7 @@
       "voice_input_cannot_run": "La entrada de voz no puede ejecutarse"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "No llega sonido de tu micrófono. ¿Está silenciado?",
       "default_microphone": "Micrófono predeterminado",
       "dictation_kept_for_model": "Tu dictado se conserva y se transcribirá.",
       "dictation_kept_or_discard": "Tu dictado se conserva y se transcribirá, o descártalo para dejar de esperar.",

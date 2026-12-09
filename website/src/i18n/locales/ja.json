@@ -6201,7 +6201,8 @@
       "esc_to_cancel_click_mic_to_send": "Escキーでキャンセル、Shift+クリックで下書きを保持、マイクをクリックして送信",
       "esc_to_cancel_enter_to_send": "Escキーでキャンセル、Enterキーで送信",
       "listening": "リッスン中",
-      "muted": "ミュート中"
+      "muted": "ミュート中",
+      "no_sound_from_microphone": "マイクから音が入っていません。ミュートになっていませんか？"
     },
     "voiceDisabledModal": {
       "enable_it_under": "以下から有効にする",
@@ -6219,6 +6220,7 @@
       "voice_input_cannot_run": "音声入力を実行できません"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "マイクから音が入っていません。ミュートになっていませんか？",
       "default_microphone": "デフォルトマイク",
       "dictation_kept_for_model": "録音した音声は保持され、文字起こしされます。",
       "dictation_kept_or_discard": "録音した音声は保持され、文字起こしされます。待つのをやめる場合は破棄してください。",

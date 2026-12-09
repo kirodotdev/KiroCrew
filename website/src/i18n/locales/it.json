@@ -6425,7 +6425,8 @@
       "esc_to_cancel_click_mic_to_send": "Esc per annullare, Maiusc+clic tiene una bozza, clicca sul microfono per inviare",
       "esc_to_cancel_enter_to_send": "Esc per annullare, Invio per inviare",
       "listening": "In ascolto",
-      "muted": "Microfono disattivato"
+      "muted": "Microfono disattivato",
+      "no_sound_from_microphone": "Nessun suono dal tuo microfono. È disattivato?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Attivalo in",
@@ -6443,6 +6444,7 @@
       "voice_input_cannot_run": "L'input vocale non può essere eseguito"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "Nessun suono dal tuo microfono. È disattivato?",
       "default_microphone": "Microfono predefinito",
       "dictation_kept_for_model": "La tua dettatura è conservata e verrà trascritta.",
       "dictation_kept_or_discard": "La tua dettatura è conservata e verrà trascritta, oppure scartala per non attendere.",

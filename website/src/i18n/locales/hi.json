@@ -6313,7 +6313,8 @@
       "esc_to_cancel_click_mic_to_send": "रद्द करने के लिए Esc, ड्राफ़्ट रखने के लिए Shift-क्लिक, भेजने के लिए माइक पर क्लिक करो",
       "esc_to_cancel_enter_to_send": "रद्द करने के लिए Esc, भेजने के लिए Enter",
       "listening": "सुन रहा है",
-      "muted": "म्यूट है"
+      "muted": "म्यूट है",
+      "no_sound_from_microphone": "माइक्रोफ़ोन से कोई आवाज़ नहीं आ रही। क्या वह म्यूट है?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "इसे यहाँ चालू करें:",
@@ -6331,6 +6332,7 @@
       "voice_input_cannot_run": "वॉइस इनपुट नहीं चल सकता"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "माइक्रोफ़ोन से कोई आवाज़ नहीं आ रही। क्या वह म्यूट है?",
       "default_microphone": "डिफ़ॉल्ट माइक्रोफ़ोन",
       "dictation_kept_for_model": "तुम्हारा डिक्टेशन सुरक्षित है और बाद में ट्रांसक्राइब किया जाएगा।",
       "dictation_kept_or_discard": "तुम्हारा डिक्टेशन सुरक्षित है और ट्रांसक्राइब किया जाएगा, या इंतज़ार रोकने के लिये उसे छोड़ दो।",

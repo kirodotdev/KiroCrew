@@ -4,6 +4,7 @@ import VoiceStatusBar from '../VoiceStatusBar'
 import VoiceDictationPanel from '../VoiceDictationPanel'
 import { Btn } from '../ui'
 import type { useTouchPushToTalk } from '../../hooks/useTouchPushToTalk'
+import { useSilentInput } from '../../hooks/useSilentInput'
 import type { ComposerVoiceInputProps } from '../../chat-core/composer/Composer'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -19,7 +20,7 @@ const noopSelectDevice = () => {}
 
 /** Above the editor: the hold gesture's cancel cue while a press is live, then
  *  the dictation panel while recording, else the thin status bar. */
-export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false, editedDuringCapture = false, sendZone = false, sendSteers = false, showDictation, value, voiceDeviceLabel, voiceDeviceId, onSelectVoiceDevice, voiceDeviceSwitchIsLive, voiceIsStreaming, voiceDownload, voiceRecording, voiceLevel, voiceError, voiceKeptRecording, onClearVoiceError, voiceDrainCancellable, cancelVoiceDrain, voiceTranscriptStarted = false, onVoiceToggle, micHeldElsewhere, micHeldElsewhereLabel, micHeldElsewhereAction, voiceHeldLanded, voiceMuted = false, onVoiceToggleMute }: {
+export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false, editedDuringCapture = false, sendZone = false, sendSteers = false, showDictation, value, voiceDeviceLabel, voiceDeviceId, onSelectVoiceDevice, voiceDeviceSwitchIsLive, voiceIsStreaming, voiceDownload, voiceRecording, voiceLevel, voiceError, voiceKeptRecording, onClearVoiceError, voiceDrainCancellable, cancelVoiceDrain, voiceTranscriptStarted = false, onVoiceToggle, micHeldElsewhere, micHeldElsewhereLabel, micHeldElsewhereAction, voiceHeldLanded, voiceMuted = false, onVoiceToggleMute, voiceSampleRef }: {
   voiceHoldMode: boolean
   touchPtt: TouchPtt
   /** The hold gesture offers its sideways keep-as-draft zone (`stt.submit_on_release`). */
@@ -54,7 +55,12 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
   voiceHeldLanded: boolean
   voiceMuted?: boolean
   onVoiceToggleMute?: () => void
+  /** The level meter's live sample, which says whether the meter is measuring
+   *  and whether its input carries any signal. */
+  voiceSampleRef?: VoiceInput['voiceSampleRef']
 }) {
+  // One reading for both surfaces and both transports: each feeds this meter.
+  const silentInput = useSilentInput(voiceRecording && !voiceMuted && !voiceError, voiceSampleRef)
   return (
     <>
       {/* Cancel cue for the hold gesture. Rendered above the dictation panel so
@@ -132,11 +138,11 @@ export function VoiceCaptureStatus({ voiceHoldMode, touchPtt, draftZone = false,
            keyboard hint stays suppressed for exactly the drain the finger
            just committed — and stays SHOWN for a keyboard-binding capture,
            where Esc/Enter genuinely work. */
-        <VoiceDictationPanel key="dictation" sampleRef={showDictation} transcript={voiceHoldMode ? value : undefined} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} streaming={voiceIsStreaming} gestureDriven={voiceHoldMode || touchPtt.bar === 'settling'} submitOnRelease={draftZone} edited={editedDuringCapture} download={voiceDownload} muted={voiceMuted} onToggleMute={onVoiceToggleMute} />
+        <VoiceDictationPanel key="dictation" sampleRef={showDictation} transcript={voiceHoldMode ? value : undefined} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} streaming={voiceIsStreaming} gestureDriven={voiceHoldMode || touchPtt.bar === 'settling'} submitOnRelease={draftZone} edited={editedDuringCapture} download={voiceDownload} muted={voiceMuted} onToggleMute={onVoiceToggleMute} silentInput={silentInput} />
       ) : (
         <VoiceStatusBar
           key="status"
-          recording={voiceRecording} level={voiceLevel} muted={voiceMuted} onToggleMute={onVoiceToggleMute} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} error={voiceError} keptRecording={voiceKeptRecording} onDismissError={onClearVoiceError} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} download={voiceDownload}
+          recording={voiceRecording} level={voiceLevel} muted={voiceMuted} onToggleMute={onVoiceToggleMute} deviceLabel={voiceDeviceLabel} deviceId={voiceDeviceId} error={voiceError} keptRecording={voiceKeptRecording} onDismissError={onClearVoiceError} onSelectDevice={onSelectVoiceDevice || noopSelectDevice} deviceSwitchIsLive={voiceDeviceSwitchIsLive} download={voiceDownload} silentInput={silentInput}
           /* The released utterance's own window. Gated on the transport of the
              request IN FLIGHT, which is what `voiceDrainCancellable` reads: a
              streaming drain is held against an open socket and the discard

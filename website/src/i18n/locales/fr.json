@@ -6425,7 +6425,8 @@
       "esc_to_cancel_click_mic_to_send": "Échap pour annuler, Maj+clic garde un brouillon, clique sur le micro pour envoyer",
       "esc_to_cancel_enter_to_send": "Échap pour annuler, Entrée pour envoyer",
       "listening": "Écoute en cours",
-      "muted": "Micro coupé"
+      "muted": "Micro coupé",
+      "no_sound_from_microphone": "Aucun son ne vient de ton micro. Est-il coupé ?"
     },
     "voiceDisabledModal": {
       "enable_it_under": "Activez-la dans",
@@ -6443,6 +6444,7 @@
       "voice_input_cannot_run": "La saisie vocale ne peut pas démarrer"
     },
     "voiceStatusBar": {
+      "no_sound_from_microphone": "Aucun son ne vient de ton micro. Est-il coupé ?",
       "default_microphone": "Micro par défaut",
       "dictation_kept_for_model": "Ta dictée est conservée et sera transcrite.",
       "dictation_kept_or_discard": "Ta dictée est conservée et sera transcrite, ou abandonne-la pour ne plus attendre.",

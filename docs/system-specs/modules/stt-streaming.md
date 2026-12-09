@@ -385,6 +385,7 @@ Either one releases the microphone and ends the start.
 | Composer dictation | `website/src/components/chat-input/voice.ts` | The composer's side of the Voice atom: the caret a transcript splices in at, the dictation-panel gate, Escape to discard, and on touch the hold-to-talk mode and the labels its controls carry |
 | Message-box hold | `website/src/hooks/usePointerHoldToTalk.ts` | Opt-in (`PttConfig.pointerHold`, off by default; its own `pointerHoldMs`): a primary-button press with no modifier held on the composer's text box past `pointerHoldMs` starts dictation through the push-to-talk session core, and letting go finishes. A quick click still places the caret, a drag before the cutoff stays a drag-select, and the capture opens only at the cutoff. Set on Settings > Voice (`SttPointerHoldSettings.tsx`) |
 | Composer voice controls | `website/src/components/chat-input/VoiceControls.tsx` | Renders that state: the hold gesture's cancel cue, the dictation panel or status bar, the hold target, and the mic |
+| Silent-input warning | `website/src/hooks/useSilentInput.ts` | Flags a capture whose input has been digital silence since it started, for both recording surfaces. See [A microphone that delivers no sound](#a-microphone-that-delivers-no-sound) |
 | Comment dictation | `website/src/components/CommentVoiceButton.tsx` | The mic in the document comment boxes: press to record, press again to stop, and the words are added to the box's draft. Props `onText(text)`, `onError(message \| null)`, `disabled`, `className`. See [Comment-box dictation](#comment-box-dictation) |
 | Settings UI | `website/src/pages/settings/SttSettings.tsx` | Enable, provider, model, language, and the streaming knobs |
 
@@ -1243,6 +1244,31 @@ pause) stops the recording instead. The timer keeps counting, the level meter
 reads zero, and a screen lock while muted still stops the recording as a draft.
 A device switched to mid-dictation starts muted if the old one was. The mute ends
 with the recording.
+
+## A microphone that delivers no sound
+
+A microphone muted at the device (a headset switch, a USB mic's mute key) still
+opens: the track stays live and carries silence, so no permission or device error
+fires. The input itself is the only evidence: a device mute delivers exact
+digital silence. `useSilentInput` (`website/src/hooks/useSilentInput.ts`) reads
+`AudioSample.signal`, which the level meter both transports run sets once a
+frame carries any sample off the 128 midpoint and keeps until the hook clears it
+as a window starts, so a sound between two polls is not lost. It reports a capture that
+has carried none for its first `SILENT_INPUT_WARN_MS` (2.5 seconds). It never
+reads the quantized `level`: a working mic in a quiet room, with the browser's
+noise suppression on, rounds to a zero level too.
+`VoiceCaptureStatus` runs it once for both surfaces: the dictation panel shows
+"No sound from your microphone. Is it muted?" in place of "Listening", and the
+status bar shows it on its recording row, each inside the row's live region.
+
+It is off while the recording is muted in the app, where silence is intended,
+while an error is shown, and once capture ends. Any signal clears it,
+and it does not return for that capture, so a pause after speaking never raises
+it; an unmute restarts the window. Only time while the meter is measuring
+(`AudioSample.measuring`, its `AudioContext` running) counts toward the window: a
+meter that cannot start, or is suspended, also reads silence, which says nothing
+about the microphone, so it never raises the warning. A context that starts late
+begins the window then.
 
 ## Sending on a deliberate stop
 
