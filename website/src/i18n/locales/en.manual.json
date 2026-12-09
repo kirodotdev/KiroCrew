@@ -1561,6 +1561,8 @@
       "terminal_main_window": "Open this session in the main window to run terminal commands.",
       "terminal_remote": "Terminal commands are unavailable for sessions on another server. Remove the leading ! to return to chat.",
       "terminal_attachments": "Remove attachments before running a terminal command.",
+      "paste_files_refused_on_crew": "Files can't be attached in this window. To share the file, paste it on the crew's own dashboard.",
+      "paste_files_refused": "Files can't be attached in this chat, so the pasted file was not added.",
       "terminal_folder_attachments": "Remove folder attachments before running. Removing a folder also removes its {{folderRef}} reference from the command.",
       "terminal_empty": "Type a command after !. You'll review it before it runs.",
       "terminal_review": "Review and run in terminal",

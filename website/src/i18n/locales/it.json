@@ -3202,6 +3202,8 @@
       "harness_mark": "Funziona su {{harness}}",
       "model_switch_applies_next_turn": "Il tuo prossimo messaggio userà il modello che scegli. Questa risposta si conclude con il modello con cui è iniziata.",
       "terminal_attachments": "Rimuovi gli allegati prima di eseguire un comando del terminale.",
+      "paste_files_refused_on_crew": "In questa finestra non si possono allegare file. Per condividere il file, incollalo nella dashboard dell’equipaggio.",
+      "paste_files_refused": "In questa chat non si possono allegare file, quindi il file incollato non è stato aggiunto.",
       "terminal_folder_attachments": "Rimuovi le cartelle allegate prima di eseguire il comando. Rimuovere una cartella elimina anche il suo riferimento {{folderRef}} dal comando.",
       "terminal_default_directory": "Directory iniziale del terminale",
       "terminal_empty": "Digita un comando dopo !. Lo controllerai prima che venga eseguito.",

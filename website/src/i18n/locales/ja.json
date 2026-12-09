@@ -3078,6 +3078,8 @@
       "harness_mark": "{{harness}} で実行",
       "model_switch_applies_next_turn": "次のメッセージは選んだモデルで実行されます。この返答は開始時のモデルのまま完了します。",
       "terminal_attachments": "ターミナルコマンドを実行する前に添付ファイルを削除してください。",
+      "paste_files_refused_on_crew": "このウィンドウではファイルを添付できません。ファイルを共有するには、クルー自身のダッシュボードに貼り付けてください。",
+      "paste_files_refused": "このチャットではファイルを添付できないため、貼り付けたファイルは追加されませんでした。",
       "terminal_folder_attachments": "実行前に添付フォルダーを取り除く必要があります。フォルダーを取り除くと、コマンド内の {{folderRef}} 参照も消えます。",
       "terminal_default_directory": "ターミナル起動時のディレクトリ",
       "terminal_empty": "! の後にコマンドを入力してください。実行前に内容を確認できます。",

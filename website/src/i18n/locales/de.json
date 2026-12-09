@@ -3140,6 +3140,8 @@
       "harness_mark": "Läuft auf {{harness}}",
       "model_switch_applies_next_turn": "Deine nächste Nachricht läuft auf dem Modell, das du wählst. Diese Antwort wird mit dem Modell beendet, mit dem sie begonnen hat.",
       "terminal_attachments": "Entferne die Anhänge, bevor du einen Terminalbefehl ausführst.",
+      "paste_files_refused_on_crew": "In diesem Fenster können keine Dateien angehängt werden. Füge die Datei im Dashboard der Crew ein, um sie zu teilen.",
+      "paste_files_refused": "In diesem Chat können keine Dateien angehängt werden, daher wurde die eingefügte Datei nicht hinzugefügt.",
       "terminal_folder_attachments": "Entferne Ordneranhänge vor dem Ausführen. Wenn du einen Ordneranhang entfernst, wird auch sein {{folderRef}}-Verweis aus dem Befehl entfernt.",
       "terminal_default_directory": "Startverzeichnis des Terminals",
       "terminal_empty": "Gib nach ! einen Befehl ein. Du prüfst ihn, bevor er ausgeführt wird.",

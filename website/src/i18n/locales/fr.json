@@ -3202,6 +3202,8 @@
       "harness_mark": "Fonctionne sur {{harness}}",
       "model_switch_applies_next_turn": "Ton prochain message utilisera le modèle que tu choisis. Cette réponse se termine avec le modèle avec lequel elle a commencé.",
       "terminal_attachments": "Retire les pièces jointes avant d’exécuter une commande de terminal.",
+      "paste_files_refused_on_crew": "Impossible de joindre des fichiers dans cette fenêtre. Pour partager le fichier, colle-le sur le tableau de bord de l’équipage.",
+      "paste_files_refused": "Impossible de joindre des fichiers dans ce chat, donc le fichier collé n’a pas été ajouté.",
       "terminal_folder_attachments": "Retire les dossiers joints avant d’exécuter la commande. Retirer un dossier supprime aussi sa référence {{folderRef}} de la commande.",
       "terminal_default_directory": "Répertoire de démarrage du terminal",
       "terminal_empty": "Saisis une commande après « ! ». Tu la vérifieras avant son exécution.",
