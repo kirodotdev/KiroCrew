@@ -124,3 +124,29 @@ def test_a_long_glued_run_is_read_once(monkeypatch, unit):
     # One whole-text scan, then each stretch of each run once.
     assert recorder.scanned <= 2 * len(text)
     assert len(calls) <= len(text)
+
+
+def test_a_search_cache_stored_with_the_longer_link_is_rebuilt(tmp_path):
+    """Format 4 stored a snippet and a link count cut by the longer link, and a
+    cached hit is served as stored, so a format-4 cache is dropped and rebuilt."""
+    import sqlite3
+
+    from kiro_crew import chat_search_cache as csc
+    from kiro_crew._sqlite_compat import fts5_available
+    from kiro_crew.dashboard import chat_history_cached as chc
+    from kiro_crew.history import ConversationLog
+
+    if not fts5_available():
+        pytest.skip("SQLite has no FTS5")
+    log = ConversationLog(base_dir=tmp_path)
+    key = "dashboard:chat-1"
+    log.append(key, "assistant", _reply(MARKS["ideographic-full-stop"]))
+    store = csc.store_for(log._dir)
+    store.update(log, key, chc.cache_entry)
+    store.close_all()
+    conn = sqlite3.connect(store.path(key))
+    conn.execute("PRAGMA user_version=4")
+    conn.close()
+    with store._use(key, 0) as reopened:
+        assert reopened.execute("SELECT count(*) FROM rows").fetchone()[0] == 0
+    store.close_all()
