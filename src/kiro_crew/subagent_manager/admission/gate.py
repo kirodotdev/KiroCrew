@@ -123,6 +123,7 @@ class _GateMixin(ManagerComponent):
         failover_from: str | None = None,
         label: str = "",
         isolate: str = "",
+        require: "tuple[str, ...] | list[str]" = (),
         _execution_context: dict | None = None,
         _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
         _parent_project_dirs: "list[str] | None" = None,
@@ -782,9 +783,7 @@ class _GateMixin(ManagerComponent):
         # asked rather than the parent's post-restart one.
         if _crew_log_asked is None and not _from_queue:
             # Imported here: this body runs on the facade's globals.
-            from kiro_crew.subagent_manager.admission.gate_reporting import (
-                crew_log_asking_origin,
-            )
+            from kiro_crew.subagent_manager.admission.gate_reporting import crew_log_asking_origin
 
             _crew_log_asked = crew_log_asking_origin(self._manager._sessions, parent_session_key)
         if not _from_queue:
@@ -809,6 +808,7 @@ class _GateMixin(ManagerComponent):
             "label": label,
             # Same reason: a queued row would otherwise start in the shared checkout.
             "isolate": isolate,
+            **({"require": list(require)} if require else {}),  # same; absent unrequired
             "allowed_tools": allowed_tools,
             "bare": bare,
             "cwd": resolved_cwd,
@@ -1151,6 +1151,7 @@ class _GateMixin(ManagerComponent):
             "execution_context": execution,
             "cwd": resolved_cwd,
             "isolate": isolate,
+            "require": tuple(require),
         }
         # A remote session's child works in that workspace; only its engine runs
         # here, and it is never put on its parent's runtime (``_run_inner``).

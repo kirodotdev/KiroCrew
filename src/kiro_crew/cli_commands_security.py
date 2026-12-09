@@ -2,7 +2,8 @@
 
 ``_security`` prints the deny lists, audits history and memory, lists security events
 in a window (``parse_time_selector`` reads ``--since`` and ``--until``) or counts them
-by type (``--by-type``), and verifies the event log; ``_policy`` shows, validates and
+by type (``--by-type``), verifies the event log, and runs ``report``, which
+``cli_security_report`` implements; ``_policy`` shows, validates and
 explains the governance policy and profile and where they came from. ``_policy_fetch``
 (``policy fetch``) is the one verb that writes: it fetches the central policy and caches
 it as this host's own.
@@ -148,7 +149,7 @@ def _print_type_counts(
 
 
 def _security(args: argparse.Namespace) -> None:
-    """Security audit and deny list commands."""
+    """Security audit, deny list and evidence report commands."""
 
     action = getattr(args, "sec_action", None)
     if action == "deny-list":
@@ -500,8 +501,13 @@ def _security(args: argparse.Namespace) -> None:
                 f"valid, {result.total - result.valid} tampered."
             )
             raise SystemExit(1)
+    elif action == "report":
+        from kiro_crew.cli_security_report import security_report_cmd
+
+        if rc := security_report_cmd(args):
+            raise SystemExit(rc)
     else:
-        print("Usage: kirocrew security {audit|deny-list|events|verify}")
+        print("Usage: kirocrew security {audit|deny-list|events|verify|report}")
 
 
 def _print_denied_command_summary(*, ids: bool) -> None:

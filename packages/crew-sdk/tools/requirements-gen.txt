@@ -1,0 +1,5 @@
+# Pinned generators for the Python client. Exact versions: a new release may
+# change the output, and the drift check would then fail for no spec change.
+datamodel-code-generator==0.98.0
+pyyaml==6.0.3
+ruff==0.14.5

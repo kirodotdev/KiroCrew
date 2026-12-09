@@ -662,6 +662,7 @@ class TestMidTurnSharedKey:
 
         monkeypatch.setattr(auto_title, "try_claim", lambda _key: False)
         d, _cli, sess = _dispatcher({7, 8}, dm_scope="unified")
+        d._live_cfg().telegram.owner_user_id = 7  # only the owner's message steers
         provider = FakeProvider()
         sess._gp = provider
         started = asyncio.Event()

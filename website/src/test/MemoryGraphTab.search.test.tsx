@@ -151,12 +151,15 @@ beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Par
 import MemoryGraphTab, { SEARCH_DEBOUNCE_MS, dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { SEARCH_DIM_MS, SEARCH_EXIT_MS } from '../pages/overview/memoryGraph/graphSearchLight'
+import { CONTROLS_BOX, MIN_CANVAS, SELECT_GIVE_UP_MS, canvasFloor } from '../pages/overview/memoryGraph/graphTabConfig'
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
   record: { kind: kind === 'lesson' ? 'directive' : kind, id },
 })
 const NODES = [node('aa', 'fact', -50, 0), node('bb', 'lesson', 50, 0), node('cc', 'episode', 0, 40, 0.1)]
+/** A box inside the topic's disc that holds no drawn memory: a box over no disc asks no count at all. */
+const GAP = [330, MIN_CANVAS / 2 - 30, 390, MIN_CANVAS / 2 - 12] as const
 const overview = (count = 3) => ({
   status: 'ready', layout: 'L1', clusters: [{ id: 0, x: 0, y: 0, r: 60, count, label: 'topic' }],
   // The kind totals hold the cluster's count, so a big cluster is a big store.
@@ -338,15 +341,15 @@ describe('a search lit on the memory graph', () => {
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     // The box's own chip, not the search's "found" chip.
     const status = (await screen.findByText(/selected/)).closest('[role="status"]') as HTMLElement
-    const [, bbox] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
+    const [, boxes] = vi.mocked(api.memoryGraphSelect).mock.calls[0]
     // The count is of what the canvas lights: the same words in the same mode.
-    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', bbox, undefined, 'zebra', mode)
+    expect(api.memoryGraphSelect).toHaveBeenCalledWith('member-a', boxes, undefined, 'zebra', mode)
     fireEvent.click(within(status).getByRole('button', { name: 'Show in Memories' }))
-    expect(jump).toHaveBeenCalledWith([], undefined, { bbox: bbox.join(','), layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
+    expect(jump).toHaveBeenCalledWith([], undefined, { boxes, layout: 'L1', count: 1, kinds: undefined, q: 'zebra', mode })
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'otter' } })
     expect(screen.queryByText(/selected/)).toBeNull()
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
@@ -363,8 +366,8 @@ describe('a search lit on the memory graph', () => {
     await waitFor(() => expect(g.imageIndices[indexOf('bb')]).toBeGreaterThanOrEqual(0))
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
     // The words count is still out when the mode changes: neither it nor the box survives.
     fireEvent.click(screen.getByRole('radio', { name: /Meaning/ }))
@@ -427,8 +430,8 @@ describe('a search lit on the memory graph', () => {
     await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
     await act(async () => {})
     expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
@@ -436,3 +439,540 @@ describe('a search lit on the memory graph', () => {
     expect(screen.queryByText(/selected/)).toBeNull()
   })
 })
+
+// A finger pans, so a touch screen gets a switch that makes it draw the box.
+describe('the touch select switch', () => {
+  const finger = (type: string, target: EventTarget, x: number, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y })
+    Object.assign(event, { pointerId: 7, pointerType: 'touch' })
+    act(() => { target.dispatchEvent(event) })
+  }
+  const drag = (canvas: HTMLElement) => { finger('pointerdown', canvas, 10, 10); finger('pointermove', window, 200, 150); finger('pointerup', window, 200, 150) }
+  const gap = (canvas: HTMLElement) => { finger('pointerdown', canvas, GAP[0], GAP[1]); finger('pointermove', window, GAP[2], GAP[3]); finger('pointerup', window, GAP[2], GAP[3]) }
+  function touchScreen() {
+    const was = window.matchMedia
+    window.matchMedia = ((q: string) => ({ matches: q === '(pointer: coarse)', media: q, addEventListener() {}, removeEventListener() {} })) as never
+    onTestFinished(() => { window.matchMedia = was })
+  }
+
+  it('is not shown where a mouse draws the box', async () => {
+    renderTab()
+    await drawn()
+    // With a mouse the controls keep their size and shape: fit above a vertical zoom group.
+    const fit = screen.getByRole('button', { name: 'Fit to view' })
+    const zoomIn = screen.getByRole('button', { name: 'Zoom in' })
+    expect(fit.className).not.toContain('h-11')
+    expect(zoomIn.className).not.toContain('h-11')
+    expect(screen.queryByRole('button', { name: 'Select an area' })).toBeNull()
+    // The canvas keeps its border's fade with a mouse.
+    expect(screen.getByTestId('memory-graph-canvas').style.transition).toBe('')
+    expect(fit.parentElement!.children).toHaveLength(1)
+    expect(zoomIn.parentElement).not.toBe(fit.parentElement)
+    expect(zoomIn.parentElement).toBe(screen.getByRole('button', { name: 'Zoom out' }).parentElement)
+    expect(zoomIn.parentElement!.className.split(' ')).toContain('flex-col')
+    expect(fit.parentElement!.parentElement).toBe(zoomIn.parentElement!.parentElement)
+  })
+
+  it('lets one finger draw one box, then gives the finger back to panning', async () => {
+    touchScreen()
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
+    renderTab()
+    const g = await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    // Off: the finger pans and nothing is counted.
+    const moved = g.transforms
+    drag(canvas)
+    expect(g.transforms).toBeGreaterThan(moved)
+    expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(canvas.className).toContain('border-accent')
+    // Over the whole canvas, so the box takes drawn memories and the lift turns the switch off.
+    finger('pointerdown', canvas, 0, 0)
+    finger('pointermove', window, 800, MIN_CANVAS)
+    expect(screen.getByTestId('memory-graph-box')).toBeTruthy()
+    finger('pointerup', window, 800, MIN_CANVAS)
+    await screen.findByText('2 selected')
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+    // What the finger did not select is dimmed, as after a mouse box.
+    expect(screen.getByTestId('memory-graph-selection-dim').children).toHaveLength(4)
+    // Something is selected, and the switch is off again: the next finger pans under the count.
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(canvas.className).not.toContain('border-accent')
+    drag(canvas)
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('2 selected')).toBeTruthy()
+
+    // No empty canvas is needed to drop the selection: the count has its own close,
+    // in its own region of the chip, so the actions' group keeps two buttons.
+    const close = screen.getByRole('button', { name: 'Clear selection' })
+    const actions = screen.getByTestId('memory-graph-selection-actions')
+    expect(within(actions).getAllByRole('button').length).toBeLessThanOrEqual(2)
+    expect(actions.contains(close)).toBe(false)
+    expect(close.parentElement!.parentElement).toBe(actions.parentElement)
+    expect(close.className).toContain('h-11 w-11')
+    fireEvent.click(close)
+    expect(screen.queryByText('2 selected')).toBeNull()
+    expect(screen.queryByTestId('memory-graph-selection-dim')).toBeNull()
+  })
+
+  it('stays on after a box that holds nothing, so the finger can draw again', async () => {
+    touchScreen()
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    gap(canvas)
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(screen.queryByText(/selected/)).toBeNull()
+    expect(screen.queryByTestId('memory-graph-selection-dim')).toBeNull()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 3 } as never)
+    gap(canvas)
+    await screen.findByText('3 selected')
+    // No reply writes the switch: a count the picture did not show leaves it on, with the selection standing.
+    expect(screen.getByTestId('memory-graph-selection-dim').children).toHaveLength(4)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('stays on when pressed again while the box that turned it off is counted', async () => {
+    touchScreen()
+    let answer!: (r: unknown) => void
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    finger('pointerdown', canvas, 0, 0); finger('pointermove', window, 800, MIN_CANVAS); finger('pointerup', window, 800, MIN_CANVAS)
+    expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
+    expect(await screen.findByText('3 selected')).toBeTruthy()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('stays on when a box over empty canvas comes back with a count', async () => {
+    touchScreen()
+    let answer!: (r: unknown) => void
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    // A box in the disc between its memories: none is drawn there.
+    gap(canvas)
+    expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
+    expect(await screen.findByText('3 selected')).toBeTruthy()
+    expect(screen.getByTestId('memory-graph-selection-dim').children).toHaveLength(4)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('stays on when the kept box is counted again', async () => {
+    touchScreen()
+    const at = (layout: string) => ({ status: 'ready', layout, nodes: NODES, cursor: null })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.0') as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'B1.0', count: 2 } as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    finger('pointerdown', canvas, 0, 0); finger('pointermove', window, 800, MIN_CANVAS); finger('pointerup', window, 800, MIN_CANVAS)
+    await screen.findByText('2 selected')
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    // A write elsewhere placed a row: the same build, so the kept box is counted again.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.1') as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2), LAZY_INIT)
+    await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 3 }) })
+    await screen.findByText('3 selected')
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('gives every control a thumb-sized target on a touch screen', async () => {
+    touchScreen()
+    renderTab()
+    await drawn()
+    const buttons = ['Select an area', 'Fit to view', 'Zoom in', 'Zoom out'].map(name => screen.getByRole('button', { name }))
+    // One column, in this order, and the group is the whole stack: nothing around it takes a touch.
+    const group = buttons[0].parentElement!
+    expect(Array.from(group.children)).toEqual(buttons)
+    const classes = group.className.split(' ')
+    for (const c of ['flex-col', 'gap-0', 'p-0', 'absolute']) expect(classes).toContain(c)
+    expect(classes.some(c => c.startsWith('grid'))).toBe(false)
+    // 44 px a side, touching each other: a tap between two buttons lands on one.
+    for (const button of buttons) expect(button.className).toContain('h-11 w-11')
+  })
+
+  // On a real store the count takes a few tenths of a second. The switch must not wait for it.
+  it('turns off at the lift when the box took a drawn memory, before the count is back', async () => {
+    touchScreen()
+    let answer!: (r: unknown) => void
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    // Over the whole canvas, so every drawn memory is inside.
+    finger('pointerdown', canvas, 0, 0); finger('pointermove', window, 800, MIN_CANVAS); finger('pointerup', window, 800, MIN_CANVAS)
+    // Nothing is awaited between the lift and these lines: the count has not answered.
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(canvas.className).not.toContain('border-accent')
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
+    expect(await screen.findByText('3 selected')).toBeTruthy()
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('stays on at the lift over empty canvas, and a search counts only what it lit', async () => {
+    touchScreen()
+    // The camera goes to a search's hits at once, with no flight to scan a box through.
+    motion.reduced = true
+    // `bb` is a hit; the other hit is not among the drawn memories.
+    vi.mocked(api.memoryGraphSearch).mockResolvedValue({
+      status: 'ready', layout: 'L1', total: 2,
+      matches: [{ id: 'bb', x: 50, y: 0, cluster: 0, score: 1 }, { id: 'zz', x: -50, y: 40, cluster: 0, score: 0.5 }],
+    } as never)
+    // The count never answers in this test: what is read is what the lift alone decided.
+    vi.mocked(api.memoryGraphSelect).mockReturnValue(new Promise(() => {}) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    /** A full-height box from `x0` to `x1`; answers the layout box the tab asked the count for. */
+    // The count is asked per disc the box meets (`[disc, x0, y0, x1, y1]`), and not at all when it meets none.
+    const box = (x0: number, x1: number) => {
+      const before = vi.mocked(api.memoryGraphSelect).mock.calls.length
+      finger('pointerdown', canvas, x0, 0); finger('pointermove', window, x1, MIN_CANVAS); finger('pointerup', window, x1, MIN_CANVAS)
+      const calls = vi.mocked(api.memoryGraphSelect).mock.calls
+      return calls.length > before ? (calls.at(-1)![1] as number[][]) : []
+    }
+    const holds = (boxes: number[][], id: string) => { const n = NODES[indexOf(id)]; return boxes.some(b => n.x >= b[1] && n.x <= b[3] && n.y >= b[2] && n.y <= b[4]) }
+    fireEvent.click(toggle)
+    // A strip at the canvas's left edge: no memory is drawn there.
+    const empty = box(0, 20)
+    expect(NODES.some(n => holds(empty, n.id))).toBe(false)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(canvas.className).toContain('border-accent')
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    expect((await screen.findByTestId('memory-graph-lit', {}, { timeout: 3000 })).textContent).toBe('2 found')
+    // Only hits the picture draws light, so the camera went to `bb` alone: fit the whole graph
+    // again (the light stays), so `aa` and `cc` are on screen unlit.
+    fireEvent.keyDown(canvas, { key: '0' })
+    // Strip by strip across the canvas: only a strip that holds the hit ends the drawing.
+    let unlitOnly = 0, lit = 0
+    for (let x = 0; x < 800; x += 40) {
+      if (toggle.getAttribute('aria-pressed') !== 'true') fireEvent.click(toggle)
+      const asked = box(x, x + 40)
+      const hit = holds(asked, 'bb')
+      if (hit) lit++
+      else if (holds(asked, 'aa') || holds(asked, 'cc')) unlitOnly++
+      expect(toggle.getAttribute('aria-pressed')).toBe(hit ? 'false' : 'true')
+    }
+    expect(lit).toBeGreaterThan(0)
+    expect(unlitOnly).toBeGreaterThan(0)
+  })
+
+  it('changes colour with no fade, so it reads off in the frame the finger lifts', async () => {
+    touchScreen()
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    for (const pressed of ['false', 'true']) {
+      expect(toggle.getAttribute('aria-pressed')).toBe(pressed)
+      expect(toggle.className.split(' ')).toContain('transition-none')
+      expect(toggle.className).not.toContain('transition-all')
+      // The canvas border takes the accent while the switch is on; it does not fade either.
+      expect(canvas.style.transition).toBe('none')
+      fireEvent.click(toggle)
+    }
+  })
+
+  it('turns off when pressed again, with no box drawn', async () => {
+    touchScreen()
+    renderTab()
+    await drawn()
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    fireEvent.click(toggle)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    drag(screen.getByTestId('memory-graph-canvas'))
+    expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+  })
+})
+
+// A person must see which memories a box selected: the rest is dimmed while the selection stands.
+describe('what a box did not select', () => {
+  const dim = () => screen.queryByTestId('memory-graph-selection-dim')
+  /** The four strips' edges: the selected area's sides on screen. */
+  const edges = () => {
+    const [above, below, left, right] = Array.from(dim()!.children) as HTMLElement[]
+    return { top: parseFloat(above.style.height), bottom: parseFloat(below.style.top), left: parseFloat(left.style.width), right: parseFloat(right.style.left), sideTop: parseFloat(left.style.top), sideHeight: parseFloat(right.style.height) }
+  }
+  // A box that holds the drawn memory `aa`.
+  const dragTo = (canvas: HTMLElement) => { pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 }); pointer('pointermove', window, { clientX: 300, clientY: 300 }) }
+  const lift = () => pointer('pointerup', window, { clientX: 300, clientY: 300 })
+  const wheel = (canvas: HTMLElement, init: WheelEventInit, ctrl = false) => {
+    const event = new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init })
+    // jsdom's WheelEvent drops the pointer's place and the modifier keys from its init.
+    Object.defineProperties(event, { clientX: { value: init.clientX ?? 0 }, clientY: { value: init.clientY ?? 0 }, ctrlKey: { value: ctrl } })
+    act(() => { canvas.dispatchEvent(event) })
+  }
+
+  it('is dimmed from the lift until the selection goes, with no outline left and none while a box is drawn', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    expect(dim()).toBeNull()
+    dragTo(canvas)
+    // While the box is being drawn only the box shows.
+    expect(screen.getByTestId('memory-graph-box')).toBeTruthy()
+    expect(dim()).toBeNull()
+    lift()
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1))
+    // Still being counted: the outside is dimmed already, around the area the box covered.
+    expect(edges()).toEqual({ top: 10, bottom: 300, left: 10, right: 300, sideTop: 10, sideHeight: 290 })
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 2 }) })
+    await screen.findByText('2 selected')
+    expect(dim()!.children).toHaveLength(4)
+    // The box's rectangle is not kept: nothing with a border stands on the canvas.
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    expect(dim()!.innerHTML).not.toContain('border')
+    // A new box: the dim is away while it is drawn, and a box that selects nothing leaves none.
+    dragTo(canvas)
+    expect(dim()).toBeNull()
+    lift()
+    await waitFor(() => expect(screen.queryByText('2 selected')).toBeNull())
+    expect(dim()).toBeNull()
+  })
+
+  it('is not shown while a box over empty canvas is counted, with a mouse or a finger', async () => {
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    // A box in the disc between its memories: none is drawn there.
+    pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+    expect(dim()).toBeNull()
+    // A count the picture did not show: the selection stands, and the outside is dimmed then.
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
+    await screen.findByText('3 selected')
+    expect(dim()!.children).toHaveLength(4)
+  })
+
+  // A second box: from its lift, the dim, the chip and the chip's actions name the new box, never the old pick.
+  const secondBox = async () => {
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 2 } as never)
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    dragTo(canvas); lift()
+    await screen.findByText('2 selected')
+    expect(screen.getByRole('button', { name: 'Show in Memories' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Copy to/ })).toBeTruthy()
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    return { canvas, answer: (v: unknown) => answer(v) }
+  }
+  const noActions = () => {
+    expect(screen.queryByText('2 selected')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show in Memories' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Copy to/ })).toBeNull()
+  }
+
+  it('drops the old pick at a second box\'s lift: the chip counts with no actions, and the dim marks the new box', async () => {
+    const { canvas, answer } = await secondBox()
+    const first = edges()
+    // Over the whole canvas, so every drawn memory is inside.
+    pointer('pointerdown', canvas, { button: 0, clientX: 0, clientY: 0 }); pointer('pointermove', window, { clientX: 800, clientY: MIN_CANVAS }); pointer('pointerup', window, { clientX: 800, clientY: MIN_CANVAS })
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
+    noActions()
+    expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+    expect(dim()!.children).toHaveLength(4)
+    expect(edges()).not.toEqual(first)
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 3 }) })
+    await screen.findByText('3 selected')
+    expect(screen.getByRole('button', { name: 'Show in Memories' })).toBeTruthy()
+    expect(dim()!.children).toHaveLength(4)
+  })
+
+  it('dims nothing while a second box over empty canvas is counted, and nothing after it counts 0', async () => {
+    const { canvas, answer } = await secondBox()
+    // A box in the disc between its memories: none is drawn there.
+    pointer('pointerdown', canvas, { button: 0, clientX: GAP[0], clientY: GAP[1] }); pointer('pointermove', window, { clientX: GAP[2], clientY: GAP[3] }); pointer('pointerup', window, { clientX: GAP[2], clientY: GAP[3] })
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2)
+    noActions()
+    expect(dim()).toBeNull()
+    await act(async () => { answer({ status: 'ready', layout: 'L1', count: 0 }) })
+    expect(screen.queryByTestId('memory-graph-counting')).toBeNull()
+    expect(screen.queryByText(/selected/)).toBeNull()
+    expect(dim()).toBeNull()
+  })
+
+  it('leaves nothing selected when a second box\'s count gives up', async () => {
+    const { canvas } = await secondBox()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    dragTo(canvas); lift()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByTestId('memory-graph-counting')).toBeTruthy()
+    await act(async () => { await vi.advanceTimersByTimeAsync(SELECT_GIVE_UP_MS) })
+    expect(screen.queryByTestId('memory-graph-counting')).toBeNull()
+    noActions()
+    expect(dim()).toBeNull()
+  })
+
+  it('keeps the pick, its actions and its dim while the same box is counted again over a swap', async () => {
+    const at = (layout: string) => ({ status: 'ready', layout, nodes: NODES, cursor: null })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.0') as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'B1.0', count: 2 } as never)
+    renderTab()
+    await drawn()
+    dragTo(screen.getByTestId('memory-graph-canvas')); lift()
+    await screen.findByText('2 selected')
+    // A write elsewhere placed a row: the same build, so the kept box is counted again.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1' } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.1') as never)
+    let answer: (v: unknown) => void = () => {}
+    vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalledTimes(2), LAZY_INIT)
+    // The recount is asked from an effect: wait for the render that shows it, which holds until `answer`.
+    expect(await screen.findByTestId('memory-graph-counting', {}, LAZY_INIT)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show in Memories' })).toBeTruthy()
+    expect(dim()!.children).toHaveLength(4)
+    await act(async () => { answer({ status: 'ready', layout: 'B1.1', count: 3 }) })
+    await screen.findByText('3 selected')
+    expect(dim()!.children).toHaveLength(4)
+  })
+
+  it('clears a kept box when a swap of the same build draws its discs at another shift', async () => {
+    // Two topics side by side; the next picture grows the second until the two discs
+    // would overlap, so the packing shifts both.
+    const discs = (r1: number) => [{ id: 0, x: -30, y: 0, r: 20, count: 2, label: 'left' }, { id: 1, x: 30, y: 0, r: r1, count: 1, label: 'right' }]
+    const rows = [node('aa', 'fact', -30, 0), { ...node('bb', 'lesson', 30, 0), cluster: 1 }, node('cc', 'episode', -30, 10, 0.1)]
+    const at = (layout: string) => ({ status: 'ready', layout, nodes: rows, cursor: null })
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.0', clusters: discs(20) } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.0') as never)
+    vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'B1.0', count: 2 } as never)
+    renderTab()
+    await drawn()
+    dragTo(screen.getByTestId('memory-graph-canvas')); lift()
+    await screen.findByText('2 selected')
+    expect(dim()).toBeTruthy()
+    // A write elsewhere grew the second topic: the same build, its discs moved apart.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(), layout: 'B1.1', clusters: discs(50) } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.1') as never)
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    // The dim drawn over the old places no longer lies over what the box selects: it goes, uncounted.
+    await waitFor(() => expect(screen.queryByText('2 selected')).toBeNull(), LAZY_INIT)
+    expect(dim()).toBeNull()
+    expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays on the graph through a zoom and a pan', async () => {
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
+    renderTab()
+    const g = await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    dragTo(canvas); lift()
+    await screen.findByText('2 selected')
+    const at = edges(), k = g.view.k
+    // A zoom around the canvas's corner: every edge moves away from it by the zoom's factor.
+    wheel(canvas, { deltaY: -20, clientX: 0, clientY: 0 }, true)
+    const by = g.view.k / k
+    expect(by).toBeGreaterThan(1)
+    const zoomed = edges()
+    expect(Math.abs(zoomed.left - at.left * by)).toBeLessThanOrEqual(1)
+    expect(Math.abs(zoomed.right - at.right * by)).toBeLessThanOrEqual(1)
+    expect(Math.abs(zoomed.bottom - at.bottom * by)).toBeLessThanOrEqual(1)
+    // A pan: the far edges move with the drawing, by what the camera moved.
+    const x = g.view.x, y = g.view.y
+    wheel(canvas, { deltaX: 30, deltaY: 20 })
+    const dx = g.view.x - x, dy = g.view.y - y
+    expect(Math.abs(dx) + Math.abs(dy)).toBeGreaterThan(0)
+    const panned = edges()
+    expect(Math.abs(panned.right - (zoomed.right + dx))).toBeLessThanOrEqual(1)
+    expect(Math.abs(panned.bottom - (zoomed.bottom + dy))).toBeLessThanOrEqual(1)
+    expect(screen.getByText('2 selected')).toBeTruthy()
+  })
+
+  it('goes with the count when the search changes', async () => {
+    vi.mocked(api.memoryGraphSelect).mockResolvedValue({ status: 'ready', layout: 'L1', count: 2 } as never)
+    renderTab()
+    await drawn()
+    dragTo(screen.getByTestId('memory-graph-canvas')); lift()
+    await screen.findByText('2 selected')
+    expect(dim()).not.toBeNull()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
+    await waitFor(() => expect(screen.queryByText('2 selected')).toBeNull())
+    expect(dim()).toBeNull()
+  })
+})
+
+// A phone held sideways shows less than the canvas's usual least height.
+describe('the canvas on a short screen', () => {
+  const tall = async (inView: number) => {
+    const was = window.innerHeight
+    Object.defineProperty(window, 'innerHeight', { value: inView, configurable: true })
+    onTestFinished(() => { Object.defineProperty(window, 'innerHeight', { value: was, configurable: true }) })
+    renderTab()
+    await drawn()
+    return screen.getByTestId('memory-graph-canvas').style.height
+  }
+
+  it('fits in view, so the count at its top and the controls at its bottom show together', async () => {
+    expect(await tall(390)).toBe('358px')
+  })
+
+  it('is never shorter than the controls need', async () => {
+    expect(await tall(200)).toBe('240px')
+  })
+
+  it('keeps its usual least height where that fits', async () => {
+    expect(canvasFloor(900)).toBe(MIN_CANVAS)
+    expect(canvasFloor(452)).toBe(MIN_CANVAS)
+    expect(canvasFloor(451)).toBe(419)
+    // A page that reports no height (not laid out) keeps the usual one.
+    expect(canvasFloor(0)).toBe(MIN_CANVAS)
+    expect(CONTROLS_BOX({ width: 400, height: 240 }, true).height).toBeLessThanOrEqual(240)
+  })
+
+  it('keeps labels off the touch controls corner: one column of four 44 px buttons and their border, 12 px in', () => {
+    const box = CONTROLS_BOX({ width: 400, height: 240 }, true)
+    const across = 12 + 44 + 2, down = 12 + 4 * 44 + 2
+    expect(box.x).toBeLessThanOrEqual(400 - across)
+    expect(box.y).toBeLessThanOrEqual(240 - down)
+    // No wider than the 2x2 block's box was: the column covers no more dots across.
+    expect(box.width).toBeLessThan(12 + 2 * 44 + 2)
+    expect(box.x + box.width).toBeGreaterThanOrEqual(400)
+    expect(box.y + box.height).toBeGreaterThanOrEqual(240)
+  })
+})
+

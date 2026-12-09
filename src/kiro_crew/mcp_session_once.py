@@ -1,8 +1,8 @@
 """Post a session-control call once per tool call, across lost replies.
 
-Used by every session tool whose call opens a session or delivers something:
-``session_create``, ``session_send`` (both also with ``crew``), ``session_fork``,
-``session_broadcast``, ``session_continue``, ``session_set_note`` and
+Used by every session tool whose call opens a session, delivers something or re-runs
+a turn: ``session_create``, ``session_send`` (both also with ``crew``), ``session_fork``,
+``session_broadcast``, ``session_continue``, ``session_retry``, ``session_set_note`` and
 ``work_dispatch``'s create and seed. The gateway can finish such a call after the
 client stopped waiting for its reply. Each call therefore carries one request id,
 the post is repeated under that id while the reply is lost, and the gateway answers

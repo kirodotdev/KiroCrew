@@ -470,6 +470,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _reset_crew_workers_cache,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -516,6 +517,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_first_sight_measure,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
+    _reset_handed_mcp_path_dirs,
     _reset_live_broker_manager,
     _reset_managed_server_tool_spellings,
     _reset_mcp_folder_scope_folders,
@@ -545,6 +547,9 @@ from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_remote_crew_versions,
+)
+from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_required_harness_session_picks,
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
@@ -587,6 +592,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
     _forget_not_a_pull_request_answers,
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,

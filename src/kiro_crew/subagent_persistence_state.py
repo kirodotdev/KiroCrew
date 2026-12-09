@@ -94,6 +94,7 @@ def create_agent_folder(
     app="",
     execution_context=None,
     backend=None,
+    require=(),
     depth=None,
     silent=False,
 ) -> Path:
@@ -133,6 +134,10 @@ def create_agent_folder(
         # The per-spawn backend, so a continuation after a restart resumes the
         # conversation on the harness that holds it. Absent = the default.
         **({"backend": backend} if isinstance(backend, str) else {}),
+        # The harness guarantees the run requires, beside its backend: a continue
+        # re-checks that backend against them. Absent = not required, so an older
+        # row reads as it always did.
+        **({"require": [str(r) for r in require]} if require else {}),
         # The lineage depth, so a continuation after a restart carries it back
         # into admission instead of restarting the count. Absent = unknown.
         **({"depth": depth} if type(depth) is int else {}),

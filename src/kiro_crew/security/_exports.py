@@ -531,6 +531,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "crew_home_prefixes",
     "dataclass",
     "datetime",
+    "default_effective_denied",
     "diagnose_oauth_url_credential",
     "edition_denied_rules",
     "enabled_rule_ids",

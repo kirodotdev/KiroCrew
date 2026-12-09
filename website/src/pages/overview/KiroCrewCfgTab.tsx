@@ -158,9 +158,11 @@ function useDirtyTrack<T>(value: T) {
   return { ok, markDirty }
 }
 
-function CfgRow({ label, hint, ok, children }: { label: string; hint?: string; ok: boolean; children: React.ReactNode }) {
+/** `settingId` is the row's Settings search id (settingsManual.ts): its anchor
+ *  for the search's deep-link highlight. */
+function CfgRow({ label, hint, ok, settingId, children }: { label: string; hint?: string; ok: boolean; settingId?: string; children: React.ReactNode }) {
   return (
-    <div className={rowCls}>
+    <div className={rowCls} data-setting-id={settingId}>
       <span className="text-muted inline-flex items-center gap-1">{label} {hint && <InfoTip text={hint} />}</span>
       <div className="flex items-center gap-1.5">
         {children}
@@ -170,12 +172,12 @@ function CfgRow({ label, hint, ok, children }: { label: string; hint?: string; o
   )
 }
 
-function CfgSelect({ label, path, value, options, hint, labels, onSave }: { label: string; path: string; value: string; options: string[]; hint?: string; labels?: Record<string, string>; onSave: (p: string, v: string) => void }) {
+function CfgSelect({ label, path, value, options, hint, labels, settingId, onSave }: { label: string; path: string; value: string; options: string[]; hint?: string; labels?: Record<string, string>; settingId?: string; onSave: (p: string, v: string) => void }) {
   const [local, setLocal] = useState(value)
   const { ok, markDirty } = useDirtyTrack(value)
   useEffect(() => { setLocal(value) }, [value])
   return (
-    <CfgRow label={label} hint={hint} ok={ok}>
+    <CfgRow label={label} hint={hint} ok={ok} settingId={settingId}>
       {/* The trigger is a <button>, so the row's visible label is threaded in
           as the accessible name (matches CfgNumber's aria-label={label}).
           `className` restores this table's compact geometry: the shared trigger
@@ -194,7 +196,7 @@ function CfgSelect({ label, path, value, options, hint, labels, onSave }: { labe
   )
 }
 
-function CfgNumber({ label, path, value, suffix, min, max, hint, onSave }: { label: string; path: string; value: number; suffix?: string; min?: number; max?: number; hint?: string; onSave: (p: string, v: number) => void }) {
+function CfgNumber({ label, path, value, suffix, min, max, hint, settingId, onSave }: { label: string; path: string; value: number; suffix?: string; min?: number; max?: number; hint?: string; settingId?: string; onSave: (p: string, v: number) => void }) {
   const ime = useImeGuard()
   const [local, setLocal] = useState(String(value))
   const { ok, markDirty } = useDirtyTrack(value)
@@ -208,7 +210,7 @@ function CfgNumber({ label, path, value, suffix, min, max, hint, onSave }: { lab
     if (n !== value) { markDirty(); setErr(''); onSave(path, n) }
   }
   return (
-    <CfgRow label={label} hint={hint} ok={ok && !err}>
+    <CfgRow label={label} hint={hint} ok={ok && !err} settingId={settingId}>
       <input type="number" aria-label={label} min={min} max={max} placeholder={min !== undefined && max !== undefined ? `${min}–${max}` : undefined}
         className={`${inputCls} text-right ${err ? 'border-danger' : ''}`}
         value={local}
@@ -542,14 +544,13 @@ export function AgentRunSettings() {
       {provider.capabilities.warmPool && (
       <Card>
         <CardTitle><Flame className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.warm_pool')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.warm_pool_description')} /></CardTitle>
-        <p className="text-muted text-[12px] mb-2">{i18nT('pages.overview.kiroCrewCfgTab.warm_pool_save_note')}</p>
         {/* No hand-off: the Subagent Settings card above may hold an unsaved
             draft, and a hand-off to the chat would navigate away from it. */}
         <ErrorNotice message={saveErr} variant="inline" />
         <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
-          <CfgNumber key={`poolsize-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_size')} path="session.pool_size" value={cfg.session.pool_size ?? 0} min={0} max={10} hint={i18nT('pages.overview.kiroCrewCfgTab.number_of_pre_spawned_processes_0_disables')} onSave={save} />
-          <CfgSelect key={`poolagent-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_agent')} path="session.pool_agent" value={cfg.session.pool_agent ?? ''} options={['', ...Object.keys(cfg.agents)]} labels={{'': cfg.default_agent ? i18nT('pages.overview.kiroCrewCfgTab.pool_agent_default_option', { name: cfg.default_agent }) : `(${i18nT('pages.overview.kiroCrewCfgTab.default_agent')})`}} hint={i18nT('pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent')} onSave={save} />
-          <CfgNumber key={`poolttl-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_ttl')} path="session.pool_ttl_secs" value={cfg.session.pool_ttl_secs} suffix={i18nT('pages.hooksPage.s')} min={0} max={7200} hint={i18nT('pages.overview.kiroCrewCfgTab.max_age_for_pooled_processes_0_disables_expiry')} onSave={save} />
+          <CfgNumber key={`poolsize-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_size')} settingId="agent.kept-ready" path="session.pool_size" value={cfg.session.pool_size ?? 0} min={0} max={10} hint={i18nT('pages.overview.kiroCrewCfgTab.number_of_pre_spawned_processes_0_disables')} onSave={save} />
+          <CfgSelect key={`poolagent-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_agent')} settingId="agent.uses-bot" path="session.pool_agent" value={cfg.session.pool_agent ?? ''} options={['', ...Object.keys(cfg.agents)]} labels={{'': cfg.default_agent ? i18nT('pages.overview.kiroCrewCfgTab.pool_agent_default_option', { name: cfg.default_agent }) : `(${i18nT('pages.overview.kiroCrewCfgTab.default_agent')})`}} hint={i18nT('pages.overview.kiroCrewCfgTab.agent_for_pool_processes_empty_uses_default_agent')} onSave={save} />
+          <CfgNumber key={`poolttl-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.pool_ttl')} settingId="agent.retire-after" path="session.pool_ttl_secs" value={cfg.session.pool_ttl_secs} suffix={i18nT('pages.hooksPage.s')} min={0} max={7200} hint={i18nT('pages.overview.kiroCrewCfgTab.max_age_for_pooled_processes_0_disables_expiry')} onSave={save} />
         </div>
       </Card>
       )}
@@ -596,14 +597,13 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
   return (
     <Card>
       <CardTitle><Bot className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.subagent_settings')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.controls_how_many_subagents_can_run_concurrently')} /></CardTitle>
-      <p className="text-muted text-[12px] mb-2">{i18nT('pages.overview.kiroCrewCfgTab.subagent_save_note')}</p>
       <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
-        <label htmlFor="subagent-max-turns" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
+        <label htmlFor="subagent-max-turns" data-setting-id="agent.max-turns-per-subagent" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
           <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100')} /></span>
           <input id="subagent-max-turns" aria-label={i18nT('pages.overview.kiroCrewCfgTab.max_turns_per_subagent')} type="number" min={1} max={1000} value={maxTurns} onChange={e => setMaxTurns(parseInt(e.target.value) || 1)}
             className="w-20 px-2 py-1 rounded border border-border bg-bg-elevated text-text font-mono text-[13px] text-right" />
         </label>
-        <label htmlFor="subagent-max-concurrent" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
+        <label htmlFor="subagent-max-concurrent" data-setting-id="agent.max-concurrent-subagents" className="flex justify-between items-center gap-3 py-1.5 border-b border-border text-sm">
           <span className="text-muted inline-flex items-center gap-1">{i18nT('pages.overview.kiroCrewCfgTab.max_concurrent_subagents')} <InfoTip text={i18nT('pages.overview.kiroCrewCfgTab.maximum_subagents_running_at_once', { cap: hardCap })} /></span>
           <span className="inline-flex items-center gap-2">
             {maxSubs === 0 && <span className="text-[11px] text-muted">{i18nT('pages.overview.kiroCrewCfgTab.auto')}</span>}

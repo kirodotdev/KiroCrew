@@ -147,6 +147,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     reset_search_ref_resolver_for_tests,
     snippet_needle_tiers,
     snippet_needles,
+    spelling_is_bounded,
     split_query_operators,
     split_title_scope,
     tiered_first_hit,

@@ -144,6 +144,7 @@ class _ChatSlot:
         "_fork_title_spent",
         "_summary_in_flight",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
         "_last_stop_reason",
         "_created_by",
@@ -502,6 +503,7 @@ class _ChatSlot:
     _summary_in_flight: bool
     _detail_render_lock: asyncio.Lock
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
@@ -1385,7 +1387,8 @@ class _ChatSlot:
         a re-pin would be a display that names the wrong model, and there are
         too many writers to keep an explicit reset at each one.
 
-        DISPLAY only. This is never a write source: the pin is deliberately
+        Read for display and for the model a turn's usage row names
+        (``turn_stats``). This is never a write source: the pin is deliberately
         KEPT when withheld (it is inert and self-heals on re-upgrade), and the
         pin-to-agent row writes ``slot.model`` itself.
         """

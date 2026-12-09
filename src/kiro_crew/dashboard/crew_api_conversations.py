@@ -13,8 +13,11 @@ is a dashboard chat.
 
 What these routes serve:
 
-* The machine owner alone, as ``POST /v1/responses`` does. A Shared Crew teammate, an
-  app credential and an internal caller get ``403 owner_only`` before a record is read.
+* The machine owner, and an app credential of local authorization whose scope the
+  route's row in ``crew_api_scopes`` admits. Each reaches only its own conversations:
+  the owner the owner's, an app the ones its own grant made, here or by a turn that
+  started one. Any other conversation reads as an id nobody has. A Shared Crew
+  teammate and an internal caller get ``403 owner_only`` before a record is read.
 * ``POST /v1/conversations``: a conversation with no turn in it. ``items`` must be
   empty. ``Idempotency-Key`` is read (``crew_api_idempotency``).
 * ``GET /v1/conversations/{conversation_id}``: the conversation, with ``crew.status``
@@ -34,7 +37,7 @@ What these routes serve:
 
 Who a record belongs to is its ``created_by_grant``, written here from the caller the
 route verified: ``None`` for the machine owner, the grant's id for an app credential
-once a route serves one. Every read and every change names its caller
+(:func:`caller_of`). Every read and every change names its caller
 (:class:`Caller`), and a record of another caller reads as absent. ``model`` is a
 label for ``GET`` to show. It is never what a turn is allowed by: each turn's own
 ``model`` is judged when that turn is asked for.
@@ -91,6 +94,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     is_conversation_id,
     is_response_id,
 )
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -140,8 +144,24 @@ class Caller:
     grant: str | None
 
 
-#: The machine owner. No route serves another caller yet.
+#: The machine owner.
 OWNER: Final = Caller(None)
+
+
+def caller_of(request: web.Request) -> Caller:
+    """Whose records the request reaches: its app credential's grant, else the owner's."""
+    credential = request.get(CREDENTIAL_KEY)
+    return OWNER if credential is None else Caller(credential.grant_id)
+
+
+async def refused(request: web.Request, operation: str) -> web.Response | None:
+    """The refusal of a caller that is neither the machine owner nor an app credential.
+
+    The owner gate has already judged an app credential by its route's row.
+    """
+    if request.get(CREDENTIAL_KEY) is not None:
+        return None
+    return await _host_owner_refusal(request, operation)
 
 
 def _is_int(value: Any) -> bool:
@@ -617,7 +637,7 @@ async def audit(request: web.Request, operation: str, resources: str) -> None:
 
 
 async def _create(request: web.Request) -> web.StreamResponse:
-    denied = await _host_owner_refusal(request, CREATE_OPERATION)
+    denied = await refused(request, CREATE_OPERATION)
     if denied is not None:
         return denied
     try:
@@ -638,8 +658,10 @@ async def _create(request: web.Request) -> web.StreamResponse:
 
 async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
+    # shortcut: nothing limits how many conversations one caller keeps; give a grant a
+    # limit when apps other than the owner's own are served.
     try:
-        record = await asyncio.to_thread(store.create, metadata, OWNER)
+        record = await asyncio.to_thread(store.create, metadata, caller_of(request))
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not recorded: %s", type(exc).__name__)
         return unavailable(request)
@@ -648,13 +670,13 @@ async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Respon
 
 
 async def _read(request: web.Request) -> web.Response:
-    denied = await _host_owner_refusal(request, READ_OPERATION)
+    denied = await refused(request, READ_OPERATION)
     if denied is not None:
         return denied
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        record = await asyncio.to_thread(store.load, conversation_id, OWNER)
+        record = await asyncio.to_thread(store.load, conversation_id, caller_of(request))
     except OSError:
         return unavailable(request)
     # The id is the caller's text until it has this gateway's shape.
@@ -666,7 +688,7 @@ async def _read(request: web.Request) -> web.Response:
 
 
 async def _update(request: web.Request) -> web.StreamResponse:
-    denied = await _host_owner_refusal(request, UPDATE_OPERATION)
+    denied = await refused(request, UPDATE_OPERATION)
     if denied is not None:
         return denied
     try:
@@ -685,7 +707,9 @@ async def _updated(request: web.Request, metadata: dict[str, Any]) -> web.Respon
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        record = await asyncio.to_thread(store.set_metadata, conversation_id, OWNER, metadata)
+        record = await asyncio.to_thread(
+            store.set_metadata, conversation_id, caller_of(request), metadata
+        )
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not updated: %s", type(exc).__name__)
         return unavailable(request)
@@ -709,12 +733,13 @@ async def busy_is_callers(store: ConversationStore, conversation_id: str, caller
 
 
 async def _delete(request: web.Request) -> web.Response:
-    denied = await _host_owner_refusal(request, DELETE_OPERATION)
+    denied = await refused(request, DELETE_OPERATION)
     if denied is not None:
         return denied
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     responses: ResponseStore = request.app[STORE_KEY]
     conversation_id = request.match_info["conversation_id"]
+    caller = caller_of(request)
     if not is_conversation_id(conversation_id):
         await audit(request, DELETE_OPERATION, "conversation=invalid found=no")
         return missing(request)
@@ -722,7 +747,7 @@ async def _delete(request: web.Request) -> web.Response:
     # starts in a conversation that is being deleted.
     if not store.claim(conversation_id):
         try:
-            mine = await busy_is_callers(store, conversation_id, OWNER)
+            mine = await busy_is_callers(store, conversation_id, caller)
         except OSError as exc:
             logger.warning("Crew API conversation was not read: %s", type(exc).__name__)
             return unavailable(request)
@@ -736,11 +761,10 @@ async def _delete(request: web.Request) -> web.Response:
             request_id_for(request),
         )
     try:
-        try:
-            deleted = await asyncio.to_thread(store.delete, conversation_id, OWNER, responses)
-        except OSError as exc:
-            logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
-            return unavailable(request)
+        deleted = await asyncio.to_thread(store.delete, conversation_id, caller, responses)
+    except OSError as exc:
+        logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
+        return unavailable(request)
     finally:
         store.release(conversation_id)
     await audit(
@@ -755,15 +779,15 @@ async def _delete(request: web.Request) -> web.Response:
     )
 
 
-#: POST /v1/conversations/{conversation_id}. The same two checks as the routes below.
-api_conversation_update = owner_route(_update, UPDATE_OPERATION)
+#: POST /v1/conversations/{conversation_id}. The same checks as the routes below.
+api_conversation_update = owner_route(_update, UPDATE_OPERATION, app_route=("POST", READ_PATH))
 
-#: DELETE /v1/conversations/{conversation_id}. The same two checks.
-api_conversation_delete = owner_route(_delete, DELETE_OPERATION)
+#: DELETE /v1/conversations/{conversation_id}. The same checks.
+api_conversation_delete = owner_route(_delete, DELETE_OPERATION, app_route=("DELETE", READ_PATH))
 
-#: POST /v1/conversations. Served by the owner gate, then by the machine-owner check
-#: in the handler.
-api_conversation_create = owner_route(_create, CREATE_OPERATION)
+#: POST /v1/conversations. An app credential is judged by its route's row, every other
+#: caller by the owner gate and then by the machine-owner check in the handler.
+api_conversation_create = owner_route(_create, CREATE_OPERATION, app_route=("POST", CREATE_PATH))
 
-#: GET /v1/conversations/{conversation_id}. The same two checks.
-api_conversation_read = owner_route(_read, READ_OPERATION)
+#: GET /v1/conversations/{conversation_id}. The same checks.
+api_conversation_read = owner_route(_read, READ_OPERATION, app_route=("GET", READ_PATH))

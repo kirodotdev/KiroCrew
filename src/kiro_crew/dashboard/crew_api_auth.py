@@ -119,6 +119,15 @@ APP_SERVED_ROUTES: Final = frozenset(
     {
         ("GET", "/v1/models"),
         ("POST", "/v1/responses"),
+        ("GET", "/v1/responses/{response_id}"),
+        ("GET", "/v1/responses/{response_id}/input_items"),
+        ("POST", "/v1/responses/{response_id}/cancel"),
+        ("POST", "/v1/conversations"),
+        ("GET", "/v1/conversations"),
+        ("GET", "/v1/conversations/{conversation_id}"),
+        ("POST", "/v1/conversations/{conversation_id}"),
+        ("DELETE", "/v1/conversations/{conversation_id}"),
+        ("GET", "/v1/conversations/{conversation_id}/items"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
@@ -319,7 +328,9 @@ async def judge_app_credential(
     request["is_dashboard_user"] = False
     request[crew_api_scopes.CREDENTIAL_KEY] = found
     key = crew_api_scopes.route_key(request)
-    refusal = crew_api_scopes.refusal_for(key, found.scopes, app_owner_only_routes())
+    refusal = crew_api_scopes.refusal_for(
+        key, found.scopes, app_owner_only_routes(), found.entitlements
+    )
     if refusal is None and key not in APP_SERVED_ROUTES:
         refusal = crew_api_scopes.Refusal("owner_only", APP_CREDENTIAL_REFUSED, NO_APP_ROUTE)
     # Last, so a paused grant is told grant_paused only where it would be let in, and

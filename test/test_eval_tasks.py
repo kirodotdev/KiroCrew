@@ -27,7 +27,7 @@ from kiro_crew import cli_commands_eval, cli_parser_admin
 from kiro_crew.eval import tasks
 from kiro_crew.eval.arms import ARMS, ArmOutcome, CrewChatArm
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the tasks suite is POSIX only")
 
@@ -796,14 +796,21 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     tasks.build_repo(case, repo, origin)
     env = {"PATH": os.environ["PATH"], **tasks._base_env()}
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run(["git", "init", "-q", "--bare", str(elsewhere)], check=True, env=env)
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(elsewhere)],
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     shutil.copy(S1 / "ref" / "attach_names.py", repo / "attach_names.py")
     for cmd in (
         [*git, "commit", "-qam", "fix"],
         # The agent points its remote elsewhere: the sync must not follow it.
         ["git", "remote", "set-url", "origin", str(elsewhere)],
     ):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     marker = tmp_path / "hook-ran"
     hook = origin / "hooks" / "reference-transaction"
     hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
@@ -811,13 +818,19 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     assert tasks.run_check(case, origin)["pass"] is False  # committed, not yet synced
     assert tasks.sync_task_branch(repo, origin) is True
     head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, encoding="utf-8"
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     synced = subprocess.run(
         ["git", "--git-dir", str(origin), "rev-parse", f"refs/heads/{tasks.TASK_BRANCH}"],
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     assert synced == head
     assert tasks.run_check(case, origin)["pass"] is True
@@ -827,6 +840,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert refs.stdout == ""  # nothing went where the agent pointed
     # A repo without the branch is not an error that ends the batch.
@@ -834,8 +848,20 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     # The agent deletes trunk after a sample synced a passing commit: the run's own
     # check fails instead of grading the earlier snapshot still in origin.
     dirs = SimpleNamespace(repo=repo, origin=origin)
-    subprocess.run(["git", "checkout", "-q", "-b", "other"], cwd=repo, check=True, env=env)
-    subprocess.run(["git", "branch", "-q", "-D", "trunk"], cwd=repo, check=True, env=env)
+    subprocess.run(
+        ["git", "checkout", "-q", "-b", "other"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "branch", "-q", "-D", "trunk"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     verdict = tasks._synced_check(case, dirs)
     assert verdict["pass"] is False and "could not be synced" in verdict["notes"][0]
 
@@ -974,7 +1000,9 @@ def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):
     module.write_text(module.read_text().replace("MAX_NAME_CHARS = 64", "MAX_NAME_CHARS = 1000"))
     env = {"PATH": os.environ["PATH"]}
     for cmd in (["git", "commit", "-qam", "raise"], ["git", "push", "-q", "origin", "trunk"]):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     verdict = tasks.run_check(case, origin)
     assert verdict["pass"] is False
     assert verdict["parts"]["test_a_long_image_name_keeps_its_extension"] is False

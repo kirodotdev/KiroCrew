@@ -32,7 +32,12 @@ from typing import Any, BinaryIO, Optional
 from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
-from kiro_crew.env import mcp_runtime_path, pinned_gateway_spec_path, resolve_krb5_ccname
+from kiro_crew.env import (
+    hand_registered_path_dirs,
+    mcp_runtime_path,
+    pinned_gateway_spec_path,
+    resolve_krb5_ccname,
+)
 from kiro_crew.jsonl_util import rotate_jsonl_at
 from kiro_crew.mcp_gateway import agent_socket, backend_record, transport
 from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
@@ -896,6 +901,7 @@ class GatewayManager:
         # daemon folds it out of launch approvals as the rewriter does
         # (``hashing.gateway_path``). Computed before PATH is rewritten below.
         env[GATEWAY_PATH_ENV] = await asyncio.to_thread(gateway_path)
+        hand_registered_path_dirs(env)  # gatewayd composes no platform of its own
         # Repair the Kerberos ccache pointer for pooled MCP backends so a
         # long-lived background daemon's forked children inherit a usable
         # ticket for any credential-gated MCP server. Off the loop: it stats

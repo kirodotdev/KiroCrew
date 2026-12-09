@@ -113,17 +113,12 @@ duty cycle, while waiting interactive queries take priority. A full inference
 queue leaves new rows pending and permits keyword retrieval, so additional
 members do not create unbounded native work.
 
-Private V2 execution requires `agent.sandbox=auto` and working Linux/WSL namespaces
-or macOS outer Seatbelt. Native Windows, unconfined execution, unsupported MCP
-backends and Kiro internal delegation refuse private member turns with a reason.
-The owner can still manage memory in the dashboard. A member's memory store is
-chosen when the member is created and cannot be rebound afterwards. Existing
-members, including the default assistant selection, keep their declared V1
-memory after upgrading. To give a Bot private V2 memory, create a new crew
-member: new members receive V2 automatically, starting empty, and V1 stores
-remain available for an explicit copy of selected starting knowledge. Check the
-execution requirements above first. A V2 member never falls back to V1 on
-failure.
+A member's memory store is chosen when the member is created and cannot be
+rebound afterwards. Existing members, including the default assistant
+selection, keep their declared V1 memory after upgrading. To give a Bot private
+V2 memory, create a new crew member: new members receive V2 automatically,
+starting empty, and V1 stores remain available for an explicit copy of selected
+starting knowledge. A V2 member never falls back to V1 on failure.
 
 ## Install paths
 
@@ -645,7 +640,9 @@ step is required. The fixed install path is what makes all of that durable.
 Updates arrive through the app's updater described above (or **Check for
 updates** on the About page), which hands the package to `dpkg` / `rpm`. That needs root, so expect one
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
-manager doing the write, not the app. `sudo apt remove kirocrew` /
+manager doing the write, not the app. If that install fails, the app says so
+before it quits and shows the `sudo dpkg -i` / `sudo rpm -U` command that
+installs the downloaded package by hand. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 

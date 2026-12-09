@@ -718,10 +718,19 @@ async def api_session_control_stop(request: web.Request) -> web.Response:
 
 @_counted("retry")
 async def api_session_control_retry(request: web.Request) -> web.Response:
-    """POST /api/session-control/retry — re-run another session's failed last turn."""
+    """POST /api/session-control/retry — re-run another session's failed last turn.
+
+    A resend of the same ``request_id`` gets the first retry's reply rather than a
+    second run of the turn (``session_control_replay``): a retried turn that fails
+    again before the resend arrives would otherwise be retried twice.
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "retry", lambda: _retry(request))
+
+
+async def _retry(request: web.Request) -> web.Response:
     # No prewarm here, for the reason `api_session_control_stop` gives.
     state: DashboardState = request.app["state"]
     try:

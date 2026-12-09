@@ -3,8 +3,9 @@
  * Add Crew modal:
  *
  *   1. "My Crews" — the machines you can switch to from the top header: the
- *      connected/added instances and any in-progress cloud launch (a durable
- *      gateway job, drawn as a "Setting up" row). Cloud-launched crews are told
+ *      connected/added instances, any in-progress cloud launch (a durable
+ *      gateway job, drawn as a "Setting up" row) and your own relay Crews
+ *      (`PersonalRelayCrewRows`, "Private"). Cloud-launched crews are told
  *      apart from hand-added ones by correlating each SSM instance's target id
  *      with a launch job's `instance_id`, so cloud rows can offer the cloud
  *      lifecycle (Stop / Delete-by-tag) that a plain tunnel row cannot.
@@ -31,7 +32,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import SharedCrewsCards from '../../components/SharedCrewsCards'
+import SharedCrewsCards, { PersonalRelayCrewRows, usePersonalRelayCrews } from '../../components/SharedCrewsCards'
 import { subscribeRemoteCrewPanelAdd } from '../../components/remoteCrewsWindowStore'
 import {
   Server,
@@ -60,6 +61,7 @@ import {
 } from '../../utils/remoteCrew'
 import { Card, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import StatusNotice from '../../components/StatusNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -411,6 +413,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   }, [openAdd, disabled, addOpen, onAddClosed])
   // The relay answers every remote caller `instances_disabled`, and the switch is the host's own config.
   const { notOwner } = useViewerIsNotOwner()
+  // The person's own relay Crews are rows of My Crews, whose empty text waits for their list; Shared with me lists the rest.
+  const { crews: personalRelayCrews, settled: relayCrewsSettled, refresh: refreshRelayCrews } = usePersonalRelayCrews()
   // Any OTHER failure is a load error, not "you have no crews": rendering the
   // empty state over it would tell the user their crews are gone.
   // Both queries gate the crew list: a row's cloud-vs-manual identity comes from the
@@ -1257,16 +1261,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           <div className="flex items-center gap-2 text-text font-medium mb-1" data-setting-label={i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}>
             <Server className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.multi_instance_management_is_off')}
           </div>
-          <p className="text-[13px] text-muted mb-3">{i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')}</p>
           {restartPending && (
-            <div role="status" className="flex items-start gap-2 px-3 py-2 mb-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
+            <div role="status" className="flex items-start gap-2 px-3 py-2 mt-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
               <AlertTriangle size={14} className="lucide-inline mt-0.5 shrink-0" />
               <span><Trans i18nKey="pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels" components={{ cmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code> }} /></span>
             </div>
           )}
-          <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
-            <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
-          </Btn>
+          <div className="mt-3 flex items-center gap-1.5">
+            <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
+              <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
+            </Btn>
+            <InfoTip text={i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')} />
+          </div>
           <ErrorNotice message={actionErr} askAgent className="mt-2" />
         </Card>
         <SharedCrewsCards />
@@ -1498,11 +1504,11 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
 
       <CrewSection
         label={i18nT('pages.settings.remoteCrewPanel.my_crews')}
-        count={instances.length + launchRows.length}
+        count={instances.length + launchRows.length + personalRelayCrews.length}
         testId="remote-crew-my-crews"
         trailing={(
           <span className="flex items-center gap-2">
-            <Btn onClick={reloadInstances} aria-label={i18nT('pages.settings.instancesPanel.refresh')}><RefreshCw className="lucide-inline" /></Btn>
+            <Btn onClick={() => { reloadInstances(); refreshRelayCrews() }} aria-label={i18nT('pages.settings.instancesPanel.refresh')}><RefreshCw className="lucide-inline" /></Btn>
             <Btn primary onClick={() => setAddMode('choose')}>
               <Plus className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.add_crew')}
             </Btn>
@@ -1666,17 +1672,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   />
                 )
               })}
-              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && (
+              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && personalRelayCrews.length === 0 && relayCrewsSettled && (
                 <div className="text-[13px] text-muted py-1">{i18nT('pages.settings.remoteCrewPanel.no_crews')}</div>
               )}
             </div>
           )}
+          <PersonalRelayCrewRows crews={personalRelayCrews} />
           {confirmDeleteTag !== null && <p className="mt-2 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.delete_warning')}</p>}
           {confirmRemoveId !== null && <p className="mt-2 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.remove_warning')}</p>}
         </Card>
       </CrewSection>
 
-      <SharedCrewsCards />
+      <SharedCrewsCards pageListsPersonalCrews />
 
       <RemoteCrewSettingsSection instances={instances} defaultDestination={instancesQuery.data?.default_destination ?? ''} />
 

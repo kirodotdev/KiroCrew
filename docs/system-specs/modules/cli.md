@@ -423,6 +423,7 @@ choice blob makes the usage line unreadable.
 | `kirocrew crew-bundle [build\|plan] --crew NAME --out DIR [--allow PLAN]... [--source DIR]` | The crew bundle builder (`kiro_crew/crew_packaging/`, [cloud.md, "The crew bundle builder"](cloud.md#the-crew-bundle-builder)). Its registrar (`cli_parser_admin.register_crew_bundle_parser`) declares `+` as its only prefix character and collects every argument after the command name, so `main()` hands the whole line, option-first and `--help` included, to the builder's own parser with `prog` `kirocrew crew-bundle`, and exits with its status. `build`, the default verb, writes the reviewed bundle and prints `SMC_BUNDLE_JSON=<report>` last; `plan` writes the deny-by-default review template. A refusal is `refused: <reason>`, exit 2. An operator command, not an LLM-facing one, so it has no MCP twin |
 | `kirocrew security events` | Show recent SEL audit events (`-n N` for count, default 20; N must be 1 or more, so 0 or a negative exits 2 rather than reporting an empty log; `--until` keeps only entries before a relative age such as `2h` or an ISO 8601 instant). `--operation`, `--outcome`, `--source` and `--caller` keep only rows whose field equals the value; the order is time window, then field filters over at most the newest 50,000 rows, then `-n`. `--format jsonl\|csv` with `--out FILE` writes an export and a `FILE.manifest.json` holding the first and last chain hash. `--by-type` prints the count and stored bytes of each event type in the window instead of the events. See [sel.md](sel.md) |
 | `kirocrew security verify` | Verify SEL HMAC chain integrity |
+| `kirocrew security report [--out FILE]` | Write one point-in-time evidence file of the security facts (`cli_security_report.py`): the policy source and signature state, retention limits, the audit-chain state (`empty`, `intact`, `tampered` or `unverifiable`), the denied-rule counts and the trusted third-party apps, with a one-line summary per fact and an unkeyed SHA-256 manifest that shows an accidental change, not a deliberate one. An unreadable fact reads `unavailable` with the error's class (`config-defaults` when defaults stood in for its config section). It changes no security setting, makes no network call and records no audit event of its own (the platform boot each CLI command runs still records its agent-backend governance decisions); loading the config can still apply a pending migration to `config.json`, and opening the audit log creates its key on a home that never had one. Without `--out` it prints the JSON; `--out FILE` creates the file owner-only, refuses an existing name and removes a file it could not lock. It skips the member-store repair the other commands run first ([config.md](config.md)). An operator command with no MCP tool |
 | `kirocrew security deny-list` | Show active deny patterns. The built-in half follows the opt-out in `denied_commands.json` (`disable_all`, `disabled_ids`), read the same way as Settings > Security: enabled rules are listed as enforced, turned-off rules under their own heading as not enforced, and once anything is turned off a rule kept on by a floor or a governance-ceiling pin says so, and a turned-off rule kept on only by a profile pin is listed in its own section, since the gate enforces it only for sessions bound to that profile; with no opt-out every built-in rule is listed as enforced. The user-configured half lists only what the gate enforces: the text entries of `hooks.auto_deny_tools` (a non-list value enforces none, and the command says so; non-text entries are counted, not listed). The deny planes those patterns feed: [security.md](security.md) |
 | `kirocrew snapshot [output_dir]` | Create a .tar.gz snapshot of all Kiro Crew state, into `output_dir` or the data home's snapshots dir. A bare `list` or `ls` as `output_dir` is refused (exit 1, nothing written, a hint naming `--list`) unless a directory of that name already exists; a path spelling such as `./list` is taken as written |
 | `kirocrew snapshot --keep N` | Auto-prune to N most recent snapshots (default 7). Recency is the UTC stamp in the bundle name (`snapshot_order.newest_first`), not the file mtime, so an older bundle copied back in does not outrank the one just written; a name without a stamp falls back to its mtime. The bundle the run just wrote always holds the first kept slot, so a clock set back after a future-stamped run cannot prune it. A run whose bundle omits entries prunes only older bundles that record the same omission; see the retention note below |
@@ -4218,7 +4219,8 @@ the gateway serves or restores anything (`update_boot_apply`): the policy
 `apply_command`, the managed venv or the git route, as `kirocrew update` in a bounded
 child, then a re-exec. Nothing runs at shutdown, and a gateway the desktop app hosts
 skips it. A failure keeps the old version and shows `pending_apply_error`. The
-dashboard and desktop Restart buttons (`POST /api/restart`) are user restarts that
+dashboard and desktop Restart buttons (`POST /api/restart`; the desktop app's own
+stop and respawn asks `GET /api/restart` first) are user restarts that
 bring an armed update in: they take the pause, drain and fence, warn first while
 work is running (`kiro_crew.quiescence`: in-flight turns, queued messages, approval
 cards, a chat typed into within 15 minutes; one confirm, `force: true` only after
@@ -4407,11 +4409,12 @@ git config that names a command git would run, each with the checkout untouched
 - Topbar shows a `📦 v<version>` badge (the live `__version__`) — click to check and view changelog
 - If newer version found: badge turns into "📦 Update Available"
 - Clicking opens a dismissible changelog modal with rendered markdown and the
-  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). When a policy
-  command owns updates (`update_managed_by == "command"`, which the gateway
-  publishes on every provider check, "already latest" included), the modal shows
-  the policy note above the rows. The gateway switch reads the saved value each
-  time the modal opens.
+  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). The modal draws
+  only those switches, with no policy note: when a policy command owns updates
+  (`update_managed_by == "command"`, which the gateway publishes on every
+  provider check, "already latest" included), Settings → About explains the
+  update policy, where the update itself is offered. The gateway switch reads
+  the saved value each time the modal opens.
 - "Update Now" button: `POST /api/update` arms the update, which the next start
   applies before it serves anything. A 409 renders inline in the modal through
   `ErrorNotice`; on a voluntary update the notice offers "Ask the agent" (the

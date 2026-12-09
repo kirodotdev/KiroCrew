@@ -104,6 +104,9 @@ class KasProjectHooks(NamedTuple):
     blocked_path: str = ""
     #: The operating system's short reason *blocked_path* does not read, or ``""``.
     blocked_reason: str = ""
+    #: The folder's hooks fingerprint from the read *hooks* were listed from, which a
+    #: Turn on sends back (``project_hooks_consent.set_choice``).
+    fingerprint: str = ""
 
 
 def kas_project_hooks_state(
@@ -122,58 +125,72 @@ def kas_project_hooks_state(
     from kiro_crew.acp.kas_agents import agent_spec_absent
 
     # circular import: spec_hooks re-exports this module.
-    from kiro_crew.acp.session_mcp import _project_spec_path_for, project_agent_spec
+    from kiro_crew.acp.session_mcp import _project_spec_path_for
     from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.agent_sdk.project_hook_files import converted_project_hook_files
     from kiro_crew.config.paths import spec_dir_for
-    from kiro_crew.project_hooks_consent import SOURCE_KIRO_CLI, hooks_enabled
+    from kiro_crew.project_hooks_consent import (
+        SOURCE_KIRO_CLI,
+        folder_gate_state,
+        read_failure_reason,
+    )
 
     if not checkout:
+        return KasProjectHooks("")
+    # ONE read of the folder for the whole answer (state, blocked file, commands and
+    # the fingerprint a Turn on sends back), the decision the gate makes.
+    gate = folder_gate_state(checkout)
+    if gate is None:
         return KasProjectHooks("")
     agent_path = ""
     agent_hooks: tuple[tuple[str, str], ...] = ()
     if agent_spec_absent(spec_dir_for(agent_id), agent_id) and not kas_handed_mate_file(
         agent_id, checkout
     ):
-        declared, spec = project_agent_spec(agent_id, checkout)
-        if declared and isinstance(spec, dict) and spec.get("hooks"):
+        spec = gate.agents.get(agent_id)
+        if isinstance(spec, dict) and spec.get("hooks"):
             path = _project_spec_path_for(agent_id, checkout)
             agent_path = str(path) if path else ""
             agent_hooks = tuple(
                 (h.event, h.command) for h in spec_hooks._convert(agent_id, spec)[0]
             )
-    from kiro_crew.agent_sdk.project_hook_files import converted_project_hook_files
-    from kiro_crew.project_hooks_consent import folder_gate_state, read_failure_reason
-
-    # ONE read of the folder for the whole answer (state, blocked file, commands),
-    # the decision the gate makes. *hook_files* false: the session's harness does
-    # not fold the .kiro/hooks files in, so none are listed and none block.
-    gate = folder_gate_state(checkout) if hook_files else None
+    # *hook_files* false: the session's harness does not fold the .kiro/hooks files
+    # in, so none are listed and none block.
     files = (
         tuple((h.event, h.command) for h in converted_project_hook_files(checkout, gate.documents))
-        if gate
+        if hook_files
         else ()
     )
-    blocked = gate.blocked_path if gate else None
+    blocked = gate.blocked_path if hook_files else None
     # A folder whose hooks dir cannot be read lists no files, yet may be blocked.
     if not agent_hooks and not files and not agent_path:
         if not blocked:
             return KasProjectHooks("")
         return KasProjectHooks(
-            "blocked", ".kiro/hooks", (), blocked, read_failure_reason(checkout, blocked)
+            "blocked",
+            ".kiro/hooks",
+            (),
+            blocked,
+            read_failure_reason(checkout, blocked),
+            gate.fingerprint,
         )
     both = " and ".join(p for p in (agent_path, ".kiro/hooks" if files else "") if p)
     hooks = (*agent_hooks, *files)
     if blocked:
         return KasProjectHooks(
-            "blocked", both, hooks, blocked, read_failure_reason(checkout, blocked)
+            "blocked",
+            both,
+            hooks,
+            blocked,
+            read_failure_reason(checkout, blocked),
+            gate.fingerprint,
         )
-    enabled, source = (gate.enabled, gate.source) if gate else hooks_enabled(checkout)
-    if not enabled:
-        would = gate.would_block_path if gate else None
+    if not gate.enabled:
+        would = gate.would_block_path if hook_files else None
         reason = read_failure_reason(checkout, would) if would else ""
-        return KasProjectHooks("off", both, hooks, would or "", reason)
-    state = "kiro_cli" if source == SOURCE_KIRO_CLI else "on"
-    return KasProjectHooks(state, both, hooks)
+        return KasProjectHooks("off", both, hooks, would or "", reason, gate.fingerprint)
+    state = "kiro_cli" if gate.source == SOURCE_KIRO_CLI else "on"
+    return KasProjectHooks(state, both, hooks, fingerprint=gate.fingerprint)
 
 
 #: The session-key prefix of a cron turn's session. A scheduled cron turn never runs
@@ -295,6 +312,8 @@ async def person_turn_reprojects(
     fails closed), and only while no sub-agent work is *pending* on the session;
     with work pending the turn runs without the folder hooks, logged.
     """
+    from kiro_crew.agent_discovery import in_agents_dir_revision_scope
+
     # circular import: spec_hooks re-exports this module.
     from kiro_crew.agent_sdk import spec_hooks
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -327,6 +346,7 @@ async def person_turn_reprojects(
             return {}
         return _consented_kas_project_hooks(name, folder) or {}
 
+    @in_agents_dir_revision_scope
     def _folder_hooks() -> bool:
         from kiro_crew.acp.kas_subagent_targets import _spec_pre_tool_matchers
 

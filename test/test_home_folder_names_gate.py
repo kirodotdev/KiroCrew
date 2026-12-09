@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS = ("check_home_folder_names.py", "ratchet_scope.py")
 _BASE_ENV = "HOME_FOLDER_BASE_REF"
@@ -71,7 +73,11 @@ class TestAddedLinesOnly:
         for name in _SCRIPTS:
             shutil.copy(_REPO_ROOT / "scripts" / name, root / "scripts" / name)
         subprocess.run(
-            ["git", "init", "-q", "-b", "main"], cwd=root, check=True, capture_output=True
+            ["git", "init", "-q", "-b", "main"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return root
 
@@ -82,9 +88,19 @@ class TestAddedLinesOnly:
             target.write_bytes(body)
         else:
             target.write_text(body, encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
         subprocess.run(
-            ["git", "commit", "-qm", "change"], cwd=root, check=True, capture_output=True
+            ["git", "add", "-A"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        subprocess.run(
+            ["git", "commit", "-qm", "change"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -92,6 +108,7 @@ class TestAddedLinesOnly:
             check=True,
             capture_output=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     @staticmethod

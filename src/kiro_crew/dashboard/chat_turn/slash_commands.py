@@ -125,6 +125,7 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
             getattr(agent_cfg, "acp_backend", ""),
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except CrewmateHarnessUnavailable:
         # Only a pre-check: the turn goes on to the session start, which refuses
@@ -830,6 +831,17 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     f"Warning: Prompt `{name}` exceeds size limit ({MAX_PROMPT_BYTES // 1000}KB).",
                 )
                 state.push_slots_update()
+            elif status == "wrong_encoding":
+                # Its refusal, naming the file's encoding, came back as the chip.
+                sel().log_tool_invocation(
+                    session_key="",
+                    agent=slot.agent or "kirocrew",
+                    source="dashboard",
+                    tool_name="prompt_expansion",
+                    tool_kind="prompt",
+                    outcome="wrong_encoding",
+                    metadata={"mention": f"@{name}", "slot": slot.key, "via": "/prompts get"},
+                )
             else:
                 sel().log_tool_invocation(
                     session_key="",
@@ -959,6 +971,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     getattr(_agent_cfg, "acp_backend", ""),
                     backend_override=_pick,
                     crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
+                    required_pick=None,
                 )
             except CrewmateHarnessUnavailable:
                 # As in _slash_command_backend: the session start reports it.

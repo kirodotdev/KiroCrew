@@ -71,6 +71,8 @@ the main window (`runtime/gateway/user-restart.js`). It does not use the
 gateway's own `POST /api/restart`, whose in-place `os.execv` the supervisor
 cannot follow: liveness reads a slow rebind as a wedge and kills it, and on
 Windows the exec starts a new pid the app no longer tracks or stops on quit.
+The page asks first with `GET /api/restart`, which restarts nothing, so running
+work gets the same "Work is still running" dialog as every other restart.
 The row appears only in the main window, connected to a gateway this app spawned.
 Undo it with the failure dialog's Start Local Gateway or Settings → Developer.
 

@@ -776,6 +776,11 @@ async def api_onboarding_import_state(request: web.Request) -> web.Response:
         # while this fail-closed write refuses every exit from it.
         logger.exception("Onboarding import state update failed: config.json is unreadable")
         _audit(caller=caller, operation=operation, outcome="failed", error="config_unreadable")
+        # run_config_write has released the config lock. The refusal's notice
+        # links this note, so it must be in the bell when the person follows it.
+        from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+        await ring_for_refused_save(request.app.get("state"))
         return web.json_response(
             {"error": "request failed", "code": "config_unreadable"}, status=500
         )

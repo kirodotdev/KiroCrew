@@ -42,6 +42,7 @@ from kiro_crew.dashboard.handlers.worktree import (
     _worktree_probe_failure_is_empty_scope,
     api_worktree_create,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from kiro_crew.validation import FOLLOWUP_BRANCH_RE, is_valid_followup_branch
 
 
@@ -150,6 +151,7 @@ def _git(*args: str, cwd) -> None:
         text=True,
         encoding="utf-8",
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -548,6 +550,7 @@ class TestNoRepositoryCodeExecution:
             cwd=str(repo),
             capture_output=True,
             check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert marker.exists(), "harness is broken: the hook never fired even unguarded"
 
@@ -1304,6 +1307,7 @@ class TestResolveBaseRef:
                 text=True,
                 encoding="utf-8",
                 env=_fixture_git_env(),
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         monkeypatch.setattr(wt_mod, "_run_git", run_git)

@@ -4,20 +4,11 @@
  * its memories are drawn as, so the pills are the key). `off` keeps the row in
  * its place, greyed and not usable, while a dropped picture is read again.
  */
-import { Circle, Square, Triangle } from 'lucide-react'
 import { i18nT } from '../../../i18n/t'
 import { KindPills } from '../memoryPage/KindPills'
 import { SearchModeSwitch } from '../memoryPage/MemoryListParts'
 import type { KindTab, SearchMode } from '../memoryPage/memoryListView'
-
-// Filled, with a round stroke join, so the square and triangle corners are rounded
-// like the canvas marks (scripts/cosmos-rounded-marks.mjs).
-const MARK = { size: 10, strokeWidth: 3, fill: 'currentColor', strokeLinejoin: 'round', className: 'shrink-0 text-muted', 'aria-hidden': true } as const
-const KIND_MARKS: Partial<Record<KindTab, React.ReactNode>> = {
-  fact: <Circle {...MARK} />,
-  directive: <Square {...MARK} />,
-  episode: <Triangle {...MARK} />,
-}
+import { KIND_MARKS } from './GraphOverlay'
 
 export function GraphControls({ phone, hidden = false, off = false, mode, onMode, search, onSearch, kind, counts, onKind }: {
   phone: boolean
