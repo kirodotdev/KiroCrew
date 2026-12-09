@@ -666,6 +666,21 @@ def build_message(
                     # dropped; start it again from the block re-sent here.
                     if session_key:
                         self._forget_shown_lessons(session_key)
+                    _steering = _turn.steering_parts(
+                        agent=agent,
+                        project=project,
+                        context_groups=context_groups,
+                        model_window=model_window,
+                        steering_dirs=steering_dirs,
+                        essentials=_essentials,
+                        provider_type=provider_type,
+                        context_provider=context_provider,
+                        native_launch_sources=native_launch_sources,
+                        steering_off=steering_off,
+                    )
+                    # The ceiling counts what this message carries beside the lessons: the
+                    # rules, the minimal session context (the essentials included), the
+                    # member section and the steering resources, not the folder steering.
                     parts.extend(
                         _turn.lessons_parts(
                             self,
@@ -683,22 +698,17 @@ def build_message(
                                 if hook_result.action == ctx.HOOK_MODIFY
                                 else text[user_text_range[0] : user_text_range[1]]
                             ),
+                            held=_resume_rules
+                            + session_ctx
+                            + _resume_member
+                            + "".join(
+                                part
+                                for part in _steering
+                                if part.startswith(_turn._STEERING_RESOURCES_FRAME)
+                            ),
                         )
                     )
-                    parts.extend(
-                        _turn.steering_parts(
-                            agent=agent,
-                            project=project,
-                            context_groups=context_groups,
-                            model_window=model_window,
-                            steering_dirs=steering_dirs,
-                            essentials=_essentials,
-                            provider_type=provider_type,
-                            context_provider=context_provider,
-                            native_launch_sources=native_launch_sources,
-                            steering_off=steering_off,
-                        )
-                    )
+                    parts.extend(_steering)
             elif minimal_context:
                 parts.append(session_ctx)
             else:
