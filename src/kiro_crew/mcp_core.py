@@ -12,6 +12,7 @@ Tools:
     learn_list      — list one window of lessons, with the total
     learn_remove    — remove lessons by substring
     learn_update    — change one lesson's always/on_topic tier
+    pinned_memory   — pin, unpin or list the memories this chat pins
     task_run        — start the autonomous task runner
 """
 
@@ -53,7 +54,11 @@ from kiro_crew.history import (  # noqa: F401
 
 # Bound on the facade for mcp_core_parts/history.py: unbound, the mirror would
 # serve these from outside its family (pinned by test_mcp_core_facade.py).
-from kiro_crew.history_search import snippet_needle_tiers, tiered_first_hit  # noqa: F401
+from kiro_crew.history_search import (  # noqa: F401
+    fold_clusters,
+    snippet_needle_tiers,
+    tiered_first_hit,
+)
 from kiro_crew.knowledge.dedup import dedup_sweep
 from kiro_crew.knowledge.embedder import create_embedder_from_config
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
@@ -563,26 +568,45 @@ def _call_tool_body(name: str, raw_args: dict[str, Any]) -> "str | DeferredTool"
     return refuse_if_markerless(name, result)
 
 
+#: Upper bound on the text shown around a quote by ``_format_anchor``, per side.
+#: The dashboard stores 32 characters, so this only bounds longer stored context.
+_ANCHOR_CONTEXT_SHOWN = 40
+
+
 def _format_anchor(anchor: dict) -> str:
     """Format an anchor quote for the artifact_get_comments output.
 
     Short quotes (≤300 chars) are shown in full. Longer quotes are bookended
     with the first and last 100 chars plus an explicit TRUNCATED marker
-    (never ambiguous with literal user text). Offsets are always included
-    when available so the agent can locate the range in the document.
+    (never ambiguous with literal user text).
+
+    Offsets follow as ``chars a:b`` when stored. For prose they count the
+    rendered page text, not the source, so they cannot locate the quote in the
+    source on their own. Then the text just before and after the quote, as JSON
+    strings (they often hold newlines): that context is what tells a repeated
+    quote apart, the way a W3C TextQuoteSelector's prefix and suffix do.
     """
     quote = anchor.get("quote", "")
     start = anchor.get("start_offset")
     end = anchor.get("end_offset")
-    offset_info = ""
+    where = ""
     if start is not None and end is not None:
-        offset_info = f", chars {start}:{end}"
+        where = f", chars {start}:{end}"
+    context = ""
+    prefix = anchor.get("prefix")
+    suffix = anchor.get("suffix")
+    if isinstance(prefix, str) and prefix:
+        shown = prefix[-_ANCHOR_CONTEXT_SHOWN:]
+        context += f", before {json.dumps(shown, ensure_ascii=False)}"
+    if isinstance(suffix, str) and suffix:
+        shown = suffix[:_ANCHOR_CONTEXT_SHOWN]
+        context += f", after {json.dumps(shown, ensure_ascii=False)}"
     if len(quote) <= 300:
-        return f' [on: "{quote}"{offset_info}]'
+        return f' [on: "{quote}"{where}{context}]'
     head = quote[:100]
     tail = quote[-100:]
     omitted = len(quote) - 200
-    return f' [on: "{head}" [TRUNCATED: {omitted} chars omitted' f'{offset_info}] "{tail}"]'
+    return f' [on: "{head}" [TRUNCATED: {omitted} chars omitted{where}] "{tail}"{context}]'
 
 
 def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
@@ -698,6 +722,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _invalidate_api_base,
         _resolve_api_port,
         _socket_path_for,
+        session_identity_headers,
     )
     from kiro_crew.mcp_core_parts.governance import (  # noqa: F401
         _audit_governance_deny,

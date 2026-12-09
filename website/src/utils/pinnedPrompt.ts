@@ -1,8 +1,8 @@
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { mdImageDestToPath } from './fileTokens'
-import { pathBasename } from './pathBasename'
+import { displayBasename } from './pathBasename'
 import { type PasteBlock, expandAll } from './pasteTokens'
 import { withoutSessionSeed } from '../lib/crewSeed'
 
@@ -53,6 +53,19 @@ export const ROW_PAD_Y = 4
  * subsequent one uses the measured height.
  */
 export const DEFAULT_PINNED_CARD_H = 46.75
+
+/**
+ * Height of the sender's name above another person's card: the transcript
+ * byline's line (`leading-5`, 20px) plus the gap under it (`mb-0.5`, 2px), the
+ * values `SenderLine` in MessageByline draws with. The card measures its own
+ * byline and reports it inside its resting height; this is what the geometry
+ * uses where no card can be measured: the seed for a named card's resting
+ * height, and the hand-off of a row that shows no name of its own
+ * (`pinBylineLead` in usePinnedPrompt).
+ * shortcut: a fixed px value, off by the difference if the root font size is
+ * ever scaled; have the card report its byline height once that ships.
+ */
+export const PINNED_BYLINE_H = 22
 
 /**
  * Viewport Y of the hand-off line: the card's own resting TOP edge. A prompt pins
@@ -143,6 +156,13 @@ export function findPinnedPromptIdx(items: DisplayItem[], handoffIdx: number): n
   }
   return -1
 }
+
+/**
+ * The `idx` of a pinned prompt that is older than every loaded row: the
+ * slot-detail read's `prompt_above` (usePinnedPrompt). It names no row, so the
+ * transcript hides none for it and a jump to it pages older history in.
+ */
+export const PROMPT_ABOVE_IDX = -1
 
 /** Display index of the first prompt after `afterIdx`, or -1 if none. */
 export function findNextPromptIdx(items: DisplayItem[], afterIdx: number): number {
@@ -423,7 +443,7 @@ export function promptPreview(content: string): string {
     // A hair space anywhere else is the user's and falls to the whitespace
     // pass below like any other space (fork GPT review).
     .replace(/\u200a(?=\[attached_file \d+\])/g, '')
-    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => pathBasename(p))
+    .replace(/\[attached_file \d+\]\s*(\S+)\u200a?/g, (_m, p: string) => displayBasename(p))
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -593,6 +613,8 @@ export interface PinnedPromptState {
   raw: string
   full: string
   images: string[]
+  /** The row's meta. Its author stamp decides which side the card is drawn on. */
+  meta?: Record<string, unknown> | null
   bodyBeyondPreview: boolean
   push: number
   bannerH: number
@@ -634,6 +656,14 @@ export interface PinnedPromptState {
    * state only changes at the two edges where the marker flips.
    */
   stripUncovered?: boolean
+  /**
+   * The row's pinned mark (`data-message-pinned-mark`), which sits between the
+   * bubble and the strip, is under the card while the strip is still
+   * uncovered. The hosts write that stretch as the `strip` value of the marker,
+   * which re-shows the strip alone, so the covered mark stays hidden and out of
+   * the tab order. False when the row has no mark.
+   */
+  markCovered?: boolean
 }
 
 /** What the scroll recompute knows before any derivation is done. */
@@ -653,6 +683,8 @@ export interface PinnedPromptInput {
   maxH?: number
   /** See `PinnedPromptState.stripUncovered`. Recomputed every scroll frame. */
   stripUncovered?: boolean
+  /** See `PinnedPromptState.markCovered`. Recomputed every scroll frame. */
+  markCovered?: boolean
 }
 
 /**
@@ -672,16 +704,18 @@ export function nextPinnedPromptState(
   prev: PinnedPromptState | null,
   input: PinnedPromptInput,
 ): PinnedPromptState {
-  const { idx, ts, raw, pastes, meta, push, bannerH, liveH, maxH, stripUncovered } = input
+  const { idx, ts, raw, pastes, meta, push, bannerH, liveH, maxH, stripUncovered, markCovered } = input
   const sameMsg = prev !== null && prev.idx === idx && prev.raw === raw && prev.ts === ts
   if (sameMsg && prev.push === push && prev.bannerH === bannerH && prev.liveH === liveH
-    && prev.maxH === maxH && prev.stripUncovered === stripUncovered) return prev
+    && prev.maxH === maxH && prev.stripUncovered === stripUncovered
+    && prev.markCovered === markCovered) return prev
   // `liveH` DOES move every frame — that is the fold. It is carried on the
   // same-message path for exactly that reason, unlike `push`/`bannerH` which only
   // change when the geometry does. `stripUncovered` flips on a later frame of
   // the same pin (the strip slides under the resting card), so it rides here too,
-  // as does `maxH`, which moves when the pane or the dock does.
-  if (sameMsg) return { ...prev, push, bannerH, liveH, maxH, stripUncovered }
+  // as do `markCovered`, which flips a strip's height of scroll before it, and
+  // `maxH`, which moves when the pane or the dock does.
+  if (sameMsg) return { ...prev, push, bannerH, liveH, maxH, stripUncovered, markCovered }
   const { text, body: full, images } = derivePinnedPromptText(raw, pastes, meta)
   return {
     idx,
@@ -690,6 +724,7 @@ export function nextPinnedPromptState(
     raw,
     full,
     images,
+    meta,
     // By COMPARISON: a short multiline paste never clamps, so this flag is the
     // only thing that can reach its body.
     bodyBeyondPreview: full !== text,
@@ -698,6 +733,7 @@ export function nextPinnedPromptState(
     liveH,
     maxH,
     stripUncovered,
+    markCovered,
   }
 }
 

@@ -21,6 +21,12 @@ export interface ChatPaneProps {
    *  the earlier-messages row is hidden rather than shown inert. The optional ts
    *  anchors the destination near the pane's oldest message, not the newest. */
   onOpenFull?: (slot: string, anchorTs?: string, anchorMid?: string) => void
+  /** Shows another session in this pane's place (split view's own leaf). Only
+   *  then does a new session offer the Memory mode chip: a memory-mode switch
+   *  replaces the session, and the replacement must take the pane's place. */
+  onReplaceSession?: (slot: string) => void
+  /** Moves the host page's own unsent draft of a session the pane replaces to its replacement. */
+  carryHostDraft?: (from: string, next: string) => void
   /** The host declares the slot's agent server-pinned (member DM threads):
    *  the agent picker is not offered at all, instead of offering a control
    *  whose every selection the backend 409s. */
@@ -68,11 +74,25 @@ export interface ChatPaneProps {
    *  sets it (a Bot's chat on the Bots page): the key listens on the whole
    *  document, and the Sessions chat answers it itself. False closes the bar. */
   findInChat?: boolean
+  /** The element the history search draws into: the host's side panel tab,
+   *  so the search never covers this transcript. */
+  historySearchHost?: HTMLElement | null
+  /** Told when the history search opens (again on each ⌘F while open) and
+   *  closes, so the host can show the tab `historySearchHost` lives in. */
+  onHistorySearchOpenChange?: (open: boolean) => void
+  /** Handed the pane's own opener and closer for its history search on mount,
+   *  and null on unmount, so the host's Search button and side panel + menu
+   *  open the same search ⌘F does, and its Search tab's close button ends it. */
+  onHistorySearchOpener?: (open: (() => void) | null, close?: () => void) => void
   /** Suppress the "Session ready. Type a message to start." hint on an empty
    *  transcript. A host that is showing its own verdict about this thread
    *  above the pane (the Members page's "Couldn't reconnect" notice) sets it,
    *  so the pane does not say "go" one line under a host that says "broken". */
   hideEmptyHint?: boolean
+  /** Withhold the Sign in button on a signed-out (`auth_required`) row, so it
+   *  reads as text. Set where the single-chat page withholds it too (an
+   *  embedded or popout chat); every other pane offers it in place. */
+  noSignIn?: boolean
   /** ISO time of a fresh start on this thread. Rows written before it fold
    *  under one closed "Earlier conversation" divider the reader can open.
    *  Display only: the rows stay in the transcript. */
@@ -136,6 +156,13 @@ export interface ChatPaneProps {
    *  is a link that opens it, so the words that read as a destination are one;
    *  without it the line is plain text. Only meaningful with `crewmate`. */
   onOpenCrewWorkLog?: () => void
+  /** The host already knows, from data it holds at this render, that the
+   *  slot's transcript has messages (a roster row, a slot record). Only then
+   *  does the pane draw the transcript skeleton while its first page loads.
+   *  Default `false`: a chat that never talked, or one the host cannot vouch
+   *  for, opens exactly as before, with no placeholder that appears and then
+   *  vanishes. */
+  historyKnown?: boolean
   /** Reply threads on this pane's messages. Only a host presenting a
    *  crewmate's chat (the Members page) passes it; absent, the rows draw no
    *  thread footer and no "Reply in thread" action. */
@@ -150,7 +177,8 @@ export interface ChatPaneProps {
    *  emptied, while the host does not know which sessions exist (see
    *  `markdown/contexts.ts`), and it should hold only slots the handler can
    *  actually land on (`utils/sessionRoster.sessionTitleRoster`): a chip to a
-   *  destination the switch clears is worse than plain text. */
+   *  destination the switch clears is worse than plain text. `onSessionOpen`
+   *  alone also makes a fork's `↳ <parent>` tag open its parent. */
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string

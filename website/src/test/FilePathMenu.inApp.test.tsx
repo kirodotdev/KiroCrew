@@ -50,6 +50,7 @@ vi.mock('../utils/clipboard', () => ({
 }))
 
 import { api } from '../api/client'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -125,6 +126,7 @@ describe('FilePathMenu in-app rows', () => {
     expect(onFolderOpen).toHaveBeenCalledWith(PARENT_OF_FILE)
     // Neither in-app row touches the gateway's native opener.
     expect(api.revealPath).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('offers "Open in side panel" for a directory, opening that directory itself as a folder tab', async () => {
@@ -141,6 +143,7 @@ describe('FilePathMenu in-app rows', () => {
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFolderOpen).toHaveBeenCalledWith(DIR)
     expect(onFileOpen).not.toHaveBeenCalled()
+    await waitForMenuFocusRestore()
   })
 
   it('offers no in-app row for a directory when the host passes only a file opener', async () => {
@@ -162,6 +165,7 @@ describe('FilePathMenu in-app rows', () => {
     )
     fireEvent.click(item(OPEN_FOLDER()))
     expect(onFolderOpen).toHaveBeenCalledWith('C:\\Users\\me')
+    await waitForMenuFocusRestore()
   })
 
   it('offers no folder row for a path with no containing folder', async () => {
@@ -291,6 +295,7 @@ describe('path chip menu threads the renderer handlers', () => {
 
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFileOpen).toHaveBeenCalledWith(FILE, { line: 12 })
+    await waitForMenuFocusRestore()
   })
 
   it('a remote file chip opens its containing folder in the side panel', async () => {
@@ -302,6 +307,7 @@ describe('path chip menu threads the renderer handlers', () => {
     await rightClickChip(container, 'file')
     fireEvent.click(item(OPEN_FOLDER()))
     expect(onFolderOpen).toHaveBeenCalledWith(PARENT_OF_FILE)
+    await waitForMenuFocusRestore()
   })
 
   it('a remote directory chip opens that directory in the side panel', async () => {
@@ -314,6 +320,7 @@ describe('path chip menu threads the renderer handlers', () => {
     expect(menu.textContent).not.toContain(OPEN_FOLDER())
     fireEvent.click(item(OPEN_IN_PANEL()))
     expect(onFolderOpen).toHaveBeenCalledWith(DIR)
+    await waitForMenuFocusRestore()
   })
 
   it('a chip in a renderer with no handlers keeps the native-only menu', async () => {

@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 
 from conftest import make_dir_link
 from kiro_crew import cli_doctor, extras
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestPathLauncherOwnership:
@@ -84,6 +87,83 @@ class TestPathLauncherOwnership:
         out = capsys.readouterr().out
         assert f"kirocrew CLI: ✅ {os.path.realpath(exe)}" in out
         assert "different install" not in out
+        # cmd.exe re-parses a batch launcher's arguments, so the row names its kind.
+        assert "launcher kind: batch file (kirocrew.cmd)" in out
+        # Quoting does not stop %NAME% expansion, so the note must not imply it does.
+        assert "%NAME% expands even inside quotes" in " ".join(out.split())
+
+    def test_the_crew_home_exe_counts_as_the_interpreter_it_runs(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """``kirocrew-bin\\kirocrew.exe`` runs an interpreter, not a launcher file."""
+        from kiro_crew.env_own_kirocrew import windows_exe, windows_forwarder
+
+        launcher = tmp_path / "install" / "Scripts" / "kirocrew.cmd"
+        entry = tmp_path / "crew" / "kirocrew-bin" / "kirocrew.exe"
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(windows_exe(b"STUB", sys.executable, [sys.executable, "-m", "kiro_crew"]))
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(entry))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(launcher))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert f"kirocrew CLI: ✅ {os.path.realpath(sys.executable)}" in out
+        assert "different install" not in out
+        assert "launcher kind" not in out
+
+        other = tmp_path / "other" / "python.exe"
+        entry.write_bytes(windows_exe(b"STUB", str(other), [str(other), "-m", "kiro_crew"]))
+
+        cli_doctor._doctor_path_launcher()
+
+        assert "different install" in capsys.readouterr().out
+
+        # A ``kirocrew.cmd`` beside the launcher is what it runs, so the row reads
+        # that forwarder's target even when the launcher names this interpreter.
+        entry.write_bytes(windows_exe(b"STUB", sys.executable, [sys.executable, "-m", "kiro_crew"]))
+        elsewhere = tmp_path / "elsewhere" / "Scripts" / "kirocrew.cmd"
+        body = windows_forwarder(str(elsewhere))
+        assert body is not None
+        (entry.parent / "kirocrew.cmd").write_bytes(body)
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "different install" in out
+        assert f"on PATH:      {os.path.realpath(elsewhere)}" in out
+        assert "launcher kind: batch file (kirocrew.cmd)" in out
+
+    def test_a_divergent_batch_launcher_still_names_its_kind(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        other = tmp_path / "other" / "Scripts" / "kirocrew.bat"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        running = tmp_path / "install" / "Scripts" / "kirocrew.cmd"
+        running.parent.mkdir(parents=True)
+        running.write_text("")
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(other))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(running))
+
+        cli_doctor._doctor_path_launcher()
+
+        out = capsys.readouterr().out
+        assert "different install" in out
+        assert "launcher kind: batch file (kirocrew.bat)" in out
+
+    def test_a_posix_launcher_has_no_launcher_kind_line(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        exe = tmp_path / "opt" / "bin" / "kirocrew"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("")
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: str(exe))
+        monkeypatch.setattr("kiro_crew.agent._resolve_kirocrew_bin", lambda: str(exe))
+
+        cli_doctor._doctor_path_launcher()
+
+        assert "launcher kind" not in capsys.readouterr().out
 
     def test_divergent_launcher_names_both_paths(self, monkeypatch, tmp_path, capsys) -> None:
         wheel = tmp_path / "crew-venv" / "bin" / "kirocrew"
@@ -425,8 +505,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "0",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "0",
                 }
             ),
         )
@@ -442,8 +526,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "42",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "42",
                 }
             ),
         )
@@ -463,8 +551,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "fix/some-feature",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "798",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "798",
                 }
             ),
         )
@@ -492,8 +584,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): evil,
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): "3",
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): "3",
                 }
             ),
         )
@@ -518,8 +614,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "main",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): None,
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): None,
                 }
             ),
         )
@@ -539,8 +639,12 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "fix/some-feature",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): "origin/main",
-                    ("rev-list", "--count", "HEAD..origin/main"): None,
+                    (
+                        "symbolic-ref",
+                        "--quiet",
+                        "refs/remotes/origin/HEAD",
+                    ): "refs/remotes/origin/main",
+                    ("rev-list", "--count", "HEAD..refs/remotes/origin/main"): None,
                 }
             ),
         )
@@ -561,7 +665,7 @@ class TestSourceCheckout:
             self._fake_git(
                 {
                     ("rev-parse", "--abbrev-ref", "HEAD"): "develop",
-                    ("rev-parse", "--abbrev-ref", "origin/HEAD"): None,
+                    ("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"): None,
                 }
             ),
         )
@@ -570,6 +674,49 @@ class TestSourceCheckout:
         assert "develop" in out
         assert "could not determine default branch" in out
         assert "main" not in out
+
+    def test_a_local_branch_named_origin_main_does_not_hide_the_distance(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        # Real git: a short `origin/main` would read the local branch of that name,
+        # which sits at HEAD, and report a checkout one commit behind as up to date.
+        for name, value in {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        }.items():
+            monkeypatch.setenv(name, value)
+        for name, value in git_maintenance_off_entries(os.environ).items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(
+            cli_doctor.platform_compat, "trusted_git_bin", lambda: shutil.which("git")
+        )
+        upstream, clone = tmp_path / "upstream", tmp_path / "clone"
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", *args],
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                cwd=tmp_path,
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        git("init", "-q", "-b", "main", str(upstream))
+        git("-C", str(upstream), "commit", "-q", "--allow-empty", "-m", "one")
+        git("clone", "-q", str(upstream), str(clone))
+        git("-C", str(upstream), "commit", "-q", "--allow-empty", "-m", "two")
+        git("-C", str(clone), "fetch", "-q", "origin")
+        git("-C", str(clone), "branch", "origin/main", "HEAD")
+
+        cli_doctor._doctor_source_checkout(clone)
+
+        assert "main, 1 commit(s) behind origin" in capsys.readouterr().out
 
     def test_not_a_git_checkout_is_not_applicable(self, monkeypatch, tmp_path, capsys) -> None:
         # Tarball installs (cloud/EC2) have no .git — mirror the update
@@ -827,6 +974,82 @@ class TestCliInstallerResidue:
         assert "4.0 MiB" in out
         assert "≥" not in out
         assert "4+" not in out
+
+    def _scratch(self, tmp_path: Path, monkeypatch, temp: Path) -> Path:
+        root = tmp_path / "scratch"
+        root.mkdir()
+        monkeypatch.setattr(cli_doctor.tempfile, "gettempdir", lambda: str(temp))
+        monkeypatch.setattr("kiro_crew.agent_scratch.scratch_root", lambda: root)
+        return root
+
+    def test_residue_in_a_runtime_folder_is_reported(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        # Each kiro-cli Crew starts has its own temp dir directly under the scratch
+        # root, so the installers it stages are one level below the root and not in
+        # the doctor's own temp dir. One level only: a deeper file is not counted.
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        root = self._scratch(tmp_path, monkeypatch, temp)
+        (root / "0123abcd").mkdir()
+        self._installer(root / "0123abcd", "kiro-installer-1.msi", size=1048576)
+        self._installer(root / "0123abcd", "kiro-installer-2.msi", size=1048576)
+        (root / "4567cdef" / "nested").mkdir(parents=True)
+        self._installer(root / "4567cdef" / "nested", "kiro-installer-3.msi")
+        issues: list[str] = []
+        cli_doctor._doctor_cli_installer_residue(issues)
+        out = capsys.readouterr().out
+        assert f"⚠️  2 in the runtime folders under {root}\n" in out
+        assert "reclaimable: 2.0 MiB\n" in out
+        assert f"Fix: delete kiro-installer* from the runtime folders under {root}," in out
+        assert str(temp) not in out
+        assert issues == ["kiro-cli installer residue in temp"]
+
+    def test_residue_in_the_temp_dir_and_a_runtime_folder_is_one_count(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        root = self._scratch(tmp_path, monkeypatch, temp)
+        (root / "0123abcd").mkdir()
+        self._installer(temp, "kiro-installer-1.msi")
+        self._installer(root / "0123abcd", "kiro-installer-2.msi")
+        cli_doctor._doctor_cli_installer_residue([])
+        out = capsys.readouterr().out
+        assert f"⚠️  2 in {temp} and the runtime folders under {root}\n" in out
+        assert (
+            f"Fix: delete kiro-installer* from {temp} and the runtime folders under {root}," in out
+        )
+
+    def test_runtime_folders_share_one_cap_and_print_floors(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        monkeypatch.setattr(cli_doctor, "_CLI_INSTALLER_SCAN_CAP", 3)
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        root = self._scratch(tmp_path, monkeypatch, temp)
+        for name in ("0123abcd", "4567cdef"):
+            (root / name).mkdir()
+            self._installer(root / name, "kiro-installer-1.msi", size=1048576)
+            self._installer(root / name, "kiro-installer-2.msi", size=1048576)
+        cli_doctor._doctor_cli_installer_residue([])
+        out = capsys.readouterr().out
+        assert f"⚠️  3+ in the runtime folders under {root}\n" in out
+        assert "reclaimable: ≥ 3.0 MiB\n" in out
+
+    def test_a_runtime_folder_that_is_the_doctor_temp_dir_is_counted_once(
+        self, tmp_path: Path, monkeypatch, capsys
+    ) -> None:
+        # A doctor run from an agent shell has that runtime's folder as its temp dir.
+        own = tmp_path / "scratch" / "0123abcd"
+        self._scratch(tmp_path, monkeypatch, own)
+        own.mkdir()
+        self._installer(own, "kiro-installer-1.msi")
+        self._installer(own, "kiro-installer-2.msi")
+        cli_doctor._doctor_cli_installer_residue([])
+        out = capsys.readouterr().out
+        assert f"⚠️  2 in {own}\n" in out
+        assert "runtime folders" not in out
 
 
 def _report_source() -> str:

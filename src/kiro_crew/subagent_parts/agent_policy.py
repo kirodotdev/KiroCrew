@@ -236,10 +236,20 @@ def _spawning_agents(runs: Iterable[Any], parent_session_key: str) -> tuple[str,
     3. else ``""``: the surface profile alone, as that run's own tool gate
        reads it. A template the run only inherits adds no name.
 
+    A ``cron:`` key names a cron session, not a sub-agent run: while a scheduled
+    turn runs on it, its spawning agent is the one that turn's tool gate judges
+    it as (``cron_turn_agents``). So the turn's own task profile decides its
+    spawns, as it decides its other calls.
+
     A caller vets every name and refuses on the first refusal; ``""`` is vetted
     with no ``parent_agent``. Empty when the key names no sub-agent run this
-    manager holds.
+    manager holds and no running cron turn.
     """
+    if parent_session_key.startswith("cron:"):
+        from kiro_crew.cron_turn_agents import running_cron_agent
+
+        cron_agent = running_cron_agent(parent_session_key)
+        return (cron_agent,) if cron_agent else ()
     prefix = "subagent:"
     if not parent_session_key.startswith(prefix):
         return ()
@@ -267,11 +277,12 @@ def _vet_spawn_governance(
 ) -> str | None:
     """Return a denial reason if governance forbids spawning, else None.
 
-    ``parent_agent`` is the agent the SPAWNING sub-agent run was started as. A
-    profile bound to that name (``{"type": "task", "id": parent_agent}``) is the
-    one that run's tool calls are judged by, so it is the one judged here, ahead
-    of the parent's surface profile. Empty, or a name with no profile, leaves the
-    surface profile deciding.
+    ``parent_agent`` is the agent the SPAWNING run is judged as: the agent a
+    sub-agent run was started as, or the one a streaming cron turn's tool gate
+    judges it as (``_spawning_agents``). A profile bound to that name
+    (``{"type": "task", "id": parent_agent}``) is the one that run's tool calls
+    are judged by, so it is the one judged here, ahead of the parent's surface
+    profile. Empty, or a name with no profile, leaves the surface profile deciding.
 
     ``app`` binds the calling app's OWN profile (precedence #1 in
     ``resolve_active_scope``): an app spawning through the SpawnSDK must be
@@ -457,11 +468,17 @@ def with_cron_dispatched_policy(
     ``/api/spawn`` reads a cron parent's scheduler capture, whose template a 1.0
     capture or a job-level agent can spell differently from the agent a member's
     fire runs; the fire writes that agent into the session record (``cron_turn``).
-    Both declarations apply, so this only ever adds a restriction. Only a member
-    record on *capture*'s member, store, mode and app is the one the fire wrote;
-    any other record (a Bot's worker) leaves *policy* as it is. An unreadable
-    record leaves the dispatched agent's declaration unknown, which refuses.
+    Both declarations' allowlists apply, so they only ever add a restriction; the
+    conductor's refusal follows the agent the fire ran. Only a record on
+    *capture*'s member, store, mode and app is the one the fire wrote: a member
+    record, or the Bot's worker when *capture* is the conductor, since a Bot's
+    thread captures its conductor and every fire runs that turn on its worker
+    (``mate_worker.cron_worker_execution``). Any other record leaves *policy* as
+    it is. An unreadable record leaves the dispatched agent's declaration
+    unknown, which refuses.
     """
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, is_own_worker_execution
+
     if capture is None or not parent_session_key.startswith("cron:"):
         return policy
     try:
@@ -469,9 +486,10 @@ def with_cron_dispatched_policy(
     except Exception:  # noqa: BLE001 - every failure class is "unknown", never "none"
         return policy[0], None, ()
     same_run = ("member_id", "store", "memory_mode", "app")
+    on_worker = capture.template_id == MATE_CONDUCTOR_AGENT and is_own_worker_execution(record)
     if (
         record is None
-        or record.selection_kind != "member"
+        or (record.selection_kind != "member" and not on_worker)
         or record.template_id == capture.template_id
         or any(getattr(record, f) != getattr(capture, f) for f in same_run)
     ):
@@ -611,7 +629,7 @@ def _vet_parent_available_agents(
         if not parent_template:
             return (
                 "the parent session's execution record could not be read, so its agent "
-                "spec's toolsSettings.subagent.availableAgents is unknown; refusing "
+                "spec's availableAgents is unknown; refusing "
                 "(fail-closed)"
             )
         unreadable = policy[2] if len(policy) > 2 else ()
@@ -620,13 +638,13 @@ def _vet_parent_available_agents(
             named = "; ".join(redact_via_context(item) for item in unreadable)
             return (
                 f"the parent agent {redact_via_context(parent_template)!r} spec could not be "
-                "read, so its toolsSettings.subagent.availableAgents is unknown; refusing "
+                "read, so its availableAgents is unknown; refusing "
                 f"(fail-closed) -- these agent spec files could not be read: {named}; "
                 "fix or remove them"
             )
         return (
             f"the parent agent {redact_via_context(parent_template)!r} spec could not be "
-            "read, so its toolsSettings.subagent.availableAgents is unknown; refusing "
+            "read, so its availableAgents is unknown; refusing "
             "(fail-closed) -- fix or remove the unreadable spec file"
         )
     if not allowlists:
@@ -660,8 +678,7 @@ def _vet_parent_available_agents(
     )
     return (
         f"agent {shown_agent!r} is not in the parent agent {shown_parent!r} spec's "
-        f"toolsSettings.subagent.availableAgents"
-        + (f" (allowed: {roster})" if roster else " (the list is empty)")
+        "availableAgents" + (f" (allowed: {roster})" if roster else " (the list is empty)")
     )
 
 

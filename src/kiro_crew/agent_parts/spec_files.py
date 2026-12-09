@@ -228,9 +228,10 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     Private and NOT a general escape hatch -- a new caller of this instead of
     the guarded primitive is how the guard gets bypassed by accident.
 
-    A spec that already holds these exact bytes, as a single-link owner-only
-    file, is left as it is. Every rebuild rewrites ``kirocrew.json``, and the
-    worker records that file's inode in ``agent_model_state.json``, a file each
+    A spec that already holds these exact bytes, as a single-link file this
+    user owns with no group or other bits, is left as it is. Every rebuild
+    rewrites ``kirocrew.json``, and the worker records that file's inode in
+    ``agent_model_state.json``, a file each
     sandboxed spawn pins; a new inode for unchanged bytes made that record, and
     so the pinned file, change on every rebuild.
     """
@@ -308,7 +309,7 @@ def one_spec_lock_wait() -> Iterator[None]:
 
 @contextlib.contextmanager
 def agents_spec_lock(agents_dir: Path) -> Iterator[None]:
-    """Cross-process advisory lock serializing every template-spec write.
+    """Cross-process advisory lock serializing the template-spec writes that take it.
 
     One lock for the fork/publish endpoints, the agent-detail PATCH, and the
     background fork refresh: a read-modify-writer that skips it can interleave

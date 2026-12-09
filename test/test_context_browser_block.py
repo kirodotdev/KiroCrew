@@ -4,18 +4,22 @@
 not installed, and the ``browser`` tool then refuses every op. A session started that way
 gets a short pointer where the section was. The section stays when the gate reads
 True, and when the gate cannot be read: a section kept by mistake costs tokens, one
-dropped by mistake costs a working browser its rules. The reading is taken at session
+dropped by mistake costs a working browser its rules. It stays too for an install an
+update broke, which the first op repairs. The reading is taken at session
 start and held, like the Computer Use one, so a compaction restores the contract the
 session started with.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
+from kiro_crew.browser_harness import install as harness_install
 from kiro_crew.context import ContextBuilder
 from kiro_crew.context_assembly import agent_spec, sections
 from kiro_crew.memory import MemoryStore
@@ -74,7 +78,7 @@ def _resolve(builder: ContextBuilder, *, is_cc: bool = False, start: bool = True
         project=None,
         mode="",
         session_key="dashboard:browser",
-        is_cc=is_cc,
+        provider_type="claude_code" if is_cc else None,
         private_owner=False,
         session_start=start,
     )
@@ -217,13 +221,75 @@ class TestOneReadingPerSession:
         assert "Refs die with the page" in second
 
 
+def _harness_home(tmp_path: Path, shape: str) -> Path:
+    """A data home whose Browser Harness install is in *shape*, as the disk holds it."""
+    home = tmp_path / shape
+    prefix = harness_install.harness_prefix(home)
+    python = harness_install.venv_python(prefix)
+    if shape == "never_installed":
+        home.mkdir()
+        return home
+    python.parent.mkdir(parents=True)
+    version = harness_install.HARNESS_VERSION
+    if shape in ("healthy", "other_version"):
+        python.write_text("", encoding="utf-8")
+    if shape == "other_version":
+        version = "0.0.1"
+    if shape == "interpreter_gone":
+        # The venv links to a runtime directory an update has since removed.
+        python.symlink_to(home / "runtime-0.0.1" / "bin" / "python3")
+    # A rebuild that failed part-way removed the marker before clearing the venv.
+    if shape != "rebuild_failed":
+        marker = {"version": version, "lock_sha256": "x", "source": "runtime"}
+        (prefix / harness_install.MARKER_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    return home
+
+
+class TestAnInstallAnUpdateBroke:
+    """An update can remove the interpreter a finished install's venv links to.
+
+    The first ``browser`` op then reinstalls it (``repair_browser_harness``), so the
+    session keeps the section that op needs. Told instead that the tool refuses every
+    op, no agent makes the one call that starts the repair.
+    """
+
+    @pytest.mark.parametrize(
+        ("shape", "kept"),
+        [
+            ("never_installed", False),
+            ("healthy", True),
+            pytest.param("interpreter_gone", True, marks=requires_symlinks),
+            ("rebuild_failed", False),
+            ("other_version", False),
+        ],
+    )
+    def test_the_gate_reads_the_install_on_disk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, kept: bool
+    ) -> None:
+        home = _harness_home(tmp_path, shape)
+        monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: home)
+        assert agent_spec._live_browser_gate() is kept
+
+    @requires_symlinks
+    def test_a_session_keeps_the_section_its_first_op_repairs(
+        self, builder: ContextBuilder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = _harness_home(tmp_path, "interpreter_gone")
+        monkeypatch.setattr("kiro_crew.config.paths.config_dir", lambda: home)
+        assert harness_install.install_state(home).installed is False
+        prompt = _resolve(builder)
+        assert _marked_text() in prompt
+        assert _pointer() not in prompt
+
+
 class TestThePremise:
     """The section is left out only where the ``browser`` tool refuses every op.
 
-    The gate and the tool read the same predicate: the gateway's op route answers
-    ``not_installed`` from ``browsing_available`` and the tool renders that as
-    "not set up". If the tool ever served an op on a host where the gate reads
-    False, a session that can browse would start without the Browser section.
+    The gate reads the predicate the tool reads, plus the break the first op repairs:
+    the gateway's op route answers ``not_installed`` from ``browsing_available`` and
+    the tool renders that as "not set up". If the tool ever served an op on a host
+    where the gate reads False, a session that can browse would start without the
+    Browser section.
     """
 
     def test_not_installed_means_every_op_is_refused_after_the_post(

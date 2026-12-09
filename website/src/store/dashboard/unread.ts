@@ -1,9 +1,12 @@
 import { safeSetItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { newerTs } from '../../lib/slotReadRelay'
 import { slotListHoldTest } from '../../utils/slotListHold'
-import { crewRootOf, mateRootOf, liveMateThreads, slackRowHidden } from '../../lib/crewMode'
+import { crewRootOf, mateRootOf, mateThreadsHidingSessions, slackRowHidden } from '../../lib/crewMode'
 import { isEmbeddableHubOrigin } from '../../lib/tunnelOrigin'
+import { isRelayedPane } from '../../lib/basePath'
+import { relayedHostOrigin } from '../../lib/relayHubOrigin'
 import type { DashboardState } from '../dashboardSlice'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** The unread record behind the session badges: its Web Storage persistence,
  *  the count relayed to the Instances hub, and the drain and held-orphan
@@ -114,6 +117,7 @@ export const __resetSharedUnreadQueueForTests = (): void => {
   pendingTimer = null
   pendingShared = {}
 }
+registerModuleStateReset(__resetSharedUnreadQueueForTests)
 
 const writeSharedUnread = (add: Record<string, string>, remove: readonly string[]): void => {
   try {
@@ -258,7 +262,10 @@ export const _relayUnreadToParent = (slotsJson: string): void => {
     if (typeof window === 'undefined' || window.parent === window) return
     let target = ''
     try { if (document.referrer) target = new URL(document.referrer).origin } catch { /* no target */ }
-    if (!isEmbeddableHubOrigin(target)) return
+    // A relayed pane has no referrer: it posts to the origin the hub spoke from.
+    if (isRelayedPane()) target = relayedHostOrigin() ?? ''
+    else if (!isEmbeddableHubOrigin(target)) return
+    if (!target) return
     const count = (JSON.parse(slotsJson) as string[]).length
     window.parent.postMessage({ source: 'kirocrew', type: 'mc-unread-slots', count }, target)
   } catch { /* never let the relay break a state update */ }
@@ -315,13 +322,14 @@ const statusHeldOrphanTest = (state: DashboardState): ((key: string) => boolean)
 /** The keys among *slots* that the person's lists leave out (`crewModeView`):
  *  Crew Mode crew members whose root is a row too, since that root's Crew panel
  *  lists them, and sessions whose mate thread is live (`mode` `member`), since its
- *  Sessions tab lists them. Counts shown to
+ *  Sessions tab lists them, unless Show Bot sessions in Sessions is on
+ *  (`mateThreadsHidingSessions`). Counts shown to
  *  the person skip them; their unread entries stay for those views. One whose
  *  root is closed is a row again, so it counts. A conversation the Slack list
  *  setting leaves out (`slackRowHidden`) is skipped too. */
-export const crewMemberKeys = (slots: readonly { key: string; mode?: string; crew_root?: string; mate_root?: string; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }[]): ReadonlySet<string> => {
+export const crewMemberKeys = (slots: readonly { key: string; mode?: string; crew_root?: string; mate_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }[]): ReadonlySet<string> => {
   const keys = new Set(slots.map(s => s.key))
-  const mates = liveMateThreads(slots)
+  const mates = mateThreadsHidingSessions(slots)
   return new Set(slots.filter(s => {
     if (slackRowHidden(s)) return true
     const root = crewRootOf(s)

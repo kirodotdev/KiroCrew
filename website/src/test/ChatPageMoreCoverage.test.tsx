@@ -50,8 +50,8 @@ vi.mock('../utils/clipboard', () => ({
   copyToClipboard: (text: string) => copyToClipboardMock(text),
 }))
 const disposeTerminalSessionSpy = vi.hoisted(() => vi.fn())
-vi.mock('../components/CliPanel', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../components/CliPanel')>()
+vi.mock('../components/terminalSessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../components/terminalSessions')>()
   return {
     ...actual,
     disposeTerminalSession: (sessionId: string) => {
@@ -309,6 +309,7 @@ afterAll(() => {
 import ChatPage from '../pages/ChatPage'
 import { readSideChatDraft } from '../chat-core/composer/sideChatDrafts'
 import { ApiError } from '../api/apiError'
+import { pressMouse } from './mousePress'
 
 // --- Fixtures ---------------------------------------------------------------
 
@@ -406,6 +407,7 @@ beforeEach(() => {
   gridProps = null
   memoryChipProps = null
   chatSettings = { contentWidth: 'compact' }
+  mockTerminalPopoutOpen = false
   localStorage.clear()
   sessionStorage.clear()
   for (const k of Object.keys(apiMocks)) delete apiMocks[k]
@@ -1890,7 +1892,7 @@ describe('ChatPage welcome-state history suggestions', () => {
     const list = await screen.findByRole('listbox', { name: 'Previous chats' }, { timeout: 5_000 })
     const options = within(list).getAllByRole('option')
     expect(options).toHaveLength(1)
-    await act(async () => { fireEvent.mouseDown(options[0]) })
+    await act(async () => { pressMouse(options[0]) })
     await waitFor(() => expect(apiMocks.resumeChatSlot).toHaveBeenCalledWith('sess-a', 'rate limiter rollout'))
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('sess-a'))
   })

@@ -2,9 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import OnboardingFlow from '../components/OnboardingFlow'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { api } from '../api/client'
+import { ApiError, CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
 import { LIQUID_GLASS_SEEDED_KEY, LIQUID_GLASS_STORAGE_KEY } from '../utils/liquidGlass'
 import { lookPreviewSrc } from '../utils/lookPreview'
+import { i18nT } from '../i18n/t'
 
 // Partial api mock: profile read/write + theme boot. Everything else keeps its
 // real implementation (ThemeProvider's ancillary fetches no-op in jsdom).
@@ -187,12 +190,31 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
     // First Skip: save fails → informed, NOT dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip again/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Skip all to continue without saving/)
     expect(onComplete).not.toHaveBeenCalled()
     expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
     // Second Skip: explicit discard → dismissed
     fireEvent.click(screen.getByRole('button', { name: /Skip/ }))
     await waitFor(() => expect(onComplete).toHaveBeenCalled())
+  })
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape on the About You step dismisses the flow and leaves the $name under it alone', async ({ priority }) => {
+    // A lower layer open before the flow, as the sidebar flyout or a list menu
+    // registers one (#25202).
+    const log: string[] = []
+    const onComplete = vi.fn()
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    renderWithProviders(<><Below /><OnboardingFlow initialOpen onComplete={onComplete} /></>)
+    advanceToStep2()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onComplete).toHaveBeenCalled())
+    expect(log).toEqual([])
   })
 
   it('Escape on the About You step dismisses the flow (modal a11y)', async () => {
@@ -234,10 +256,86 @@ describe('OnboardingFlow — About You step', () => {
     // Error surfaces, still on step 2, tour NOT shown
     const notice = await screen.findByTestId('onboarding-profile-save-error')
     expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
-      "Couldn't save your answers — press Next to retry, or Skip again to continue without saving.",
+      "Couldn't save your answers — press Continue to retry, or Skip all to continue without saving.",
     )
     expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
     expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+  })
+
+  it('after a failed Continue, the buttons the notice names are on the step and one Skip all leaves unsaved', async () => {
+    patchConfig.mockRejectedValueOnce(new Error('gateway down'))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: i18nT('components.onboardingFlow.continue') }))
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    // The labels come from the keys the buttons render, not typed strings.
+    const continueLabel = i18nT('components.onboardingFlow.continue')
+    const skipAllLabel = i18nT('components.onboardingChapterShell.skip_all')
+    expect(notice).toHaveTextContent(continueLabel)
+    expect(notice).toHaveTextContent(skipAllLabel)
+    expect(screen.getByRole('button', { name: continueLabel })).toBeEnabled()
+    const skip = screen.getByText(skipAllLabel).closest('button') as HTMLButtonElement
+    await waitFor(() => expect(skip).toBeEnabled())
+    fireEvent.click(skip)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('a config.json that does not parse says so, links the note, and Skip still leaves', async () => {
+    const unreadable = () => new ApiError(
+      500, 'failed to read config file',
+      JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }),
+    )
+    // Continue is refused, as on a broken file.
+    patchConfig.mockRejectedValueOnce(unreadable())
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
+      "config.json can't be read, so your answers weren't saved. Press Continue to retry, or Skip all to continue without saving. Open the note in Notifications",
+    )
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+
+    // The way out the notice names: Skip all stays beside it, enabled, and one
+    // press leaves without trying the save again.
+    const skip = screen.getByRole('button', { name: 'Skip all setup and onboarding' })
+    expect(skip).toBeVisible()
+    expect(skip).toBeEnabled()
+    expect(onComplete).not.toHaveBeenCalled()
+    fireEvent.click(skip)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(patchConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('a pending config edit shows its reason and a new-tab review link while keeping answers and Skip', async () => {
+    patchConfig.mockRejectedValueOnce(new ApiError(
+      409, 'settings file changed outside Kiro Crew',
+      JSON.stringify({ error: 'settings file changed outside Kiro Crew', code: 'file_pending_review' }),
+    ))
+    const onComplete = vi.fn()
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={onComplete} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('radio', { name: 'UX Designer' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice).toHaveTextContent(filePendingReviewMessage())
+    const link = screen.getByRole('link', { name: 'Review the change' })
+    expect(link).toHaveAttribute('href', FILE_PENDING_REVIEW_URL)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(screen.getByText('Tell Kiro about you')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'UX Designer' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Work that runs on time')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Skip all setup and onboarding' })).toBeEnabled())
+    expect(onComplete).not.toHaveBeenCalled()
   })
 
   it('Next retries a failed write and advances once it succeeds', async () => {
@@ -784,6 +882,48 @@ describe('OnboardingFlow — end of the tour', () => {
 
       await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
       expect(onComplete).not.toHaveBeenCalled()
+    })
+
+    it('one Escape on a tour popover skips all and leaves a flyout open under it alone', async () => {
+      const log: string[] = []
+      const onSkipAll = vi.fn()
+      function Below() {
+        useEscapeLayer(true, () => { log.push('below'); return 'take' }, ESCAPE_PRIORITY.flyout)
+        return null
+      }
+      renderWithProviders(<><Below /><OnboardingFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} /></>)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+      expect(log).toEqual([])
+    })
+
+    it('leaves Escape on a tour popover to a modal the user opened from the page', async () => {
+      const onSkipAll = vi.fn()
+      renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} />)
+      advanceToStep2()
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+      // A modal the way Modal.tsx renders one, which answers Escape on window bubble.
+      const modal = document.createElement('div')
+      modal.setAttribute('role', 'dialog')
+      modal.setAttribute('aria-modal', 'true')
+      document.body.append(modal)
+      const heard = vi.fn()
+      window.addEventListener('keydown', heard)
+      try {
+        // A layer that takes the press calls preventDefault, so `true` means
+        // the tour yielded it and started no skip.
+        expect(fireEvent.keyDown(modal, { key: 'Escape' })).toBe(true)
+        expect(heard).toHaveBeenCalledTimes(1)
+        expect(onSkipAll).not.toHaveBeenCalled()
+      } finally {
+        window.removeEventListener('keydown', heard)
+        modal.remove()
+      }
     })
 
     it('falls back to onComplete when the host passes no skip handler', async () => {

@@ -200,7 +200,7 @@ def test_the_mention_scan_leaves_a_clean_leaf_alone(clean_leaf: str) -> None:
 def _release_the_scripts_corpus_after_module():
     """Drop ``leaf_test_scope``'s tree index once this module is done with it.
 
-    ``_index_tree_cached`` is an unbounded ``lru_cache`` keyed on the scan root.
+    ``_checkout_index`` is an unbounded ``lru_cache`` of the checkout's index.
     It holds only the names the script asks about (which module each file imports,
     which quoted tokens it carries) -- under 20 MiB -- never the files' text: the
     earlier design cached every ``.py`` under ``src/``, ``test/`` and ``scripts/``
@@ -211,7 +211,7 @@ def _release_the_scripts_corpus_after_module():
     here still share it with each other.
     """
     yield
-    mod._index_tree_cached.cache_clear()
+    mod._checkout_index.cache_clear()
 
 
 @pytest.fixture(scope="module")
@@ -318,6 +318,39 @@ def test_a_broken_corpus_scan_forfeits_the_reduction(
     assert _resolved([clean_leaf]) is None
 
 
+def test_the_leaf_lane_runs_the_gate_list_the_local_tier_runs(
+    clean_leaf: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run_scoped_tests.tree_scan_tier`` runs ``gates_for`` before a push, so the lane
+    answers with that function's list too, and the two cannot drift apart."""
+    monkeypatch.setattr(mod, "gates_for", lambda paths, root: ["test/test_stand_in_gate.py"])
+    assert _resolved([clean_leaf]) == ([clean_leaf], ["test/test_stand_in_gate.py"])
+
+
+def test_the_gates_for_a_test_edit_add_only_the_readers_of_its_leaf_modules(
+    tmp_path: Path,
+) -> None:
+    """The local tier passes any ``test/`` path, a helper or a subtree included. Only a
+    leaf module's readers join the corpus gates, and an edited file never runs as a gate."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    files = {
+        "test_gate.py": "FILES = sorted(Path(__file__).parent.glob('test_*.py'))\n",
+        "test_target.py": "def test_kept():\n    pass\n",
+        "test_reader.py": 'SOURCE = Path(__file__).parent / "test_target.py"\n',
+        "test_helper_reader.py": 'SOURCE = Path(__file__).parent / "helper.py"\n',
+        "helper.py": "X = 1\n",
+    }
+    for name, body in files.items():
+        test_dir.joinpath(name).write_text(body, encoding="utf-8")
+
+    edit = ["test/test_target.py", "test/helper.py", "test/fixtures/data.json"]
+    assert mod.gates_for(edit, tmp_path) == ["test/test_gate.py", "test/test_reader.py"]
+    assert mod.gates_for(["test/test_gate.py"], tmp_path) == []
+    test_dir.joinpath("test_gate.py").unlink()
+    assert mod.gates_for(edit, tmp_path) is None
+
+
 def test_an_edit_to_a_file_another_test_reads_by_name_runs_that_test(
     all_corpus_gates: list[str],
 ) -> None:
@@ -405,6 +438,26 @@ def test_a_reader_runs_only_for_a_diff_that_touches_a_file_it_names(tmp_path: Pa
         "test/test_rooted.py",
     ]
     assert gates_for("test/test_other.py") == ["test/test_gate.py"]
+
+
+def test_a_second_tree_at_the_same_path_is_indexed_afresh(tmp_path: Path) -> None:
+    """pytest hands a passing test's removed ``tmp_path`` to a later test whose name
+    shares its first 30 characters, so one path holds two trees in one worker. Every
+    reader of the tree index must answer the second tree from its own files."""
+    test_dir = tmp_path / "test"
+    test_dir.mkdir()
+    test_dir.joinpath("test_target.py").write_text("", encoding="utf-8")
+    reader_text = 'import test_target\nNAME = "test_target"\nFILE = "test_target.py"\n'
+    first = test_dir / "test_reader_one.py"
+    first.write_text(reader_text, encoding="utf-8")
+    assert mod.readers_of({"test_target"}, tmp_path) == ["test/test_reader_one.py"]
+
+    first.unlink()
+    test_dir.joinpath("test_reader_two.py").write_text(reader_text, encoding="utf-8")
+    second = "test/test_reader_two.py"
+    assert mod.importers_of({"test_target"}, tmp_path) == {"test_target": second}
+    assert mod.mentions_of({"test_target"}, tmp_path) == {"test_target": second}
+    assert mod.readers_of({"test_target"}, tmp_path) == [second]
 
 
 # ── the accepted case ─────────────────────────────────────────────────────────

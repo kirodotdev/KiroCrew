@@ -4,7 +4,8 @@ The CLI normally opens Crew's stores directly. A provider is reached only by the
 gateway, so while one replaces Crew's memory the lesson verbs go through the gateway's
 own ``/api/lessons`` routes (the ones ``learn_add`` uses), and the verbs that only make
 sense for Crew's own stores (migrate, carve, dream, import) refuse. A gateway that is
-not running is exit 2 with a message, never a silent write to Crew's own stores.
+not running, or one that does not answer in time, is exit 2 with a message, never a
+silent write to Crew's own stores.
 """
 
 from __future__ import annotations
@@ -14,6 +15,9 @@ import sys
 import urllib.error
 import urllib.request
 from typing import Any
+
+# How long a lesson verb waits for the gateway's answer; the busy line names it.
+_LESSON_CALL_TIMEOUT_SECS = 30
 
 
 def provider_replaces(store: str | None = None) -> bool:
@@ -34,7 +38,7 @@ def refuse(verb: str) -> None:
 
 def _call(method: str, path: str, body: dict[str, Any] | None, port: int | None) -> dict:
     from kiro_crew.cli_commands_gateway_api import _client_port, _internal_secret
-    from kiro_crew.loopback_http import loopback_urlopen
+    from kiro_crew.loopback_http import deadline_expired, loopback_urlopen
 
     resolved = _client_port(port)
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -51,7 +55,7 @@ def _call(method: str, path: str, body: dict[str, Any] | None, port: int | None)
         method=method,
     )
     try:
-        with loopback_urlopen(request, timeout=30) as response:
+        with loopback_urlopen(request, timeout=_LESSON_CALL_TIMEOUT_SECS) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         try:
@@ -59,9 +63,25 @@ def _call(method: str, path: str, body: dict[str, Any] | None, port: int | None)
         except ValueError:
             return {"ok": False, "error": f"HTTP {exc.code}"}
     except OSError as exc:
+        if deadline_expired(exc):
+            # A gateway is listening and may still act on the request, so only
+            # the read is safe to repeat without looking first.
+            then = (
+                "Try again in a moment."
+                if method == "GET"
+                else "The change may already be applied: check `kirocrew learn list` "
+                "before you retry."
+            )
+            print(
+                f"The memory provider is reached through the gateway on port {resolved}, "
+                f"which is up but did not answer within {_LESSON_CALL_TIMEOUT_SECS} s (busy). "
+                f"{then}",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         print(
             f"The memory provider is reached through the gateway, which is not running ({exc}). "
-            "Start it with `kirocrew start`.",
+            "Start it with `kirocrew gateway`.",
             file=sys.stderr,
         )
         sys.exit(2)

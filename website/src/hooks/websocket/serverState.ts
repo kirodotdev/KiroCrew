@@ -23,11 +23,14 @@ import { threadQueryKey, threadsQueryKey } from '../../api/threads'
 import { applyStatusDelta, applyStatusDeltaToLinks, parseStatusDelta } from '../../utils/pullRequestStatusDelta'
 import { GUIDE_PENDING_QUERY_KEY } from '../../api/guide'
 import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
+import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
+import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
 import type { FrameData } from './frames'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /** After a reconnect, re-read the owner's credential-redaction switch and purge
  *  this document's file bodies when that could matter (the
@@ -43,6 +46,7 @@ import type { FrameData } from './frames'
 let redactionSwitchUnreadable = false
 /** Test seam: forget a latched refusal. */
 export function __resetRedactionHealForTests(): void { redactionSwitchUnreadable = false }
+registerModuleStateReset(__resetRedactionHealForTests)
 
 export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promise<void> {
   // A document the owner gate refused once (a Slack allow-listed non-owner's
@@ -106,6 +110,11 @@ const ARTIFACT_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['artifact-folders'] },
 ]
 
+// The server list the MCP Servers table and the Connections page show. Exact:
+// `['mcp-servers', agent, slot]` is the chat header's per-agent list, another read
+// (`/api/mcp/active`) that its menu re-runs each time it opens.
+const MCP_SERVERS_TARGET: RefreshTarget = { queryKey: ['mcp-servers'], exact: true }
+
 /** Every cache a `refresh` frame can make stale. */
 const ALL_TARGETS: readonly RefreshTarget[] = [
   ...CRON_TARGETS,
@@ -115,13 +124,24 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   TEMPLATES_TARGET,
   { queryKey: ['workspaces'] },
   { queryKey: ['kirocrewConfig'] },
+  { queryKey: ['kas-login-sources'] },
   // The sign-in status lists the portals the company form warns for, which the
   // `crew_client` preview in config.json decides (`useKasLogin` KAS_LOGIN_STATUS_KEY).
   { queryKey: ['kas-login'] },
+  // The launch lanes Remote Crew offers follow that preview too (the managed-environment
+  // lane), so a toggle in another dashboard shows or withdraws its form here.
+  { queryKey: ['cloud', 'provisioners'] },
   // The Security panel's safety switches live in config.json; a save from
   // another tab reaches this one only through the config refresh frame.
   { queryKey: ['safety-switches'] },
+  // The Security panel's Process Sandbox row is the posture answer's `sandbox`
+  // field, which follows `agent.sandbox`: without this a saved change leaves the
+  // row on the previous state until its five-minute stale window ends.
+  { queryKey: ['security-posture'] },
   { queryKey: ['mcp-tool-grants'] },
+  // Worded in `dashboard.language`, which the gateway announces with a config frame
+  // once a new language is in force.
+  { queryKey: TITLE_PROMPT_QUERY_KEY },
   // These answers derive from the config AND, for an `auto` default, the
   // installed agent spec rebuilt by the server's config applier. A refresh
   // frame is emitted only after that applier completes, so invalidate the
@@ -130,13 +150,16 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['resolved-model'] },
   { queryKey: ['agent-resolved-model'] },
   ...ARTIFACT_TARGETS,
+  MCP_SERVERS_TARGET,
 ]
 
-/** The cron kinds, each with the only caches its writers change. `crons` and
+/** The narrow kinds, each with the only caches its writers change. `crons` and
  *  `cron_history` are pushed on every cron edit and at the start and end of
  *  every run, and re-reading all of `ALL_TARGETS` for them refetched every
  *  observed config and registry read several times a minute on a cron-heavy
  *  install. Every cron writer runs in the gateway and announces itself.
+ *  `mcp_servers` is pushed when a background MCP probe has filled in each
+ *  server's status, so an open server list shows it without a reload.
  *
  *  Every other kind invalidates everything, and so do a kind this client does
  *  not know and a frame with no kinds. That includes `turn_end`, pushed at the
@@ -146,15 +169,21 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
 const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   crons: [...CRON_TARGETS, TEMPLATES_TARGET],
   cron_history: CRON_TARGETS,
+  mcp_servers: [MCP_SERVERS_TARGET],
 }
 
 /** Invalidate one cache a frame made stale. The crew registry (and the roster under
  *  it) is marked stale but not read while the tab is hidden: nobody sees it, and the
- *  focus manager re-reads a stale query the moment the tab is shown again. Every other
- *  cache re-reads at once, as before. */
+ *  focus manager re-reads a stale query the moment the tab is shown again. A shown tab
+ *  re-reads it one read at a time (`refreshDashboardReads`): a roster read on a busy
+ *  gateway outlasts the end-of-turn window, and a re-read that abandoned it would leave
+ *  its request running and stack another beside it. Every other cache re-reads at once,
+ *  as before. */
 function invalidateTarget(qc: QueryClient, target: RefreshTarget): void {
   if (target === CREW_TARGET && typeof document !== 'undefined' && document.hidden) {
     qc.invalidateQueries({ ...target, refetchType: 'none' })
+  } else if (target === CREW_TARGET) {
+    refreshDashboardReads(qc, target.queryKey)
   } else {
     qc.invalidateQueries(target)
   }
@@ -196,6 +225,7 @@ export function __resetTurnEndCronRefreshForTests(): void {
   turnEndOthersPending = false
   turnEndOthersNotify = undefined
 }
+registerModuleStateReset(__resetTurnEndCronRefreshForTests)
 
 /** Re-read the cron caches once the window ends. Later frames inside the
  *  window join the pending refresh rather than restart it, so a steady stream
@@ -223,12 +253,13 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
 }
 
 /** Kinds whose writers touch no agent and no crewmate: a cron run, a lesson, a task
- *  runner state, an update notice. Every one is announced by the gateway code that
- *  wrote it. A frame made only of these leaves the crew registry and the roster
+ *  runner state, an update notice, an MCP probe. Every one is announced by the gateway
+ *  code that wrote it. A frame made only of these leaves the crew registry and the roster
  *  alone, so neither re-reads for it. The crons are the busy ones: a run pushes a
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
+  'mcp_servers',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.
@@ -236,6 +267,15 @@ const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
  *  frame made entirely of known neutral kinds is ruled out. */
 export function refreshMayChangeRegistry(kinds?: readonly string[]): boolean {
   return !kinds?.length || !kinds.every(kind => REGISTRY_NEUTRAL_KINDS.includes(kind))
+}
+
+/** Whether a `refresh` frame can have changed what the agent catalog lists. A frame
+ *  made only of `turn_end` cannot: the gateway announces what a turn changes there as
+ *  `agents` (a config write through its config watcher, a spec file through its
+ *  end-of-turn check of the agents folders), so the end of a turn re-reads the roster
+ *  and the other caches but not the catalog. */
+export function refreshMayChangeCatalog(kinds?: readonly string[]): boolean {
+  return refreshMayChangeRegistry(kinds) && !(kinds?.length && kinds.every(kind => kind === 'turn_end'))
 }
 
 /** `turn_end` ends a turn; `history` follows a close or a delete. */
@@ -264,7 +304,8 @@ const isTurnEndOnly = (kinds?: readonly string[]) => !!kinds?.length && kinds.ev
  * outside React Query (the Schedule page). `onOthersStale` is called whenever the
  * other caches are re-read, for the readers keyed on the store's refresh counter
  * (the agent catalog); a page on screen follows every frame through
- * `liveRefreshTrigger` instead (the Memory view).
+ * `liveRefreshTrigger` instead (the Memory view). A frame that names only
+ * `mcp_servers` re-reads the server list and calls neither.
  */
 export function invalidateRefreshQueries(
   qc: QueryClient, kinds?: readonly string[], onCronsStale?: () => void, onOthersStale?: () => void,
@@ -295,14 +336,14 @@ export function invalidateRefreshQueries(
     else onCronsStale?.()
     return
   }
-  onOthersStale?.()
-  // Every narrow kind names the cron caches.
   const named = kinds.flatMap(kind => NARROW_KINDS[kind])
+  const cronsNamed = CRON_TARGETS.some(target => named.includes(target))
+  if (cronsNamed) onOthersStale?.()
   for (const target of ALL_TARGETS) {
     if (named.some(t => sameTarget(t, target))) qc.invalidateQueries(target)
     else qc.invalidateQueries({ ...target, predicate: query => query.state.status === 'error' })
   }
-  onCronsStale?.()
+  if (cronsNamed) onCronsStale?.()
 }
 
 /** Re-read one slot's pins, or every slot's when no slot is named, on this
@@ -332,6 +373,27 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['command-center'] })
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
+  // An `artifact_update` frame pushed while the socket was down also missed an
+  // open artifact page: its detail, version list, event log and comments are
+  // read once and never poll. Content and versions are re-read only for a slug
+  // an artifact page has open (its version list is active; only that page
+  // reads it), so library cards sharing the ['artifact', slug] key do not all
+  // re-download their content at once. A slug with an unsaved edit buffer is
+  // skipped, as the frame does (`handleArtifactUpdate`); the page re-reads it
+  // when editing ends.
+  const openPages = new Set<string>()
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['artifact-versions'], type: 'active' })) {
+    const slug = query.queryKey[1]
+    if (typeof slug === 'string' && !isArtifactEditing(slug)) openPages.add(slug)
+  }
+  const onOpenPage = (q: { queryKey: readonly unknown[] }) =>
+    q.queryKey.length === 2 && openPages.has(String(q.queryKey[1]))
+  queryClient.invalidateQueries({ queryKey: ['artifact'], predicate: onOpenPage })
+  queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
+  queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
+  queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
+  // A Do Not Disturb change made while the socket was down has no frame replay.
+  queryClient.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY })
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /
@@ -342,12 +404,27 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // comes back with its folders missing.
   queryClient.invalidateQueries({ queryKey: ['artifacts'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+  // The cron lists the composer's watch popover, the Crew Members drawer and the
+  // schedules panes read never go stale on their own: only a `crons` frame
+  // refreshes them, and one pushed while the socket was down was never delivered.
+  // Re-read what that frame would have, the templates' `used_by` included.
+  for (const target of NARROW_KINDS.crons) invalidateTarget(queryClient, target)
+  // And the `cron_history` frame that a run recorded while it was down: the job
+  // dialog's Logs tab lists the runs per job under this key.
+  queryClient.invalidateQueries({ queryKey: ['cron-history'] })
   // A config `refresh` frame sent while the socket was down (a save from
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
   queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+  queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
+  queryClient.invalidateQueries({ queryKey: ['cloud', 'provisioners'] })
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })
+  queryClient.invalidateQueries({ queryKey: ['security-posture'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
+  queryClient.invalidateQueries({ queryKey: TITLE_PROMPT_QUERY_KEY })
+  // And an `mcp_servers` frame from a probe that finished while the socket was
+  // down, such as the one a gateway restart runs.
+  queryClient.invalidateQueries(MCP_SERVERS_TARGET)
   // The runtime monitor contract is fetched once with no staleTime, so a
   // gateway restart that registered a contributed monitor kind while the
   // socket was down would otherwise never refresh: its monitors would read as
@@ -435,6 +512,7 @@ export function handleCredentialRedactionChanged(queryClient: QueryClient, d: { 
       enabled,
       changed_at: typeof d.changed_at === 'string' ? d.changed_at : '',
       locked_by_policy: typeof d.locked_by_policy === 'boolean' ? d.locked_by_policy : prev?.locked_by_policy === true,
+      locked_by_edition: prev?.locked_by_edition,
     }))
   }
   queryClient.invalidateQueries({ queryKey: ['credential-redaction'] })
@@ -462,6 +540,11 @@ export function handleArtifactUpdate(queryClient: QueryClient, data: FrameData):
       // and a genuine refetch 404s on its own because the artifact is
       // gone server-side.
       emitArtifactDeleted(slug)
+      // The folder cards' counts come from the folder list.
+      queryClient.invalidateQueries({ queryKey: ['artifact-folders'] })
+      // An open file panel reads its "In Artifacts" state under this key, by
+      // file path. The frame names only the slug, so re-read every path.
+      queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] })
     } else if (isArtifactEditing(slug)) {
       // A human has an unsaved buffer open on this artifact. Refetching
       // would move the editor's baseline while the buffer keeps the older

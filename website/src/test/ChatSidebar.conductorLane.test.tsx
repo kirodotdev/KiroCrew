@@ -713,6 +713,17 @@ describe('chat sidebar — conductor lane', () => {
     })
   })
 
+  it('a Bot whose own message waits in fair admission reads Waiting, never Running, with no live dot', async () => {
+    mocks.crewWorkersFail = true
+    const slots = [
+      { key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: true, admission_queued: true, modified: 4000, crew_mode_root: true },
+      { key: 'k-w1', title: 'W1', messages: 2, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' },
+    ]
+    renderSidebar(slots, [], null, {}, [], slots)
+    await waitFor(() => expect(screen.getByTestId('crew-root-state')).toHaveTextContent(/^Waiting$/))
+    expect(screen.queryByTestId('session-live-dot')).toBeNull()
+  })
+
   it('keeps a conductor mode row compact before it has any crew member', async () => {
     mocks.crewWorkersNotServed = true
     const slots = [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, needs_input: true, modified: 4000, crew_mode_root: true }]
@@ -753,6 +764,8 @@ describe('chat sidebar — conductor lane', () => {
     expect(summary).toHaveTextContent('Could not load the crew.')
     expect(summary).not.toHaveTextContent('needs you')
     expect(summary.querySelector('[role="alert"]')).not.toBeNull()
+    // The row cuts the sentence short, so hovering it gives the whole of it.
+    expect(within(summary).getByText('Could not load the crew.')).toHaveAttribute('title', 'Could not load the crew.')
     unmount()
     // Never any data: the row still says the read failed, in place of its last message.
     const second = renderSidebar(slots, [], null, {}, [], slots)
@@ -1324,7 +1337,6 @@ describe('chat sidebar — conductor lane', () => {
     expect(fromTree.getAttribute('data-lane')).toBe('tree')
     expect(fromTree.getAttribute('data-next-lane')).toBe('conductor')
     expect(fromTree.getAttribute('aria-label')).toBe('Switch to conductor view (sessions nested under the session that opened them)')
-    expect(fromTree.getAttribute('title')).toBe(fromTree.getAttribute('aria-label'))
 
     // One press later the lane IS conductor, and with no folders the cycle returns to
     // the tree -- so the copy must now offer the tree, not the lane being left.
@@ -1553,7 +1565,7 @@ describe('chat sidebar — conductor lane', () => {
     localStorage.setItem('mc-sidebar-lane', 'flat')
     const { getByTestId } = renderSidebar()
     const toggle = getByTestId('flat-view-toggle')
-    const says = `${toggle.getAttribute('title') ?? ''} ${toggle.getAttribute('aria-label') ?? ''}`
+    const says = toggle.getAttribute('aria-label') ?? ''
     expect(says.toLowerCase()).toContain('conductor')
   })
 

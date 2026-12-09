@@ -137,7 +137,7 @@ class TestBundleTurn:
         # and the relay can run, so the spawn takes the relay.
         with (
             patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=SimpleNamespace(bundle=False)),
+            patch(_KAS_ROUTE, return_value=_relay(crew_auth=False)),
             patch(_INSTALLED, return_value=object()),
         ):
             assert kiro_readiness._kas_bundle_turn_sync(None, _config()) is False
@@ -201,7 +201,7 @@ class TestBundleTurn:
         # The relay route spawns kiro-cli: the kiro-cli gate decides.
         with (
             patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=SimpleNamespace(bundle=False)),
+            patch(_KAS_ROUTE, return_value=_relay(crew_auth=False)),
             patch(_INSTALLED) as inst,
         ):
             assert kiro_readiness._kas_bundle_turn_sync(None) is False
@@ -257,7 +257,7 @@ class TestBundleTurn:
         # probe is asked about that pin, not the installation's pick.
         with (
             patch(_LOAD, return_value=_config(bundle=False)),
-            patch(_KAS_ROUTE, return_value=SimpleNamespace(bundle=False)) as route,
+            patch(_KAS_ROUTE, return_value=_relay(crew_auth=False)) as route,
             patch("kiro_crew.crewmate_harness.route_pin", return_value="kiro"),
             patch(_INSTALLED) as inst,
         ):
@@ -306,6 +306,19 @@ class TestCrewSigninReady:
             assert await kiro_readiness.kas_crew_signin_ready(None) is False
 
     @pytest.mark.asyncio
+    async def test_the_api_key_opt_in_is_ready_with_an_empty_vault(self):
+        """``agent.kas_api_key_sign_in``: the engine signs in with the key, not the vault."""
+        current = AsyncMock(side_effect=NotAuthenticated("none"))
+        with (
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch("kiro_crew.auth.bridge.api_key_sign_in_applies", return_value=True),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            assert await kiro_readiness.kas_crew_signin_ready(None) is True
+        current.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_off_the_bundle_route_the_vault_is_not_read(self):
         current = AsyncMock(return_value=object())
         with (
@@ -316,8 +329,15 @@ class TestCrewSigninReady:
         current.assert_not_called()
 
 
-def _live_sessions(acp_backend: str, *, engine_bundle: bool) -> SimpleNamespace:
-    runtime = SimpleNamespace(acp_backend=acp_backend, _kas_engine_bundle=engine_bundle)
+def _live_sessions(
+    acp_backend: str, *, engine_bundle: bool, host_auth: bool = False, spawn_route=None
+) -> SimpleNamespace:
+    runtime = SimpleNamespace(
+        acp_backend=acp_backend,
+        _kas_engine_bundle=engine_bundle,
+        _kas_host_auth=host_auth,
+        kas_spawn_route=spawn_route,
+    )
     provider = SimpleNamespace(_runtime=runtime)
     return SimpleNamespace(get_provider=lambda key: provider if key == _MEMBER_KEY else None)
 
@@ -425,6 +445,149 @@ class TestLiveRouteSignin:
         current.assert_not_called()
 
 
+_APPLIES = "kiro_crew.auth.bridge.api_key_sign_in_applies"
+
+
+class TestLiveKeySignIn:
+    """A live bundle process signs in as its launch planned, whatever the setting says now."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("keyed", "expect"),
+        [(False, False), (True, True), (None, True)],
+        ids=["kept-vault-process", "kept-keyed-process", "no-live-process"],
+    )
+    async def test_a_rerun_that_may_keep_the_live_process_honours_its_launch(self, keyed, expect):
+        """A rewind with sub-agents (*live_route* None) may keep the live process: the
+        setting judges the cold start, and a kept vault-owned process needs the vault."""
+        current = AsyncMock(side_effect=NotAuthenticated("none"))
+        with (
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch(_APPLIES, return_value=True),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            ready = await kiro_readiness.kas_crew_signin_ready(_MEMBER_KEY, None, live_keyed=keyed)
+        assert ready is expect
+        assert current.await_count == (0 if expect else 1)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("host_auth", "applies", "passes"),
+        [(False, False, True), (True, True, False)],
+        ids=["keyed-process-setting-off", "vault-process-setting-on"],
+    )
+    async def test_regenerate_is_judged_by_the_live_launch(self, host_auth, applies, passes):
+        request = _request(_signed_out_service())
+        request.app["state"].sessions = _live_sessions(
+            "kas", engine_bundle=True, host_auth=host_auth
+        )
+        current = AsyncMock(side_effect=NotAuthenticated("none"))
+        with (
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "live_kiro_identity", AsyncMock(return_value="fp")),
+            patch.object(kiro_readiness, "spawned_under", return_value=True),
+            patch(_APPLIES, return_value=applies),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            resp = await kiro_readiness.reject_if_kiro_unverified(
+                request, harness_turn=True, session_key=_MEMBER_KEY
+            )
+        if passes:
+            assert resp is None
+            current.assert_not_called()
+        else:
+            assert resp is not None and resp.status == 503
+            assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+            current.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("alive", "spared", "passes"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+        ids=["kept", "retired-by-the-identity-sweep", "exited"],
+    )
+    async def test_a_keyed_process_the_turn_will_not_keep_is_judged_as_its_cold_start(
+        self, alive, spared, passes
+    ):
+        """Its replacement cold-starts, so the setting, now off, decides the key."""
+        request = _request(_signed_out_service())
+        sessions = _live_sessions("kas", engine_bundle=True, host_auth=False)
+        sessions.is_provider_alive = AsyncMock(return_value=alive)
+        request.app["state"].sessions = sessions
+        current = AsyncMock(side_effect=NotAuthenticated("none"))
+        with (
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch.object(
+                kiro_readiness, "live_kiro_identity", AsyncMock(return_value="fp")
+            ) as identity,
+            patch.object(kiro_readiness, "spawned_under", return_value=spared) as under,
+            patch(_APPLIES, return_value=False) as applies,
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            resp = await kiro_readiness.reject_if_kiro_unverified(
+                request, harness_turn=True, session_key=_MEMBER_KEY
+            )
+        if passes:
+            assert resp is None
+        else:
+            assert resp is not None and resp.status == 503
+            assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+        assert applies.called is not passes
+        if alive:
+            under.assert_called_once_with(sessions.get_provider(_MEMBER_KEY), "fp")
+            identity.assert_awaited_once_with(request, fresh=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("alive", "live", "dropped", "spared", "passes"),
+        [
+            (False, "fp", False, False, True),
+            (True, "fp", True, False, True),
+            (True, "fp", False, False, False),
+            (True, "", True, False, False),
+            (True, "fp", True, True, False),
+        ],
+        ids=["exited", "sign-in-gone", "kept", "identity-unreadable", "spared-by-the-sweep"],
+    )
+    async def test_a_vault_process_the_turn_will_not_keep_is_judged_as_its_cold_start(
+        self, alive, live, dropped, spared, passes
+    ):
+        """After ``kirocrew kas logout`` the vault is empty: a replaced vault-owned process
+        cold-starts keyed; a kept one, or one not provably replaced, needs the vault."""
+        request = _request(_signed_out_service())
+        sessions = _live_sessions("kas", engine_bundle=True, host_auth=True)
+        sessions.is_provider_alive = AsyncMock(return_value=alive)
+        request.app["state"].sessions = sessions
+        current = AsyncMock(side_effect=NotAuthenticated("none"))
+        with (
+            patch.object(kiro_readiness, "_stored_sign_in_registered", return_value=False),
+            patch.object(kiro_readiness, "_machine_configured", return_value=False),
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch.object(kiro_readiness, "live_kiro_identity", AsyncMock(return_value=live)),
+            patch.object(kiro_readiness, "identity_component_dropped", return_value=dropped),
+            patch.object(kiro_readiness, "spawned_under", return_value=spared),
+            patch(_APPLIES, return_value=True),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            resp = await kiro_readiness.reject_if_kiro_unverified(
+                request, harness_turn=True, session_key=_MEMBER_KEY
+            )
+        if passes:
+            assert resp is None
+            current.assert_not_called()
+        else:
+            assert resp is not None and resp.status == 503
+            assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
+            current.assert_awaited_once()
+
+
 class TestDiscardingRerun:
     """A rerun that discards the live session is judged on the configured route."""
 
@@ -489,7 +652,7 @@ class TestDiscardingRerun:
     async def test_a_rerun_that_may_keep_a_live_bundle_process_still_needs_the_bundle_default(self):
         """Keeping the bundle process is fine, but the discard path cold-starts on the configured route."""
         request = _request(_signed_out_service())
-        request.app["state"].sessions = _live_sessions("kas", engine_bundle=True)
+        request.app["state"].sessions = _live_sessions("kas", engine_bundle=True, host_auth=True)
         current = AsyncMock(return_value=object())
         with (
             patch(_LOAD, return_value=_config(default="", member_backend="")),
@@ -527,7 +690,31 @@ class TestGate:
         vr.assert_not_called()
         # The session the turn runs on is what the sign-in check judges; with no
         # live session for it, the cold-start route decides (live route None).
-        ready.assert_awaited_once_with(_MEMBER_KEY, None, config=None)
+        ready.assert_awaited_once_with(
+            _MEMBER_KEY, None, config=None, live_keyed=None, fresh=True, pod_refusal=[]
+        )
+
+    @pytest.mark.asyncio
+    async def test_only_a_turn_that_rewrites_no_history_may_use_a_cached_lend(self):
+        """A destructive rerun asks fresh; ``/v1/chat/completions`` may reuse a recent lend."""
+        service = _signed_out_service()
+        ready = AsyncMock(return_value=True)
+        with (
+            patch.object(kiro_readiness, "kas_crew_signin_ready", ready),
+            patch.object(_SignedOutService, "verified_ready", AsyncMock(return_value=False)),
+        ):
+            assert (
+                await kiro_readiness.reject_if_kiro_unverified(
+                    _request(service),
+                    harness_turn=True,
+                    session_key=_MEMBER_KEY,
+                    rewrites_history=False,
+                )
+                is None
+            )
+        ready.assert_awaited_once_with(
+            _MEMBER_KEY, None, config=None, live_keyed=None, fresh=False, pod_refusal=[]
+        )
 
     @pytest.mark.asyncio
     async def test_harness_turn_without_crew_signin_falls_back_to_kiro_cli(self):
@@ -681,3 +868,150 @@ async def test_api_models_off_the_bundle_route_never_consults_the_crew_signin():
     assert json.loads(resp.body)["code"] == "kiro_prerequisite_required"
     ready.assert_not_called()
     resolve.assert_not_called()
+
+
+# ── the default relay route, entered through kiro-cli-chat on Crew's vault ─────
+
+
+def _relay(*, crew_auth: bool):
+    from kiro_crew.acp.kas_route import KasRoute
+
+    return KasRoute(bundle=False, crew_auth=crew_auth)
+
+
+class TestCrewOwnedRelayTurn:
+    """``_kas_bundle_turn_sync`` passes a cold relay only when ``kas_route`` marks it ``crew_auth``."""
+
+    def test_a_cold_crew_auth_relay_passes(self):
+        with (
+            patch(_LOAD, return_value=_config(bundle=False)),
+            patch(_KAS_ROUTE, return_value=_relay(crew_auth=True)),
+            patch(_INSTALLED) as inst,
+        ):
+            assert kiro_readiness._kas_bundle_turn_sync(None) is True
+        # The relay installs nothing, so the engine record is not read.
+        inst.assert_not_called()
+
+
+class TestRelayRouteFollowsTheSpawnRule:
+    """The gate reads the real ``resolve_kas_route`` on a signed-out kiro-cli host.
+
+    A rerun cuts history only when the turn after it is served by Crew's own
+    credential; any spawn that goes through kiro-cli's launcher or needs an
+    engine install is refused first.
+    """
+
+    @pytest.fixture
+    def host(self, monkeypatch):
+        from kiro_crew.acp import kas_route
+
+        state = {"bin": "/opt/kiro/kiro-cli", "vault": True, "sibling": True, "version": (2, 35, 2)}
+        monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
+        monkeypatch.setattr(kas_route.sys, "platform", "linux")
+        monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin", lambda **k: state["bin"])
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.vault_holds_identity", lambda *a, **k: state["vault"]
+        )
+        monkeypatch.setattr(
+            "kiro_crew.kiro_cli.chat_sibling",
+            lambda *a, **k: "/opt/kiro/kiro-cli-chat" if state["sibling"] else None,
+        )
+        monkeypatch.setattr(
+            "kiro_crew.kiro_cli.resolved_kiro_cli_version", lambda b: state["version"]
+        )
+        # kiro-cli's own store is proven empty, as in the reported repro.
+        monkeypatch.setattr(kas_route, "kiro_cli_signed_out", lambda **k: True)
+        monkeypatch.setattr(kas_route, "sharing_preview_selects_bundle", lambda **k: False)
+        monkeypatch.setattr(
+            kas_route,
+            "automatic_switch_allowed",
+            lambda pin="": pin != kas_route.STORED_BACKEND_KIRO,
+        )
+        return state
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("change", "env_override", "pin", "expected"),
+        [
+            ({}, False, "", True),
+            ({"sibling": False}, False, "", False),
+            ({"sibling": False, "version": None}, False, "", False),
+            ({"bin": None}, False, "", False),
+            ({}, True, "", False),
+            ({}, False, "kiro", False),
+            ({"vault": False}, False, "", False),
+        ],
+        ids=[
+            "kiro-cli-chat-on-the-vault",
+            "launcher-below-3.0",
+            "launcher-version-unreadable",
+            "no-kiro-cli-no-engine",
+            "operator-kiro-bin",
+            "pinned-to-kiro-cli",
+            "no-vault-identity",
+        ],
+    )
+    async def test_only_the_crew_owned_relay_passes(
+        self, host, monkeypatch, change, env_override, pin, expected
+    ):
+        host.update(change)
+        if env_override:
+            monkeypatch.setenv("KIROCREW_KIRO_BIN", "/opt/kiro/kiro-cli")
+        current = AsyncMock(return_value=object())
+        with (
+            patch(_LOAD, return_value=_config(bundle=False)),
+            patch("kiro_crew.crewmate_harness.route_pin", return_value=pin),
+            # No engine is installed: a bundle route here would install at spawn.
+            patch(_INSTALLED, return_value=None),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            assert await kiro_readiness.kas_crew_signin_ready(None) is expected
+        assert current.await_count == (1 if expected else 0)
+
+
+class TestLiveCrewOwnedRelay:
+    """A live KAS relay spawned with ``host_auth`` asks Crew for its credential."""
+
+    @pytest.mark.parametrize("host_auth", [True, False])
+    def test_a_live_relay_follows_its_spawn_plan(self, host_auth):
+        state = SimpleNamespace(
+            sessions=_live_sessions("kas", engine_bundle=False, host_auth=host_auth)
+        )
+        assert kiro_readiness.live_turn_route(state, _MEMBER_KEY) is host_auth
+
+    def test_host_auth_off_kas_keeps_the_gate(self):
+        state = SimpleNamespace(sessions=_live_sessions("", engine_bundle=False, host_auth=True))
+        assert kiro_readiness.live_turn_route(state, _MEMBER_KEY) is False
+
+    def test_a_live_launcher_relay_keeps_the_gate(self):
+        """A spawn through kiro-cli's launcher started on kiro-cli's sign-in, vault or not."""
+        from kiro_crew.acp.kas_route import REASON_KIRO_CLI_LAUNCHER, KasRoute
+
+        launcher = KasRoute(bundle=False, reason=REASON_KIRO_CLI_LAUNCHER, crew_auth=True)
+        sessions = _live_sessions("kas", engine_bundle=False, host_auth=True, spawn_route=launcher)
+        state = SimpleNamespace(sessions=sessions)
+        assert kiro_readiness.live_turn_route(state, _MEMBER_KEY) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("cold", "expected"), [(True, None), (False, 503)])
+    async def test_a_rewind_on_a_live_crew_owned_relay_still_judges_the_cold_route(
+        self, cold, expected
+    ):
+        """The discard path cold-starts, so the configured route must be Crew-owned too."""
+        request = _request(_signed_out_service())
+        request.app["state"].sessions = _live_sessions("kas", engine_bundle=False, host_auth=True)
+        current = AsyncMock(return_value=object())
+        with (
+            patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=cold),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            resp = await kiro_readiness.reject_if_kiro_unverified(
+                request,
+                harness_turn=True,
+                session_key=_MEMBER_KEY,
+                turn_reuses_session=False,
+                may_keep_live_process=True,
+            )
+        assert (resp.status if resp is not None else None) == expected

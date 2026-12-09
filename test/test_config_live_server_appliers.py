@@ -81,6 +81,117 @@ class TestServerAppliers:
         await apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.model"})))
         assert state.push_refresh.call_count == 2, "an unrelated key pushes nothing"
 
+    @pytest.mark.asyncio
+    async def test_an_auto_update_switch_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """`kirocrew config set auto_update false`, or the same edit made in $EDITOR,
+        reaches an open Settings -> About. Its switch reads `auto_update` through the
+        dashboard's config query, which only a `config` refresh frame invalidates, and
+        such a write reaches the gateway only through this watcher."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            # The watcher's tear reporter clears the config-syntax bell after a clean parse.
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert KiroCrewConfig.load().auto_update is True
+        _write(cfg_file, {"agent": {"model": "model-a", "log_level": "INFO"}, "auto_update": False})
+        change = await w.refresh_now()
+        assert change is not None and change.changed == frozenset({"auto_update"})
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        sub = subs["auto_update"]
+        assert sub.prefixes == ("auto_update",)
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
+    @pytest.mark.asyncio
+    async def test_the_update_reminders_switch_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """`kirocrew config set dashboard.update_reminders false`, the same edit made in
+        $EDITOR, or the switch flipped in another dashboard reaches every open one. The
+        update popup, the top-bar pill and Settings -> About read the key through the
+        dashboard's config query, which only a `config` refresh frame invalidates."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            # The watcher's tear reporter clears the config-syntax bell after a clean parse.
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert KiroCrewConfig.load().dashboard.update_reminders is True
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "dashboard": {"update_reminders": False},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None
+        assert change.changed == frozenset({"dashboard.update_reminders"})
+        assert change.new.dashboard.update_reminders is False
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        sub = subs["dashboard.update_reminders"]
+        assert sub.prefixes == ("dashboard.update_reminders",)
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("folder_sort", "name"),
+            ("session_sort", "name-asc"),
+            ("show_unread_dot", False),
+            ("recent_tint_count", 3),
+            ("expand_linked_items", True),
+            ("unfiled_sessions_above_folders", True),
+        ],
+    )
+    async def test_a_sidebar_view_setting_written_outside_the_dashboard_pushes_a_refresh(
+        self, cfg_file: Path, key: str, value: object
+    ) -> None:
+        """`kirocrew config set dashboard.folder_sort name`, the same edit made in $EDITOR,
+        or an approved change card reaches every open sidebar. The sidebar and its folder
+        pickers read these keys through the dashboard's config query, which only a `config`
+        refresh frame invalidates, and such a write reaches the gateway only through this
+        watcher."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            # The watcher's tear reporter clears the config-syntax bell after a clean parse.
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert getattr(KiroCrewConfig.load().dashboard, key) != value
+        _write(
+            cfg_file,
+            {"agent": {"model": "model-a", "log_level": "INFO"}, "dashboard": {key: value}},
+        )
+        change = await w.refresh_now()
+        assert change is not None and change.changed == frozenset({f"dashboard.{key}"})
+        assert getattr(change.new.dashboard, key) == value
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        sub = subs["dashboard.sidebar_view"]
+        assert f"dashboard.{key}" in sub.prefixes
+        cfg = KiroCrewConfig()
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
     def test_the_chat_default_model_has_an_applier(self) -> None:
         """``agent.model`` has an applier, like ``agent.role_models.background``.
 
@@ -102,6 +213,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
         )
         apply = self._register(state)["agent.model"].callback()
         rebuilds: list[int] = []
@@ -134,6 +246,7 @@ class TestServerAppliers:
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
             sessions=sessions,
         )
         apply = self._register(state)["agent.model"].callback()
@@ -277,12 +390,67 @@ class TestServerAppliers:
         rebuild.assert_called_once()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["agent.model", "agent.role_models.background"])
+    async def test_a_lasting_refusal_is_rebuilt_once_per_saved_value(self, key: str) -> None:
+        """Every refused rebuild writes a denied audit row and a refusal can last the
+        whole process, so rebuilding on every retry wrote one row per watcher tick. A
+        retry of a refused value asks the guard read-only and rebuilds only once it stops
+        declining; a newly saved value is rebuilt, and so audited, straight away."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            notify=MagicMock(),
+            _agent_folder_signatures={},
+        )
+        apply = self._register(state)[key].callback()
+
+        def saved(value: str) -> ConfigChange:
+            cfg = KiroCrewConfig()
+            if key == "agent.model":
+                cfg.agent.model = value
+            else:
+                cfg.agent.role_models = {"background": value}
+            return ConfigChange(old=KiroCrewConfig(), new=cfg, changed=frozenset({key}))
+
+        spec = Path("/home/x/.kiro/agents/kirocrew.json")
+        rebuild = MagicMock(return_value=(spec, False))
+        declined = MagicMock(return_value=spec)
+        with (
+            patch("kiro_crew.agent.rebuild_agent_config_reporting", rebuild),
+            patch("kiro_crew.agent._decline_shared_agent_home", declined),
+        ):
+            for _tick in range(3):
+                with pytest.raises(RuntimeError, match="shared agent home"):
+                    await apply(saved("model-a"))
+            assert rebuild.call_count == 1, "a retry of a refused value skips the rebuild"
+            assert declined.call_args_list == [call(audit=False)] * 2
+
+            with pytest.raises(RuntimeError, match="shared agent home"):
+                await apply(saved("model-b"))
+            assert rebuild.call_count == 2, "a newly saved value is rebuilt at once"
+
+            rebuild.side_effect = OSError("spec directory is read-only")
+            with pytest.raises(OSError):
+                await apply(saved("model-c"))
+            rebuild.side_effect = None
+            with pytest.raises(RuntimeError, match="shared agent home"):
+                await apply(saved("model-b"))
+            assert rebuild.call_count == 4, "saving a value again after a raise rebuilds it"
+
+            declined.return_value = None
+            rebuild.return_value = (spec, True)
+            await apply(saved("model-b"))
+            assert rebuild.call_count == 5, "a refusal that clears is rebuilt on the next retry"
+
+    @pytest.mark.asyncio
     async def test_successful_retry_notifies_that_the_saved_model_is_active(self) -> None:
         """Recovery must resolve the operator-visible failure state."""
         state = SimpleNamespace(
             workflow_service=None,
             channel_manager=None,
             push_refresh=MagicMock(),
+            _agent_folder_signatures={},
             notify=MagicMock(),
         )
         apply = self._register(state)["agent.model"].callback()
@@ -427,6 +595,26 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.command_bar_enabled"})))
         state.push_refresh.assert_called_once_with("config")
 
+    @pytest.mark.parametrize("key", ["agent.sandbox", "agent.sandbox_allow_unsandboxed_exec"])
+    def test_a_sandbox_setting_change_tells_every_dashboard_to_refresh(self, key: str) -> None:
+        """A saved sandbox setting reaches the Security page's Process Sandbox row.
+
+        The row reads the posture answer from a query no config save invalidates, so
+        only a refresh frame makes an open dashboard re-read it. An unrelated agent
+        write pushes nothing.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["agent.sandbox.posture"]
+        assert sub.prefixes == ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.model"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({key})))
+        state.push_refresh.assert_called_once_with("config")
+
     def test_a_channels_switch_change_tells_every_dashboard_to_refresh(self) -> None:
         """`kirocrew app enable channels` reaches open dashboards.
 
@@ -443,6 +631,25 @@ class TestServerAppliers:
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         state.push_refresh.assert_not_called()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.channels_enabled"})))
+        state.push_refresh.assert_called_once_with("config")
+
+    def test_a_language_change_tells_every_dashboard_to_refresh(self) -> None:
+        """A new ``dashboard.language`` reaches the title-prompt preview in every tab.
+
+        The gateway words the preview in that language and the preview's query never
+        goes stale on its own, so only a refresh frame, pushed once the value is in
+        force, makes an open dashboard re-read it, the one that saved it included.
+        """
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        sub = self._register(state)["dashboard.language"]
+        assert sub.prefixes == ("dashboard.language",)
+        apply = sub.callback()
+        cfg = KiroCrewConfig()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
+        state.push_refresh.assert_not_called()
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.language"})))
         state.push_refresh.assert_called_once_with("config")
 
     @pytest.mark.asyncio

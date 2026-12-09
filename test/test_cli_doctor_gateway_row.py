@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import http.server
 import threading
+import time
 import urllib.error
 import urllib.request
 
 import pytest
 from loopback_servers import LoopbackHTTPServer
 
-from kiro_crew import loopback_http, port_resolution
+from kiro_crew import cli_server, loopback_http, port_resolution
 from kiro_crew.doctor_checks import services
 from kiro_crew.doctor_checks.services import DashboardBinding
 from kiro_crew.service import live_target
@@ -38,7 +39,7 @@ class TestGatewayRowBusyVsDown:
         def _times_out(*_a: object, **_k: object) -> None:
             raise TimeoutError("read timed out")
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _times_out)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _times_out)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -54,7 +55,7 @@ class TestGatewayRowBusyVsDown:
         def _refused(*_a: object, **_k: object) -> None:
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _refused)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _refused)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -70,7 +71,7 @@ class TestGatewayRowBusyVsDown:
         def _connect_timeout(*_a: object, **_k: object) -> None:
             raise urllib.error.URLError(TimeoutError("connect timed out"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _connect_timeout)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", _connect_timeout)
         issues: list[str] = []
         services._doctor_gateway_reachability(_binding(), issues)
         out = capsys.readouterr().out
@@ -109,7 +110,6 @@ def _gateway_answers(
         assert isinstance(health, bytes)
         return _Response(health)
 
-    monkeypatch.setattr(services.urllib.request, "urlopen", _urlopen)
     monkeypatch.setattr(loopback_http, "loopback_urlopen", _urlopen)
 
 
@@ -182,7 +182,6 @@ class TestRunningVersionRow:
             probed.append(getattr(req, "full_url", str(req)))
             raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-        monkeypatch.setattr(services.urllib.request, "urlopen", _refused)
         monkeypatch.setattr(loopback_http, "loopback_urlopen", _refused)
         services._doctor_gateway_reachability(_binding(), [])
         out = capsys.readouterr().out
@@ -269,10 +268,33 @@ def test_bundle_version_alignment(
     monkeypatch: pytest.MonkeyPatch, health: object, selected: str | None, line: str
 ) -> None:
     """``kirocrew doctor --bundle``'s ``version_alignment:`` line reads the ``running:``
-    row's two versions, on the port ``kirocrew status`` resolves."""
+    row's two versions, on the port ``kirocrew status`` resolves; only a skew tries
+    the owner read, and one that fails leaves the line without an age."""
     probed: list[str] = []
+    owner_reads: list[int] = []
     monkeypatch.setattr(port_resolution, "resolve_client_port", lambda cli_port: 5476)
+    monkeypatch.setattr(cli_server, "_owner_status", lambda port: owner_reads.append(port))
     _select(monkeypatch, selected)
     _gateway_answers(monkeypatch, health, probed)
     assert services._bundle_version_alignment() == line
     assert probed == ["http://127.0.0.1:5476/api/health"]
+    assert owner_reads == ([5476] if line.startswith("version_skew") else [])
+
+
+def test_bundle_version_alignment_ages_a_skew_from_the_owner_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A skew the owner sign-in can read carries ``kirocrew status``'s mismatch age."""
+    monkeypatch.setattr(port_resolution, "resolve_client_port", lambda cli_port: 5476)
+    _select(monkeypatch, "1.2.4")
+    _gateway_answers(monkeypatch, b'{"ok": true, "version": "1.2.3"}')
+    monkeypatch.setattr(
+        cli_server,
+        "_owner_status",
+        lambda port: {"version": "1.2.3", "start_time": time.time() - 7200},
+    )
+    line = services._bundle_version_alignment()
+    assert line.startswith("version_skew for at least ")
+    assert line.endswith(
+        ": the gateway runs 1.2.3, 1.2.4 is selected; restart the gateway to run it"
+    )

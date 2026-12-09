@@ -63,20 +63,44 @@ _WARM_UP_DELAY_SECS = 3.0
 _SETUP_COMPLETE_FILENAME = ".kiro_cli_setup_complete"
 
 
+def _holds_a_message(path: Path) -> bool:
+    """Whether *path* is a transcript with a message row, not only its metadata line.
+
+    An unreadable transcript counts, so a read error never demotes a returning
+    user to first-run setup.
+    """
+    from kiro_crew.transcript_count import message_row
+
+    if path.suffix != ".jsonl":
+        return False
+    try:
+        with path.open(encoding="utf-8", errors="replace") as lines:
+            return any(message_row(line) is not None for line in lines)
+    except OSError:
+        return True
+
+
 def _established_installation(data_home: Path) -> bool:
-    """Recognize an existing Kiro Crew home when migrating onto the setup marker."""
+    """Recognize an existing Kiro Crew home when migrating onto the setup marker.
+
+    Under ``sessions`` only a transcript holding a message counts: a gateway start
+    writes the session index there, and opening the dashboard its empty default
+    chat, so neither tells a returning user from a first run.
+    """
 
     marker = data_home / _SETUP_COMPLETE_FILENAME
     if marker.is_file():
         return True
-    for path in (data_home / "sessions", data_home / "history"):
+    sessions = data_home / "sessions"
+    for path in (sessions, data_home / "history"):
         try:
             if path.is_file() and path.stat().st_size > 0:
                 return True
             if path.is_dir():
                 for child in path.rglob("*"):
                     if child.is_file() and child.stat().st_size > 0:
-                        return True
+                        if path != sessions or _holds_a_message(child):
+                            return True
         except OSError:
             continue
     return False
@@ -207,6 +231,9 @@ class KiroPrerequisiteService:
             dict.fromkeys((*self._crew_hidden_dirs, *(str(path) for path in auth_store_dirs)))
         )
         self._probe_environment: dict[str, str] = {}
+        # The ``KIROCREW_KIRO_BIN`` override's Windows ``realpath``, read off-loop
+        # with the candidates (``kiro_prerequisite_candidate._probe_filesystem_state``).
+        self._resolved_override = ""
         self._run = process_runner or _run_process
         self._audit = audit_writer or _write_audit
         # Injected like the runner and clock above so a test states which specs
@@ -252,6 +279,9 @@ class KiroPrerequisiteService:
         self._repair_lock = asyncio.Lock()
         self._last_probe_at = 0.0
         self._has_probed = False
+        # Whether the latest identity probe was skipped (claude backend), so its
+        # ``ready=False`` says nothing about the sign-in. See ``verified_ready``.
+        self._whoami_skipped = False
         self._viable_binary = ""
         # The failed-turn sign-in check (:meth:`signed_out_confirmed`) keeps its
         # own ``whoami`` verdict, apart from ``_status``: it must never rewrite
@@ -382,7 +412,7 @@ class KiroPrerequisiteService:
         kiro-cli at all completes here. The install probe below answers from the same reader on that route.
         """
         from kiro_crew.acp_backends import selectable_backend_values
-        from kiro_crew.agent_sdk.backend_install import INSTALLED, probe_backend
+        from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
         from kiro_crew.agent_sdk.backends import (
             ACP_BACKEND_KAS,
             ACP_BACKENDS_INDEPENDENT_SETUP,
@@ -425,7 +455,7 @@ class KiroPrerequisiteService:
         if backend not in selectable_backend_values():
             return False
         state = await asyncio.to_thread(probe_backend, backend)
-        if state.installed != INSTALLED or state.restart_required:
+        if not startable_now(state, unknown_blocks=True):
             return False
         status = await self._dashboard_snapshot()
         kas_load_rejected: list[str] = []
@@ -487,7 +517,10 @@ class KiroPrerequisiteService:
 
         def sandbox_facts() -> tuple[bool, bool, list[str]]:
             from kiro_crew.agent_sdk.backends import registered_backends
-            from kiro_crew.agent_sdk.tool_gate import is_enforced
+            from kiro_crew.agent_sdk.tool_gate import (
+                configured_harness_sandbox_mode,
+                sandbox_floor_refusal,
+            )
 
             available = sandbox.detect_backend() != "none"
             # Whether a session could START with no OS backend: the platform
@@ -500,10 +533,18 @@ class KiroPrerequisiteService:
                 sandbox.unsandboxed_exec_permitted_by()
             ) and not sandbox._floor_mandates_sandbox(sandbox._governance_sandbox_floor())
             mask_applies = sandbox.credential_mask_applies(sandbox.configured_sandbox_mode())
+            # Where the configured tier drops the mask, a harness is held back only
+            # when the session start refuses it (``sandbox_floor_refusal``): one whose
+            # ``agent.harness_sandbox`` floor applies the mask, or one the Windows
+            # harness mask runs, is not.
             blocked = (
                 []
                 if mask_applies
-                else sorted(backend for backend in registered_backends() if is_enforced(backend))
+                else sorted(
+                    backend
+                    for backend in registered_backends()
+                    if sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend))
+                )
             )
             return available, unsandboxed_permitted, blocked
 
@@ -536,7 +577,7 @@ class KiroPrerequisiteService:
             try:
                 if self._warm_up_delay > 0:
                     await asyncio.sleep(self._warm_up_delay)
-                await self._probe()
+                await self._probe(skip_whoami_on_claude=True)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -607,11 +648,14 @@ class KiroPrerequisiteService:
             # INSIDE the lock after the winner refreshed the timestamp, drop the
             # queued callers. A human Check again keeps ``force=True`` and still
             # bypasses that cache, so the button never returns a stale answer.
-            await self._probe(force=not coalesce)
+            # That human Check again also runs whoami on a claude default: the
+            # person asked for the sign-in answer, so it is never skipped. Only the
+            # machine poll (``coalesce``) may skip it.
+            await self._probe(force=not coalesce, skip_whoami_on_claude=coalesce)
         elif not self._has_probed:
             # Nothing has resolved yet (warm-up still pending or it failed).
             # One probe here is the boot probe, just arriving late.
-            await self._probe()
+            await self._probe(skip_whoami_on_claude=True)
         elif await self.identity_changed_since_probe():
             # The store now names a different account (or none) than the latch
             # describes. This is the one condition under which an ORDINARY poll
@@ -620,7 +664,9 @@ class KiroPrerequisiteService:
             # "not signed in" after a terminal sign-in for just as long. It stays
             # cheap because the trigger is a local read, not a spawn, and it
             # cannot loop -- the probe stamps the new identity, so the next poll
-            # compares equal.
+            # compares equal. It runs whoami even on a claude default: the latch's
+            # sign-in answer describes the old account, so a skipped probe could
+            # only carry a verdict the current store does not back.
             await self._probe(force=True)
         result = await self._dashboard_snapshot()
 
@@ -816,7 +862,11 @@ class KiroPrerequisiteService:
 
         if self._assume_ready:
             return bool(self._status.ready)
-        if not self._has_probed or self._clock() - self._last_probe_at >= max_age_secs:
+        if (
+            not self._has_probed
+            or self._whoami_skipped
+            or self._clock() - self._last_probe_at >= max_age_secs
+        ):
             try:
                 await self._probe(force=True)
             except Exception:
@@ -878,7 +928,7 @@ class KiroPrerequisiteService:
         full one). ``authenticated`` is the verdict; it fails closed.
         """
 
-        return await self._probe(force=True, login_only=True)
+        return await self._probe(force=True, login_only=True, skip_whoami_on_claude=True)
 
     async def session_ready(self) -> bool:
         """Return the latched readiness. Never probes; never blocks a turn.

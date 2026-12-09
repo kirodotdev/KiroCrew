@@ -47,7 +47,7 @@ const { resolveHome } = require("./home-dir");
 const { internalSecretFor } = require("./local-token");
 const { identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
-const { describeSingletonLock } = require("./singleton-lock");
+const { describeLostLock } = require("./singleton-lock");
 const { startLinuxDesktopIntegration } = require("./linux-desktop-integration");
 const { describeChromiumSandboxOff, showChromiumSandboxNotice } = require("./chromium-sandbox-notice");
 const { findKirocrewBin } = require("./find-bin");
@@ -114,6 +114,7 @@ const {
 } = require("./shell-bundle-watch");
 const { createWindowLifecycle } = require("./window-lifecycle");
 const { createIpcRegistrar } = require("./ipc-registrar");
+const { registerSignInAgain } = require("./sign-in-again");
 const { createDownloadExpectations } = require("./download-expectations");
 const { installEarlyBootGuard } = require("./early-boot-guard");
 
@@ -161,6 +162,9 @@ const store = new Store({
     themeAccent: "",
     updateChannel: "",
     autoDownloadUpdates: true,
+    // The shell's copy of the dashboard's "Remind me about updates" switch. Only
+    // false keeps the update-found notification quiet. See runtime/update/found-notice.js.
+    updateReminders: true,
     runLocalGateway: true,
     // "background" or "quit". See close-action.js.
     closeAction: "background",
@@ -442,12 +446,7 @@ onQuitForUpdate(electron.autoUpdater, () => {
 // Only the lock winner may arm native logging. A rejected second instance must
 // not rotate chromium.log out from under the primary process.
 if (!app.requestSingleInstanceLock()) {
-  const userDataDir = app.getPath("userData");
-  glog(
-    "single-instance lock held by another process; exiting. If no Kiro Crew window is open, "
-      + "a crash may have left a stale SingletonLock in " + userDataDir + ". "
-      + describeSingletonLock({ userDataDir }),
-  );
+  glog(describeLostLock({ userDataDir: app.getPath("userData") }));
   app.exit(0);
 } else {
   // Record the moment this build became able to collect crashes, BEFORE the
@@ -532,10 +531,14 @@ if (!app.requestSingleInstanceLock()) {
   // when no listener is attached.
   deepLinks = createDeepLinkHandler({ deliver: deliverDeepLink, log: glog });
   installDeepLinks({ app, handler: deepLinks, log: glog });
+  // The close notice's click waits for the same ack (close-hide-notice.js).
   installNavigateReady({
     app,
     ipcMain,
-    handler: deepLinks,
+    handler: {
+      navigateReady: () => { deepLinks.navigateReady(); windows?.closeHideNavigation.navigateReady(); },
+      navigationStarted: () => { deepLinks.navigationStarted(); windows?.closeHideNavigation.navigationStarted(); },
+    },
     isDashboardContents: (contents) => Boolean(contents) && contents === mainDashboardContents(),
   });
   // On Windows and Linux the URL that launched THIS instance is in its own
@@ -608,7 +611,11 @@ const gateway = createGatewaySupervisor({
   predictLocalPort: () => fallbackLocalPort(store, glog),
   // The respawned backend can be healthy while this app's own bundle is gone.
   onStaleBundleRespawn: () => shellBundleWatch.checkNow(),
+  // The tray's quit label depends on a gateway this app started: re-read it on
+  // every spawn, exit, stop or switch to a remote gateway.
+  onOwnedGatewayChange: () => windows?.refreshTrayMenu(),
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
+  readInternalSecret,
 });
 
 // Shared single-use registry of downloads the renderer explicitly asked for.
@@ -630,6 +637,7 @@ windows = createWindowLifecycle({
   fetchRemoteToken: (...args) => gateway.fetchRemoteToken(...args),
   isQuitting: () => isQuitting,
   requestQuit,
+  stopsGatewayOnQuit: () => gateway.stopsGatewayOnQuit(),
   connectWindow: (...args) => gateway.connect(...args),
   syncTunnel: () => gateway.syncTunnel(),
   downloadExpectations,
@@ -856,6 +864,13 @@ app.whenReady().then(async () => {
   // Security and every non-update bridge are installed before the first
   // dashboard or untrusted browser WebContents can be created.
   ipcRegistrar.registerShell();
+  // Behind the registrar's own local-dashboard gate; see sign-in-again.js.
+  registerSignInAgain({
+    ipcMain: electron.ipcMain,
+    assertLocalDashboard: ipcRegistrar.assertLocalDashboard,
+    backendUrl: BACKEND_URL,
+    mintLocalToken: (url) => gateway.mintLocalToken(url),
+  });
   windows.syncTray();
   const mainWindow = windows.createMainWindow();
   // Only now: destroying the hidden install window while it is the last one
@@ -949,6 +964,8 @@ app.whenReady().then(async () => {
     log: glog,
   });
   if (cleared && !mainWindow.isDestroyed()) await gateway.connect(mainWindow);
+  // After the cache clear, so a restored window does not load from the cache it drops.
+  windows.connectionWindows.restore();
 
   // Each app's shortcut bindings, apart from the shell's own settings. A store that
   // cannot open leaves the host on an in-memory one.
@@ -996,8 +1013,8 @@ app.whenReady().then(async () => {
       preloadPath: path.join(__dirname, "app-window-preload.js"),
       log: glog,
       displayMemoryPath: appWindowDisplays,
-      showDashboardSession: (slotKey) => openDashboardSession(
-        windows.focusedDashboardWindow() || null, BACKEND_URL, slotKey, SURFACE_APP,
+      showDashboardSession: (slotKey, crewId) => openDashboardSession(
+        windows.focusedDashboardWindow() || null, BACKEND_URL, slotKey, SURFACE_APP, crewId,
       ),
       openExternal: (url) => openExternalSafely(shell.openExternal, url, glog),
       // Which crew each app's windows show is this computer's choice, kept by the shell.
@@ -1037,6 +1054,13 @@ app.on("before-quit", () => {
   }
   try {
     appWindowHost?.stop();
+  } catch {
+    // Best effort during quit.
+  }
+  // Every window is still open here on a relaunch's quit, so the connection
+  // windows are kept for the next launch to reopen; a user's Quit forgets them.
+  try {
+    windows.connectionWindows.rememberOnQuit(isRelaunching());
   } catch {
     // Best effort during quit.
   }

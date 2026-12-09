@@ -28,6 +28,7 @@ from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import unit as unit_mod
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.service.common import systemd_quote
 
 # The invoking user's REAL home, captured at import time — before the autouse
 # ``_isolate_pod_host_state`` fixture pins HOME to a tmp dir. Used only to assert
@@ -154,10 +155,11 @@ class TestUnitExecSelfHeal:
     def test_dangling_binary_detected(self, tmp_path, monkeypatch):
         from kiro_crew.pod import unit as unit_mod
 
+        dangling = (tmp_path / "gone/.venv/bin/kirocrew").as_posix()
         cfg = self._cfg_with_unit(
             tmp_path,
             monkeypatch,
-            f"ExecStart={(tmp_path / 'gone/.venv/bin/kirocrew').as_posix()} pod _run %i",
+            f"ExecStart={systemd_quote(dangling)} pod _run %i",
         )
         assert unit_mod.unit_exec_ok(cfg) is False
 
@@ -167,7 +169,9 @@ class TestUnitExecSelfHeal:
         exe = tmp_path / "kirocrew"
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-        cfg = self._cfg_with_unit(tmp_path, monkeypatch, f"ExecStart={exe.as_posix()} pod _run %i")
+        cfg = self._cfg_with_unit(
+            tmp_path, monkeypatch, f"ExecStart={systemd_quote(exe.as_posix())} pod _run %i"
+        )
         assert unit_mod.unit_exec_ok(cfg) is True
 
     def test_missing_unit_file_detected(self, tmp_path, monkeypatch):
@@ -187,10 +191,14 @@ class TestUnitExecSelfHeal:
         exe = tmp_path / "kirocrew"
         exe.write_text("#!/bin/sh\n")
         exe.chmod(0o755)
-        cfg = self._cfg_with_unit(tmp_path, monkeypatch, f"ExecStart={exe.as_posix()} pod _run %i")
+        cfg = self._cfg_with_unit(
+            tmp_path, monkeypatch, f"ExecStart={systemd_quote(exe.as_posix())} pod _run %i"
+        )
         unit_path = tmp_path / "pod@.service"
         assert unit_mod.unit_is_current(cfg) is True  # what this build renders
-        unit_path.write_text(unit_path.read_text() + f"ExecStopPost={exe} pod _cleanup %i\n")
+        unit_path.write_text(
+            unit_path.read_text() + f"ExecStopPost={systemd_quote(str(exe))} pod _cleanup %i\n"
+        )
         assert unit_mod.unit_is_current(cfg) is False
 
     @requires_posix_pod_lifecycle
@@ -375,6 +383,11 @@ class TestPlatformGuard:
         assert "container" in message
         assert "launcher shim" in message
         assert "host shell" in message
+        # The usual caller is an agent's sandboxed shell: name the tool path.
+        assert rt.AGENT_POD_TOOLS_HINT in message
+        assert "pod_up" in message and "Dev Fleet" in message
+        # Only tools the adoption-pinned Dev Fleet release declares are named.
+        assert "pod_api" not in message and "pod_provision" not in message
 
     def test_stale_explicit_bus_address_is_operational_error(
         self, monkeypatch: pytest.MonkeyPatch
@@ -663,6 +676,27 @@ class TestPlatformGuard:
         assert not isinstance(exc.value, rt.PodBackendAbsent)
         with pytest.raises(rt.PodError, match="trusted system"):
             rt.systemctl("list-units")
+
+    def test_recent_journal_never_runs_a_path_journalctl(
+        self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(rt, "IS_MACOS", False)
+        monkeypatch.setattr(rt, "IS_WINDOWS", False)
+        monkeypatch.setattr(rt, "require_systemd", lambda: None)
+        impostor_dir = tmp_path / "bin"
+        impostor_dir.mkdir()
+        marker = tmp_path / "impostor-ran"
+        impostor = impostor_dir / "journalctl"
+        impostor.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
+        impostor.chmod(0o755)
+        monkeypatch.setenv("PATH", str(impostor_dir))
+        monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+
+        said = rt.recent_journal(cfg, "alpha", 5)
+
+        assert not marker.exists(), "a journalctl found on PATH was run"
+        assert said.startswith("(could not read the pod journal:")
+        assert "trusted system directories" in said
 
     def test_recent_journal_gated(self, cfg: PodConfig, monkeypatch: pytest.MonkeyPatch) -> None:
         """journalctl is a sibling of systemctl, not routed through it — gate it too."""
@@ -1143,13 +1177,10 @@ class TestSessionBus:
             ):
                 continue
             literal_systemd += 1
-            assert _uses_systemctl_env(
-                node
-            ), f"line {node.lineno}: {head.value} spawned without env=_systemctl_env()"
 
-        # journalctl in recent_journal is the one literal systemd spawn; if that
-        # drops to zero the scan above has stopped covering anything.
-        assert literal_systemd >= 1, "no literal systemd spawn found — scan is inert"
+        # A bare systemctl/journalctl head would be resolved from PATH; every systemd
+        # spawn names a trusted absolute binary and goes through _run instead.
+        assert literal_systemd == 0, "a systemd tool is spawned by bare name, not via _run"
         # The variable-argv chokepoint every systemctl() call funnels through.
         chokepoint = next(
             n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_run"
@@ -1159,3 +1190,13 @@ class TestSessionBus:
             for n in ast.walk(chokepoint)
             if isinstance(n, ast.Call)
         ), "_run no longer passes env=_systemctl_env()"
+        # The journal read is a systemd spawn too, so the chokepoint check covers it.
+        recent = next(
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == "recent_journal"
+        )
+        assert any(
+            isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_run"
+            for n in ast.walk(recent)
+        ), "recent_journal no longer spawns journalctl through _run"

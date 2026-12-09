@@ -32,7 +32,7 @@ _ANSWER = "The gateway restarted cleanly and every channel reconnected within a 
 
 def _linked_state() -> MagicMock:
     """Dashboard state whose every thread is linked to one idle slot."""
-    slot = MagicMock(key="slot1", _queue=[])
+    slot = MagicMock(key="slot1", linked_session_key="", _queue=[])
     type(slot).running = PropertyMock(return_value=False)
     ds = MagicMock(_background_tasks=set())
     ds.get_linked_slot = MagicMock(return_value=slot)

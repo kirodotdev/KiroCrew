@@ -20,23 +20,19 @@ import yaml
 from coverage import CoverageData
 
 from conftest import _find_posix_test_shell
+from scripts.ci import coverage_core
 from scripts.ci_file_shards import file_shard
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = (
-    "test/test_meetings_providers.py",
     "test/test_platform_compat.py",
     "test/test_platform_compat_listening_ports.py",
 )
-DNS = TARGETS[0] + "::TestDnsRebindingIsRefused::"
-PEER = TARGETS[1] + "::test_native_tcp_peer_identifies_client_process_not_server"
+PEER = TARGETS[0] + "::test_native_tcp_peer_identifies_client_process_not_server"
 WINDOWS_NAME = "test_windows_finds_real_ipv6_loopback_listener"
 EXPECTED = {
-    DNS + "test_the_fetch_lands_on_the_vetted_address_not_the_rebound_one",
-    DNS + "test_an_unpinned_connector_would_have_been_rebound",
-    DNS + "test_a_redirect_hop_is_pinned_to_its_own_vetted_address",
     PEER + f"[{int(socket.AF_INET6)}-::1]",
-    TARGETS[2] + "::TestFindListeningPidsErrors::" + WINDOWS_NAME,
+    TARGETS[1] + "::TestFindListeningPidsErrors::" + WINDOWS_NAME,
 }
 
 
@@ -98,6 +94,10 @@ def _env(root):
         "COV_CORE_CONFIG",
         "COVERAGE_PROCESS_START",
         "KIROCREW_HOME",
+        # A nested measured run chooses its own core and branch setting. A lane
+        # that switches to sysmon and lines only would otherwise hand both to
+        # the child, whose branch arcs these tests compare.
+        *coverage_core.SWITCH_ENV,
     ):
         env.pop(key, None)
     env.update(
@@ -185,10 +185,10 @@ def test_a_nested_collection_reads_only_the_named_files(tmp_path):
     assert offered == {(ROOT / target).resolve() for target in TARGETS}
 
 
-# One nested ``--collect-only`` of the three TARGETS takes about 2 s on an idle host and
-# 8 to 13 s on a host running the full suite at 8 workers. The test needs six of them.
-# Run sequentially, that put up to 360 s of inner budget inside the 120 s ``--timeout``
-# every test gets, so pytest-timeout fired on the sum. The six are independent (each
+# One nested ``--collect-only`` of the two TARGETS takes about 2 s on an idle host and
+# 8 to 13 s on a host running the full suite at 8 workers. The test needs up to five of
+# them. Run sequentially, that puts up to 300 s of inner budget inside the 120 s
+# ``--timeout`` every test gets, so pytest-timeout fires on the sum. They are independent (each
 # is its own interpreter), so they run CONCURRENTLY -- wall time is the slowest one, not
 # the sum -- and each keeps ``_run``'s 60 s cap: that cap is the ratchet on how slow a
 # single collection may get, and concurrency is what fixes the budget, not a looser cap.
@@ -207,7 +207,7 @@ def test_real_collected_nodes_are_the_disjoint_fleet_and_hosted_union(tmp_path):
         assert nodes and len(nodes) == len(set(nodes))
         return set(nodes)
 
-    # Only the owners of these three files can collect their ordinary items.
+    # Only the owners of these two files can collect their ordinary items.
     owners = sorted({file_shard(ROOT / target, ROOT, 8) for target in TARGETS})
     jobs = [
         (),
@@ -231,8 +231,6 @@ def test_real_collected_nodes_are_the_disjoint_fleet_and_hosted_union(tmp_path):
     assert not fleet & hosted
     assert original == fleet | hosted
     assert PEER + f"[{int(socket.AF_INET)}-127.0.0.1]" in fleet
-    assert DNS + "test_a_normal_public_host_still_fetches" in fleet
-    assert DNS + "test_resolution_stays_off_the_event_loop" in fleet
     assert sum(map(len, shards)) == len(fleet)
     assert set().union(*shards) == fleet
 
@@ -245,7 +243,9 @@ def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
     assert "real_venv:" in markers
     assert "ipv6_required" not in config["tool:pytest"]["addopts"]
     assert "real_venv" not in config["tool:pytest"]["addopts"]
-    assert config["tool:pytest"]["testpaths"] == "test src/kiro_crew/apps/builtins"
+    assert config["tool:pytest"]["testpaths"] == (
+        "test src/kiro_crew/apps/builtins src/kiro_crew/crew_image"
+    )
     for name, expected_count in (("backend-test", 4), ("backend-test-windows", 4)):
         body = _step(jobs, name, "Run tests")["run"].replace("\\\n", " ")
         commands = re.findall(r"^\s*(?:python -m )?pytest .+$", body, re.MULTILINE)
@@ -391,9 +391,7 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
 
     sources = [
         "src/kiro_crew",
-        "src/kiro_crew/apps/builtins/code_review_sage/sage_lib",
-        "src/kiro_crew/apps/builtins/aws_control/crew/packaging",
-        "src/kiro_crew/apps/builtins/code_review_sage/tests",
+        "src/kiro_crew/crew_packaging",
     ]
     for source in sources:
         directory = Path(source)
@@ -409,19 +407,15 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
     write(
         "test_probe.py",
         "import pytest\nfrom kiro_crew import probe as core\n"
-        "from sage_lib import probe as sage\n"
-        "from kiro_crew.apps.builtins.aws_control.crew.packaging import probe as packaging\n"
-        "from kiro_crew.apps.builtins.code_review_sage.tests import probe as fixtures\n"
+        "from kiro_crew.crew_packaging import probe as packaging\n"
         "@pytest.mark.parametrize('value', [0, pytest.param(1, marks=pytest.mark.ipv6_required)])\n"
         "def test_branch(value):\n"
-        "    for module in (core, sage, packaging, fixtures):\n"
+        "    for module in (core, packaging):\n"
         "        assert module.choose(value) == value\n",
     )
     env = _env(tmp_path)
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    env["PYTHONPATH"] = os.pathsep.join(
-        (str(tmp_path / "src"), str(tmp_path / sources[1]).rsplit(os.sep, 1)[0])
-    )
+    env["PYTHONPATH"] = str(tmp_path / "src")
     staged = tmp_path / "staged"
     staged.mkdir()
     for route, marker in (
@@ -455,6 +449,7 @@ def test_real_coverage_combine_preserves_both_routes_and_requires_ipv6(jobs, cov
         (tmp_path / ".coverage").rename(staged / route)
     baseline = CoverageData(basename=str(staged / "baseline"))
     baseline.read()
+    assert baseline.has_arcs(), "without arcs the comparison below compares nothing"
     shutil.copyfile(staged / "fleet", tmp_path / ".coverage.1")
     body = _combine_body(jobs, tmp_path)
     result = _shell(body, tmp_path, env)

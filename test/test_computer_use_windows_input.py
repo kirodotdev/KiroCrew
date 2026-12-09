@@ -31,9 +31,21 @@ from contextlib import contextmanager
 
 import pytest
 
-from kiro_crew.computer_use import apps_windows, keymap, policy, snapshot_windows, windows_driver
+from kiro_crew.computer_use import (
+    apps_windows,
+    keymap,
+    policy,
+    snapshot_windows,
+    tools,
+)
+from kiro_crew.computer_use import types as cu_types
+from kiro_crew.computer_use import (
+    windows_driver,
+)
 from kiro_crew.computer_use import windows_ffi
 from kiro_crew.computer_use import windows_ffi as ffi
+from kiro_crew.computer_use.index import SnapshotIndex
+from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -230,6 +242,41 @@ class TestAutoNeverReachesThePointer:
         assert "macOS-only" in result.text
         assert "element_index" in result.text
 
+    @pytest.mark.parametrize(
+        "args", [{}, {"click_method": CLICK_METHOD_AUTO}], ids=["omitted", "auto"]
+    )
+    def test_dispatcher_auto_with_coordinates_names_auto(
+        self, driver: WindowsBackend, args: dict
+    ) -> None:
+        """The request the DISPATCHER builds, not a hand-built ``auto``.
+
+        ``_build_click_request`` resolves ``auto`` + coordinates onto ``app_post``
+        before any driver sees it, so the driver must still answer with the ``auto``
+        refusal rather than blame ``app_post``, which the model never named.
+        """
+        built = tools._build_click_request({"x": 100, "y": 100, **args})
+        assert isinstance(built, ClickRequest)
+        assert (
+            built.method == CLICK_METHOD_APP_POST
+        ), "auto still resolves upstream, never to global"
+        result = driver.click(_APP, None, built)
+        assert result.ok is False
+        assert "'auto'" in result.text
+        assert "global" in result.text
+        assert "macOS-only" not in result.text
+
+    def test_dispatcher_explicit_app_post_still_refuses_by_name(
+        self, driver: WindowsBackend
+    ) -> None:
+        """Naming ``app_post`` keeps its own macOS-only refusal through the dispatcher."""
+        built = tools._build_click_request(
+            {"x": 100, "y": 100, "click_method": CLICK_METHOD_APP_POST}
+        )
+        assert isinstance(built, ClickRequest)
+        result = driver.click(_APP, None, built)
+        assert result.ok is False
+        assert "'app_post' is macOS-only" in result.text
+
     def test_accessibility_without_an_index_refuses(self, driver: WindowsBackend) -> None:
         """There is no coordinate form of a pattern action."""
         result = driver.click(_APP, None, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
@@ -338,12 +385,11 @@ class TestPointerConfinement:
 
     def test_a_click_inside_the_window_proceeds(self, driver: WindowsBackend, monkeypatch) -> None:
         seen = self._owns(monkeypatch, True)
-        result = driver.click(
-            _APP, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
-        )
-        assert result.ok is True
+        req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
+        # Through the service, which says the pointer moved for every driver.
+        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(_APP, None, req)
         assert seen == [(50.0, 60.0)]
-        assert "real cursor moved" in result.text, "the operator's cursor moved; say so"
+        assert text.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
 
     def test_a_drag_REFUSES_the_default_method(self, driver: WindowsBackend, monkeypatch) -> None:
         """**The pointer-audit bypass this test exists for.**
@@ -429,17 +475,21 @@ class TestKeyboardTakesFocusAndSaysSo:
         assert driver.press_key(_APP, _REC, "return").ok is False
         assert sent == []
 
-    def test_the_result_says_the_focus_moved(
+    def test_the_result_reports_the_focus_take(
         self, driver: WindowsBackend, element, monkeypatch
     ) -> None:
-        """The operator's caret really did move, and they are the one who finds out."""
+        """The operator's caret really did move, and they are the one who finds out.
+
+        The driver reports it and the service says it, for every driver; see
+        ``test_computer_use_pointer_focus_notes.py``.
+        """
         monkeypatch.setattr(ffi, "set_element_focus", lambda e: ffi.S_OK)
         monkeypatch.setattr(ffi, "element_has_focus", lambda e: True)
         monkeypatch.setattr(ffi, "send_text", lambda text: len(text))
         monkeypatch.setattr(ffi, "send_key_chord", lambda k, m: None)
         monkeypatch.setattr(ffi, "dpi_awareness_scope", _null_scope)
-        assert "focus" in driver.type_text(_APP, _REC, "hi").text.lower()
-        assert "focus" in driver.press_key(_APP, _REC, "return").text.lower()
+        assert driver.type_text(_APP, _REC, "hi").took_focus is True
+        assert driver.press_key(_APP, _REC, "return").took_focus is True
 
     def test_a_short_accept_is_a_FAILURE_not_a_success(
         self, driver: WindowsBackend, element, monkeypatch
@@ -800,17 +850,39 @@ class TestTheActionSlotsAreTheMEASUREDOnes:
             ffi._VTABLE[("IUIAutomationScrollPattern", "get_CurrentVerticallyScrollable")][0] == 10
         )
 
-    def test_do_default_action_is_slot_3_not_slot_4(self) -> None:
-        """Slot 4 on this interface is ``Select``.
+    def test_do_default_action_is_slot_4_not_select_at_slot_3(self) -> None:
+        """Slot 3 on this interface is ``Select``, which needs a ``SELFLAG`` argument.
 
-        ``get_CurrentRole`` (slot 10) returning ROLE_SYSTEM_PUSHBUTTON = 43 on a real
-        Button, and ``get_CurrentDefaultAction`` (slot 15) returning 'Press' on the
-        same element, are the two anchors that place it at 3.
+        Calling it with none returns ``E_INVALIDARG`` on a real push button and
+        presses nothing; slot 4 returns ``S_OK`` and raises ``BN_CLICKED``.
+        The two getters (role at 10, default action at 15) sit AFTER the action slots,
+        so they cannot place ``DoDefaultAction``. Every bound slot is checked against
+        the interface's declared member order instead: ``Select``, ``DoDefaultAction``,
+        ``SetValue``, then the getters from ``get_CurrentChildId``.
         """
         legacy = "IUIAutomationLegacyIAccessiblePattern"
-        assert ffi._VTABLE[(legacy, "DoDefaultAction")][0] == 3
-        assert ffi._VTABLE[(legacy, "get_CurrentRole")][0] == 10
-        assert ffi._VTABLE[(legacy, "get_CurrentDefaultAction")][0] == 15
+        order = [
+            "Select",
+            "DoDefaultAction",
+            "SetValue",
+            "get_CurrentChildId",
+            "get_CurrentName",
+            "get_CurrentValue",
+            "get_CurrentDescription",
+            "get_CurrentRole",
+            "get_CurrentState",
+            "get_CurrentHelp",
+            "get_CurrentKeyboardShortcut",
+            "GetCurrentSelection",
+            "get_CurrentDefaultAction",
+        ]
+        first_slot = 3  # after IUnknown's QueryInterface, AddRef, Release
+        bound = {m: v[0] for (i, m), v in ffi._VTABLE.items() if i == legacy}
+        assert bound == {m: first_slot + order.index(m) for m in bound}
+        assert bound["DoDefaultAction"] == 4
+        assert bound["get_CurrentRole"] == 10
+        assert bound["get_CurrentDefaultAction"] == 15
+        assert "Select" not in bound
 
     def test_every_getter_out_param_is_a_pointer(self) -> None:
         """A bare value where the callee expects an out-param makes it write through
@@ -1027,11 +1099,18 @@ class TestReAddressingChecksNameAndRole:
         walk = ffi.WalkResult(elements=["E0"], depths=[1])
         import contextlib
 
+        def fake_walk(*args, stop=None, **kwargs):
+            # The lookup numbers elements through ``stop`` as the walk appends them.
+            for element in walk.elements:
+                if stop is not None and stop(element):
+                    break
+            return walk
+
         monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
         monkeypatch.setattr(ffi, "element_from_hwnd", lambda h: "ROOT")
         monkeypatch.setattr(ffi, "create_cache_request", lambda **k: "CACHE")
-        monkeypatch.setattr(ffi, "walk_bounded", lambda *a, **k: walk)
+        monkeypatch.setattr(ffi, "walk_bounded", fake_walk)
         monkeypatch.setattr(ffi, "owned", lambda p: contextlib.nullcontext(p))
         monkeypatch.setattr(
             ffi,

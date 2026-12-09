@@ -73,13 +73,14 @@ runner (`register_run_parser` in `cli_parser_agent.py`), so the name is taken
 
 ## 3. Tiers, arms, and one runner
 
-### 3.1 Three tiers
+### 3.1 Four tiers
 
 | tier | shape | timeout | spend cap per run | runs per week (k) | candidates today |
 |---|---|---|---|---|---|
 | simple | 1 round, 1 item, reference wall <= 10 min, no PR wait | 20 min | 30 Kiro credits / USD 3 | 5 | out-of-tree `tasks-v2` T2, T3, T4, T5 (3.5-6 min median wall for Crew); `tasks` G4a; the `scenarios` and `skills` suites |
 | medium | 1 round, up to 3 items or up to 90 min, one PR wait | 120 min | 120 credits / USD 12 | 3 | `tasks-v2` T1 (85 min median, a 56-min background job); `tasks` G1, G2, G3 |
 | complex | 2+ rounds, or 4+ items, or over 90 min; CI and review waits in real wall time; main moves mid-run | 240 min | 400 credits / USD 40 | 2 (5 in a before/after pair, §6) | out-of-tree `tasks-real` TR1, TR2, TR3 (1-4 h) |
+| long | 2+ scripted rounds, 3-6 independent parts and a join, inputs too big for one read, 10-30 min; no PR wait | 60 min | 150 credits / USD 12, over all rounds | 1 | `tasks` L1v2, L2v2 |
 
 - The caps are starting values from measured runs (15 short Crew runs spent
   about 340 credits, about 23 each); each case may set its own inside its tier's
@@ -118,10 +119,11 @@ Notes the runner enforces:
   would end early. Every arm gets the same continue budget: at most 2 harness
   messages ("Keep going until the PR is merged."), sent only when the arm ended
   with work unmerged, through `--resume-id` (kiro-cli), `--resume` (Claude
-  Code), `codex exec resume` (Codex) or `kirocrew chat --headless --resume`
-  (Crew). A harness message is not an ask; an agent turn that ended by asking
-  is. With `--until-done` the Crew arms rarely need it, and the report counts
-  how many each arm used.
+  Code), `codex exec resume` (Codex) or, after a `--keep-open` round,
+  `kirocrew chat --headless --continue-slot` (Crew, §12.2). A harness
+  message is not an ask; an agent turn that ended by asking is. With
+  `--until-done` the Crew arms rarely need it, and the report counts how
+  many each arm used.
 - **Capability differences are reported, not equalised.** Crew wakes itself
   (monitors, cron, the ledger patrol) and the conductor runs parallel workers;
   the one-shot CLIs do not wake after exit. Claude Code, Codex and KAS have
@@ -141,7 +143,7 @@ kiro_crew.eval
   suites/
     scenarios.py   today's bundled and --dir/--file scenarios (Crew only)
     skills.py      evals/<skill>/run_evals.py --check / --run, harness from the arm
-    tasks.py       build -> seed -> arm adapter -> done -> hidden check -> score; ONE code path for all three tiers
+    tasks.py       build -> seed -> arm adapter -> done -> hidden check -> score; ONE code path for all four tiers
   arms/            crew_chat, crew_conductor (both call `kirocrew chat --headless`), kiro_cli_v3, claude_code, codex
   report.py        weekly report, trend file, alerts (§10)
   harvest.py       draft cases from merged PRs (§13)
@@ -196,10 +198,13 @@ the runner refuses to start when neither holds.
 <eval root>/<run id>/
   home/           HOME for every process of the run
   crew/           KIROCREW_HOME (Crew arms)
-  kiro/           KIRO_HOME (Crew and kiro-cli arms)
+    kiro/         KIRO_HOME (Crew and kiro-cli arms): the one agents dir a
+                  gateway running from a linked git worktree may write into
   codex/          CODEX_HOME (Codex arm)
   repo/           the built task repo with a local origin
   out/            transcripts, ledger, counters copied out
+  frames/         a Crew gateway's ACP frame recording, read for prompt
+                  hashes only and deleted with the run, never copied out
 ```
 
 | | operator's real home | eval home |
@@ -471,7 +476,7 @@ published to `evals/tasks/results/` by PR):
 |---|---|---|
 | outcome | harness x tier | pass^k; runs with >= 1 ask (each is a FAIL); timeouts; spend-cap stops; VOID count |
 | effort | harness x tier | median and range of wall, cost (credits or USD or tokens), harness continue messages used |
-| idle after done | harness x tier | median of `end of run - first time the hidden check passed`; the runner syncs the task branch to the stand-in's origin and samples the read-only check there every 60 s |
+| idle after done | harness x tier | median of `end of run - done time`, for a run whose final check passed; the done time is the task branch tip's commit time (code) or the newest declared output's last write (report) |
 | code | per case where 2+ arms passed | §8 layer 1 measures and layer 2 wins / ties / losses |
 | capability | harness | wakes, parallel workers, subagents, MCP servers, model, resolved conductor agent (§12.2) |
 | harvest | week | drafts proposed, admitted to held-out, rejected (with the failing gate), published, retired (§13.5) |
@@ -499,7 +504,7 @@ single run.
 | cron route to Trust | read in code (§4.2), never exercised by a bench; creating a script cron in the eval home is itself a guarded step |
 | kiro-cli and Codex stream frames | event names for asks and denials are from `--help` and vendor docs, not from a captured run |
 | #37609 | open; until it merges the conductor arm still gates its plan |
-| Crew headless CLI | `kirocrew chat --headless` is built; sign-in and sandbox failures are read from the reply text, not a typed code; starting a gateway, `--on-ask`, `--effort` and `--resume` are later |
+| Crew headless CLI | `kirocrew chat --headless` is built; sign-in and sandbox failures are read from the reply text, not a typed code; starting a gateway, `--on-ask` and `--effort` are later; a later run continues an open chat with `--keep-open` and `--continue-slot` (§12.2) |
 | harvested cases on this repository | building this repository at an old base offline, and running only the PRs' own tests there, is not yet tried; nor is the seed-blindness probe (§13.3) |
 
 ## 12. Crew headless CLI
@@ -524,7 +529,7 @@ without it, `kirocrew chat` is unchanged.
 | flag | meaning |
 |---|---|
 | `-m TEXT` / `--message-file PATH` | the seed (existing `-m`; a file for long seeds, read through the sensitive-path gate). A seed that opens with `/` or `@` is refused (exit 2; the gateway answers 400 `unattended_command_seed`): the marker opens the turn, so a command or saved prompt would not run |
-| `--headless` | never read the terminal. A pending tool approval, an `ask_question` card or a turn ending in `[OPTIONS:` is an ask: the run stops (exit 3) |
+| `--headless` | never read the terminal. A pending tool approval, an `ask_question` card, a turn ending in `[OPTIONS:` or a work-ledger item waiting on the person (`needs_human`) is an ask: the run stops (exit 3) |
 | `--on-ask stop\|continue` | later; today every ask stops the run |
 | `--mode chat\|conductor` | default `chat`. `conductor` turns conductor mode on for the session the way the dashboard does: the agent is `crew_mode.crew_mode_agent(cfg)` (from `agent.crew_mode_agent`, `config/sections_agent.py`; unset means `DEFAULT_CREW_MODE_AGENT` in `crew_mode.py`, today `kirocrew-team-lead`; a configured name the migration found unusable reads as the conductor last applied, `set_unusable`), and the session is stamped with `stamp_for_switch` so `runs_crew_mode` holds. No agent name is hard-coded anywhere; `--agent` is refused with `--mode conductor` so a conductor template cannot be passed off as one |
 | `--agent NAME` | chat mode only (existing) |
@@ -533,9 +538,10 @@ without it, `kirocrew chat` is unchanged.
 | `--until-done` | keep the session through ledger patrol, autonudge and monitor wakes until done (§12.3) or a cap |
 | `--idle-grace SECS` | with `--until-done`, the quiet window that counts as done (default 900) |
 | `--cwd DIR` | the session's project directory: set on the run's chat (`POST /api/chat/slots/{slot}/project`; absolute, existing), so no folder is left behind |
-| `--timeout SECS` | wall cap; the run's chats are stopped (exit 4) |
+| `--timeout SECS` | wall cap; the run's chats are stopped (exit 4). Default 6 hours, so a run that waits on an ask the CLI does not recognise still ends; `0` turns the cap off |
 | `--budget CREDITS` | spend cap over settled usage: the credits of the run's chats' turns from the per-turn usage store (`usage/tokens`, which also holds a turn that ended with no reply and so carries no `turn_stats` footer) plus the credits of finished background agents they started (`GET /api/spawn`); a turn or agent counts when it ends, so a run can pass the cap by what is still running; the run's chats are stopped (exit 5) |
-| `--resume SESSION` | later |
+| `--keep-open` | on a `done` run, disarm and stop the chats but do not close them, so a later run can continue the root chat |
+| `--continue-slot KEY` | send the seed as the next turn of that open chat (the `slot` a `--keep-open` run printed) instead of opening one; it keeps its agent, project, model and Trust (`--agent`, `--cwd`, `--model`, `--approval-mode` refused). Only a turn after the newest user row carrying this run's marker counts as its answer, spend counts from this run's start with every already-finished background agent set aside, and a conductor is done only once this turn added or reopened an item and none is open. The eval runner sends a case's `followups` this way |
 | `--json` | one JSON object on stdout at exit (§12.4); human text goes to stderr |
 
 ### 12.3 How it runs
@@ -557,8 +563,8 @@ without it, `kirocrew chat` is unchanged.
   `[work-ledger wake]`), so a conductor dispatches round 1 instead of waiting
   at its plan gate (§5). Boundaries: an app, an internal caller or a non-owner
   asking for it gets 403 `unattended_not_owner`; a malformed `run_id` gets 400;
-  and every caller's own text, the owner's included, has a marker-shaped
-  opener defanged to `[quoted: headless run` (the rule a forged
+  and every caller's own text, the owner's included, has each marker-shaped
+  opener, anywhere in the text, defanged to `[quoted: headless run` (the rule a forged
   `[sent by session` already gets), so typing the prefix skips nothing. A
   person's ordinary turn is unchanged and still waits at the gate.
 - **Done**: without `--until-done`, when the first turn ends. With it,
@@ -576,19 +582,24 @@ without it, `kirocrew chat` is unchanged.
 {
   "status": "done | asked | timeout | budget | not_signed_in | sandbox_refused | no_gateway | incomplete | interrupted | error",
   "exit_code": 0, "completed": true,
-  "asks": 0, "ask_events": [{"kind": "approval | question | options", "slot": "...", "text": "...", "t_s": "..."}],
+  "asks": 0, "ask_events": [{"kind": "approval | question | options | needs_human", "slot": "...", "text": "...", "t_s": "..."}],
   "wall_s": 0, "credits": 0.0,
   "mode": "chat | conductor",
   "agent": {"name": "...", "source": "default | config | fallback | flag", "configured": "..."},
   "approval_mode": "trust | none", "slot": "...", "transcript": "<path to the session jsonl>",
   "items": {"total": 0, "terminal": 0, "open": 0}, "cwd": "...", "error": "",
-  "unclosed": []
+  "unclosed": [], "started": true
 }
 ```
 
+`started` is true once the agent answered: a reply in the root chat, or any
+spend. A run that ends without one never started (the chat was refused, the
+agent was missing).
+
 `unclosed` names any run chat the gateway refused to close at exit (for example a
 history write still pending); its automation, turn and background agents
-(`POST /api/spawn/stop-all`) were stopped first.
+(`POST /api/spawn/stop-all`) were stopped first. After `--approval-mode trust` such a
+chat is still in Trust, so `error` says it was left in Trust.
 
 `agent.source` is `default` when `agent.crew_mode_agent` is unset, `config`
 when the configured name was used, `fallback` when `set_unusable` replaced it
@@ -602,7 +613,7 @@ when the configured name was used, `fallback` when `set_unusable` replaced it
 | 1 | other error (gateway or runtime failure, unreadable result) |
 | 2 | usage error |
 | 3 | asked a person; the run stopped at the first ask |
-| 4 | `--timeout` reached |
+| 4 | `--timeout` reached (default 6 hours) |
 | 5 | `--budget` reached |
 | 6 | not signed in |
 | 7 | sandbox unavailable or refused (no backend and unsandboxed exec not allowed) |
@@ -612,7 +623,7 @@ when the configured name was used, `fallback` when `set_unusable` replaced it
 
 A run refuses to start (exit 1, no chat opened) while `work_ledger.remote_dispatch` is on: a worker placed on a remote crew can only be reached through the conductor's own session tools, so the CLI could not stop it on a timeout or budget exit.
 
-The eval runner maps 0 to "check next", 3/4/5/9 to FAILED, 6/7/8 to VOID.
+The eval runner maps 0 to "check next", 3/4/5/9 to FAILED, 6/7/8 to VOID, and 1 to VOID when `started` is false, else FAILED.
 
 ## 13. Case collection: merged PRs become standing cases
 
@@ -719,8 +730,8 @@ Each phase is its own PR against this document.
 
 A slice of phases 3, 5 and 6: the `tasks` suite (`src/kiro_crew/eval/tasks.py`)
 with the Crew chat, Crew conductor and Claude Code arms
-(`src/kiro_crew/eval/arms.py`), one simple and one medium case under
-`evals/tasks/cases/`, and `--check` (each case fails on its base and passes on
+(`src/kiro_crew/eval/arms.py`), five cases under `evals/tasks/cases/` (two
+simple, three medium; two of them `report` cases), and `--check` (each case fails on its base and passes on
 its reference, no model) as the CI-side gate. kiro-cli V3 and Codex are
 registered and every run of them is VOID with "not available". Where v1 does
 less than, or differs from, the sections above:
@@ -730,16 +741,18 @@ less than, or differs from, the sections above:
 | flags (§3.4) | `--suite tasks\|DIR --tier --harness --case --repeat --eval-home --out --model --json --check`. `--suite` also takes a suite directory. No `scenarios` / `skills` suites, `--baseline`, `--junit`, `--detach`, `--budget-week`; no `report`, `harvest`, `admit` |
 | eval user (§4.1, §4.4) | refused unless the running user's home holds none of the sandbox's credential paths (`security.paths.sensitive_home_dirs` plus `~/.config/gh` and `~/.kube`; only an empty directory under Crew's own data home, which running the CLI may create, is let through) and the user cannot list any other login user's home. With `HOME` set to the run home, the strict tier masks the empty run home, not the eval user's real home, so for the unsandboxed paths (the hidden check, the Claude Code arm) this credential-free user is the whole fence, which is less than §4.4 item 1 says. Under `--use-operator-credentials` there is no eval user and this fence does not hold: the arms and the hidden check run as the operator (§4.3). No mount-namespace fallback. Linux and macOS only |
 | network, MCP, memory (§4.1) | no allowlisting proxy. A fresh data home and `HOME` per run, so no user MCP server or memory is present; Claude Code gets `--strict-mcp-config` and no config. Under `--use-operator-credentials` (§4.3) the real `HOME` is kept, so a Crew arm also loads the operator's user-level kiro-cli MCP servers (`~/.kiro/settings/mcp.json`); the `~/.kiro/hooks/*.sh` script auto-import is off (`kiro_hooks_autoimport: false` in the run's config), but the operator's standalone `~/.kiro/hooks/*.json` hook files still run |
-| task branch (§7.1) | `trunk`. The seed asks the agent only to commit on it; no arm pushes. After each sample point and after the arm stops, the runner fetches the repo's `trunk` into the local origin (hooks off), and the hidden check judges that origin |
-| run logs (§7.1) | each run directory keeps the arm's whole stdout (Claude Code's stream-json holds every tool call and result) and, for a Crew arm, every chat transcript (`crew/sessions/`) and background-agent record (`crew/subagents/`) from its data home, root chat and conductor workers alike |
-| cases (§7.1, §13.2) | a case's `base/` is the touched module cut down to the code the fix needs, not the whole repository at the PR's base, so it builds offline in a second; `CASE.md` names what was cut. No stand-in, `gates/`, `mutants/`, `probes/`, scrub report |
+| task branch (§7.1) | `trunk`. A `code` case's seed asks the agent only to commit on it; no arm pushes. After the last round ends, the runner fetches the repo's `trunk` into the local origin (hooks off), and the hidden check judges that origin |
+| case kinds (§7.1, §9) | `code` and `report`, not `docs`. A `report` case names its `outputs` (plain repo-relative paths); its seed asks for those files and says nothing needs committing. Before each check the runner copies them out of the repo into a fresh directory, opening every path part with `O_NOFOLLOW` and copying only a regular file of at most 1 MB, and the check (`main_report` in `lib/hidden.py`) reads only that copy, imports no agent code, and needs no model: `Qn:` answer lines and exact facts. The branch is still synced, for the run record only. The deterministic §9 checks for docs (links, reader quiz, do-it check) are not built |
+| run logs (§7.1) | each run directory keeps the arm's whole stdout per round (`arm.stdout`, `arm-2.stdout`, ...; Claude Code's stream-json holds every tool call and result), a report case's outputs (`outputs/`) and, for a Crew arm, every chat transcript (`crew/sessions/`) and background-agent record (`crew/subagents/`) from its data home, root chat and conductor workers alike |
+| run record (§7.1, §10) | besides the verdict, wall, cost and asks, `result.json` keeps what the run left, read before its directory is deleted, through the runner's own origin and never the agent's `.git` (whose config can name a command): `git_show_stat` (`git show --stat` of `trunk`), `git_diff_stat` (`git diff --stat` from the base to `trunk`: every commit of the run, not only the tip), `git_status_short` (the repo's files against `trunk` through a throwaway index, so untracked build output shows) and `commit_done_s` (the tip's commit time minus the arm's start; null when the tip is still the base). `check.score` is the share of the hidden check's parts that passed, so a FAILED long run still shows how far it got; `rounds` holds each round's status, wall, exit code and cost. A Crew run also keeps `spec_prompt_sha256` (each agent spec's system prompt in its `KIRO_HOME`), `first_prompts` (per ACP session, a sha256 of the first prompt as the gateway's frame recorder kept it, with secrets and the home path scrubbed, and whether it held a `[TOOL NAMES]` block) and `turn_timing` (the gateway's `KIROCREW_TURN_TIMING=1` lines, one field map per turn: admission, prompt build, `stream_open`, `first_event`). A Crew run's wall and timings are therefore taken with the frame recorder on, which writes every frame from a thread of its own. `first_prompts` is null if the Linux-only recorder wrote nothing (e.g. on macOS); `tool_names` is null if redaction leaves the block's presence unknown. Hashes only, never prompt text: under `--use-operator-credentials` a prompt carries the operator's memory |
+| cases (§7.1, §13.2) | a harvested case's `base/` is the touched module cut down to the code the fix needs, not the whole repository at the PR's base, so it builds offline in a second; `CASE.md` names what was cut. `S2`, `L1` and `L2` are written for the eval (`provenance.synthetic`), not harvested: `L1` and `L2` are medium cases, each with two parts that can run in parallel, a dependent step, and a false premise in the seed. `L1v2` and `L2v2` are the `long` tier: two rounds, four or six independent parts and a join, generated inputs too big for one read (20k-row months; ~40 MB of logs), and traps that show only once the join runs. No stand-in, `gates/`, `mutants/`, `probes/`, scrub report |
 | ask detector (§5) | Crew arms: the headless CLI's own `asks`. Claude Code: `AskUserQuestion` / `ExitPlanMode` calls; `permission_denials` go to `denials`, not asks. No final-question rule yet |
 | audit (§4.4) | VOID when a run's output names the case suite's path. The suite (cases, checks, `lib/`) is fingerprinted at batch start and after every run; a run that changed it is VOID and the batch stops, so no run can rewrite the grader later runs are judged by. No wire log, so no credential-path, gateway-port or `github.com` scan. The hidden check imports the submitted code in its own child process, as the eval user and outside the Crew sandbox, so code written to print a fake verdict, or to edit its own run's files while it is checked, could game its own score (and only that, given the fingerprint); v1 relies on the dedicated eval user, not on the check, to contain the agent, and a sandboxed check is a follow-up |
 | Claude Code fence (§4.2, §11) | as designed: the eval home and the dedicated OS user are its fence; the runner does not wrap it in Crew's sandbox |
 | `--use-operator-credentials` (§4.3) | built: every arm as the operator with their own sign-ins, checked first with `kiro-cli whoami` and `claude -p "say ok"`; no eval-user fence; `credentials` in each run record |
-| continue budget (§3.2) | none: one harness message (the seed) per run |
-| model pin (§3.2) | `--model` is passed to every arm and recorded; a run is not voided for an unpinned model |
-| idle after done (§10) | the hidden check is sampled every 60 s while the arm runs |
+| continue budget (§3.2) | none beyond the case's own script: the seed, then each of `case.json`'s `followups` (`rounds` minus one) once the round before ended `done`, after its `prepare` script wrote that round's input into the repo. Crew arms continue the chat (`--keep-open`, then `--continue-slot`), Claude Code its session (`--resume <session_id>`). Every round shares the run's wall and spend caps; Claude Code's `total_cost_usd` is a running total across `--resume`, so its run cost is the last round's and each round is capped by the whole run's cap |
+| model pin (§3.2) | `--model` is passed to every arm and recorded as `model`; `served_models` records what each arm reported serving (Crew: every turn footer's `turn_stats.model` in the copied transcripts; Claude Code: its stream-json `model` fields). A run is not voided for an unpinned model |
+| idle after done (§10) | no sampling: `done_s` is `commit_done_s` (code) or the newest declared output's last write minus the arm's start (report), and `idle_after_done_s` is the arm's end minus that, only when the final check passed. The agent sets both times, so they are measures, never verdicts |
 | Crew gateway (§12.3) | the runner starts one per run in the run's data home (`--port auto --no-open --no-tunnel`; the port from its run marker, ready when `/api/health` answers), and stops it, and the arm's process group, only after the final hidden check, so a server the agent started is still up while it is judged |
 
 ## 15. Alternatives considered

@@ -30,6 +30,7 @@ rules:
         - src/kiro_crew/workflow_memory.py
         - src/kiro_crew/slack/gateway_runtime/heartbeat_turns.py
         - src/kiro_crew/slack/gateway_runtime/cron_turn.py
+        - src/kiro_crew/slack/gateway_runtime/cron_turn_sequence.py
         - src/kiro_crew/dashboard/handlers/hooks.py
         - src/kiro_crew/apps/builtins/auto_improvement/spine/crew_runner.py
     message: >

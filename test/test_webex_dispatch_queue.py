@@ -77,9 +77,7 @@ async def _noop_turn(turn, *, sessions, ctx_builder):
     return None
 
 
-# ------------------------------------------------------------------
 # Tests: mid-turn attachments
-# ------------------------------------------------------------------
 
 
 def _with_files(text: str = "", urls: tuple[str, ...] = ("https://webexapis.com/v1/c/A",)):
@@ -136,7 +134,9 @@ class TestMidTurnAttachments:
         sessions.queued = [_entry("1", "and this", webex_file_urls=["QUEUED-URL"])]
         seen: list = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.text, inbound.file_urls))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -159,7 +159,9 @@ class TestMidTurnAttachments:
         ]
         seen: list = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append(inbound.file_urls)
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -190,7 +192,9 @@ class TestMidTurnAttachments:
         ]
         seen: list[tuple[str, str]] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.person_email, inbound.text))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -219,7 +223,9 @@ class TestMidTurnAttachments:
         ]
         seen: list[tuple[str, str]] = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.room_id, inbound.text))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -282,7 +288,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
         sessions.queued = [self._foreign()]
         seen: list = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.text, inbound.room_id, inbound.person_email))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -303,7 +311,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
         sessions.queued = [self._foreign(), _entry("1", "mine", room="ROOM_MINE")]
         seen: list = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.text, inbound.room_id))
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -326,7 +336,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
         sessions.queued = [_entry("1", "answer me", room="ROOM_SOLO", email="solo@example.com")]
         seen: list = []
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             seen.append((inbound.text, inbound.room_id, inbound.person_email, inbound.room_type))
 
         assert queue_drain._DRAINS.get("webex") is not None, "a peer must be able to wake it"
@@ -353,7 +365,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
         assert await d._enqueue_with_receipt("KEY", "held", queuer)
         sessions._busy = False
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -382,7 +396,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
 
         queue_drain.register_drain("telegram", _peer)
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(type(d), "handle_message", _replay):
@@ -425,7 +441,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
         async def _flip(session_key, surface, answered, n=0, *, owner):
             deferred.append(n)
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(d._queue, "flip_answering_locked", _flip):
@@ -453,7 +471,9 @@ class TestWebexSharesTheQueueWithOtherTransports:
         async def _flip(session_key, surface, answered, n=0, *, owner):
             deferred.append(n)
 
-        async def _replay(self, inbound, *, interpret_commands=True, drain=True):
+        async def _replay(
+            self, inbound, *, interpret_commands=True, drain=True, option_press=False
+        ):
             return None
 
         with mock.patch.object(d._queue, "flip_answering_locked", _flip):

@@ -55,7 +55,6 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_SELF_SERVED_ACP,
-    COPILOT_VERIFIED_VERSION,
     POLICY_ID_BY_BACKEND,
     STRANDS_VERIFIED_VERSION,
     host_unservable_reason,
@@ -174,8 +173,12 @@ class BackendInstallState:
 
     ``found_version`` is non-empty only on a ``MISSING`` verdict whose binary DOES
     resolve but runs a release other than the one Crew verified (Copilot CLI's
-    pin): what is missing is that release, so the row names the release it found,
+    pin, OpenCode's major line): what is missing is that release, so the row names the release it found,
     and ``install_command`` installs the verified one.
+
+    ``install_instructions`` is prose for an install no one-line command performs
+    (Antigravity's archive download): the panel shows it as text, never in the
+    copy block ``install_command`` fills.
     """
 
     backend: str
@@ -185,6 +188,7 @@ class BackendInstallState:
     install_command: str = ""
     restart_required: bool = False
     found_version: str = ""
+    install_instructions: str = ""
 
 
 def _probe_kiro() -> BackendInstallState:
@@ -233,7 +237,7 @@ def _engine_installable_here() -> bool:
     from kiro_crew.acp import kas_bundle as acp_kas_bundle
 
     # Only the release's pin installs unattended (``acp/kas_engine_install.py``).
-    if acp_kas_bundle.pinned_version() != acp_kas_bundle.KAS_PIN_VERSION:
+    if acp_kas_bundle.pinned_version() != acp_kas_bundle.host_pin_version():
         return False
     from kiro_crew.acp import kas_pin
 
@@ -379,8 +383,8 @@ def _probe_self_served(backend: str) -> BackendInstallState:
     launch = launch_for(backend)
     policy_id = _policy_id(backend)
     if acp_driver.self_served_resolves(backend):
-        # A release the handshake refuses is not installed in any sense that helps:
-        # every session would end at ``initialize``. So the row says MISSING, names
+        # A release the session start refuses is not installed in any sense that
+        # helps: every session would end before its first prompt. So the row says MISSING, names
         # the verified release as the absent component and carries the command that
         # installs it -- the same remedy a missing binary gets.
         found = acp_driver.self_served_wrong_version(backend)
@@ -389,7 +393,7 @@ def _probe_self_served(backend: str) -> BackendInstallState:
                 backend,
                 policy_id,
                 MISSING,
-                (f"{launch.binary} {COPILOT_VERIFIED_VERSION}",),
+                (f"{launch.binary} {acp_driver.self_served_verified_release(backend)}",),
                 acp_driver.self_served_install_command(backend),
                 found_version=found,
             )
@@ -528,7 +532,7 @@ def _probe_antigravity() -> BackendInstallState:
         policy_id,
         MISSING,
         tuple(missing),
-        acp_driver.antigravity_install_hint(),
+        install_instructions=acp_driver.antigravity_install_hint(),
     )
 
 
@@ -704,6 +708,22 @@ def probe_backend(backend: str) -> BackendInstallState:
     return state
 
 
+def startable_now(state: BackendInstallState, *, unknown_blocks: bool = False) -> bool:
+    """Whether a :func:`probe_backend` reading lets a run start on its backend now.
+
+    The one rule the spawn endpoint, the run-time failover hop, a run that requires a
+    harness guarantee, the Kiro-on-KAS notice and the prerequisite gate read
+    (``acp_failover_chain.can_start``, ``required_harness``,
+    ``kiro_on_kas_notice.kas_backend_offered`` and ``kiro_prerequisite_service``).
+    Never ``missing``, and never installed after the gateway
+    cached its absence (``restart_required``). An ``unknown`` reading starts, unless
+    *unknown_blocks*: a run that must not land anywhere unproven passes it.
+    """
+    if state.installed == MISSING or state.restart_required:
+        return False
+    return not (unknown_blocks and state.installed != INSTALLED)
+
+
 def probe_backends() -> List[BackendInstallState]:
     """Every known backend, sorted by ``policy_id``.
 
@@ -733,5 +753,6 @@ __all__ = [
     "forget_probe",
     "probe_backend",
     "probe_backends",
+    "startable_now",
     "forget_for_recheck",
 ]

@@ -42,9 +42,7 @@ def _fresh_bus():
     eager.reset_published_for_tests()
 
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 def _item(item_id: str, **fields: Any) -> dict[str, Any]:
@@ -142,9 +140,7 @@ class _Receiver:
         self.value, self.revision = copy.deepcopy(dict(event.value)), event.revision
 
 
-# --------------------------------------------------------------------------- #
 # 1. diff / apply round-trip on hand-built renders
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -205,9 +201,7 @@ def test_a_generation_change_has_no_delta():
     assert fold_delta.snapshot_reason(before, after) == fold_delta.REASON_GENERATION
 
 
-# --------------------------------------------------------------------------- #
 # 2. real advances: delta == full-value diff, base_revision chains
-# --------------------------------------------------------------------------- #
 
 
 def test_deltas_over_real_advances_rebuild_every_published_value():
@@ -285,9 +279,7 @@ def test_the_real_eager_worker_publishes_chained_deltas():
     assert receiver.value == crew_log.read_slot_projection(WORK_SLOT, "work").value
 
 
-# --------------------------------------------------------------------------- #
 # 3. snapshot_needed
-# --------------------------------------------------------------------------- #
 
 
 def test_a_generation_reset_publishes_snapshot_needed():
@@ -367,9 +359,7 @@ def test_the_lru_bound_drops_the_oldest_base(monkeypatch):
     assert eager.published_revision("dashboard:lru2", "work") > 0
 
 
-# --------------------------------------------------------------------------- #
 # 4. folds outside the delta set publish plain values
-# --------------------------------------------------------------------------- #
 
 
 def test_no_work_event_carries_the_whole_value():

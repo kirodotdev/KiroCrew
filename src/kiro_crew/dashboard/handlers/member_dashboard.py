@@ -37,6 +37,12 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import conditional_get
 from kiro_crew.dashboard.handlers import member_dashboard_fields
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers.member_dashboard_page_safe import (  # noqa: F401
+    _KEY_BEARING_EVENT_KINDS,
+    _MASKED_VALUE_KEYS,
+    _page_safe,
+    page_safe_for,
+)
 from kiro_crew.dashboard.handlers.member_dashboard_render import _render
 from kiro_crew.dashboard.handlers.members import (
     _deny_app_caller,
@@ -305,10 +311,6 @@ def _person_last_spoke(state: Any, slug: str, member: str, slot: str | None) -> 
         return ""
 
 
-async def _owner_only(request: web.Request, operation: str) -> web.Response | None:
-    return await require_owner_dashboard_request(request, operation)
-
-
 async def _teammate_reader(request: web.Request, slug: str, operation: str) -> bool:
     """Whether *request* is a relay teammate reading a roster Bot's applied page.
 
@@ -467,7 +469,7 @@ async def api_member_dashboard(request: web.Request) -> web.Response:
     slug, member = resolved
     teammate = await _teammate_reader(request, slug, "members.dashboard")
     if not teammate:
-        owner_denied = await _owner_only(request, "members.dashboard")
+        owner_denied = await require_owner_dashboard_request(request, "members.dashboard")
         if owner_denied is not None:
             return owner_denied
     return await _serve(request, slug, member, None, teammate=teammate)
@@ -492,7 +494,7 @@ async def api_session_dashboard(request: web.Request) -> web.Response:
     denied = await _deny_app_caller(request, "sessions.dashboard")
     if denied is not None:
         return denied
-    owner_denied = await _owner_only(request, "sessions.dashboard")
+    owner_denied = await require_owner_dashboard_request(request, "sessions.dashboard")
     if owner_denied is not None:
         return owner_denied
     from kiro_crew.dashboard.card_lifecycle import is_root_session
@@ -727,91 +729,6 @@ async def _serve(
             cache_control="private, no-cache",
         )
     return web.json_response(body)
-
-
-#: Any key whose VALUE is a worker's session key, dropped from a value on its way to a
-#: page. Named for the whole repository's rule rather than for one fold: the conductor
-#: ledger's is that no reader but the conductor sees a session key, and
-#: ``work_ledger_board._MASKED_ITEM_FIELDS`` masks exactly this on the Crew page.
-#:
-#: ``crew_key`` is the panel's ownership digest, which the panel read route withholds
-#: from every client; a page that binds the ``panel`` fold must not carry it either.
-_MASKED_VALUE_KEYS = frozenset({"worker_session_key", "crew_key"})
-
-#: Event kinds whose ``text`` IS a session key, so masking the item field alone leaves
-#: the key on the page inside the event log. The line is kept for its ``kind`` and
-#: ``ts``, which a timeline needs and which the key is not required to express.
-_KEY_BEARING_EVENT_KINDS = frozenset({"bind"})
-
-
-def _page_safe(value: Any) -> Any:
-    """*value* made safe to put on a page: session keys removed, strings redacted.
-
-    ONE traversal doing both, because both are the same question asked of the same
-    bytes -- what must not reach a browser -- and two passes are two places for the
-    rule to drift.
-
-    Every string here is AGENT-AUTHORED and nothing between the write and this read
-    inspects it. A fold value is whatever a conductor put in the crew log: a
-    `session_ledger_record(goal=...)` carrying a pasted private key is rendered by any
-    template that binds that fold. Dropping the one field known to be a secret says
-    nothing about prose that happens to contain one.
-
-    A mapping's KEYS are agent-authored on the same terms as its values -- an artifact
-    name is a free string -- so keys are redacted too, and a key that redacts onto one
-    already present is suffixed rather than dropped, so two distinct rows do not
-    collapse into one.
-
-    `redact_via_context` rather than a named pair of redactors: it is the canonical
-    egress shim, so a host with a loaded companion applies that companion's patterns
-    too, and it is fail-closed on a composition error. `work_ledger_board._redact_deep`
-    applies the same rule to the same data for the Crew page; this is that rule at the
-    dashboard's own chokepoint.
-
-    RECURSIVE and shape-agnostic on purpose. This page is served by
-    ``GET /api/members/{slug}/dashboard``, which has no owner check, and a template
-    declares its own fold paths -- so which fold reaches a page, and how deep the key
-    sits in it, is a decision the TEMPLATE makes. A mask written against one fold's
-    item shape covers the template that exists today and not the one adopted tomorrow,
-    which is how the same key reached a page twice already: once on a task row and
-    once on a board id.
-
-    Applied to the resolved values rather than inside a fold, because the fold is also
-    read by the conductor itself, which is the one reader allowed to see the key.
-    """
-    if isinstance(value, str):
-        return redact_via_context(value)
-    if isinstance(value, Mapping):
-        out: dict[Any, Any] = {}
-        kind = value.get("kind")
-        for key, item in value.items():
-            if key in _MASKED_VALUE_KEYS:
-                continue
-            if key == "text" and isinstance(kind, str) and kind in _KEY_BEARING_EVENT_KINDS:
-                out[key] = ""
-                continue
-            safe_key = redact_via_context(key) if isinstance(key, str) else key
-            if safe_key in out:
-                suffix = 2
-                while f"{safe_key} ({suffix})" in out:
-                    suffix += 1
-                safe_key = f"{safe_key} ({suffix})"
-            out[safe_key] = _page_safe(item)
-        return out
-    if isinstance(value, (list, tuple)):
-        return [_page_safe(item) for item in value]
-    return value
-
-
-def page_safe_for(state: Any, slot: str = "") -> Callable[[Any], Any]:
-    """:func:`_page_safe` for one gateway: work items get their worker facts first.
-
-    *slot* is the slot the page's folds are read from, the board's conductor, so each
-    item can say whether that main chat is still open (``orphaned``).
-    """
-    from kiro_crew.dashboard.handlers.work_ledger_board import with_worker_facts
-
-    return lambda value: _page_safe(with_worker_facts(value, state, slot))
 
 
 def package_declared_name_spots(package: Mapping[str, Any]) -> list[str]:
@@ -1065,8 +982,11 @@ def read_fields(
     if own_slot and member and PANEL_FOLD_NAME in manifest.folds:
         record = owned_panel_record(slot, slug, agent_panel.crew_key(member))
     feed = DashboardFeed(slot, session, panel_record=record)
+    wants_agentic = any(spec.agentic for spec in manifest.fields.values())
     try:
-        feed.subscribe(manifest)
+        # The agentic fold is subscribed with the rest, so a cold one is primed in the
+        # same walk and waited for below, instead of folding on this thread afterwards.
+        feed.subscribe(manifest, agentic=wants_agentic)
         # One-shot: a cold slot fold arrives from its background prime, not as a
         # baseline, so wait for it before reading instead of reporting it missing.
         if prime_wait is None:
@@ -1074,7 +994,7 @@ def read_fields(
         else:
             feed.wait_for_primes(prime_wait)
         agentic: Any = {}
-        if any(spec.agentic for spec in manifest.fields.values()):
+        if wants_agentic:
             agentic = projection.read_slot_projection(slot, "agentic").value
         return feed.read(manifest, agentic if isinstance(agentic, dict) else {})
     finally:
@@ -1141,7 +1061,7 @@ async def api_member_dashboard_preview_apply(request: web.Request) -> web.Respon
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
-    owner_denied = await _owner_only(request, "members.dashboard_preview_apply")
+    owner_denied = await require_owner_dashboard_request(request, "members.dashboard_preview_apply")
     if owner_denied is not None:
         return owner_denied
     slug, member = resolved
@@ -1187,7 +1107,9 @@ async def api_member_dashboard_preview_discard(request: web.Request) -> web.Resp
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
-    owner_denied = await _owner_only(request, "members.dashboard_preview_discard")
+    owner_denied = await require_owner_dashboard_request(
+        request, "members.dashboard_preview_discard"
+    )
     if owner_denied is not None:
         return owner_denied
     slug, _member = resolved
@@ -1984,7 +1906,7 @@ async def api_member_dashboard_refetch(request: web.Request) -> web.Response:
     resolved = await _resolve(request)
     if isinstance(resolved, web.Response):
         return resolved
-    owner_denied = await _owner_only(request, "members.dashboard")
+    owner_denied = await require_owner_dashboard_request(request, "members.dashboard")
     if owner_denied is not None:
         return owner_denied
     slug, _member = resolved

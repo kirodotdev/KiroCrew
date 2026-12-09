@@ -31,8 +31,11 @@ from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Collection
 from kiro_crew import mediated_request_capability
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import batch_guard, launch_tuning, pi_steer_turn, transport_framing
-from kiro_crew.acp.client_claude_session import (
+from kiro_crew.acp.client_claude_session import (  # noqa: F401 -- CLAUDE_ACP_TESTED_VERSION
     CLAUDE_ACP_STEERING_MIN_VERSION,
+    CLAUDE_ACP_TESTED_INSTALL,
+    CLAUDE_ACP_TESTED_RANGE,
+    CLAUDE_ACP_TESTED_VERSION,
     _adapter_version_at_least,
 )
 from kiro_crew.acp.client_timeouts import (
@@ -164,31 +167,24 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
 
 
 #: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.50.1 for every capture,
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.61.1 for every capture,
 #: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.50.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
-#: Steer was also measured on 1.54.0, but the routing contract was not. Lower bound
-#: inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds every goose
-#: capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.50.1"
-GOOSE_TESTED_RANGE = ((1, 50, 0), (1, 51, 0))
+#: VERIFIED RANGE 1.61.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
+#: every goose capture to the lane pin.
+GOOSE_TESTED_VERSION = "1.61.1"
+GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.3.0"
+CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The claude-agent-acp release the Real Adapter Contract lane pins in
-#: ``test/real_adapters/package.json``, which the live claude captures report. Its
-#: releases are 0.x, where each minor line can break, so the tested range is 0.94.x.
-CLAUDE_ACP_TESTED_VERSION = "0.94.0"
-CLAUDE_ACP_TESTED_RANGE = ((0, 94, 0), (0, 95, 0))
-
-#: The pi-acp release the same lane pins (spawning pi 1.4.0), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
-PI_ACP_TESTED_VERSION = "0.0.34"
-PI_ACP_TESTED_RANGE = ((0, 0, 34), (0, 0, 35))
+PI_ACP_TESTED_VERSION = "0.0.35"
+PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
 
 #: The kiro-cli releases Crew's kiro-cli and KAS relay contract was recorded on. No
 #: lane runs a live kiro-cli (it needs a sign-in), so the range is held to what the
@@ -205,7 +201,7 @@ KIRO_CLI_TESTED_RANGE = ((2, 27, 0), (4, 0, 0))
 #: line can break, so the range is 0.2.x. Read from dsh's own npm manifest at spawn
 #: (:data:`TESTED_VERSION_READ_AT_SPAWN`), because dsh-acp's handshake reports
 #: ``agentInfo.version`` 0.0.1 on every release.
-DEEPSEEK_DSH_TESTED_VERSION = "0.2.0-rc.2"
+DEEPSEEK_DSH_TESTED_VERSION = "0.2.2-rc.5"
 DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
 
 #: Per backend: the tested range and the command that installs the tested release.
@@ -222,11 +218,7 @@ _TESTED_VERSION_RANGES: dict[str, tuple[tuple[tuple[int, int, int], tuple[int, i
         f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CODEX]}"
         f"@{CODEX_ACP_TESTED_RANGE[0][0]}",
     ),
-    ACP_BACKEND_CLAUDE: (
-        CLAUDE_ACP_TESTED_RANGE,
-        f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_CLAUDE]}"
-        f"@{CLAUDE_ACP_TESTED_VERSION}",
-    ),
+    ACP_BACKEND_CLAUDE: (CLAUDE_ACP_TESTED_RANGE, CLAUDE_ACP_TESTED_INSTALL),
     ACP_BACKEND_PI: (
         PI_ACP_TESTED_RANGE,
         f"npm i -g {ACP_BACKEND_NODE_ADAPTER_PACKAGES[ACP_BACKEND_PI]}@{PI_ACP_TESTED_VERSION}",
@@ -257,8 +249,8 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
-    """``2.x`` for a whole major, ``0.0.34`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.50.x`` for a minor line."""
+    """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
+    release up to a major's end, else ``1.61.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
@@ -268,27 +260,94 @@ def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -
     return f"{low[0]}.{low[1]}.x"
 
 
-def untested_version_issue(backend: str, agent_version: str) -> str:
-    """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
+def backend_tested_range_label(backend: str) -> str:
+    """*backend*'s tested range in the words :func:`untested_version_issue` uses,
+    ``""`` for a backend with none."""
+    range_and_fix = _TESTED_VERSION_RANGES.get(backend)
+    return _tested_range_label(*range_and_fix[0]) if range_and_fix else ""
 
-    A warning only: the session still runs. A backend with no tested range, and an
-    absent or unreadable version, gets none. Parsed by :func:`_adapter_version_at_least`,
-    the reader the goose steer floor uses, so the two notices read one version alike.
+
+def _outside_tested_range(backend: str, agent_version: str) -> tuple[str, str, bool] | None:
+    """``(range label, install command, newer)`` for an *agent_version* outside
+    *backend*'s tested range, else ``None``.
+
+    A backend with no tested range, and an absent or unreadable version, is not
+    outside one. Parsed by :func:`_adapter_version_at_least`, the reader the goose
+    steer floor uses, so the notices read one version alike.
     """
     range_and_fix = _TESTED_VERSION_RANGES.get(backend)
     if range_and_fix is None or not _adapter_version_at_least(agent_version, (0, 0, 0)):
-        return ""
+        return None
     (low, high), fix = range_and_fix
     newer = _adapter_version_at_least(agent_version, high)
     if _adapter_version_at_least(agent_version, low) and not newer:
+        return None
+    return _tested_range_label(low, high), fix, newer
+
+
+def untested_version_issue(backend: str, agent_version: str) -> str:
+    """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
+
+    A warning only: the session still runs.
+    """
+    outside = _outside_tested_range(backend, agent_version)
+    if outside is None:
         return ""
-    tested = _tested_range_label(low, high)
+    tested, fix, newer = outside
     advice = (newer and _NEWER_THAN_TESTED_ADVICE.get(backend)) or (
         f"To install the tested release, run '{fix}', then start a new chat."
     )
     return (
         f"{_NOTICE_NAMES.get(backend, backend)} {agent_version} is outside the tested "
         f"range {tested}, so parts of it may behave in ways Crew has not checked. {advice}"
+    )
+
+
+def _client_harness_release(client: object) -> tuple[str, str] | None:
+    """``(backend, release)`` of the harness *client* runs. ``None`` for a client with
+    no backend, which is not kiro-cli, whose id is ``""``."""
+    backend = getattr(client, "backend", None)
+    if not isinstance(backend, str):
+        return None
+    # A handshake that names no release is not read: its spawn's disk read is.
+    read_at_spawn = backend in TESTED_VERSION_READ_AT_SPAWN
+    version = getattr(client, "harness_installed_version" if read_at_spawn else "agent_version", "")
+    return backend, str(version or "")
+
+
+def client_untested_version_issue(client: object) -> str:
+    """:func:`untested_version_issue` for the release *client*'s harness runs, else ``""``."""
+    release = _client_harness_release(client)
+    return untested_version_issue(*release) if release else ""
+
+
+#: What the hint of a failed start calls a backend's harness. Opt-in by membership: a
+#: backend with no name here gets no hint, and its failed start keeps its own text.
+#: shortcut: only the per-session client's start adds the hint, so a claude chat on the
+#: shared runtime (the chat runtime sharing preview, off by default) keeps the harness's
+#: text; add it to that start path if the preview turns on by default.
+_STARTUP_HINT_NAMES: dict[str, str] = {ACP_BACKEND_CLAUDE: "Claude adapter"}
+
+
+def untested_startup_hint(client: object, *, scheduled: bool) -> str:
+    """What a person reads first when *client*'s session could not start on a harness
+    release outside its tested range, else ``""``.
+
+    A session that never starts gets no notice row, so this says which side of the
+    range the release is on and the command that installs the tested one. *scheduled*
+    is a scheduled job's session, which has no chat to start again.
+    """
+    release = _client_harness_release(client)
+    name = _STARTUP_HINT_NAMES.get(release[0]) if release else None
+    outside = _outside_tested_range(*release) if release and name else None
+    if release is None or outside is None:
+        return ""
+    tested, fix, newer = outside
+    return (
+        f"This {'job' if scheduled else 'chat'} couldn't start. {name} {release[1]} is "
+        f"{'newer' if newer else 'older'} than the versions Crew works with ({tested}). "
+        f"{'To go back' if newer else 'To update'}, run '{fix}' and "
+        f"{'run the job again' if scheduled else 'start a new chat'}."
     )
 
 
@@ -462,7 +521,7 @@ async def stream_command(
         },
     )
     async for event in drop_end_token(
-        self._dispatch_events(req_id, timeout, extract_agent_from_result=True)
+        self._dispatch_turn_events(req_id, timeout, extract_agent_from_result=True)
     ):
         yield event
 
@@ -1225,7 +1284,7 @@ async def _dispatch_prompt_events(
     self._steer_turn = turn
     pi_steer_turn.open_turn(self, req_id)
     try:
-        async with aclosing(drop_end_token(self._dispatch_events(req_id, timeout))) as events:
+        async with aclosing(drop_end_token(self._dispatch_turn_events(req_id, timeout))) as events:
             async for event in events:
                 if (
                     event.kind == EVENT_COMPLETE
@@ -1345,9 +1404,16 @@ async def _read_steer_answers(
     approval it asks for is answered ``cancelled``. Each answer is recorded in
     *into* the moment it is read, with whether such a frame came before it, so
     a caller cut short keeps what was read.
+
+    *bound* is the harness's time to answer. Crew's own handling of a request
+    the loop sends (an approval's SEL record, a hop on a shared thread pool) is
+    not charged to it, so a slow audit never reads as a loop that ignored its
+    cancel. That time is lent up to one more *bound*, so a loop that keeps
+    asking while the audit is stuck still ends the wait.
     """
     other_output = False
     deadline = time.monotonic() + bound
+    latest_deadline = deadline + bound
     while ids - set(into):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1364,13 +1430,16 @@ async def _read_steer_answers(
             continue
         if msg.method is None and msg.id in ids:
             into[msg.id] = (msg, other_output)
-        elif msg.is_method(METHOD_REQUEST_PERMISSION) and msg.id is not None:
-            other_output = True
-            await self._audit_cancelled_approvals([msg.id], cause="steer_loop")
-            await self._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
         elif msg.method is not None and msg.id is not None:
             other_output = True
-            await self._reject_unknown_server_request(msg)
+            handling_started = time.monotonic()
+            if msg.is_method(METHOD_REQUEST_PERMISSION):
+                await self._audit_cancelled_approvals([msg.id], cause="steer_loop")
+                await self._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
+            else:
+                await self._reject_unknown_server_request(msg)
+            handling_secs = time.monotonic() - handling_started
+            deadline = min(latest_deadline, deadline + handling_secs)
         elif msg.is_method(METHOD_SESSION_UPDATE):
             other_output = True
 
@@ -1432,7 +1501,7 @@ async def _settle_orphan_steers(self: AcpClient) -> None:
             self._session_id,
         )
         self._orphan_steers = set()
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
         raise AcpProcessDied("a steer's own turn did not stop on cancel; agent killed to recover")
 
 

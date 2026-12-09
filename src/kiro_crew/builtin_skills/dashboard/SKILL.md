@@ -316,10 +316,10 @@ values invented for the sake of a chart cannot. The save reply names
 
 The page is a body fragment in a gateway-owned iframe. Inline CSS, SVG and JS
 can draw it. Network access is closed: `connect-src 'none'`; no fetch, XHR,
-websocket, remote fonts or beacons. Libraries are limited to the frame's fixed
-allowlist. Embedded imagery is an inline `data:` URL, in `view.html` or in
-`theme.css`; `theme.css` refuses a `url()` with an address, which would load
-nothing. A page cannot loosen the frame policy.
+websocket, remote fonts or beacons. A page loads no script from any origin,
+CDNs included: a library it needs ships inline in its own script. Embedded
+imagery is an inline `data:` URL, in `view.html` or in `theme.css`; `theme.css`
+refuses a `url()` with an address, which would load nothing. A page cannot loosen the frame policy.
 
 Read `references/frame-contract.md` (next to this file) before you write a
 page's script, data bindings or missing-value handling: what the frame runs,
@@ -348,7 +348,13 @@ in both schemes while preserving the intended design.
 A page fits from 320px through an expanded view, with wrapping or disclosure
 for dense detail. A banner has space without covering data. A link to a web
 page or a dashboard path (`/chat?sid=...`) uses `target="_blank"
-rel="noopener noreferrer"`; the host opens it after the person's click.
+rel="noopener noreferrer"`; the host opens it after the person's click, a web
+page in a new tab and a dashboard page in place.
+On a Bot's Dashboard tab two forms open in the Bot's side panel instead:
+`/artifacts/<slug>` for a saved artifact, and the absolute path of a file in
+the Bot's workspace (`/home/.../drafts/receipt.md`, percent-encoded where
+needed), each with that same `target="_blank"`. A path outside the workspace
+opens nothing.
 Data-driven changes stay readable
 while ambient layers give the page continuity. When a bound value moves or a
 new item lands, the `living-ui` skill says how that motion should feel. Skip

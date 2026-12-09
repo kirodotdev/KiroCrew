@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,7 @@ async def _run_one(name: str, stop: PreExecStop, timeout: float, occasion: str) 
 
     *stop* is called inside the guard, so a synchronous raise is contained too.
     """
+    started = time.monotonic()
     try:
         await asyncio.wait_for(stop(), timeout=timeout)
     except asyncio.TimeoutError:
@@ -81,6 +83,10 @@ async def _run_one(name: str, stop: PreExecStop, timeout: float, occasion: str) 
         )
     except Exception:
         logger.warning("%s stop before %s failed", name, occasion, exc_info=True)
+    else:
+        logger.debug(
+            "%s stop before %s finished in %.1fs", name, occasion, time.monotonic() - started
+        )
 
 
 async def run_pre_exec_stops(timeout: float | None = None, *, occasion: str = "restart") -> None:
@@ -89,11 +95,18 @@ async def run_pre_exec_stops(timeout: float | None = None, *, occasion: str = "r
     *timeout* defaults to :data:`PRE_EXEC_STOP_TIMEOUT_SECS`, read at call time.
     Called past the point of no return, with the sessions closed: a stop that
     fails or overruns is logged and the exec or exit still runs. *occasion*
-    (``"restart"`` or ``"exit"``) names that step in the log. With nothing
-    registered it returns at once.
+    (``"restart"`` or ``"exit"``) names that step in the log. Each run logs
+    the owners it runs, sorted, even when there are none, so an owner that never
+    registered shows by its absence. With nothing registered it returns at once.
     """
     if timeout is None:
         timeout = PRE_EXEC_STOP_TIMEOUT_SECS
     stops = list(_stops.items())
+    logger.info(
+        "pre-exec stops before %s: running %d: %s",
+        occasion,
+        len(stops),
+        ", ".join(sorted(name for name, _ in stops)),
+    )
     if stops:
         await asyncio.gather(*(_run_one(name, stop, timeout, occasion) for name, stop in stops))

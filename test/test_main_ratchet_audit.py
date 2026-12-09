@@ -58,7 +58,9 @@ printf '%s\\n' "${*//$'\\n'/<NL>}" >> "$GH_LOG"
 case "$1" in
   api)
     if [ "$STUB_HEAD_SHA" = "UNREADABLE" ]; then
-      echo "stub: head unreadable" >&2
+      # As the real CLI answers a non-2xx: the error body on stdout, exit 1.
+      printf '%s' '{"message":"Server Error","status":"500"}'
+      echo "gh: Server Error (HTTP 500)" >&2
       exit 1
     fi
     printf '%s\\n' "$STUB_HEAD_SHA"
@@ -416,6 +418,7 @@ class TestGateParityWithCi:
             "check_brand_name.py",
             "check_comment_history.py",
             "check_emoji_icons.py",
+            "check_min_text_size.py",
             "check_focus_cue.py",
             "check_harness_parity.py",
             # Only added lines are enforced; the whole-tree backlog is a report.

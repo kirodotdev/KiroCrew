@@ -41,8 +41,10 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("status", "Show runtime stats"),
             ("usage", "Report recent credit spend per day, model, agent, channel or session"),
             ("restart", "Restart a running gateway (service-aware)"),
+            ("resume", "Resume the chats the last stop cut, named sessions, or --all"),
             ("stop", "Stop a running gateway"),
             ("gateway-pid", "Print the PID holding this home's gateway lock (JSON)"),
+            ("mcp", "Reload one MCP server's running processes without a restart"),
             ("logs", "Show gateway logs"),
             ("token", "Print a dashboard access URL with auth token"),
             ("open", "Open the desktop app on a session (kirocrew:// deep link)"),
@@ -90,6 +92,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("app", "Manage Kiro Crew apps"),
             ("agent", "Manage Kiro Crew agent definitions"),
+            ("skills", "List and inspect skill candidates"),
             ("workspace", "Manage workspace definitions"),
             ("acceptance-check", "Answer a goal acceptance check an installed edition provides"),
         ),
@@ -98,7 +101,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "Security and privacy",
         (
             ("secrets", "Encrypted secret vault: import .env credentials, authorize origins"),
-            ("security", "Security audit and deny list"),
+            ("security", "Security audit, deny list and evidence report"),
             ("policy", "Inspect the governance security policy + profiles"),
             ("telemetry", "Inspect or turn off usage data (local metrics and the beacon)"),
         ),
@@ -107,8 +110,13 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "Move it and back it up",
         (
             ("cloud", "Run Kiro Crew on your own AWS EC2 instance"),
+            ("crew-bundle", "Package a crew into a reviewed bundle for a remote crew image"),
             ("tailnet", "Publish this dashboard on your tailnet (Tailscale)"),
             ("remote-control", "Turn personal Remote Control on or off, or see whether it is on"),
+            (
+                "connected-computer",
+                "Share a folder on this computer with a remote gateway (feature preview)",
+            ),
             ("snapshot", "Create a portable backup of Kiro Crew state"),
             ("restore", "Restore Kiro Crew state from a snapshot"),
         ),

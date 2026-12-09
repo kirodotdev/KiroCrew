@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { renderWithProviders } from '../../test/helpers'
+import { createTestStore, renderWithProviders } from '../../test/helpers'
 import { copyCode } from '../../utils/clipboard'
 
 vi.mock('../../api/client', () => ({
-  api: { remoteControl: vi.fn(), turnOffRemoteControl: vi.fn(), viewerOwnerOk: vi.fn() },
+  api: { remoteControl: vi.fn(), turnOffRemoteControl: vi.fn(), viewerOwnerOk: vi.fn(), restartGateway: vi.fn() },
 }))
 vi.mock('../../utils/clipboard', () => ({ copyCode: vi.fn(async () => true) }))
 
@@ -13,6 +13,7 @@ import { ApiError } from '../../api/apiError'
 import { RemoteControlCard } from './RemoteControlCard'
 import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegistry.gen'
 import { scoreSettingEntry } from '../../components/commandPalette/settingsSearchCore'
+import { EMPTY_INSTANCE_FORM } from './InstanceFormFields'
 
 const state = (over: Partial<RemoteControlState>): RemoteControlState => ({
   requested: false,
@@ -24,6 +25,7 @@ const state = (over: Partial<RemoteControlState>): RemoteControlState => ({
 const get = api.remoteControl as ReturnType<typeof vi.fn>
 const put = api.turnOffRemoteControl as ReturnType<typeof vi.fn>
 const ownerOk = api.viewerOwnerOk as ReturnType<typeof vi.fn>
+const restartGateway = api.restartGateway as ReturnType<typeof vi.fn>
 
 describe('RemoteControlCard', () => {
   afterEach(() => {
@@ -47,13 +49,14 @@ describe('RemoteControlCard', () => {
     expect(screen.queryByTestId('remote-control-card')).toBeNull()
   })
 
-  it('says the build manages it, not restart-to-connect, on a locked build', async () => {
+  it('says the build manages it, not the not-connected line, on a locked build', async () => {
     get.mockResolvedValue(state({ requested: true, locked: true }))
     renderWithProviders(<RemoteControlCard />)
     expect(await screen.findByRole('status')).toHaveTextContent(
       'Remote Control is managed by this build and cannot be turned on here.',
     )
     expect(screen.queryByText(/Restart/)).toBeNull()
+    expect(screen.queryByText(/on but not connected/)).toBeNull()
     // Off still clears the stored setting; no turn-on hint, since `on` is refused here.
     expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument()
     expect(screen.queryByTestId('remote-control-off-effect')).toBeNull()
@@ -70,35 +73,99 @@ describe('RemoteControlCard', () => {
     expect(done.querySelector('code')).toBeNull()
   })
 
-  it('says on only while the relay is running, and restart-to-connect otherwise', async () => {
+  it('says on only while the relay is running, and what connects a waiting Crew otherwise', async () => {
     get.mockResolvedValue(state({ requested: true, running: false }))
     renderWithProviders(<RemoteControlCard />)
-    expect(await screen.findByRole('status')).toHaveTextContent(
-      'Remote Control is set to on but not connected. Restart',
+    // The card cannot see why a Crew waits: a personal Crew on by default waits for a
+    // sign-in it rechecks on its own, and only some waits need a restart.
+    const line = await screen.findByRole('status')
+    expect(line).toHaveTextContent(
+      'Remote Control is on but not connected. If you set it up since Kiro Crew last started, restart Kiro Crew.',
     )
+    expect(line).toHaveTextContent(
+      "If Remote Control uses this Crew’s Kiro sign-in, it needs a current company SSO sign-in. Sign in with your company SSO from Settings → Kiro account.",
+    )
+    expect(screen.queryByText(/Restart Kiro Crew to connect/)).toBeNull()
     expect(screen.queryByText(/Remote Control is on\./)).toBeNull()
     expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument()
-    // The card reports only the setting and the connection, never the sign-in.
-    expect(screen.getByTestId('remote-control-card')).not.toHaveTextContent(/sign/i)
+    // The card cannot tell a restart would help, so it offers none.
+    expect(screen.queryByTestId('remote-control-restart-gateway')).toBeNull()
   })
 
-  it("says why config keeps the relay from starting, not restart-to-connect", async () => {
+  it('names the restart command and offers the restart when only a restart connects it', async () => {
+    get.mockResolvedValue(state({ requested: true, running: false, restart_needed: true }))
+    restartGateway.mockResolvedValue({ ok: true, status: 'restarting' })
+    renderWithProviders(<RemoteControlCard />)
+    const line = await screen.findByRole('status')
+    expect(line).toHaveTextContent('Remote Control is on and connects after Kiro Crew restarts.')
+    expect(line.querySelector('code')).toHaveTextContent(/^kirocrew restart$/)
+    expect(screen.queryByText(/on but not connected/)).toBeNull()
+
+    // The shared two-step restart: the first click only arms it.
+    const restart = screen.getByTestId('remote-control-restart-gateway')
+    fireEvent.click(restart)
+    expect(restartGateway).not.toHaveBeenCalled()
+    fireEvent.click(restart)
+    await waitFor(() => expect(restartGateway).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(restart).toHaveTextContent(/Restarting/))
+  })
+
+  it('says the armed restart clears an unsaved crew form above the card', async () => {
+    get.mockResolvedValue(state({ requested: true, running: false, restart_needed: true }))
+    const store = createTestStore({
+      instances: {
+        warm: {}, activeId: null, mru: [], unread: {}, ready: {}, pendingPaneSlot: null, host: null,
+        crewForms: { add: { ...EMPTY_INSTANCE_FORM, name: 'half-typed-crew' }, edit: null },
+      },
+    })
+    renderWithProviders(<RemoteControlCard />, { store })
+    const restart = await screen.findByTestId('remote-control-restart-gateway')
+    fireEvent.click(restart)
+    expect(restartGateway).not.toHaveBeenCalled()
+    const noteId = restart.getAttribute('aria-describedby')
+    expect(document.getElementById(noteId as string)).toHaveTextContent('Restarting clears your unsaved crew form.')
+  })
+
+  it('offers no restart over the relay, where Turn off is not offered either', async () => {
+    get.mockResolvedValue(state({ requested: true, running: false, restart_needed: true, relayed: true }))
+    ownerOk.mockResolvedValue(true)
+    renderWithProviders(<RemoteControlCard />)
+    expect(await screen.findByTestId('remote-control-local-only')).toBeInTheDocument()
+    expect(screen.getByText(/on but not connected/)).toBeInTheDocument()
+    expect(screen.queryByTestId('remote-control-restart-gateway')).toBeNull()
+    expect(screen.queryByText('kirocrew restart')).toBeNull()
+  })
+
+  it("says why config keeps the relay from starting, not the not-connected line", async () => {
     const problem = 'A stand-in reason: set tunnel.relay_lease_region.'
     get.mockResolvedValue(state({ requested: true, running: false, problem }))
     renderWithProviders(<RemoteControlCard />)
     expect(await screen.findByText(problem)).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent(problem)
     expect(screen.queryByText(/Restart/)).toBeNull()
+    expect(screen.queryByText(/on but not connected/)).toBeNull()
     expect(screen.queryByText(/Remote Control is on\./)).toBeNull()
   })
 
-  it('says it is connecting, not restart-to-connect, while the relay connects on its own (Bug Bash row 51)', async () => {
+  it('says it is connecting, not the not-connected line, while the relay connects on its own (Bug Bash row 51)', async () => {
     get.mockResolvedValue(state({ requested: true, running: false, connecting: true }))
     renderWithProviders(<RemoteControlCard />)
     expect(await screen.findByRole('status')).toHaveTextContent(
-      "Remote Control is on and connecting. It connects on its own, so you don't need to restart.",
+      'Remote Control is on and connecting. No restart is needed.',
     )
     expect(screen.queryByText(/Restart Kiro Crew to connect/)).toBeNull()
+    expect(screen.queryByText(/on but not connected/)).toBeNull()
+  })
+
+  it('gives a Crew that cannot host yet one plain line with Turn off, not "on" and three ifs', async () => {
+    get.mockResolvedValue(state({ requested: true, running: false, cannot_host_yet: true }))
+    renderWithProviders(<RemoteControlCard />)
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Remote Control is waiting for a company SSO sign-in that allows remote access (Settings → Kiro account). Until then, nothing can reach this Crew.',
+    )
+    expect(screen.queryByText(/Remote Control is on/)).toBeNull()
+    expect(screen.queryByText(/restart Kiro Crew\. If/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument()
   })
 
   it('shows a later read failure even while an earlier read is cached', async () => {

@@ -95,7 +95,7 @@ def _install_sibling_specs(
         # reports no write.
         composition_error: PlatformCompositionError | None = None
 
-        # Install Kiro Crew AIM capabilities package (includes kirocrew-lite)
+        # Write the kirocrew-lite and kirocrew-guest configs.
         _install_aim_capabilities()
 
         # Install kirocrew-knowledge agent (used by Knowledge Library LLMPool)
@@ -156,9 +156,10 @@ def _install_sibling_specs(
             )
 
         # Tracks a failed team-lead rewrite the way ``conductor_held`` tracks the
-        # conductor specs. It is folded into ``_conductor_spec_held`` AFTER that flag
-        # is settled below, because the settle is a plain assignment that would
-        # otherwise clobber a hold set here (this installer runs before it).
+        # conductor specs. It is folded into ``conductor_held`` where
+        # ``_conductor_spec_held`` is settled below, rather than set on that flag
+        # here, because the settle is a plain assignment that would clobber a hold
+        # set before it (this installer runs first).
         team_lead_held = False
 
         # Install kirocrew-team-lead agent (a default agent an operator selects like
@@ -190,10 +191,10 @@ def _install_sibling_specs(
                 exc_info=True,
             )
 
-        # Install kirocrew-dashboard-manager agent (the subagent a crewmate hands page
-        # work to). Degrades to a debug line like the two above: with the spec absent a
-        # crewmate still has `dashboard_fields` and `dashboard_write`, so the page it has
-        # keeps working and only CHANGING the page is unavailable.
+        # Install kirocrew-dashboard-manager agent (a page-work subagent; no Bot prompt
+        # routes to it). Degrades to a debug line like the knowledge install above: a
+        # crewmate drives its page with its own panel tools, so nothing it does needs
+        # this spec.
         try:
             service_agents._install_dashboard_manager_agent()
         except PlatformCompositionError as exc:
@@ -309,7 +310,7 @@ def _install_sibling_specs(
             _conductor_installers_held = conductor_held
 
         # Install kirocrew-dashboard-author agent (authors one dashboard template and lands
-        # it as a PR). EAGER for the same forced reason spelled out on the worker above:
+        # it as a PR). EAGER for the same forced reason spelled out on the worker below:
         # ``session_create`` refuses an agent it cannot resolve, resolution reads a boot-time
         # in-memory snapshot that no spec write refreshes, so a lazily-materialized spec is
         # invisible to the validation that runs ahead of the spawn -- a conductor could never
@@ -360,7 +361,7 @@ def _install_sibling_specs(
 
         # Install kirocrew-worker agent (the default toolset plus the work-ledger set).
         #
-        # EAGER, like its six siblings above, and that placement is forced rather than
+        # EAGER, like the installs above it, and that placement is forced rather than
         # chosen. ``session_create`` refuses an agent it cannot resolve
         # (``agent_unresolved``), resolution runs through
         # ``config.loader._materialized_kiro_agent``, and that is a pure IN-MEMORY
@@ -371,7 +372,7 @@ def _install_sibling_specs(
         # snapshot, and still False after a lazy write until a refresh nothing triggers.
         #
         # Being here also means every boot re-filters this spec's grants through the
-        # governance ceiling, exactly as it does for the six siblings, so the spec
+        # governance ceiling, exactly as it does for the installs above, so the spec
         # cannot outlive a tightened ceiling.
         if mirror_main:
             try:
@@ -381,8 +382,7 @@ def _install_sibling_specs(
             except Exception:
                 logger.debug("kirocrew-worker agent install failed", exc_info=True)
 
-        # Bidirectional sync: ensure packages installed for one provider
-        # are also available for the other (agents↔plugins, skills).
+        # A no-op on a public install; see sync_aim_packages.
         sync_aim_packages()
 
         fork_refresh.refresh_after_rebuild(refresh_forks, gated_off)

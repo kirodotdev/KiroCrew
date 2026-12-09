@@ -80,11 +80,15 @@ async function scene(context, base, { skills, sendMode }) {
   }
   const page = await context.newPage()
   logPageProblems(page)
-  await stubDashboardApi(page, { slots, theme: 'dark', extra })
-  await page.addInitScript(([slot, mode]) => {
-    localStorage.setItem('mc-active-slot', slot)
-    if (mode) localStorage.setItem('mc-chat-config', JSON.stringify({ sendOnEnter: mode }))
-  }, [SLOT, sendMode || ''])
+  await stubDashboardApi(page, {
+    slots,
+    theme: 'dark',
+    extra,
+    localStorageEntries: {
+      'mc-active-slot': SLOT,
+      ...(sendMode ? { 'mc-chat-config': JSON.stringify({ sendOnEnter: sendMode }) } : {}),
+    },
+  })
   await page.goto(base + '/', { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(2000)
   const composer = page.locator('textarea').first()

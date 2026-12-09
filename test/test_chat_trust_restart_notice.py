@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -33,7 +34,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
 
-from kiro_crew import kept_grants
+from kiro_crew import atomic_write, kept_grants
 from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.dashboard import chat_persistence, chat_trust_restart
 from kiro_crew.dashboard import server as srv
@@ -42,6 +43,8 @@ from kiro_crew.dashboard.chat_handlers import api_chat_mode
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.crewmate_approval import seed_for_turn
 from kiro_crew.execution_context import read_session_execution
+from kiro_crew.history import transcript_sort_key
+from kiro_crew.members import member_slot_key
 from kiro_crew.safety_override import safety_override
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -149,7 +152,7 @@ class TestARestartKeepsTheMode:
         before = await _booted_with_mode(home, "trust")
         # Every restart path (the in-place re-exec, ``kirocrew restart``'s SIGTERM,
         # an update) runs this save before the process goes.
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         after = await _boot(home)
         try:
@@ -162,6 +165,10 @@ class TestARestartKeepsTheMode:
             assert note["title"] == "Trust mode was kept after a restart"
             # Named by the live chat's own title, never by text from the record.
             assert f'"{slot.display_title}"' in note["body"]
+            assert note["i18n"] == {
+                "id": "trust_kept_after_restart",
+                "params": {"chat": slot.display_title},
+            }
             assert note["approval_mode"] == "trust"
             [row] = _rows_about_mode(after)
             assert row["content"].startswith("Trust mode is still on")
@@ -185,7 +192,7 @@ class TestARestartKeepsTheMode:
     @pytest.mark.asyncio
     async def test_read_mode_is_kept_by_its_own_name(self, home: Path) -> None:
         before = await _booted_with_mode(home, "trust_reads")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         after = await _boot(home)
         try:
@@ -228,11 +235,35 @@ class TestARestartKeepsTheMode:
         assert _notes_for(after) == []
 
 
+@pytest.mark.parametrize(
+    ("mode", "kept", "copy_id"),
+    [
+        ("trust", True, "trust_kept_after_restart"),
+        ("trust_reads", True, "reads_kept_after_restart"),
+        ("trust", False, "trust_turned_off_by_restart"),
+        ("trust_reads", False, "reads_turned_off_by_restart"),
+    ],
+)
+def test_each_note_names_its_dashboard_copy(mode: str, kept: bool, copy_id: str) -> None:
+    """The copy's English, filled with the chat's title, is what the note stores."""
+    copy = chat_trust_restart.note_copy(mode, TITLE, kept=kept)
+    assert copy == {"id": copy_id, "params": {"chat": TITLE}}
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    english = {k: v.replace("{{productName}}", "Kiro Crew") for k, v in notes["systemNote"].items()}
+    title = (chat_trust_restart.kept_note_title if kept else chat_trust_restart.note_title)(mode)
+    body = (chat_trust_restart.kept_note_body if kept else chat_trust_restart.note_body)(
+        mode, TITLE
+    )
+    assert english[f"{copy_id}_title"] == title
+    assert english[f"{copy_id}_body"].replace("{{chat}}", TITLE) == body
+
+
 class TestAUserStopEndsTheMode:
     @pytest.mark.asyncio
     async def test_a_user_stop_ends_the_mode_and_owes_no_notice(self, home: Path) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         # ``kirocrew stop``, the desktop Quit or Ctrl+C, before the process goes.
         assert kept_grants.mark_user_stop("cli")
 
@@ -256,11 +287,11 @@ class TestAUserStopEndsTheMode:
     @pytest.mark.asyncio
     async def test_the_next_restart_after_that_keeps_again(self, home: Path) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         kept_grants.mark_user_stop("cli")
         stopped = await _boot(home)
         stopped.get_slot(KEY)._trust = True
-        chat_persistence.save_all_slots_to_history(stopped)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, stopped)
 
         after = await _boot(home)
         try:
@@ -276,7 +307,7 @@ class TestARecordItCannotTrustKeepsNothing:
         self, home: Path, tamper: str
     ) -> None:
         before = await _booted_with_mode(home, "trust_reads")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         envelope = json.loads(_record(home).read_text(encoding="utf-8"))
         if tamper == "mode":
             envelope["body"]["chats"][0]["mode"] = "trust"
@@ -294,7 +325,7 @@ class TestARecordItCannotTrustKeepsNothing:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         monkeypatch.setattr(
             "kiro_crew.approval_mode_policy.session_mode_permitted", lambda mode: mode == "normal"
@@ -304,6 +335,7 @@ class TestARecordItCannotTrustKeepsNothing:
             assert after.get_slot(KEY)._trust is False
             [note] = _notes_for(after)
             assert note["title"] == "Trust mode was turned off by a restart"
+            assert note["i18n"]["id"] == "trust_turned_off_by_restart"
             [row] = _turned_off_rows(after)
             assert row["meta"]["approval_mode"] == "trust"
         finally:
@@ -316,7 +348,7 @@ class TestARecordItCannotTrustKeepsNothing:
         # The ceiling denies Trust between the restore's check and the slot's own:
         # the chat stays Normal and its session must not keep an "auto" policy.
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         monkeypatch.setattr(
             "kiro_crew.dashboard.state_parts.chat_slot.session_mode_permitted",
             lambda mode: mode == "normal",
@@ -336,7 +368,7 @@ class TestARecordItCannotTrustKeepsNothing:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         real_boot_state = chat_trust_restart.restore_or_report
 
         async def _deny_on_the_policy_write(state, held):
@@ -366,7 +398,7 @@ class TestARecordItCannotTrustKeepsNothing:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _pick_then_crash(state, held):
             chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
@@ -385,7 +417,7 @@ class TestARecordItCannotTrustKeepsNothing:
         # The flush tick or a mode change elsewhere (another chat's restore) lands
         # while this chat is still Normal, then the process dies before its restore.
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _tick_then_crash(state, held):
             if before_restore == "flush":
@@ -408,7 +440,7 @@ class TestARecordItCannotTrustKeepsNothing:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         async def _pick_flush_then_crash(state, held):
             chat_trust_restart.note_mode_pick(state, state.get_slot(KEY))
@@ -427,7 +459,7 @@ class TestARecordItCannotTrustKeepsNothing:
         # The owner picks Normal on the chat after it came back but before the kept
         # restore reached it: the restore must not put Trust back over that pick.
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         real = chat_trust_restart.restore_or_report
 
         async def _owner_picks_first(state, held):
@@ -446,7 +478,7 @@ class TestARecordItCannotTrustKeepsNothing:
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         with monkeypatch.context() as denied:
             denied.setattr(
                 "kiro_crew.approval_mode_policy.session_mode_permitted",
@@ -457,7 +489,7 @@ class TestARecordItCannotTrustKeepsNothing:
         # The chat came back Normal and nothing changed it, yet the next flush must
         # not leave the old record behind for a boot whose policy permits Trust.
         assert refused.get_slot(KEY)._trust is False
-        refused._flush_dirty_slots()
+        await asyncio.to_thread(refused._flush_dirty_slots)
         assert not _record(home).exists()
 
         after = await _boot(home)
@@ -466,7 +498,7 @@ class TestARecordItCannotTrustKeepsNothing:
     @pytest.mark.asyncio
     async def test_a_chat_now_on_another_session_keeps_nothing(self, home: Path) -> None:
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         body = kept_grants.read_record(kept_grants.CHATS_RECORD, "chats")
         body["chats"][0]["session"] = "dashboard:someone-else"
         kept_grants.write_record(kept_grants.CHATS_RECORD, "chats", body)
@@ -498,7 +530,7 @@ class TestNothingIsOwed:
     @pytest.mark.asyncio
     async def test_a_chat_that_never_held_a_mode_gets_no_notice(self, home: Path) -> None:
         before = await _boot(home)
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         after = await _boot(home)
         assert _notes_for(after) == []
@@ -512,7 +544,7 @@ class TestNothingIsOwed:
         chat_persistence.restore_open_slots(state)
         state.get_slot(KEY)._trust = True
         state._flush_dirty_slots()
-        chat_persistence.save_all_slots_to_history(state)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, state)
         assert not _record(home).exists()
 
     @pytest.mark.parametrize("grant", ["declared", "launch"])
@@ -523,7 +555,7 @@ class TestNothingIsOwed:
         # The chat's own Trust is independent of a grant boot armed before the
         # restore, so it outlasts that grant ending later.
         before = await _booted_with_mode(home, "trust")
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
 
         _arm_startup_grant(before, grant)
         after = await _boot(home)
@@ -558,7 +590,7 @@ class TestNothingIsOwed:
         before = await _booted_with_mode(home, "trust")
         before.get_slot(KEY)._app = "an-app"
         before._flush_dirty_slots()
-        chat_persistence.save_all_slots_to_history(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
         assert not _record(home).exists()
 
 
@@ -698,3 +730,161 @@ class TestTheWorkersFollowTheirCreator:
         await _pick(state, KEY, row["meta"]["approval_mode"])
         assert lead._trust is True
         assert worker._trust is True
+
+
+class TestATurnedOffModeIsOnDiskBeforeItIsAnswered:
+    @pytest.mark.asyncio
+    async def test_normal_answers_only_after_the_removal_is_synced_off_the_loop(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state = await _booted_with_mode(home, "trust")
+        state.broadcast_ws = MagicMock()
+        state.push_slots_update = MagicMock()
+        state.owner_id = ""
+        state._flush_dirty_slots()
+        assert _record(home).exists()
+        loop_thread = threading.get_ident()
+        release = threading.Event()
+        calls: list[tuple[int, bool, bool]] = []
+        real = atomic_write.fsync_dir
+
+        def _held_sync(path, **kwargs) -> None:
+            gone = not _record(home).exists()
+            calls.append((threading.get_ident(), gone, state.push_slots_update.called))
+            if gone:
+                # Bounded: released below, or the test has already failed.
+                release.wait(timeout=30)
+            real(path, **kwargs)
+
+        monkeypatch.setattr(kept_grants, "fsync_dir", _held_sync, raising=False)
+        state.push_slots_update.reset_mock()
+        pick = asyncio.ensure_future(_pick(state, KEY, "normal"))
+        try:
+            await async_wait_until(lambda: any(gone for _, gone, _ in calls))
+            # The sync that makes the removal durable is held, and the answer waits on it.
+            assert not pick.done()
+        finally:
+            release.set()
+        await await_until(pick, what="the Normal pick")
+        assert state.get_slot(KEY)._trust is False
+        assert loop_thread not in {thread for thread, _, _ in calls}
+        # The slots update the picker shows comes after that sync, with the answer.
+        assert not any(pushed for _, gone, pushed in calls if gone)
+        assert state.push_slots_update.called
+
+
+def _times(state) -> tuple[str, str, str]:
+    """What the list orders the chat by, when it last moved, and the row that badges it."""
+    row = state.get_slot(KEY).to_dict()
+    return row["last_turn_ts"], row["last_activity_ts"], row["unread_ts"]
+
+
+class TestTheNoticeIsNotActivity:
+    """The restart's row reports on the chat; nobody wrote in it, so it moves nothing."""
+
+    @pytest.mark.asyncio
+    async def test_a_kept_chats_row_leaves_its_times_alone(self, home: Path) -> None:
+        before = await _booted_with_mode(home, "trust")
+        idle = _times(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+
+        after = await _boot(home)
+        try:
+            [row] = _rows_about_mode(after)
+            assert row["meta"]["kind"] == chat_trust_restart.KEPT_ROW_KIND
+            assert transcript_sort_key(row["ts"]) > transcript_sort_key(idle[0])
+            assert _times(after) == idle
+            # The read watermark still covers the row, so a read can clear it.
+            assert after.get_slot(KEY).to_dict()["last_ts"] == row["ts"]
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_turned_off_chats_row_leaves_its_times_alone(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        before = await _booted_with_mode(home, "trust")
+        idle = _times(before)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+
+        monkeypatch.setattr(
+            "kiro_crew.approval_mode_policy.session_mode_permitted", lambda mode: mode == "normal"
+        )
+        after = await _boot(home)
+        try:
+            [row] = _turned_off_rows(after)
+            assert transcript_sort_key(row["ts"]) > transcript_sort_key(idle[0])
+            assert _times(after) == idle
+            assert after.get_slot(KEY).to_dict()["last_ts"] == row["ts"]
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_trusted_before_its_first_message_stays_put(self, home: Path) -> None:
+        # No row of anyone's yet: the restart's row is the whole transcript, and the
+        # list must order the chat by its creation, not by the restart.
+        empty = "chat-2-fresh"
+        before = await _booted_with_mode(home, "trust")
+        fresh = before.get_or_create_slot(empty)
+        created = fresh.created_at
+        # The birth record ``session_create`` writes: the only line on disk for a
+        # chat made and then left idle.
+        await asyncio.to_thread(
+            before.conversation_log.update_metadata,
+            _history_key_for(empty),
+            {"_type": "metadata", "created_at": created},
+        )
+        fresh._trust = True
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+
+        after = await _boot(home)
+        try:
+            slot = after.get_slot(empty)
+            assert slot is not None and slot._trust is True
+            [row] = [m for m in slot.messages if m.get("role") == "system"]
+            d = slot.to_dict()
+            assert d["created"] == created
+            assert d["last_turn_ts"] == created
+            assert (d["last_activity_ts"], d["unread_ts"]) == ("", "")
+            assert d["last_ts"] == row["ts"]
+        finally:
+            await _settle(after)
+
+    def test_a_crewmate_threads_row_moves_no_roster_recency(self, home: Path) -> None:
+        # The Crewmates roster folds its recency from every row recorded on a DM
+        # thread; a boot's Trust row is recorded as nothing, a reply as before.
+        state = _make_state(home / "sessions")
+        thread = member_slot_key("ada")
+        recorded: list[object] = []
+        with patch("kiro_crew.eventlog_hooks.submit", side_effect=recorded.append):
+            for kind in (chat_trust_restart.KEPT_ROW_KIND, chat_trust_restart.ROW_KIND):
+                state._record_member_row(
+                    thread,
+                    {
+                        "role": "system",
+                        "content": chat_trust_restart.kept_row_text("trust"),
+                        "ts": "1760000000.0",
+                        "meta": {"kind": kind, "approval_mode": "trust"},
+                    },
+                )
+            assert recorded == []
+            state._record_member_row(
+                thread, {"role": "assistant", "content": "The job passed.", "ts": "1760000001.0"}
+            )
+        assert len(recorded) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_reply_after_the_row_still_moves_the_chat(self, home: Path) -> None:
+        before = await _booted_with_mode(home, "trust")
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+
+        after = await _boot(home)
+        try:
+            [row] = _rows_about_mode(after)
+            reply = after.get_slot(KEY).append(
+                "assistant", "The job passed.", "msg", broadcast=False
+            )
+            assert transcript_sort_key(reply["ts"]) > transcript_sort_key(row["ts"])
+            assert _times(after) == (reply["ts"], reply["ts"], reply["ts"])
+        finally:
+            await _settle(after)

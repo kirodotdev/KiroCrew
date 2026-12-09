@@ -50,8 +50,8 @@ def _isolate_xdg_config_home(_xdg_config_root, _floor_monkeypatch):
     Redirecting the variable fixes the whole class rather than one call site,
     because the production code already honours it (its docstring notes a literal
     ``~/.config`` would be the wrong directory on a host that sets XDG). It is
-    also not dev-fleet-specific: ``pptx_maker/backend/paths.py`` resolves against
-    the same variable, so its tests stop touching the real config dir too.
+    also not dev-fleet-specific: any module that resolves against the same
+    variable stops touching the real config dir in its tests too.
 
     A test that wants its own value still wins — it sets XDG later, and reverts
     independently.
@@ -98,12 +98,12 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
     ``test_install_writes_plist_and_loads`` does. Raised in review of the drop-in fix.
 
     Every binding is patched rather than just the canonical one, because both
-    consumers import by value: ``dev_fleet.gateway_service`` holds its own
+    consumers import by value: ``service.gateway_backends`` holds its own
     ``PLIST_PATH`` and its own ``launchd_live_program`` reference, and
     ``LaunchdBackend.live_program()`` calls that function fresh on each use instead
     of reading the constant.
 
-    ``gateway_service`` is patched only when it is already imported. It is a heavy
+    ``service.gateway_backends`` is patched only when it is already imported. It is a heavy
     module and forcing it in for all ~31k tests would cost more than it protects; a
     test that imports it later binds from the already-patched ``service.macos``, so
     it inherits the tmp paths anyway.
@@ -131,7 +131,7 @@ def _isolate_launchd_paths(_xdg_config_root, _floor_monkeypatch):
         "kiro_crew.service.common": {"launchd_live_program": lambda: launcher},
     }
     lazy: dict[str, dict[str, object]] = {
-        "kiro_crew.apps.builtins.dev_fleet.gateway_service": {
+        "kiro_crew.service.gateway_backends": {
             "PLIST_PATH": plist_path,
             "launchd_live_program": lambda: launcher,
         },
@@ -302,6 +302,72 @@ def _pin_kill_and_reap_group_probe(_floor_monkeypatch):
     except Exception:  # pragma: no cover - a partial checkout must not break collection
         return
     monkeypatch.setattr(platform_compat, "_shares_own_process_group", lambda _pid: False)
+
+
+@floor_guard
+def _pin_own_host_names(_floor_monkeypatch):
+    """Keep the ssh self-target floor's own-host set off this machine's network.
+
+    The first read of ``argv_floor._own_host_names`` in a process seeds the set with
+    ``_own_interface_addresses`` (a datagram ``connect`` to two documentation peers to
+    learn the outbound address) and starts the ``kirocrew-own-host-resolve`` worker,
+    which runs ``socket.getfqdn()`` and ``socket.getaddrinfo`` on this host's names.
+    Any shell command a test vets can reach it, and every gateway boot warms it, so
+    whichever test read it first on a worker paid for a resolver it never asked about,
+    and every later test read what that host's DNS answered.
+
+    The pin is the set a packet-less seed gives: the hostname forms
+    ``socket.gethostname()`` reports (a local call, no lookup) and the loopback
+    addresses. The worker's backoff is pushed out so it never starts, and the
+    address table counts as read, so an IP literal is judged against this set and
+    the kernel probe rather than refused while a worker that never runs is awaited.
+    A test of the seed, the worker or the unread-table window sets those names
+    itself; its patch is applied after this one and wins.
+    """
+    import socket
+
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+    names = {"127.0.0.1", "::1"}
+    with contextlib.suppress(OSError):
+        short = socket.gethostname().strip().lower()
+        names |= {short, short.split(".", 1)[0]} - {""}
+    monkeypatch = _floor_monkeypatch
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_NAMES_CACHE", frozenset(names))
+    monkeypatch.setattr(argv_floor, "_OWN_HOST_RESOLVE_NEXT_TRY", float("inf"))
+    monkeypatch.setattr(argv_floor, "_NETLINK_ADDRS_PUBLISHED", True)
+
+
+@floor_guard
+def _pin_host_verdicts_not_self(_floor_monkeypatch):
+    """Answer the ssh floor's DNS-alias verdict for every host name as "not this host".
+
+    A host name in an ssh target position that the textual layers cannot place goes to
+    ``argv_floor._resolved_host_verdict``, which starts a ``kirocrew-host-verdict``
+    worker that runs ``socket.getaddrinfo`` on the name and caches the answer for the
+    process. Shell-vetting tests name made-up hosts (``host``, ``dev-dsk``, and ``s3``
+    when an ``aws s3`` argument is read as a host), so each such test asked the
+    runner's DNS about a name nobody serves, and a later test on the worker read
+    whatever it cached.
+
+    The pin answers what DNS answers for such a name, which resolves nowhere near this
+    machine: not self. A name that is this machine is still caught by the own-host set,
+    which runs first, and a dotless alias by the hosts-file layer. Tests of the verdict
+    layer bind the real function back, captured at import
+    (``_REAL_RESOLVED_HOST_VERDICT`` in ``test/denied_commands_security_helpers.py``),
+    and stub the resolver underneath it; their patch is applied after this one and wins.
+    """
+    try:
+        from kiro_crew.security import argv_floor
+    except Exception:  # pragma: no cover - a partial checkout must not break collection
+        return
+
+    def _not_self(_host: str, *, fail_closed: bool = True) -> bool:
+        return False
+
+    _floor_monkeypatch.setattr(argv_floor, "_resolved_host_verdict", _not_self)
 
 
 @floor_guard

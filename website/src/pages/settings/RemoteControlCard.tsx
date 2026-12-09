@@ -6,7 +6,9 @@
  * says the build manages Remote Control instead of asking for a restart that would
  * never connect. "Turn off" writes an explicit
  * `false`, so Remote Control stays off across a restart; turning it back on is the
- * terminal command.
+ * terminal command. Turning it on connects only at the next start, so while this
+ * gateway runs no relay client (`restart_needed`) the owner on this machine is
+ * offered the restart and its command.
  *
  * A teammate reads the same status about this Crew but gets no Turn off: turning it
  * back on takes the host machine, so the switch is the machine owner's. For the same
@@ -26,17 +28,22 @@ import { CopyCommandButton } from '../../components/settingRef/CopyCommandButton
 import StatusNotice from '../../components/StatusNotice'
 import { Btn } from '../../components/ui'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 import { i18nT } from '../../i18n/t'
+import { useAppSelector } from '../../store'
+import { WorkConfirmDeclined } from '../../utils/workInFlight'
+import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 
 export { REMOTE_CONTROL_QUERY_KEY }
 const TURN_ON_COMMAND = 'kirocrew remote-control on'
+const RESTART_COMMAND = 'kirocrew restart'
 
-/** The command, verbatim and never translated, with a copy button, for the catalog's `<command/>` slot. */
-function TurnOnCommand() {
+/** A command, verbatim and never translated, with a copy button, for the catalog's `<command/>` slot. */
+function Command({ text }: { text: string }) {
   return (
     <span className="inline-flex items-center gap-1 align-middle">
-      <code className="text-text">{TURN_ON_COMMAND}</code>
-      <CopyCommandButton text={TURN_ON_COMMAND} />
+      <code className="text-text">{text}</code>
+      <CopyCommandButton text={text} />
     </span>
   )
 }
@@ -58,6 +65,29 @@ export function RemoteControlCard() {
       await queryClient.cancelQueries({ queryKey: REMOTE_CONTROL_QUERY_KEY })
       queryClient.setQueryData(REMOTE_CONTROL_QUERY_KEY, next)
       setTurnedOff(true)
+    },
+  })
+  const [restarting, setRestarting] = useState(false)
+  const [restartError, setRestartError] = useState<string | null>(null)
+  // The restart reloads the page, which empties the crew forms the Remote Crew panel
+  // above this card holds in the store; its armed step says so, as the panel's own does.
+  const hasCrewDraft = useAppSelector(s =>
+    !!(s.instances.crewForms?.add || s.instances.crewForms?.edit || s.instances.crewForms?.launch))
+  const failRestart = (detail?: string) =>
+    setRestartError(detail || i18nT('pages.settings.aboutPanel.restart_failed'))
+  const restartRefusal = useRestartRefusal(detail => {
+    setRestarting(false)
+    failRestart(detail)
+  })
+  // The same restart Settings → About runs; the page reloads once the gateway is back.
+  const restart = useMutation({
+    mutationFn: () => api.restartGateway(),
+    onMutate: () => { setRestartError(null); restartRefusal.begin() },
+    onSuccess: () => setRestarting(true),
+    onError: (e: unknown) => {
+      restartRefusal.end()
+      // Declining the "work is running" confirmation is a quiet cancel.
+      if (!(e instanceof WorkConfirmDeclined)) failRestart(e instanceof ApiError ? e.message : undefined)
     },
   })
 
@@ -87,6 +117,8 @@ export function RemoteControlCard() {
       </SettingsSection>
     )
   }
+  // Only a restart connects it: offered where Turn off is, to the owner on this machine.
+  const restartHere = canTurnOff && Boolean(data.restart_needed) && !data.connecting
   return (
     <SettingsSection title={i18nT('pages.settings.remoteControlCard.title')}>
       <SettingsCard>
@@ -107,10 +139,35 @@ export function RemoteControlCard() {
           )}
           {shown && !data.locked && !data.running && !data.problem && (
             <p className="m-0 text-[13px]" role="status">
-              {data.connecting
-                ? i18nT('pages.settings.remoteControlCard.connecting')
-                : i18nT('pages.settings.remoteControlCard.restart_to_connect')}
+              {/* A personal Crew on only by default that cannot host yet: one plain
+                  line, not the restart and sign-in hints of a Crew someone turned on. */}
+              {data.cannot_host_yet ? (
+                i18nT('pages.settings.remoteControlCard.cannot_host_yet')
+              ) : data.connecting ? (
+                i18nT('pages.settings.remoteControlCard.connecting')
+              ) : restartHere ? (
+                <Trans
+                  i18nKey="pages.settings.remoteControlCard.restart_needed"
+                  components={{ command: <Command text={RESTART_COMMAND} /> }}
+                />
+              ) : (
+                i18nT('pages.settings.remoteControlCard.not_connected')
+              )}
             </p>
+          )}
+          {/* Outside the status line, so it does not announce the button's label. */}
+          {restartHere && (
+            <div>
+              <RestartGatewayButton
+                pending={restart.isPending}
+                restarting={restarting}
+                onConfirm={() => restart.mutate()}
+                testId="remote-control-restart-gateway"
+                armedNote={hasCrewDraft ? i18nT('pages.settings.remoteCrewPanel.restart_clears_draft') : undefined}
+              />
+              {/* No hand-off: same reason as the read failure above. */}
+              {restartError && <ErrorNotice message={restartError} variant="inline" className="mt-2" />}
+            </div>
           )}
           {/* Why config keeps the relay from starting: a restart would not help.
               No hand-off: same reason as the read failure above. */}
@@ -123,7 +180,7 @@ export function RemoteControlCard() {
               ) : (
                 <Trans
                   i18nKey="pages.settings.remoteControlCard.off_saved_turn_on_hint"
-                  components={{ command: <TurnOnCommand /> }}
+                  components={{ command: <Command text={TURN_ON_COMMAND} /> }}
                 />
               )}
             </p>
@@ -166,7 +223,7 @@ export function RemoteControlCard() {
               )}
               <Trans
                 i18nKey="pages.settings.remoteControlCard.turn_off_needs_terminal"
-                components={{ command: <TurnOnCommand /> }}
+                components={{ command: <Command text={TURN_ON_COMMAND} /> }}
               />
             </p>
           )}

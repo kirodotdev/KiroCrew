@@ -15,8 +15,11 @@ const deleteTerminalAsync = vi.fn<() => Promise<void>>()
 const disposeTerminal = vi.fn()
 const disposeConnection = vi.fn()
 
-vi.mock('../components/CliPanel', () => ({
+vi.mock('../components/LazyCliPanel', () => ({
   default: ({ sessionId }: { sessionId: string }) => <div data-testid={`cli-${sessionId}`} />,
+}))
+vi.mock('../components/terminalSessions', () => ({
+  preloadTerminal: vi.fn(),
   disposeTerminalSession: (id: string) => disposeTerminal(id),
   useDeleteTerminalSession: () => ({
     mutate: deleteTerminal,
@@ -73,6 +76,12 @@ afterEach(() => {
 })
 
 describe('terminal tab close menu', () => {
+  it('marks the tab list as owning a sideways swipe, so one at its end never reaches the side panel', () => {
+    seedTabs(3)
+    renderWithProviders(<TerminalTabsView variant="dock" />)
+    expect(screen.getByRole('tablist').closest('[data-owns-scroll-x]')).not.toBeNull()
+  })
+
   it('opens on right-click and closes every tab to the right', async () => {
     const [first, second, third] = seedTabs(3)
     renderWithProviders(<TerminalTabsView variant="dock" />)

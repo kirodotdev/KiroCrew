@@ -16,7 +16,8 @@ turn, so it is idle by then. A busy one (a turn in flight, a queued message,
 attached sub-agents) is marked, and reloaded the next time one of its turns
 ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
-runs while the turn still holds the slot.
+runs while the turn still holds the slot, and that the reload is still owed, so
+one owed reload runs once however many turn ends start a try.
 
 The same reload turns a crewmate's conductor onto its new tool list when the
 user applies the card that lets it ask for tools (``mate_tool_access``): the
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -51,10 +53,17 @@ _NOTICE = (
 )
 
 
-def _owed(state: Any) -> set[str]:
+#: Called with no arguments once the reload it was passed with has happened.
+OnReloaded = Callable[[], None]
+
+
+def _owed(state: Any) -> dict[str, tuple[str, OnReloaded | None]]:
+    """``{slot key: (notice, on_reloaded)}`` for the slots owed a reload, each with
+    what its reload was asked with, so a reload deferred to a turn end says the same
+    thing and runs the same callback, once, when it happens."""
     owed = getattr(state, OWED_ATTR, None)
-    if not isinstance(owed, set):
-        owed = set()
+    if not isinstance(owed, dict):
+        owed = {}
         setattr(state, OWED_ATTR, owed)
     return owed
 
@@ -64,12 +73,18 @@ def is_owed(state: Any, slot: Any) -> bool:
     return getattr(slot, "key", "") in _owed(state)
 
 
-def _mark(state: Any, slot: Any, owed: bool) -> None:
+def _mark(
+    state: Any,
+    slot: Any,
+    owed: bool,
+    notice: str = _NOTICE,
+    on_reloaded: OnReloaded | None = None,
+) -> None:
     key = getattr(slot, "key", "")
     if owed:
-        _owed(state).add(key)
+        _owed(state)[key] = (notice, on_reloaded)
     else:
-        _owed(state).discard(key)
+        _owed(state).pop(key, None)
 
 
 def _is_busy(state: Any, slot: Any, session_key: str) -> bool:
@@ -83,12 +98,21 @@ def _is_busy(state: Any, slot: Any, session_key: str) -> bool:
     )
 
 
-async def reload_if_idle(state: Any, slot: Any) -> str:
+async def reload_if_idle(
+    state: Any,
+    slot: Any,
+    *,
+    notice: str = _NOTICE,
+    on_reloaded: OnReloaded | None = None,
+) -> str:
     """Reload *slot*'s agent process now when it is idle; mark it pending when busy.
 
     Returns :data:`RELOADED`, :data:`BUSY` (marked, reloaded at its next turn
     end), :data:`NOT_RUNNING` (no live process: its next spawn reads the new
-    spec anyway) or :data:`GONE`. Never raises.
+    spec anyway) or :data:`GONE`. Never raises. *on_reloaded* runs once the
+    process actually runs on the new spec: here on :data:`RELOADED` or
+    :data:`NOT_RUNNING`, or later, when the reload a :data:`BUSY` answer left owed
+    succeeds at a turn end. A reload that ends :data:`GONE` never runs it.
     """
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
@@ -102,10 +126,11 @@ async def reload_if_idle(state: Any, slot: Any) -> str:
         # turn is in flight (``slot.running``) and spawns on the kit it already
         # projected, so it keeps the reload owed for its turn end.
         if _is_busy(state, slot, session_key):
-            _mark(state, slot, True)
+            _mark(state, slot, True, notice, on_reloaded)
             return BUSY
         if state.sessions.get_provider(session_key) is None:
             _mark(state, slot, False)
+            _run_on_reloaded(on_reloaded, key)
             return NOT_RUNNING
         response = await reload_slot_session(
             state,
@@ -114,19 +139,29 @@ async def reload_if_idle(state: Any, slot: Any) -> str:
             still_ours=lambda _after: state._slots.get(key) is slot,
             denied=lambda _session_key: None,
             busy=lambda sk: _is_busy(state, slot, sk),
-            notice=_NOTICE,
+            notice=notice,
         )
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it
         logger.warning("Bot reload of %s failed", key, exc_info=True)
         return GONE
     if response.status == 409:
-        _mark(state, slot, True)
+        _mark(state, slot, True, notice, on_reloaded)
         return BUSY
     if response.status >= 400:
         return GONE
     _mark(state, slot, False)
     logger.info("Bot session %s reloaded onto its updated spec", key)
+    _run_on_reloaded(on_reloaded, key)
     return RELOADED
+
+
+def _run_on_reloaded(on_reloaded: OnReloaded | None, key: str) -> None:
+    if on_reloaded is None:
+        return
+    try:
+        on_reloaded()
+    except Exception:  # noqa: BLE001 - the reload itself has happened
+        logger.warning("Bot reload of %s: its follow-up failed", key, exc_info=True)
 
 
 def _workers_of(state: Any, member: str) -> list[Any]:
@@ -155,20 +190,22 @@ def _workers_of(state: Any, member: str) -> list[Any]:
     return out
 
 
-async def reload_workers(state: Any, member: str) -> dict[str, str]:
+async def reload_workers(state: Any, member: str, *, notice: str = _NOTICE) -> dict[str, str]:
     """Reload every live worker of crewmate *member* (idle now, busy at turn end).
 
-    Returns ``{slot key: outcome}``. Never raises.
+    Each reloaded chat gets *notice*. Returns ``{slot key: outcome}``. Never raises.
     """
     try:
         workers = await asyncio.to_thread(_workers_of, state, member)
     except Exception:  # noqa: BLE001 - no roster names no worker
         logger.debug("Bot reload: workers of %s unreadable", member, exc_info=True)
         return {}
-    return {slot.key: await reload_if_idle(state, slot) for slot in workers}
+    return {slot.key: await reload_if_idle(state, slot, notice=notice) for slot in workers}
 
 
-def schedule_reload_workers(state: Any, member: str) -> "asyncio.Task[dict[str, str]] | None":
+def schedule_reload_workers(
+    state: Any, member: str, *, notice: str = _NOTICE
+) -> "asyncio.Task[dict[str, str]] | None":
     """:func:`reload_workers` as a task, so the route that changed the file answers first."""
     if state is None or not member:
         return None
@@ -176,7 +213,7 @@ def schedule_reload_workers(state: Any, member: str) -> "asyncio.Task[dict[str, 
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return None
-    task = loop.create_task(reload_workers(state, member))
+    task = loop.create_task(reload_workers(state, member, notice=notice))
     tasks = getattr(state, "_crewmate_reload_tasks", None)
     if not isinstance(tasks, set):
         tasks = set()
@@ -187,9 +224,19 @@ def schedule_reload_workers(state: Any, member: str) -> "asyncio.Task[dict[str, 
 
 
 async def _retry(state: Any, slot: Any) -> None:
+    key = getattr(slot, "key", "")
     for attempt in range(RETRIES):
         await asyncio.sleep(RETRY_SECS * (attempt + 1))
-        outcome = await reload_if_idle(state, slot)
+        # Claim what is owed: another turn end's retry, or a direct reload, may
+        # already have run it, and one owed reload tears the chat down once.
+        owed = _owed(state).pop(key, None)
+        if owed is None:
+            return
+        notice, on_reloaded = owed
+        outcome = await reload_if_idle(state, slot, notice=notice, on_reloaded=on_reloaded)
+        if outcome == GONE:
+            # A failed reload stays owed for the next turn end.
+            _owed(state).setdefault(key, owed)
         if outcome != BUSY:
             return
 

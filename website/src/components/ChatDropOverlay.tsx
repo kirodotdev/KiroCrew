@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import kiroFileChomper from '../assets/kiro-file-chomper.png'
 import { i18nT } from '../i18n/t'
 import { carriesFiles } from '../lib/fileDrag'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 type DropHandler = (event: ReactDragEvent) => void
 type DropTargetProps = {
@@ -24,6 +25,9 @@ const BOB_CYCLE_SECONDS = 2.8
  */
 export function useChatFileDrop(
   onDrop: (dataTransfer: DataTransfer) => void,
+  /** A host that draws no overlay passes false: an Escape that cancels a
+   *  drag the user cannot see would only look like a lost key press. */
+  { cancelOnEscape = true }: { cancelOnEscape?: boolean } = {},
 ): { active: boolean; dropTargetProps: DropTargetProps } {
   const [active, setActive] = useState(false)
   const depthRef = useRef(0)
@@ -35,29 +39,40 @@ export function useChatFileDrop(
     setActive(false)
   }, [])
 
+  // Escape cancels the current drag through the page-wide Escape stack
+  // (#25202), so one press drops the overlay and nothing under it.
+  useEscapeLayer(active && cancelOnEscape, () => {
+    suppressedRef.current = true
+    setActive(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !active) return
-      suppressedRef.current = true
-      setActive(false)
-    }
     const onWindowBlur = () => reset()
     const onDragEnd = () => reset()
     // A drop outside the pane can end the browser drag without delivering the
     // matching dragleave events. Defer cleanup until React has dispatched any
     // pane-level drop handler registered through its delegated event system.
     const onWindowDrop = () => window.setTimeout(reset, 0)
-    window.addEventListener('keydown', onKeyDown)
+    // An element removed from under the drag takes its dragleave with it, so
+    // the depth stays above zero after the drag ends. The browser sends no
+    // pointer events while a drag is in progress, so a pointer move with no
+    // button held means the drag is over.
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.buttons !== 0) return
+      if (depthRef.current > 0 || suppressedRef.current) reset()
+    }
     window.addEventListener('blur', onWindowBlur)
     window.addEventListener('dragend', onDragEnd, true)
     window.addEventListener('drop', onWindowDrop)
+    window.addEventListener('pointermove', onPointerMove, true)
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('dragend', onDragEnd, true)
       window.removeEventListener('drop', onWindowDrop)
+      window.removeEventListener('pointermove', onPointerMove, true)
     }
-  }, [active, reset])
+  }, [reset])
 
   const onDragEnter = useCallback((event: ReactDragEvent) => {
     if (!carriesFiles(event.dataTransfer)) return

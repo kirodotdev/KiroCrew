@@ -16,6 +16,7 @@ import json
 import signal
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,10 +25,11 @@ from unittest.mock import MagicMock
 import pytest
 
 from conftest import requires_symlinks
-from kiro_crew import kept_grants, kept_yolo
+from kiro_crew import atomic_write, kept_grants, kept_yolo
 from kiro_crew import safety_override as so
 from kiro_crew import safety_override_grant as so_grant
 from kiro_crew.dashboard import token_secret
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -214,6 +216,72 @@ class TestTheUserStopMark:
         assert _record_path(home, kept_grants.USER_STOP_FILE).exists()
 
 
+@pytest.fixture
+def syncs(home: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Every sync of the record directory: its thread, and the record and lock then."""
+    seen: list[dict] = []
+    real = atomic_write.fsync_dir
+
+    def _spy(path, **kwargs) -> None:
+        seen.append(
+            {
+                "dir": Path(path),
+                "thread": threading.get_ident(),
+                "yolo_record": _record_path(home, kept_grants.YOLO_RECORD).exists(),
+                "io_lock_held": kept_yolo._io_lock.locked(),
+            }
+        )
+        real(path, **kwargs)
+
+    monkeypatch.setattr(kept_grants, "fsync_dir", _spy, raising=False)
+    return seen
+
+
+class TestAnEndedGrantSurvivesAPowerLoss:
+    """A delete that ends a grant, a guarded write's rename and the user-stop mark are
+    synced to disk before they are acknowledged, never on the event loop's thread and
+    never under a lock the loop takes."""
+
+    def test_a_guarded_write_syncs_its_rename_after_the_lock(
+        self, home: Path, syncs: list[dict]
+    ) -> None:
+        _boot_and_arm()
+        _grant(3600)
+        assert syncs
+        assert all(s["yolo_record"] and not s["io_lock_held"] for s in syncs)
+
+    @pytest.mark.asyncio
+    async def test_settle_syncs_a_yolo_off_on_a_worker_thread_after_the_off(
+        self, home: Path, syncs: list[dict]
+    ) -> None:
+        _boot_and_arm()
+        _grant(3600)
+        syncs.clear()
+        # Slack turns YOLO off on the loop, then awaits ``settle`` before it answers.
+        so.safety_override().deactivate("slack")
+        assert syncs == [], "the off itself must not wait on the disk"
+        assert await kept_grants.settle() is True
+        [synced] = syncs
+        assert synced["dir"] == home / kept_grants.KEPT_GRANTS_LEAF
+        assert synced["thread"] != threading.get_ident()
+        assert synced["yolo_record"] is False and synced["io_lock_held"] is False
+
+    def test_the_user_stop_mark_is_synced_file_and_directory(
+        self, home: Path, syncs: list[dict], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fsync_flags: list[object] = []
+        real_write = kept_grants.atomic_write
+
+        def _write(path, text, **kwargs) -> None:
+            fsync_flags.append(kwargs.get("fsync"))
+            real_write(path, text, **kwargs)
+
+        monkeypatch.setattr(kept_grants, "atomic_write", _write)
+        assert kept_grants.mark_user_stop("cli")
+        assert fsync_flags == [True]
+        assert [s["dir"] for s in syncs] == [home / kept_grants.KEPT_GRANTS_LEAF]
+
+
 def _grant(ttl: int | None, source: str = "dashboard") -> None:
     result = so.safety_override().activate(source, ttl=ttl)
     assert result.active
@@ -221,6 +289,10 @@ def _grant(ttl: int | None, source: str = "dashboard") -> None:
 
 def _one_hour_cap() -> int:
     return 3600
+
+
+#: A monotonic reading below 50 minutes, so "50 minutes before it" is negative.
+_SHORT_UPTIME = 500.123
 
 
 def _yolo_body(home: Path) -> dict:
@@ -263,6 +335,46 @@ class TestYoloIsKept:
         # The same wall-clock deadline: never a fresh TTL.
         assert kept.remaining_secs == 1234
         assert override.remaining_secs() == 1234
+
+    @pytest.mark.asyncio
+    async def test_the_boot_note_names_its_dashboard_copy(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Through the facade: importing it binds the names the owner module reads.
+        from kiro_crew.dashboard.server import _notify_restart_dropped_grant
+
+        _boot_and_arm()
+        _grant(3600)
+        deadline = _yolo_body(home)["expires_at"]
+
+        _new_process()
+        clock = SimpleNamespace(time=lambda: deadline - 1234.0, monotonic=lambda: 5000.0)
+        monkeypatch.setattr(kept_yolo, "time", clock)
+        monkeypatch.setattr(so_grant, "time", clock)
+        state = MagicMock()
+        await _notify_restart_dropped_grant(state)
+        [note] = state.notify.call_args_list
+        assert note.args[:2] == ("safety", "Auto-approve was kept after a restart")
+        assert note.kwargs["i18n"] == {"id": "auto_approve_kept_timed", "params": {"minutes": 20}}
+
+    @pytest.mark.parametrize(
+        ("remaining_secs", "copy"),
+        [
+            (-1, {"id": "auto_approve_kept_until_stop"}),
+            (1234, {"id": "auto_approve_kept_timed", "params": {"minutes": 20}}),
+            (30, {"id": "auto_approve_kept_timed", "params": {"minutes": 1}}),
+        ],
+    )
+    def test_the_note_copy_is_the_stored_english(self, remaining_secs: int, copy: dict) -> None:
+        kept = kept_yolo.KeptYolo(source="dashboard", remaining_secs=remaining_secs)
+        assert kept_yolo.note_copy(kept) == copy
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        copies = notes["systemNote"]
+        assert copies["auto_approve_kept_title"] == "Auto-approve was kept after a restart"
+        minutes = str(copy.get("params", {}).get("minutes"))
+        english = copies[f"{copy['id']}_body"].replace("{{minutes}}", minutes)
+        assert english.replace("{{productName}}", "Kiro Crew") == kept_yolo.describe(kept)
 
     def test_a_crash_keeps_it_too(self, home: Path) -> None:
         # No shutdown step runs on a crash: the record each transition wrote is all
@@ -314,8 +426,14 @@ class TestYoloIsKept:
     ) -> None:
         _boot_and_arm()
         _grant(3600)
+        # Both clocks stand still, as they do within one tick of a coarse clock, and
+        # the monotonic one reads a short uptime: the restore and the clamp below
+        # then see the same instant.
+        clock = ManualClock(start=time.time(), monotonic_start=_SHORT_UPTIME)
+        clock.install(monkeypatch, kept_yolo)
+        clock.install(monkeypatch, so_grant)
         body = _yolo_body(home)
-        body["activated_at"] = time.time() - 50 * 60
+        body["activated_at"] = clock.time() - 50 * 60
         kept_grants.write_record(kept_grants.YOLO_RECORD, "yolo", body)
 
         _new_process()
@@ -323,8 +441,11 @@ class TestYoloIsKept:
         kept = _boot_and_arm()
         assert kept is not None
         assert kept.remaining_secs <= 10 * 60
-        # A later clamp still measures from the original activation.
-        assert so.safety_override().clamp_to_cap(3000) is True
+        # A later clamp still measures from the original activation: a 40-minute cap
+        # is ten minutes behind a grant armed 50 minutes ago, and 40 minutes ahead of
+        # one counted from the restore. The cap is not the grant's exact age, where
+        # float rounding of ``uptime - age + cap`` decides the answer.
+        assert so.safety_override().clamp_to_cap(40 * 60) is True
 
     def test_a_cap_installed_during_the_restore_counts_from_the_original_activation(
         self, home: Path, monkeypatch: pytest.MonkeyPatch

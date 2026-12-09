@@ -25,8 +25,10 @@ import json
 import shutil
 import socket
 import tempfile
+import threading
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator
@@ -38,7 +40,7 @@ from loopback_servers import LoopbackThreadingHTTPServer
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 import kiro_crew.dashboard.token_auth as ta
-from kiro_crew import platform_compat
+from kiro_crew import executors, platform_compat
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult
 from kiro_crew.peer_resolve import PeerTenancy, resolve_peer_identity, resolve_peer_tenancy
@@ -386,6 +388,39 @@ async def test_unix_peer_admits_a_recorded_co_tenant(monkeypatch: pytest.MonkeyP
     # The record names the roster (complete vs truncated) and whether the ownership
     # tables backed the token; they are silent for anything this gateway did not place.
     assert allowed[0]["error"] == "roster complete; binding=no evidence"
+
+
+@_posix_only
+@pytest.mark.asyncio
+async def test_unix_peer_check_answers_while_the_subprocess_pool_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tenancy walk and the token check never wait for a spawn's worker."""
+    _wire_peer(monkeypatch, resolved="", tenants=_SHARED, tenant_count=2, attests=_SHARED[1])
+    mw = ta.token_auth_middleware(internal_paths=INTERNAL, internal_secret=SECRET)
+    req, store = _make_request(
+        headers={
+            "X-Internal-Secret": SECRET,
+            "X-Session-Key": _SHARED[1],
+            "X-Session-Token": "tok-for-the-second-tenant",
+        },
+        unix=True,
+    )
+    release = threading.Event()
+    held = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(executors, "_subprocess_pool", held)
+    held.submit(release.wait)
+    try:
+        check = asyncio.ensure_future(mw(req, _ok_handler))
+        done, _ = await asyncio.wait({check}, timeout=10)
+        if check not in done:
+            check.cancel()
+        assert check in done, "the peer check waited for the held subprocess pool worker"
+    finally:
+        release.set()
+        held.shutdown(wait=True)
+    assert check.result().status == 200
+    assert store.get("peer_verified") is True
 
 
 @_posix_only
@@ -749,7 +784,7 @@ async def test_a_shared_turn_binds_the_session_its_stubs_declare() -> None:
 
         during: list[frozenset[str]] = []
 
-        async def _fake_stream(message, prompt, incarnation):
+        async def _fake_stream(message, prompt, incarnation, **_kwargs):
             during.append(ro.session_keys_bound_to_pid(9400))
             yield "event"
 

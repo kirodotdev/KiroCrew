@@ -88,6 +88,7 @@ from kiro_crew.cron import (
     cron_store_lock,
     dispatched_agents_from_disk,
 )
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     UNLISTED_UNREADABLE,
@@ -99,6 +100,7 @@ from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     unlisted_spec_files,
     unreadable_spec_at,
 )
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
@@ -416,7 +418,7 @@ def _name_holder(name: str) -> dict[str, Any]:
     )
     held = next((e for e in entries if e["stem"].lower() == key), None)
     if held is not None:
-        return {"error": unlisted_refusal_text(name, held), "unlisted": held}
+        return {"error": unlisted_refusal_text(name, held, agents_dir), "unlisted": held}
     held = next(
         (
             e
@@ -426,7 +428,7 @@ def _name_holder(name: str) -> dict[str, Any]:
         None,
     )
     if held is not None:
-        return {"error": unlisted_refusal_text(name, held), "unlisted": held}
+        return {"error": unlisted_refusal_text(name, held, agents_dir), "unlisted": held}
     row = next(
         (
             info
@@ -439,7 +441,7 @@ def _name_holder(name: str) -> dict[str, Any]:
     if row is None:
         return {}
     listed = {"filename": row.filename, "name": row.name}
-    return {"error": listed_refusal_text(name, listed), "listed": listed}
+    return {"error": listed_refusal_text(name, listed, agents_dir), "listed": listed}
 
 
 async def _name_taken_response(name: str) -> web.Response:
@@ -479,6 +481,8 @@ async def api_agent_templates(request: web.Request) -> web.Response:
     file in that checkout and is edited there, and a management action taken
     here persists into the global agents directory. ``unlisted`` names every
     spec file the roster does not show although it still takes its name.
+    ``agents_folder`` is that directory as the tab's copy names it: ``KIRO_HOME``
+    and a pod gateway move it away from ``~/.kiro/agents``.
     """
     state: DashboardState = request.app["state"]
     try:
@@ -495,7 +499,13 @@ async def api_agent_templates(request: web.Request) -> web.Response:
             },
             status=503,
         )
-    return web.json_response({"templates": rows, "unlisted": unlisted})
+    return web.json_response(
+        {
+            "templates": rows,
+            "unlisted": unlisted,
+            "agents_folder": _home_relative(kiro_agents_dir_path()),
+        }
+    )
 
 
 def _find_infos(name: str) -> list[AgentInfo]:
@@ -850,7 +860,7 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
     # agent, then let the off-loop rescan bring the authoritative view.
     publish_materialized_agents([name])
     schedule_materialized_agents_refresh()
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     # The owner gate logs only its denials; the successful write of a machine-
     # global spec gets its own operation-labelled line beside the middleware's
     # request-level one.
@@ -879,7 +889,7 @@ class _AmbiguousOnDisk(Exception):
 
     def refusal_text(self) -> str:
         """The ``409 ambiguous_template_name`` sentence, worded and bounded by
-        ``_AmbiguousTemplateName.refusal_text`` (file names only, masked)."""
+        ``_AmbiguousTemplateName.refusal_text`` (folder and masked file name)."""
         # circular import: see api_agent_template_create.
         from kiro_crew.dashboard.handlers.agents import _AmbiguousTemplateName
 
@@ -887,10 +897,11 @@ class _AmbiguousOnDisk(Exception):
 
 
 def _claimant_paths(infos: list[AgentInfo]) -> tuple[Path, ...]:
-    """The spec files *infos* name, for a refusal -- empty unless two or more."""
+    """The spec files *infos* name in the agents directory they were scanned
+    from, for a refusal -- empty unless two or more."""
     if len(infos) < 2:
         return ()
-    return tuple(Path(info.filename) for info in infos)
+    return tuple(kiro_agents_dir_path() / info.filename for info in infos)
 
 
 class _ReadOnlyOnDisk(Exception):
@@ -1264,7 +1275,7 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
     await asyncio.get_running_loop().run_in_executor(
         discovery_executor(), refresh_materialized_agents
     )
-    state.push_refresh("agents")
+    await agent_folders.announce_written(state)
     sel().log_api_access(
         caller="dashboard",
         operation="agent_templates.delete",

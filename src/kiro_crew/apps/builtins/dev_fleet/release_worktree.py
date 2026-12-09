@@ -96,6 +96,7 @@ from kiro_crew.dashboard.handlers.worktree import (
     _run_git,
 )
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.shell_quoting import shell_quoted
 
 #: The characters one part of a release tag may hold. ``str.isdigit`` would also accept
 #: the digits of other scripts, which ``int()`` reads, so ``v\u0669.0.0`` (an
@@ -524,7 +525,8 @@ async def _remove_own_worktree(repo: str, dest: str) -> str:
 def _left_note(dest: str) -> str:
     """The refusal's note for a tree this action could not remove, naming the command."""
     shown = runtime._redact(dest)
-    return f"; the partial worktree was left at {shown} -- clear it with `git worktree remove -f -f {shown}`"
+    clear = f"git worktree remove -f -f {shell_quoted(shown)}"
+    return f"; the partial worktree was left at {shown} -- clear it with `{clear}`"
 
 
 async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
@@ -577,7 +579,7 @@ async def _claim_and_check_out(repo: str, dest: str, oid: str) -> dict | None:
             "error": (
                 f"git worktree add did not complete: {runtime._redact(str(exc))}; it may "
                 f"still be finishing at {runtime._redact(dest)} -- once it stops, clear what "
-                f"it leaves with `git worktree remove -f -f {runtime._redact(dest)}`"
+                f"it leaves with `git worktree remove -f -f {shell_quoted(runtime._redact(dest))}`"
             ),
         }
     except (OSError, subprocess.SubprocessError) as exc:
@@ -700,7 +702,8 @@ async def create_release_worktree() -> dict:
                     ),
                 }
             clear = (
-                f"unlock it (`git worktree unlock {shown}`), then run `git worktree prune`"
+                f"unlock it (`git worktree unlock {shell_quoted(shown)}`), "
+                "then run `git worktree prune`"
                 if entry.get("locked")
                 else "run `git worktree prune`"
             )

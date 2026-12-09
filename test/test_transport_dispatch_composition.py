@@ -15,10 +15,11 @@ each rule lives:
   name-mangled attribute;
 * a patch applied to the facade reaches the moved code reading it, shown by calling each
   owner that reads one of the four names the tests rebind there;
-* the owners follow the placement rules: imports between owners in one direction, one
-  logger, eager loading, call-time dashboard imports, a docstring naming the instance
-  fields each owner reads and changes, every coroutine in the sync-io gate's reach, and
-  none of the constructs ``_FACADE_PINNED`` keeps in the facade;
+* the owners follow the placement rules: imports between owners in one direction, no
+  import of an owner from outside the family, one logger, eager loading, call-time
+  dashboard imports, a docstring naming the instance fields each owner reads and changes,
+  every coroutine in the sync-io gate's reach, and none of the constructs
+  ``_FACADE_PINNED`` keeps in the facade;
 * the "Discord direct send" redaction sink names the owner that holds ``!compact``'s
   redaction pass.
 
@@ -41,7 +42,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import owner_import_scan
 import pytest
+import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
 
 import kiro_crew.discord.transport_dispatch as td
@@ -149,6 +152,8 @@ BASE_NAMES = frozenset(
         "_origin_kwargs",
         "_queued_origin",
         "admit_inbound_callback",
+        # Added after the split, by the command-after-the-bot's-mention change.
+        "after_bot_mention",
         "annotations",
         "append_attachment_context",
         "asynccontextmanager",
@@ -280,11 +285,15 @@ MOVED_MEMBERS = {
         "_handle_status",
         "_handle_unlink",
         "_run_reply_command",
+        "_apply_privacy_mode",
+        "_recorded_mode_refusal",
     ),
     "interactions": (
         "_interaction_actionable",
         "_interaction_reply",
+        "_on_autocomplete_interaction",
         "_on_command_interaction",
+        "_on_message_command",
         "on_interaction",
     ),
     "midturn": ("_handle_busy", "_handle_resumed_busy"),
@@ -299,6 +308,7 @@ MOVED_MEMBERS = {
         "_persist_turn",
         "_record_turn",
         "_session_restricted",
+        "_blocks_memory_reads",
         "_uploads_restricted",
     ),
 }
@@ -324,7 +334,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     ),
     "_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
     "_channel_reply": ("function", False, "(self, channel_id: 'str') -> \"'ReplyFn'\""),
-    "_channel_turns": ("function", False, "(self) -> 'ChannelTurns'"),
+    "_channel_turns": ("function", False, "(self, images: 'Sequence[str]' = ()) -> 'ChannelTurns'"),
     "_configured_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_drain_queue": ("function", True, "(self, session_key: 'str') -> 'None'"),
     "_enqueue_with_receipt": (
@@ -365,7 +375,7 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', arg: 'str', *, "
-            "reply: 'ReplyFn | None' = None) -> 'None'"
+            "reply: 'ReplyFn | None' = None, user_id: 'str' = '') -> 'None'"
         ),
     ),
     "_handle_resumed_busy": (
@@ -429,7 +439,17 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         False,
         ("(self, session_key: 'str') -> 'tuple[tuple[str, str], ...]'"),
     ),
+    "_on_autocomplete_interaction": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
     "_on_command_interaction": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
+    "_on_message_command": (
         "function",
         True,
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
@@ -459,8 +479,12 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         ),
     ),
     "_receipt_surface": ("function", False, "(self, channel_id: 'str') -> 'ReceiptSurface'"),
-    "_record_turn": ("function", True, "(self, record: 'TurnRecord') -> 'None'"),
-    "_render_config": ("function", False, "(self) -> 'tuple[bool, bool]'"),
+    "_record_turn": (
+        "function",
+        True,
+        "(self, record: 'TurnRecord', images: 'Sequence[str]' = ()) -> 'None'",
+    ),
+    "_render_config": ("function", False, "(self) -> 'tuple[bool, bool, bool]'"),
     "_resolve_agent": ("function", False, "(self, scope_id: 'str | None' = None) -> 'str'"),
     "_routing_turn": (
         "function",
@@ -474,6 +498,21 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
             "(self, cmd: 'str', reply: \"'ReplyFn'\", *, user_id: 'str', thread_id: 'str', "
             "text: 'str') -> 'None'"
         ),
+    ),
+    # Added after the split, by the Discord !temporary / !incognito change.
+    "_apply_privacy_mode": (
+        "function",
+        True,
+        (
+            "(self, mode: 'str', session_key: 'str', user_id: 'str', say: \"'ReplyFn'\") "
+            "-> 'bool | None'"
+        ),
+    ),
+    "_blocks_memory_reads": ("function", True, "(self, session_key: 'str') -> 'bool'"),
+    "_recorded_mode_refusal": (
+        "function",
+        True,
+        "(self, mode: 'str', session_key: 'str') -> 'str | None'",
     ),
     "_scope_id": ("staticmethod", False, "(user_id: 'str', thread_id: 'str' = '') -> 'str'"),
     "_seed_gen": ("function", False, "(self, scope_id: 'str') -> 'int'"),
@@ -512,10 +551,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, msg: 'InboundMessage', *, drain: 'bool' = True, interpret_commands: "
-            "'bool' = True, origin_tag: 'str' = '', monitor_completion: "
-            "'MonitorCompletionHook | None' = None, monitor_session_key: 'str | None' = "
-            "None, skill_trigger_text: 'str | None' = None, reply: 'ReplyFn | None' = None) -> "
-            "'MonitorDispatchResult | None'"
+            "'bool' = True, origin_tag: 'str' = '', resume_routing: 'bool' = False, "
+            "monitor_completion: 'MonitorCompletionHook | None' = None, monitor_session_key: "
+            "'str | None' = None, skill_trigger_text: 'str | None' = None, reply: "
+            "'ReplyFn | None' = None) -> 'MonitorDispatchResult | None'"
         ),
     ),
     "is_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
@@ -813,6 +852,24 @@ def test_an_owner_imports_only_owners_below_it() -> None:
         assert siblings <= set(OWNERS[:position]), (stem, siblings)
 
 
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(f"{FACADE}_{stem}" for stem in OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "discord/transport_dispatch_interactions.py" in importers
+    assert importers - family == set()
+
+
 def test_every_owner_logs_under_the_facades_name() -> None:
     loggers = {
         stem: value
@@ -820,7 +877,14 @@ def test_every_owner_logs_under_the_facades_name() -> None:
         for value in vars(_owner(stem)).values()
         if isinstance(value, logging.Logger)
     }
-    assert set(loggers) == {"commands", "interactions", "midturn", "model_picker", "spawn_approval"}
+    assert set(loggers) == {
+        "commands",
+        "interactions",
+        "ledger",
+        "midturn",
+        "model_picker",
+        "spawn_approval",
+    }
     assert {logger.name for logger in loggers.values()} == {FACADE}
     assert td.logger is logging.getLogger(FACADE)
 

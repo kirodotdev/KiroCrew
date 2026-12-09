@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { forwardRef, type ReactNode } from 'react'
 
 const seen = vi.hoisted(() => ({
@@ -223,6 +224,17 @@ describe('ChatTitleOverlay', () => {
     expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
   })
 
+  it('tints the title row for a coloured session unless the header band is off, and keeps the dot either way', () => {
+    const colored = { '--session-color': '#e11d48' }
+    const { container, unmount } = render(<ChatTitleOverlay {...base({ headerColorStyle: colored })} />)
+    expect(container.querySelector('.chat-header-colored')).not.toBeNull()
+    expect(container.querySelector('.chat-header-dot')).not.toBeNull()
+    unmount()
+    const off = render(<ChatTitleOverlay {...base({ headerColorStyle: colored, headerBand: false })} />)
+    expect(off.container.querySelector('.chat-header-colored')).toBeNull()
+    expect(off.container.querySelector('.chat-header-dot')).not.toBeNull()
+  })
+
   it('links a session mirrored to a Slack thread to that thread in the header', () => {
     const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: { key: 'slot-a', messages: 0, running: false, slack_linked: false } as never })} />)
     expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
@@ -232,6 +244,26 @@ describe('ChatTitleOverlay', () => {
     } as never })} />)
     expect(screen.getByTestId('slack-thread-link-header')).toHaveAttribute('href', threadUrl('C0THREAD1', TS1))
     expect(screen.queryByTestId('code-channel-badge-header')).toBeNull()
+  })
+
+  it('puts the session\'s Slack link at the trailing edge, right before Pop out or, in a pop-out window, Return', () => {
+    // The box that grows into the row's free space holds the link, and the
+    // controls' group follows it directly, led by Pop out / Return.
+    const leadsControls = (chip: HTMLElement, control: HTMLElement) => {
+      expect(chip.parentElement).toHaveClass('grow', 'justify-end')
+      expect(chip.parentElement!.nextElementSibling).toBe(control.parentElement)
+      expect(control.parentElement!.firstElementChild).toBe(control)
+    }
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false, slack_linked: true, slack_channel: 'C0THREAD1', slack_thread_ts: TS1,
+    } as never })} />)
+    leadsControls(screen.getByTestId('slack-thread-link-header'), screen.getByRole('button', { name: /pop out/i }))
+    unmount()
+    render(<ChatTitleOverlay {...base({ popout: true, embedMode: 'chat', currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false,
+      code_channel: { channel_name: 'fix-login', status: 'active', web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' },
+    } as never })} />)
+    leadsControls(screen.getByTestId('code-channel-badge-header'), screen.getByRole('button', { name: 'Return to main window' }))
   })
 
   it('offers no reveal on an embedded chat, and renames the active session', () => {
@@ -317,6 +349,11 @@ describe('ChatTitleOverlay', () => {
 })
 
 describe('ChatTranscriptView', () => {
+  // The footer's exploratory tip reads the tips queries (ThinkingTip.tsx).
+  const renderView = (ui: React.ReactElement) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    return render(ui, { wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider> })
+  }
   const msg = (role: string, ts: string, meta?: Record<string, unknown>) => ({ role, content: role, ts, cls: '', ...(meta ? { meta } : {}) }) as never
   const row = (data: unknown, index: number) => ({ mounted: true, data, index, key: `k${index}` })
   const base = (items: unknown[], over: Partial<TranscriptProps> = {}): TranscriptProps => props<TranscriptProps>({
@@ -328,14 +365,14 @@ describe('ChatTranscriptView', () => {
   } as never)
 
   it('draws nothing for a permissions-only tool group', () => {
-    render(<ChatTranscriptView {...base([{ kind: 'group', startIdx: 0, msgs: [msg('permission', 'p1')] }])} />)
+    renderView(<ChatTranscriptView {...base([{ kind: 'group', startIdx: 0, msgs: [msg('permission', 'p1')] }])} />)
     expect(seen.toolGroups).toHaveLength(0)
   })
 
   it("names what the warm catch-up checks inside a reply bubble while the gateway prepares it, and nothing once it is done", async () => {
     const caption = 'Checking 2 PRs on GitHub for “Ship the fix”.'
     const slot = (preparing: boolean) => ({ key: 'crew-a', messages: 1, running: false, preparing, preparing_text: preparing ? caption : '', preparing_lang: preparing ? 'en' : '' }) as never
-    const { rerender } = render(<ChatTranscriptView {...base([], { currentSlot: slot(true) })} />)
+    const { rerender } = renderView(<ChatTranscriptView {...base([], { currentSlot: slot(true) })} />)
     expect((await screen.findByTestId('chat-preparing-catch-up', undefined, { timeout: LAZY_BUBBLE_TIMEOUT_MS })).querySelector('.message-bubble')).toHaveTextContent(caption)
     rerender(<ChatTranscriptView {...base([], { currentSlot: slot(false) })} />)
     await waitFor(() => expect(screen.queryByTestId('chat-preparing-catch-up')).toBeNull())
@@ -344,7 +381,7 @@ describe('ChatTranscriptView', () => {
   it("hands the welcome page the chat's agent greeting from the slot", () => {
     // An unstarted chat writes no row, so the greeting rides the slot summary.
     const slot = { key: 'slot-a', messages: 0, running: false, welcome_message: 'Drop a URL and I will draft slides.' } as never
-    render(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, currentSlot: slot })} />)
+    renderView(<ChatTranscriptView {...base([], { isWelcomeState: true, crewModeOn: false, currentSlot: slot })} />)
     expect(seen.welcome?.agentWelcome).toBe('Drop a URL and I will draft slides.')
   })
 
@@ -354,7 +391,7 @@ describe('ChatTranscriptView', () => {
       { kind: 'group', startIdx: 0, msgs: [msg('tool', 't1'), msg('permission', 'p1', pending)] },
       { kind: 'group', startIdx: 2, msgs: [msg('tool', 't2')] },
     ])
-    render(<ChatTranscriptView {...p} />)
+    renderView(<ChatTranscriptView {...p} />)
     const [withId, noId] = seen.toolGroups
     expect(withId.pendingPermCount).toBe(1)
     expect(withId.count).toBe(1)
@@ -371,7 +408,7 @@ describe('ChatTranscriptView', () => {
   it('counts its chat shown only once the restore gate lifts', () => {
     const items = [{ kind: 'msg', idx: 0, msg: msg('assistant', 'a1') }]
     const gated = base(items, { activeSlot: 'cron-a', slotLoading: false, virt: { measureRef: () => undefined, restoreGate: true } as never })
-    const { rerender, unmount } = render(<ChatTranscriptView {...gated} />)
+    const { rerender, unmount } = renderView(<ChatTranscriptView {...gated} />)
     expect(transcriptShownFor('cron-a')).toBe(false)
     rerender(<ChatTranscriptView {...base(items, { activeSlot: 'cron-a', slotLoading: false })} />)
     expect(transcriptShownFor('cron-a')).toBe(true)

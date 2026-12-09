@@ -142,6 +142,7 @@ describe("a focused showMainWindow is reached only from user gestures", () => {
     }
     assert.deepEqual(sites, {
       "ipc-registrar.js": 1,
+      "close-hide-notice.js": 1,
       "main.js": 3,
       "relay-crew-handoff.js": 1,
       "window-lifecycle.js": 1,
@@ -172,11 +173,22 @@ describe("a focused showMainWindow is reached only from user gestures", () => {
       /const showFromTray = \(\) => \{\s*showMainWindow\(\{ focus: true \}\);\s*\};/,
       "the tray's Show item and icon click",
     );
+    const closeHideNotice = read("close-hide-notice.js");
+    assert.match(
+      closeHideNotice,
+      /function openCloseActionSetting\(\) \{\s*if \(!showMainWindow\(\{ focus: true \}\)/,
+      "clicking the close-to-background notice",
+    );
+    assert.match(closeHideNotice, /onClick: openCloseActionSetting,/);
+    // The registrar hands the update notice its click action, and the notice
+    // owner binds that action to the notification's click.
     assert.match(
       read("ipc-registrar.js"),
-      /notification\.on\("click", \(\) => \{[^}]*?windows\.showMainWindow\(\{ focus: true \}\);\s*\}\);/,
+      /createUpdateFoundNotice\(\{[^}]*?showMainWindow: \(\) => windows\.showMainWindow\(\{ focus: true \}\),\s*\}\)/,
       "clicking the update notification",
     );
+    const foundNotice = read("runtime/update/found-notice.js");
+    assert.match(foundNotice, /notification\.on\("click", showMainWindow\);/, "clicking the update notification");
     // A relay Crew picked in another dashboard window: raised in that click's
     // own IPC call, before any await.
     assert.match(

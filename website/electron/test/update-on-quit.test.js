@@ -479,9 +479,14 @@ test("D-d: the preload bridge and IPC registrar expose relaunch", () => {
 // The public (electron-updater) lane: download only, install on quit.
 // ---------------------------------------------------------------------------
 
-function feedFixture({ autoDownload = false, osPlatform = null } = {}) {
+function feedFixture({ autoDownload = false, osPlatform = null, linuxInstall = null } = {}) {
   const { deps, calls, emit, states } = makeDeps();
   if (osPlatform) deps.osPlatform = osPlatform;
+  if (linuxInstall) {
+    deps.linuxInstall = linuxInstall;
+    // About the install, not the download's signature (linux-manifest.test.js).
+    deps.verifyLinuxUpdate = async () => ({ ok: true });
+  }
   const notifications = [];
   deps.Notification = function Notification(options) { notifications.push(options); return { show: () => {} }; };
   const quitHandlers = [];
@@ -564,6 +569,50 @@ test("public lane: a plain quit whose install fails does not relaunch", async ()
   f.emit("error", new Error("installer rejected the stage"));
   assert.ok(!f.events.includes("relaunch"), "no Restart now was asked for");
   assert.strictEqual(f.events[f.events.length - 1], "quit");
+});
+
+for (const [format, command] of [["deb", "sudo dpkg -i"], ["rpm", "sudo rpm -U"]]) {
+  test(`public lane: a ${format} install that fails on quit names the manual command before the quit`, async () => {
+    const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format, appImagePath: "" } });
+    const shown = [];
+    let close = null;
+    f.deps.dialog.showMessageBox = (options) => {
+      shown.push(options);
+      return new Promise((resolve) => { close = resolve; });
+    };
+    const file = `/home/u/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.${format}`;
+    f.emit("update-downloaded", { version: "9.9.9", downloadedFile: file });
+    await f.settle();
+    await f.u.install();
+    f.fireQuit();
+    await f.settle();
+    f.emit("error", new Error("Command pkexec exited with code 127"));
+    await f.settle();
+    assert.strictEqual(shown.length, 1, "the failure was not shown in a dialog");
+    assert.ok(shown[0].detail.includes(`${command} '${file}'`), shown[0].detail);
+    assert.strictEqual(f.notifications.length, 0, "the dialog replaces the quit-time notice");
+    assert.notStrictEqual(f.events.at(-1), "quit", "quit before the dialog was closed");
+    close({ response: 0 });
+    await f.settle();
+    assert.strictEqual(f.events.at(-1), "quit");
+  });
+}
+
+test("public lane: the manual command quotes a package path that has an apostrophe", async () => {
+  const f = feedFixture({ osPlatform: "linux", linuxInstall: { kind: "package", format: "deb", appImagePath: "" } });
+  const shown = [];
+  f.deps.dialog.showMessageBox = async (options) => { shown.push(options); return { response: 0 }; };
+  const file = "/home/o'brien/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.deb";
+  f.emit("update-downloaded", { version: "9.9.9", downloadedFile: file });
+  await f.settle();
+  await f.u.install();
+  f.fireQuit();
+  await f.settle();
+  f.emit("error", new Error("Command pkexec exited with code 127"));
+  await f.settle();
+  assert.strictEqual(shown.length, 1, "the failure was not shown in a dialog");
+  const expected = "sudo dpkg -i '/home/o'\\''brien/.cache/kirocrew-desktop-updater/pending/KiroCrew-x86_64.deb'";
+  assert.ok(shown[0].detail.includes(`\n\n${expected}\n\n`), shown[0].detail);
 });
 
 // ---------------------------------------------------------------------------

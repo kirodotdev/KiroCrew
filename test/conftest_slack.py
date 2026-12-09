@@ -16,6 +16,30 @@ from kiro_crew.slack.client import SlackClientOps
 
 
 @per_test_guard
+def _clean_sender_trust_grants():
+    """Start and end each test with no per-sender Trust grant.
+
+    ``messaging.session_trust._trusted_senders`` holds, process-wide, the shared
+    users whose own turns on a session skip the tool prompt (``!trust`` from a shared
+    user). Tests reuse session keys and user ids, so a grant one test made would run
+    a later test's tool call without asking. Cleared in place: the turn drivers read
+    the module's own dict.
+    """
+
+    def clear():
+        session_trust = sys.modules.get("kiro_crew.messaging.session_trust")
+        senders = getattr(session_trust, "_trusted_senders", None)
+        if senders is not None:
+            senders.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_options_control_state():
     """Clear the per-message OPTIONS registries between tests.
 
@@ -65,26 +89,90 @@ def _reset_code_channel_audience():
 
 
 @per_test_guard
+def _reset_code_channel_senders():
+    """Forget the dispatch exemption's Slack-author records and Stop marks.
+
+    ``code_channel_exemption`` keeps, per slot key, who drove the conversation from Slack
+    and which slots a Conductor thread's Stop fenced. Tests reuse slot keys, so a mark one
+    test left would refuse the next one's dispatch. Looked up in ``sys.modules`` so a run
+    that never imported it pays nothing.
+    """
+
+    def forget() -> None:
+        module = sys.modules.get("kiro_crew.dashboard.session_control_parts.code_channel_exemption")
+        if module is not None:
+            module.forget_senders()
+
+    forget()
+    try:
+        yield
+    finally:
+        forget()
+
+
+@per_test_guard
 def _reset_thread_board():
     """Forget the Conductor-thread board's refresh state (its running refreshes, the
     rooms asked to run again and the newest binding each trigger carried).
 
     ``kiro_crew.slack.code_channels.board.thread_board`` keeps them process-global,
     keyed by room, and tests reuse channel and anchor ids, so one left over would
-    coalesce the next test's refresh into a finished one. Looked up in
-    ``sys.modules`` so a run that never imported it pays nothing.
+    coalesce the next test's refresh into a finished one. The publisher's rooms whose
+    old board Slack would not delete (``_move_refused``) are keyed the same way, and
+    one left over would keep the next test's board from moving. The canvas of a
+    channel's Conductor work (``board.canvas``) is keyed by channel: a pointer, a
+    refusal or a section left over would make the next test edit an old canvas, or
+    none. The board package's crew-log subscription (``board._bus``) is taken on the
+    event loop of whichever test first prepared a workspace or read a board: left
+    over, its loop is closed and ``board.subscribe()`` returns early on it, so the
+    next test that subscribes is told of no ledger write. Looked up in
+    ``sys.modules`` so a run that never imported them pays nothing.
     """
 
     def clear() -> None:
         module = sys.modules.get("kiro_crew.slack.code_channels.board.thread_board")
         if module is not None:
             module.reset_for_tests()
+        publisher = sys.modules.get("kiro_crew.slack.code_channels.board.publisher")
+        refused = getattr(publisher, "_move_refused", None)
+        if refused is not None:
+            refused.clear()
+        canvas = sys.modules.get("kiro_crew.slack.code_channels.board.canvas")
+        if canvas is not None:
+            canvas.reset_for_tests()
+        board = sys.modules.get("kiro_crew.slack.code_channels.board")
+        subscription = getattr(board, "_bus", None)
+        if subscription is not None and subscription["dispose"] is not None:
+            subscription["dispose"]()
+            subscription["dispose"] = subscription["loop"] = None
 
     clear()
     try:
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _no_board_host_name_lookup(_floor_monkeypatch) -> None:
+    """Pin the board scrubber's host names for every test, so none asks DNS for them.
+
+    ``board.model._host_names`` reads this machine's names once per process, to take
+    them out of every code-channel and Conductor-thread board row, and its
+    ``socket.getfqdn`` is a reverse DNS lookup. Unpinned, the first test on a worker
+    to render a row waits on the host's resolver, and later ones read the names it
+    cached, a stubbed lookup's names too. The pinned names are made up (``.invalid``
+    is a reserved name) and no test's text holds them, so a row reads as it does on a
+    machine whose names are not in it. Patched by dotted name rather than looked up
+    in ``sys.modules``: a test can reach the board through a lazy import. A test about
+    particular names pins its own on top of this one; the lookup's own test captures
+    the real function at import and patches it back.
+    """
+    _floor_monkeypatch.setattr(
+        "kiro_crew.slack.code_channels.board.model._host_names",
+        lambda: ("suite-host.invalid", "suite-host"),
+        raising=True,
+    )
 
 
 @per_test_guard
@@ -107,6 +195,67 @@ def _reset_conductor_thread_notices():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _reset_thread_messages():
+    """Forget which threads a message landed in.
+
+    ``kiro_crew.slack.stream_window`` keeps that process-global, keyed by
+    ``(channel, thread)``, and a turn's step list moves below a message recorded
+    after its stream opened. Tests reuse those ids, so each starts with no thread
+    recorded. Looked up in ``sys.modules`` so a run that never imported it pays
+    nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.stream_window")
+        if module is not None:
+            module._thread_message_no.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_thread_openers():
+    """Forget the thread openers left unanswered.
+
+    ``kiro_crew.slack.thread_opener`` keeps them process-global, keyed by
+    ``(channel, ts)``, and thread-follow admits a reply in a remembered thread.
+    Tests reuse those ids, so each starts with none. Looked up in ``sys.modules``
+    so a run that never imported it pays nothing.
+    """
+
+    def clear() -> None:
+        module = sys.modules.get("kiro_crew.slack.thread_opener")
+        if module is not None:
+            module._openers.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_channel_handler_locks(_floor_monkeypatch):
+    """A channel's claim lock binds to the loop that first contends it; each test has its own."""
+    from kiro_crew.slack import channel_handler
+
+    _floor_monkeypatch.setattr(channel_handler, "_locks", {})
+
+
+@per_test_guard
+def _reset_channel_handler_threads(_floor_monkeypatch):
+    """The threads each channel's handler chat answered are process state; each test starts empty."""
+    from kiro_crew.slack import channel_handler
+
+    _floor_monkeypatch.setattr(channel_handler, "_answered", {})
 
 
 @per_test_guard

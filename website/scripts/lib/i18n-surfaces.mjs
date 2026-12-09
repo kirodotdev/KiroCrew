@@ -21,6 +21,18 @@
  * `sourceFile` identifies a required panel implementation relative to website/.
  * If both that file and the surface registration are absent from the base tree,
  * the panel is new even when its query URL resolves to an older default panel.
+ *
+ * `baseUrls` is for a page that REPLACED older pages. On the base sweep, and only
+ * there, the surface is measured at each listed URL instead of its own `url`, and
+ * the findings are summed under the surface's id; HEAD still renders `url`. Without
+ * it a merged page is compared against whatever the base bundle drew at the new
+ * address (often another page's default), so debt that merely moved reads as added.
+ * Invariant, checked by `expandBaseUrls()`: every base URL is counted for at most
+ * ONE surface (a listed URL may not also be another surface's own `url` or another
+ * surface's `baseUrls` entry), so no old page's findings are charged twice. Assign
+ * each old page to the one surface that took most of its content, list it in the
+ * path form the base rendered (the base rewrites `?tab=` to `/settings/<tab>`), and
+ * include the surface's own `url` only if that page also existed on the base.
  */
 /**
  * The app id `check-i18n-render.mjs`'s `FIXTURE_APPS[0]` is served under, and the
@@ -37,15 +49,26 @@ export const FIXTURE_DETAIL_DESCRIPTION = 'Runs research campaigns unattended.'
 
 export const SURFACES = [
   { id: 'chat', url: '/chat', settle: 400 },
-  { id: 'settings-display-view', url: '/settings/display/view' },
-  { id: 'settings-display-zoom', url: '/settings/display/zoom' },
+  // Settings regrouped by purpose: Display's View page split into General (with
+  // Import / Export, the old `imports` tab), Display > Sidebar and Chat >
+  // Transcript; Theme and Zoom & Font became Display > Appearance; Sidebar
+  // colors moved to Chat > Sessions; Overview split into About and Usage. The
+  // old addresses only forward now (legacySettingsMoves.ts), so each surface
+  // names the page itself, and `baseUrls` names the base pages it replaced.
+  // Usage replaced the base Overview's `?view=usage` drill-in. Named explicitly:
+  // the base resolves the unknown `usage` tab to Overview without rewriting the
+  // address, so a bare URL would charge Overview's status debt (now in About)
+  // to Usage.
+  { id: 'settings-general', url: '/settings/general', baseUrls: ['/settings/display/view', '/settings/imports'] },
+  { id: 'settings-usage', url: '/settings/usage', baseUrls: ['/settings/overview?view=usage'] },
+  { id: 'settings-display-appearance', url: '/settings/display/appearance', baseUrls: ['/settings/display/theme', '/settings/display/zoom'] },
+  { id: 'settings-display-dock', url: '/settings/display/dock' },
   { id: 'settings-display-terminal', url: '/settings/display/terminal' },
-  { id: 'settings-display-theme', url: '/settings/display/theme' },
-  { id: 'settings-display-sidebar', url: '/settings/display/sidebar' },
-  { id: 'settings-overview', url: '/settings?tab=overview' },
-  // Populated private-memory drill-in. The overview card above never mounts the
-  // member header, memory-kind controls, provenance labels or correction actions.
-  { id: 'overview-member-memory', url: '/settings/overview?view=memory&store=member-fixture-0011', sourceFile: 'src/pages/overview/MemberMemoryPanel.tsx', readyText: '0011', settle: 400 },
+  { id: 'settings-display-remote-editor', url: '/settings/display/remote-editor' },
+  { id: 'settings-chat-sessions', url: '/settings/chat/sessions', baseUrls: ['/settings/chat/sessions', '/settings/display/sidebar'] },
+  // Populated private-memory drill-in: the member header, memory-kind controls,
+  // provenance labels and correction actions.
+  { id: 'overview-member-memory', url: '/settings/memory?store=member-fixture-0011', sourceFile: 'src/pages/overview/MemberMemoryPanel.tsx', readyText: '0011', settle: 400 },
   { id: 'schedule', url: '/schedule' },
   { id: 'settings-chat', url: '/settings?tab=chat' },
   { id: 'settings-privacy', url: '/settings?tab=privacy' },
@@ -104,21 +127,11 @@ export const SURFACES = [
   // from Phase 5 until it became a core route, which is what made this safe to
   // extend rather than a new mechanism.
   //
-  // Ordered by measured static-finding density in the backing code, so the two
-  // that dominate sit at the front and a `--surface` probe reaches them first.
-  { id: 'design-critique', url: '/design-critique', settle: 400 },
-  { id: 'issue-radar', url: '/issue-radar', settle: 400 },
+  // Ordered by measured static-finding density in the backing code, so the one
+  // that dominates sits at the front and a `--surface` probe reaches it first.
   { id: 'dev-fleet', url: '/dev-fleet' },
-  { id: 'auto-research', url: '/auto-research' },
   { id: 'channels', url: '/channels' },
-  { id: 'file-explorer', url: '/file-explorer' },
   { id: 'workflows', url: '/workflows' },
-  { id: 'code-review-sage', url: '/code-review-sage' },
-  { id: 'papyrus', url: '/papyrus' },
-  { id: 'crew-companion', url: '/crew-companion' },
-  { id: 'meetings', url: '/meetings' },
-  { id: 'md-notebook', url: '/md-notebook' },
-  { id: 'worlds', url: '/worlds' },
 
   // THE REST OF THE QUERY-PARAM TABS. `settings`, `capabilities` and `developer`
   // each hold more tabs than were registered: 8 of 16 settings tabs, 3 of 7
@@ -131,7 +144,6 @@ export const SURFACES = [
   { id: 'settings-browser', url: '/settings?tab=browser' },
   { id: 'settings-channels', url: '/settings?tab=channels' },
   { id: 'settings-developer', url: '/settings?tab=developer' },
-  { id: 'settings-imports', url: '/settings?tab=imports' },
   { id: 'settings-instances', url: '/settings?tab=instances' },
   { id: 'settings-shortcuts', url: '/settings?tab=shortcuts' },
   { id: 'settings-skills', url: '/settings?tab=skills' },
@@ -160,7 +172,7 @@ export const SURFACES = [
   //     `/popout/artifact/:slug` — each needs a fixture that makes ONE id
   //     resolve, and an id that 404s renders a not-found panel instead of the
   //     surface, which would charge a number for the wrong screen.
-  //   - `/embed/*`, `/popout/*`, `/worlds-popout` — a different shell with its
+  //   - `/embed/*`, `/popout/*`: a different shell with its
   //     own chrome, so they need their own boot fixtures before the
   //     `innerText > 100` liveness predicate can be trusted.
   //   - Modals, portals and dropdowns — unchanged from the note above: they need
@@ -178,6 +190,31 @@ export function partitionBaseSurfaces(surfaces, baseIds, hasBaseSource) {
     !baseIds.has(surface.id) && surface.sourceFile && !hasBaseSource(surface.sourceFile)
   )).map(surface => surface.id))
   return { absent, measurable: surfaces.filter(surface => !absent.has(surface.id)) }
+}
+
+/**
+ * The entries the BASE sweep navigates: one per URL, keeping the surface's id, so
+ * a surface with `baseUrls` is tallied as the sum of the base pages it replaced.
+ * Throws when one URL would be counted for two surfaces (see the header), or when
+ * a `baseUrls` surface also waits for `readyText`, which names HEAD content the
+ * old pages need not have.
+ */
+export function expandBaseUrls(surfaces) {
+  const owner = new Map()
+  const plan = []
+  for (const surface of surfaces) {
+    if (surface.baseUrls && surface.readyText) {
+      throw new Error(`surface ${surface.id} has both baseUrls and readyText`)
+    }
+    for (const url of surface.baseUrls || [surface.url]) {
+      if (owner.has(url)) {
+        throw new Error(`base URL ${url} is counted for both ${owner.get(url)} and ${surface.id}`)
+      }
+      owner.set(url, surface.id)
+      plan.push({ ...surface, url })
+    }
+  }
+  return plan
 }
 
 /**

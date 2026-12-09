@@ -446,3 +446,43 @@ def test_gateway_cli_refuses_only_the_incompatible_pair(monkeypatch, capsys, fla
         start.assert_awaited_once()
         assert start.await_args.kwargs["headless"] == ("--headless" in flags)
         assert start.await_args.kwargs["no_dashboard"] == ("--slack-only" in flags)
+
+
+@pytest.mark.parametrize("handed_over", [True, False])
+def test_a_live_target_hand_over_is_logged_once_the_gateway_log_is_up(
+    monkeypatch, caplog, handed_over
+):
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+
+    from kiro_crew import cli, cli_server
+
+    order: list[str] = []
+
+    class _Order(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.getMessage().startswith("live target"):
+                order.append(record.getMessage())
+
+    monkeypatch.setattr(cli_server, "_gateway", AsyncMock())
+    monkeypatch.setattr(cli, "maybe_reexec", MagicMock(return_value=handed_over))
+    monkeypatch.setattr(cli, "_start_gateway_log_after_lock", lambda: order.append("log started"))
+    monkeypatch.setattr(cli, "_install_child_watcher", MagicMock())
+    monkeypatch.setattr(cli, "_install_crash_guard", MagicMock())
+    monkeypatch.setattr(cli.faulthandler, "enable", MagicMock())
+    monkeypatch.setattr(
+        cli.platform_compat, "limit_malloc_arenas", cli.platform_compat.MallocArenaCap
+    )
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway"])
+    handler = _Order()
+    logging.getLogger("kiro_crew.cli").addHandler(handler)
+    try:
+        with caplog.at_level(logging.INFO, logger="kiro_crew.cli"):
+            cli.main()
+    finally:
+        logging.getLogger("kiro_crew.cli").removeHandler(handler)
+
+    expected = ["log started"]
+    if handed_over:
+        expected.append("live target in use; handed over by exec")
+    assert order == expected

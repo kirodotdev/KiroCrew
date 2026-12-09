@@ -51,7 +51,7 @@ function mountComposer() {
   const voice = makeVoice()
   const hook = renderHook(({ value }) => {
     const dictation = useDictationControls({
-      composerControl: () => control, value, anyPickerOpenRef: { current: false },
+      composerControl: () => control, placeCaret: () => () => {}, value, anyPickerOpenRef: { current: false },
       voiceCaretRef, voicePendingCaretRef, voiceDictationPanel: false, voiceRecording: false,
       voiceDrainCancellable: false, voiceError: undefined, voiceSampleRef: undefined, voiceTranscribing: false,
       onVoiceCancel: undefined, onVoiceToggle: undefined,

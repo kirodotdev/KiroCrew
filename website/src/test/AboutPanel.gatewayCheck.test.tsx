@@ -120,6 +120,19 @@ describe('AboutPanel gateway update check', () => {
     expect(await screen.findByText('v0.4.0rc14')).toBeTruthy()
   })
 
+  it('the Check button POSTs, so the gateway runs the manual check', async () => {
+    // GET is the isolated check every other caller shares; only the click's POST
+    // may sign in with the owner's own git config (their credential helper).
+    const spy = stubFetch({ check_status: 'succeeded', update_available: false, error_code: null })
+    mountWeb()
+    await pressCheck()
+    await waitFor(() => {
+      const posts = spy.mock.calls.filter(([input, init]) =>
+        String(input).includes('/api/update/check') && init?.method === 'POST')
+      expect(posts.length).toBe(1)
+    })
+  })
+
   it('a check that could not run reports the failure, not "up to date"', async () => {
     stubFetch({ check_status: 'failed', update_available: null, error_code: 'feed_unreachable', managed_by: 'kirocrew' })
     mountWeb()
@@ -741,19 +754,25 @@ describe('AboutPanel gateway update check', () => {
     // "Couldn't check for updates" line this PR adds.
     expect(await screen.findByTestId('hero-not-checked')).toBeTruthy()
     expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
+    // No check time is known, so no "Last checked" line either.
+    expect(screen.getByTestId('about-check-for-updates')).toBeTruthy()
+    expect(screen.queryByTestId('about-last-checked')).toBeNull()
   })
 
   it('a background check that ran without a verdict is not "Not checked yet"', async () => {
-    // The backend stamps `update_last_checked_at` on failure too, so the card
-    // reads "Last checked ..." and the hero must not deny the check ran.
+    // The backend stamps `update_last_checked_at` on failure too, so the line
+    // beside Check for updates reads "Last checked ..." and the hero must not
+    // deny the check ran.
     stubFetch({})
     pushStatus({ update_check_status: 'failed', update_last_checked_at: 1_700_000_000 })
     mountWeb()
-    await screen.findByText(/Last checked/)
-    expect(screen.queryByTestId('hero-not-checked')).toBeNull()
-    expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
+    const lastChecked = await screen.findByTestId('about-last-checked')
+    expect(lastChecked.textContent).toMatch(/^Last checked /)
+    expect(lastChecked.textContent).not.toMatch(/next automatic check/)
     // The failure itself is shown once, in the card's notice.
     expect(screen.getByTestId('check-failed')).toBeTruthy()
+    expect(screen.queryByTestId('hero-not-checked')).toBeNull()
+    expect(screen.queryByTestId('hero-up-to-date')).toBeNull()
   })
 
   it('the hero pill goes green once a check reports current', async () => {
@@ -869,6 +888,15 @@ describe('AboutPanel gateway update check', () => {
   const NOTIFY_ONLY = i18nT('pages.settings.aboutPanel.auto_update_notify_only_on_this_install')
   const autoUpdateRow = () => document.querySelector<HTMLElement>('[data-setting-key="auto_update"]')
   const note = () => screen.queryByTestId('auto-update-note')
+  // A lock stays on the page: the held line is body text under the row, not
+  // screen-reader-only copy and not inside the info tip.
+  const heldLine = () => screen.queryByTestId('auto-update-held-line')
+  const onPage = (el: HTMLElement | null) => {
+    expect(el).not.toBeNull()
+    expect(el!.closest('.sr-only')).toBeNull()
+    expect(el!.closest('[data-settings-hint]')).toBeNull()
+    expect(heldLine()).toContainElement(el)
+  }
   // The Toggle is a role="switch" div, so its held state is `aria-disabled`.
   const live = () => expect(screen.getByRole('switch', { name: LABEL })).not.toHaveAttribute('aria-disabled')
   const held = () => expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-disabled', 'true')
@@ -881,6 +909,7 @@ describe('AboutPanel gateway update check', () => {
     await waitFor(live)
     expect(screen.getByRole('switch', { name: LABEL })).toHaveAttribute('aria-checked', 'true')
     expect(note()).toBeNull()
+    expect(heldLine()).toBeNull()
   })
 
   it('keeps the same row, held off with its reason, when the effect turns to notify', async () => {
@@ -895,6 +924,7 @@ describe('AboutPanel gateway update check', () => {
     act(() => { pushStatus({ update_auto_effect: 'notify' }) })
     await waitFor(held)
     expect(note()).toHaveTextContent(NOTIFY_ONLY)
+    onPage(note())
     expect(autoUpdateRow()).toBe(row)
   })
 
@@ -943,8 +973,9 @@ describe('AboutPanel gateway update check', () => {
   })
 
   it('carries both deep-link anchors from the first paint, before the saved value is read', async () => {
-    // `key:auto_update` (the agent's route) resolves on the key, the palette's id
-    // form on the registry label; a search that probes once must find the row.
+    // `key:auto_update` (the agent's route) and the palette's id form both resolve
+    // on the key; the registry label is the row's other anchor. Both are on the
+    // row before the saved value is read.
     stubFetch({}, { config: () => new Promise(() => {}) })
     pushStatus({ update_auto_effect: 'install' })
     mountWeb()
@@ -1152,6 +1183,7 @@ describe('AboutPanel gateway update check', () => {
 
     const pin = await screen.findByTestId('auto-update-pin-note')
     expect(pin).toHaveTextContent(i18nT('pages.settings.aboutPanel.auto_update_pinned_user'))
+    onPage(pin)
     await waitFor(held)
     expect(screen.getByRole('switch', { name: LABEL }).closest('[aria-describedby]')?.getAttribute('aria-describedby') ?? '')
       .toContain(pin.id)

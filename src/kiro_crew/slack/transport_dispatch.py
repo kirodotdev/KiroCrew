@@ -23,7 +23,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import redaction_seams, runtime_death
+from kiro_crew import redaction_seams, running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED, is_user_worded_failure
 from kiro_crew.context import session_store_for_turn
 from kiro_crew.dashboard.chat_utils import (
@@ -63,8 +63,13 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
+from kiro_crew.slack import thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
-from kiro_crew.slack.channel_crew import context_template, resolve_channel_crew
+from kiro_crew.slack.channel_crew import (
+    chat_runs_bot,
+    context_template,
+    resolve_channel_crew,
+)
 from kiro_crew.slack.channel_policy import channel_refusal
 from kiro_crew.slack.format import escape_mrkdwn
 from kiro_crew.slack.handler import (
@@ -88,6 +93,7 @@ from kiro_crew.slack.handler import (
     shared_user_refused_for_session,
     track_background_task,
 )
+from kiro_crew.slack.linked_thread_images import pictures_for_row
 from kiro_crew.slack.renderer import PARTIAL_TURN_MARKER
 from kiro_crew.slack.renderer import SlackApprovalDecider
 from kiro_crew.slack.renderer import SlackApprovalDecider as _APPROVAL_REGISTRY
@@ -108,10 +114,12 @@ from kiro_crew.slack.thread_replies import (
     has_noted_turn,
     note_turn,
     replies_since_last_turn,
+    settle_steers,
 )
 from kiro_crew.slack.transport_voice import speak_finished_turn
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.stats import Stats
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -505,7 +513,7 @@ async def handle_message_transport(
 
     # ── Linked thread intercept: route to a linked dashboard slot if any ──
     # Shared with native handle_message so a thread linked via
-    # /kirocrew link-to-dashboard routes into its dashboard slot (with the same
+    # !link-to-dashboard routes into its dashboard slot (with the same
     # auth recheck + bang fall-through) instead of spawning a fresh session.
     # A shared user (slack.shared_access) sends no harness `/` command and no
     # privacy modifier; refused before the linked-thread hand-off, as on native.
@@ -544,6 +552,7 @@ async def handle_message_transport(
                     source_thread=session_key,
                     source_user=user_id,
                     agent=_agent,
+                    ingested_images=pictures_for_row(session_key),
                 )
             return
 
@@ -634,6 +643,25 @@ async def handle_message_transport(
     ):
         return
 
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # The same step the native path takes here, below every command above, so only
+    # a message about to start a normal chat is asked.
+    from kiro_crew.slack import conductor_thread
+
+    if await conductor_thread.start_by_default(
+        slack,
+        sessions,
+        conversation_log,
+        channel,
+        reply_ts,
+        msg_ts,
+        user_id,
+        _cmd_text,
+        session_key,
+        had_voice_input=had_voice_input,
+    ):
+        return
+
     # A new turn supersedes whatever question the previous one ended on, so any
     # OPTIONS control still live in this thread stops being answerable.
     #
@@ -683,6 +711,7 @@ async def handle_message_transport(
     _live: DashboardLiveRenderer | None = None
     # This turn's thread-replies read; its watermark moves in the finally.
     _thread_replies: ThreadReplies | None = None
+    bot_turn = object()
 
     try:
         # ── Fire the ack reaction + working status IMMEDIATELY, before the
@@ -774,19 +803,29 @@ async def handle_message_transport(
         # binding -- a thread value equal to it is that binding restored from the
         # transcript header by ``_hydrate_thread_overrides`` -- or the thread's own
         # agent (``!bot`` puts a thread on a Crew Bot; a name that is no
-        # ``config.agents`` key resolves to nothing and passes through), and the
-        # session is Slack's own: a dashboard-linked session keeps its slot's project.
+        # ``config.agents`` key resolves to nothing and passes through). A
+        # dashboard-linked session runs it only when that chat runs that Bot, and
+        # is passed no cwd.
         # ``_agent`` stays the record's name for the transcript header; the
         # context builder takes the record's template (``context_template``).
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), agent_override)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
         # The claim token is minted inside the acquire, the instant get_or_create
         # returns and before any await, so the fenced re-projection reads this
@@ -837,6 +876,9 @@ async def handle_message_transport(
             # replaced it with a successor another turn owns: nothing ran.
             await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
             return
+        await running_bot_turns.begin_channel(
+            bot_turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
+        )
         # Authorize the outbound-image root, which only exists once the provider
         # does. Unauthorized, `_upload_root` stays empty and `_uploads_enabled()`
         # is permanently False, so the whole extract-and-upload path is dead while
@@ -896,6 +938,11 @@ async def handle_message_transport(
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A shared user's message marks this session so its Crew tools stay off the
+        # owner's data; the owner's own clears it (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(session_key, user_id)
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner
@@ -992,6 +1039,8 @@ async def handle_message_transport(
                     # shows this session as "default" even though the turn ran
                     # under ``_agent`` (see ConversationLog.append docstring).
                     agent=_agent,
+                    # A dashboard chat's row outlives this task's temp files.
+                    ingested_images=pictures_for_row(session_key),
                 )
                 _logged_user_turn = True
             except Exception:
@@ -1002,6 +1051,12 @@ async def handle_message_transport(
                 )
             if _logged_user_turn:
                 await _refresh_dashboard_tab(session_key)
+        if _logged_user_turn or not conversation_log or _is_slack_restricted(session_key):
+            # The question is on disk, or this turn keeps no transcript: a message
+            # steered in from here on is written after it (``slack/midturn.py``).
+            from kiro_crew.slack import midturn
+
+            midturn.open_transcript(session_key if _logged_user_turn else "", session_key)
 
         # ── Build message with context ──
         if context_builder:
@@ -1068,9 +1123,15 @@ async def handle_message_transport(
                 getattr(event, "title", "") or "",
                 session_key=session_key,
                 agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
                 **hook_gate_kwargs(event),
             )
-            if result.action == TOOL_DENY:
+            denied = result.action == TOOL_DENY
+            # The gate rule that refused, which the driver's refusal row records.
+            rule = str(getattr(result, "tier", "") or "") if denied else ""
+            _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+            if denied:
                 return "deny"
             if result.action == TOOL_AUTO_APPROVE:
                 return "auto_approve"
@@ -1102,8 +1163,17 @@ async def handle_message_transport(
             # Per-session Trust (set via the Trust button) auto-approves all
             # subsequent tools for THIS session, mirroring native. Checked per
             # permission request so a mid-turn Trust click takes effect for the
-            # remaining tools in the same turn.
-            auto_approve_session=lambda: is_slack_session_trusted(session_key),
+            # remaining tools in the same turn. The grant is the owner's: a shared
+            # user's turn in a trusted thread still asks.
+            auto_approve_session=lambda: (
+                not is_shared_listed(user_id) and is_slack_session_trusted(session_key)
+            ),
+            # A shared user's own grant on this session: it takes the event,
+            # since it never answers a helper agent's call.
+            auto_approve_sender=lambda event: (
+                is_shared_listed(user_id)
+                and thread_trust.sender_trusted(sessions, session_key, user_id, event)
+            ),
             # PreToolUse deny/auto gate (runs before the ladder in TurnDriver;
             # a DENY is un-overridable by auto/trust/YOLO).
             tool_gate=_tool_gate,
@@ -1174,6 +1244,7 @@ async def handle_message_transport(
                     # session to "default" forever (same reasoning as the
                     # receipt write above).
                     agent=_agent,
+                    ingested_images=pictures_for_row(session_key),
                 )
             _stamped_turn = True
             # The asker is the conversation that RAN this turn. Resolving the
@@ -1353,6 +1424,7 @@ async def handle_message_transport(
                         source_thread=session_key,
                         source_user=user_id,
                         agent=_agent,
+                        ingested_images=pictures_for_row(session_key),
                     )
                 await _refresh_dashboard_tab(session_key)
         except Exception:
@@ -1617,6 +1689,7 @@ async def handle_message_transport(
             # Clearing the thread status is cosmetic.
             pass
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         if _live is not None:
             # Nothing the live view still holds may land after this turn.
             _live.abandon()
@@ -1648,6 +1721,7 @@ async def handle_message_transport(
         # read; a cancelled or failed turn discarded the prompt that carried them.
         if _turn_landed and _thread_replies is not None and _thread_replies.read_ok:
             note_turn(session_key, thread_ts or msg_ts, msg_ts)
+        settle_steers(session_key, thread_ts or msg_ts, landed=_turn_landed)
         rollback_skill_bodies(
             context_builder, session_key, landed=_turn_landed, tab_notices=_tab_notices
         )

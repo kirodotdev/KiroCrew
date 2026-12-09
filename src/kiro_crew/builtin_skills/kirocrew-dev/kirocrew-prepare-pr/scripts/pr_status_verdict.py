@@ -366,7 +366,9 @@ def decide(
        several findings, another lane's finding, or no finding at all is
        exactly the blanket ruling the one-lane / one-rationale rule forbids
        -- and the adjudication ledger would consume it as written.
-    3. Only then is "still running" a wait, and an uncomputed mergeability too.
+    3. Only then is "still running" a wait, and so is a mergeability or merge
+       state GitHub has not computed yet: ``mergeable`` and ``mergeStateStatus``
+       read ``UNKNOWN`` for a while after the head or the base moves.
     4. Everything left is a check-result verdict -- including the reviewer-side
        conditions: ``marker_eval`` (from evaluate_reviewer_markers; None skips
        the gate) and ``head_run`` (True/False/None from head_run_exists; the
@@ -443,6 +445,8 @@ def decide(
         return 10, "STATUS: RUNNING (mergeability not yet computed: {})".format(
             mergeable or "UNKNOWN"
         )
+    if merge_state == "UNKNOWN":
+        return 10, "STATUS: RUNNING (merge state not yet computed: UNKNOWN)"
 
     reasons = []
     # An observed failing row is authoritative on its own terms: a passed

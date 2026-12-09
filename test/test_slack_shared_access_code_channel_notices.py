@@ -145,17 +145,25 @@ def _mention_in(channel: str, user: str) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("user, text", [(SHARED, NOTICE), (STRANGER, routing.NOT_AUTHORIZED_TEXT)])
+#: What a stranger reads: who may use the bot, and where the owner adds a person.
+STRANGER_TEXT = (
+    "⛔ Only the Kiro Crew owner (<@U0OWNER>) and the people they share Slack access with can "
+    "use this bot. The owner adds people in the dashboard: Settings → Messaging Channels → "
+    "Slack → Share Slack access."
+)
+
+
+@pytest.mark.parametrize("user, text", [(SHARED, NOTICE), (STRANGER, STRANGER_TEXT)])
 def test_a_mention_in_a_code_channel_slacks_ui_opened_names_the_right_rule(
     env: Any, user: str, text: str
 ) -> None:
     # Unbound, opened by Slack's UI with us as its agent: the gate refuses anyone it
-    # was not told to admit. A shared user hears the owner-only rule, never the
-    # allowlist, which is inert for them; a stranger keeps the allowlist text.
+    # was not told to admit. A shared user hears the owner-only rule; a stranger
+    # hears who may use the bot and where the owner adds a person.
     unbound = "C0UNBOUND"
     env.info(unbound)
     a, b = _as_shared()
-    with a, b:
+    with a, b, patch.object(handler, "_owner_id", "U0OWNER"):
         result = asyncio.run(
             routing.inbound_gate(
                 env.orch,
@@ -179,9 +187,22 @@ def test_an_agent_outside_a_code_channel_is_told_how_one_opens(env: Any) -> None
     assert "tell the person" in out.text
     from kiro_crew.mcp_tools.catalog.code_channels import schemas
 
+    # How one opens: asking again in this thread is judged again and carries the
+    # thread over; a top-level message does not; Slack Connect can't host one.
+    guidance = (
+        "No tool opens a code channel",
+        "tell the person",
+        "ask for it again in this thread",
+        "starts with this thread",
+        "A new top-level message starts without this thread",
+        "Slack Connect",
+        "Never promise to post into a code channel that hasn't opened",
+    )
+    for phrase in guidance:
+        assert phrase in out.text, phrase
     for schema in schemas():
-        assert "No tool opens a code channel" in schema["description"], schema["name"]
-        assert "tell the person" in schema["description"], schema["name"]
+        for phrase in guidance:
+            assert phrase in schema["description"], (schema["name"], phrase)
 
 
 # ── The opener's own channel: what they may and may not press ────────────────
@@ -404,8 +425,10 @@ def test_the_openers_session_relinked_to_a_plain_thread_is_not_theirs_as_request
         dstate._slots = {slot_key: slot}
         dstate.resolve_slot_approval = MagicMock(return_value=True)
         note_turn_requester(turn, SHARED)  # type: ignore[arg-type]
+        # A live card's prompt future, as the dashboard registers it.
+        prompt = asyncio.get_running_loop().create_future()
         _linked_approvals["C0PLAIN:600.000001"] = _LinkedApproval(
-            "7", f"dashboard:{slot_key}", False, slot_key, None, SHARED
+            "7", f"dashboard:{slot_key}", False, slot_key, prompt, SHARED
         )
         with patch.object(handler, "_dashboard_state", dstate):
             return await handle_interaction("C0PLAIN", "600.000001", "approve_tool", user_id=SHARED)
@@ -771,7 +794,9 @@ def test_the_openers_inline_stop_is_judged_again_right_before_it_stops(
     stop_turn = AsyncMock(return_value="soft")
     orch = SimpleNamespace(
         slack=SimpleNamespace(update_message=update_then_remove, post_ephemeral=ephemeral),
-        sessions=SimpleNamespace(stop_turn=stop_turn),
+        sessions=SimpleNamespace(
+            stop_turn=stop_turn, detach_queue=lambda _key: (), restore_queue=lambda _key, _q: None
+        ),
     )
     # Through the facade: these names are shared by the interactions family.
     monkeypatch.setattr(interactions, "_orch", orch)

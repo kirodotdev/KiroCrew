@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
@@ -126,9 +127,12 @@ def group_parallel_tasks(
 
 def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     """Ensure cross-group deps are complete: if a task depends on any task
-    in a prior group, it must depend on ALL tasks in that group.
+    in a prior group, it must depend on ALL tasks in that group that come
+    before it. A member at or after the task's own index is unrelated work the
+    wave only happens to hold (the parser keeps ``0 < d < i``), so it is not
+    added; a declared dependency on a step of the plan is always kept.
 
-    Only used for LLM-generated plans. User edits via update_plan_tasks
+    Used for parsed plans (LLM and YAML). User edits via update_plan_tasks
     bypass this to respect explicit dependency choices."""
     if not tasks:
         return tasks
@@ -163,7 +167,7 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
                 dep_groups.add(idx_to_group[d])
         full_deps: set[int] = set()
         for gi in dep_groups:
-            full_deps.update(groups[gi])
+            full_deps.update(d for d in groups[gi] if d < task.index or d in task.depends_on)
         task.depends_on = sorted(full_deps)
 
     return tasks
@@ -273,11 +277,15 @@ async def decompose(
     task_id: str = "",
     agent: str = "",
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Use LLM to break a spec into ordered implementation tasks.
 
     ``start_priority`` orders the decompose session's start: FOREGROUND only when a
     person is waiting on the plan (rule: ``kiro_crew.start_priority``).
+    ``context_groups`` and ``memory_shadow`` carry the run's memory scope
+    (``inclusion.run_scope``), so the planning turn gets what its steps get.
     """
     prompt = (
         "You are a task decomposition agent. Break this specification "
@@ -333,6 +341,9 @@ async def decompose(
             start_priority=start_priority,
         )
         if ctx:
+            from kiro_crew.context_assembly import inclusion
+
+            _span: list[int] = []
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_prompt, _ = await run_in_embed_pool(
                 ctx.build_message,
@@ -349,7 +360,11 @@ async def decompose(
                 resumed=_resumed,
                 # Triggers read the spec, not the decomposition instructions.
                 skill_trigger_text=spec,
+                context_groups=context_groups,
+                **inclusion.shadow_span_kwargs(prompt, _span, memory_shadow),
             )
+            if memory_shadow and is_new:
+                inclusion.log_memory_shadow("task plan", session_key, full_prompt, _span)
         else:
             full_prompt = prompt
 
@@ -358,12 +373,29 @@ async def decompose(
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
         _refuse_person_only = person_only_directive_refuser(session_key, [])
+        _spec_gate = SessionSpecGate(client, session_key)
         text = ""
         async for event in client.stream(full_prompt):
             await _refuse_person_only(event)
             if event.kind == EVENT_TEXT_CHUNK:
                 text += event.text
             elif event.kind == EVENT_PERMISSION_REQUEST:
+                # The agent spec's own PreToolUse hooks first, as on a step's turn.
+                _spec_refusal = await _spec_gate.refusal(event) if _spec_gate.gated else None
+                if _spec_refusal is not None:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        agent=agent or "kirocrew",
+                        source="taskrunner",
+                        tool_name=event.title,
+                        tool_kind=event.tool_kind,
+                        outcome="rejected",
+                        request_id=event.request_id,
+                        metadata={"phase": "decomposition", "reason": "spec_hook_deny"},
+                    )
+                    await _steer_host_deny(client, event, _spec_refusal[0], cause=DENY_CAUSE_POLICY)
+                    await client.reject_tool(event.request_id)
+                    continue
                 # Gate decomposition-phase tool calls through the
                 # same deny-list/hook check used during execution, instead of
                 # unconditionally approving. A prompt-injection embedded in the
@@ -539,7 +571,9 @@ def plan_to_chat_context(run: Project) -> str:
     ]
     parts.append("## Tasks JSON\n")
     parts.append("```json")
-    parts.append(json.dumps(tasks_json, indent=2))
+    # Non-ASCII text stays as written: the person reads this block, and escaped
+    # they would read `\u00e9` for `é` beside the same step written plainly above.
+    parts.append(json.dumps(tasks_json, indent=2, ensure_ascii=False))
     parts.append("```\n")
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "

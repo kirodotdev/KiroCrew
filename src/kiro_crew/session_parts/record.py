@@ -84,6 +84,10 @@ class _Session:
     # The env is the caller's own map: the successor's allocation applies the
     # ``aws.project_profiles`` binding again. It can hold secrets, so no ``repr``.
     backend_override: str | None = None
+    # A required run's confirmed pick (``required_harness.StartableRequiredPick``), or
+    # ``None``. Carried with ``backend_override`` so a successor keeps the pick, and
+    # its session start runs the same checks, instead of meeting the gate's degrade.
+    required_pick: Any = None
     extra_env: dict[str, str] | None = field(default=None, repr=False)
     reasoning_effort_override: str | None = None
     # The app launch copy kiro-cli was asked for in place of ``agent``
@@ -125,6 +129,11 @@ class _Session:
     # The release that ends a recorded holding clears it in the same step, so it
     # never names a task that has let the permit go.
     turn_owner: Any = None
+    # The task registering this brand-new session, until that task takes the
+    # turn permit above. The allocation awaits between registering the session
+    # and that take, and ``try_acquire`` refuses the permit while this task runs:
+    # the session belongs to the turn starting it, not to whoever asks first.
+    registering_task: Any = None
     # Set by the allocation layer when a claim or registration adopted entries a
     # forced stop parked (``session_lifecycle.adopt_parked_queue``); ``release``
     # reads and clears it to wake those entries' channel drains once the lease

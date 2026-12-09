@@ -9,7 +9,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_disposable_work_dir``, ``_effort_per_model``,
-``_work_dir_claim_probe``.
+``_start_effort_applied``, ``_work_dir_claim_probe``.
 
 Instance fields read: ``_client``, ``_configured_model``, ``essential_delivery``,
 ``member_context``, ``memory_mode``.
@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, AsyncContextManager
+from typing import TYPE_CHECKING, Any, AsyncContextManager
 
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpClient
 from kiro_crew.acp.types import METHOD_SESSION_DELETE
@@ -91,11 +91,14 @@ async def start(self: AcpProvider) -> None:
         # dead predecessor of this data home (session_work_dir); the shutdown
         # reclaim below keys on the flag and on the mark naming this process.
         await asyncio.to_thread(mark_run_dir, Path(self._client._work_dir))
+    # Set by a start that pushed its effort with the model (``kas_start_pin``).
+    self._start_effort_applied = False
     # The workspace cli.json is read and written here and nowhere on the event
     # loop: construction touches no file. Off the loop: the cli.json lock is
     # shared with sibling threads and processes, and an acquire on the loop
     # thread makes one attempt and never waits, so a brief overlap would refuse
     # the write.
+    await self._clear_default_overlay_entry()
     await self._recover_effort_overlay()
     # Re-apply the overlay on every (re)start to cover resume / model swap.
     # (no-op for claude backend — that path applies effort live below.)
@@ -144,36 +147,118 @@ async def start(self: AcpProvider) -> None:
             await self._client.confirm_member_projection()
 
     await self._bind_unbound_effort()
-    await self._apply_initial_effort()
+    if not self._start_effort_applied:
+        await self._apply_initial_effort()
 
 
 async def shutdown(self: AcpProvider) -> None:
     session_id = self.session_id
+    inner = getattr(self, "_client", None)
+    # Read before the inner shutdown resets it: whether a process is held now.
+    held = isinstance(inner, AcpClient) and getattr(inner, "_process", None) is not None
+    raised = True
     try:
-        # Only pi or goose itself can remove its record, so the harness is asked to.
-        if (
-            self.memory_mode != "persistent"
-            and session_id
-            and (self.is_pi_backend or self.is_goose_backend)
-        ):
-            await _delete_harness_session(self._client, session_id)
-    finally:
         try:
-            await self._client.shutdown()
+            # Only pi or goose itself can remove its record, so the harness is asked to.
+            if (
+                self.memory_mode != "persistent"
+                and session_id
+                and (self.is_pi_backend or self.is_goose_backend)
+            ):
+                await _delete_harness_session(self._client, session_id)
         finally:
             try:
-                if self.is_kas_backend:
-                    # The ``_client.shutdown()`` above already ended a non-persistent
-                    # session with ``_kiro/session/delete`` (the handle's ``destroy``),
-                    # so a second delete would only leave a ``released_sessions``
-                    # entry for a record the engine does not hold.
-                    pass
-                elif self.memory_mode != "persistent" and session_id:
-                    await self.cleanup_session(session_id)
+                await self._client.shutdown()
             finally:
-                # A cancel delivered during the transcript delete must not skip the reclaim.
-                if self._disposable_work_dir:
-                    await self._reclaim_work_dir()
+                try:
+                    if self.is_kas_backend:
+                        # The ``_client.shutdown()`` above already ended a non-persistent
+                        # session with ``_kiro/session/delete`` (the handle's ``destroy``),
+                        # so a second delete would only leave a ``released_sessions``
+                        # entry for a record the engine does not hold.
+                        pass
+                    elif self.memory_mode != "persistent" and session_id:
+                        await self.cleanup_session(session_id)
+                finally:
+                    # A cancel delivered during the transcript delete must not skip the
+                    # reclaim.
+                    if self._disposable_work_dir:
+                        await self._reclaim_work_dir()
+        raised = False
+    finally:
+        # A required run's mark ends with this provider, the holder ``get_or_create``
+        # marked its start with (``required_harness.session_start_mark``).
+        from kiro_crew import required_harness
+
+        required_harness.release_picks_held_by(self)
+        try:
+            _settle_shutdown_confirmation(self, inner, session_id, raised=raised, held=held)
+        except Exception:  # noqa: BLE001 - never mask the shutdown's own outcome
+            logger.warning(
+                "AcpProvider.shutdown: recording the close verdict failed", exc_info=True
+            )
+
+
+def _settle_shutdown_confirmation(
+    provider: AcpProvider,
+    inner: Any,
+    session_id: str | None,
+    *,
+    raised: bool,
+    held: bool,
+) -> None:
+    """Record whether this shutdown is a confirmed close, on every exit of it.
+
+    ``discard_conversation`` (teardown.py) reads ``_kas_shutdown_unconfirmed`` from
+    ``session.provider``, which IS this outer ``AcpProvider``. One rule decides:
+
+    - a shutdown that raised is unconfirmed, and the exception still propagates;
+    - an AcpClient that never launched a process (a refused preflight or adapter
+      version) and held none adds nothing: nothing it started can still run. A
+      start that failed after its runtime launched has already kept that runtime
+      as this provider's unconfirmed close (``acp_runtime_start``), which stays;
+    - otherwise the AcpClient host is judged like an owned runtime
+      (``teardown_confirmed`` on the verdict ``_reset_state`` wrote): confirmed only
+      with its whole tree confirmed dead. Its retry handle re-checks the PIDs that
+      outlived the kill, which ``_reset_state`` writes in the client shutdown's own
+      ``finally``, so a kill that raised has written them too;
+    - a shared-runtime inner provider forwards its own unconfirmed state.
+    """
+    if isinstance(inner, AcpClient):
+        from kiro_crew.acp.session_provider_shared import (
+            TreeSurvivors,
+            note_unconfirmed_teardown,
+            teardown_confirmed,
+        )
+
+        never_started = (
+            getattr(inner, "_spawned", True) is False
+            and not held
+            and not getattr(inner, "_unreaped_pids", ())
+        )
+        if not raised and (never_started or teardown_confirmed(inner, session_id, killed=True)):
+            return
+        pids = tuple(getattr(inner, "_unreaped_pids", ()) or ())
+        note_unconfirmed_teardown(
+            provider,
+            TreeSurvivors(pids, getattr(inner, "_windows_cleanup_receipt", None)),
+            session_id,
+            session_key=getattr(inner, "_session_key", None),
+        )
+        return
+    if inner is not None and getattr(inner, "_kas_shutdown_unconfirmed", False):
+        provider._kas_shutdown_unconfirmed = True
+        provider._kas_unconfirmed_runtime = getattr(inner, "_kas_unconfirmed_runtime", None)
+        provider._kas_unconfirmed_session_id = getattr(inner, "_kas_unconfirmed_session_id", None)
+    elif raised and inner is not None:
+        from kiro_crew.acp.session_provider_shared import note_unconfirmed_teardown
+
+        note_unconfirmed_teardown(
+            provider,
+            getattr(inner, "_runtime", None),
+            session_id,
+            session_key=getattr(inner, "_session_key", None),
+        )
 
 
 async def _delete_harness_session(client: AcpClient, session_id: str) -> None:

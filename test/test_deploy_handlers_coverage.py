@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -117,6 +118,14 @@ def _aws_router(routes, default=(0, "", "")):
 _BASE_OUTPUTS = json.dumps([{"OutputKey": "BucketName", "OutputValue": "base-bucket"}])
 
 
+def _assert_ends_with_the_reaper_step(command: str) -> None:
+    """*command* ends with ``install-reaper.sh --profile p --region us-west-2``, read
+    the way the shell reads it: the script path is quoted when its folder needs it."""
+    words = shlex.split(command)
+    assert words[-5].endswith("install-reaper.sh"), command
+    assert words[-4:] == ["--profile", "p", "--region", "us-west-2"], command
+
+
 def _deny_stat(monkeypatch, filename: str) -> None:
     """Make ``Path.stat`` fail for one file while ``is_file`` still says True.
 
@@ -174,7 +183,8 @@ class TestHelpers:
     def test_reaper_remediation_omits_empty_flags(self):
         # Absolute path now, so the command is actually runnable; the flag
         # behaviour this pins is unchanged.
-        assert handlers._reaper_remediation("", "").endswith("install-reaper.sh")
+        (script,) = shlex.split(handlers._reaper_remediation("", ""))
+        assert script.endswith("install-reaper.sh")
         assert "--profile" not in handlers._reaper_remediation("", "")
         assert "--profile p" in handlers._reaper_remediation("p", "us-west-2")
 
@@ -426,29 +436,37 @@ def _site(tmp_path: Path, monkeypatch):
     return src
 
 
-class TestDoDeployRefusals:
-    # Every test below hands `_do_deploy` a real filesystem path as local_dir.
-    # That field is charset-validated against
-    #     _LOCAL_DIR_RE = ^[A-Za-z0-9 _\-./~]+$
-    # which admits POSIX path characters only. A native Windows absolute path
-    # (``C:\Users\runneradmin\...``) contains ':' and '\', so validation refuses
-    # it with "invalid local_dir: local_dir: invalid format" BEFORE any of the
-    # branches these tests target is reached -- the refusal short-circuits, and
-    # a test aimed at, say, the ttl_hours range then sees the local_dir error
-    # instead of its own.
-    #
-    # That is a PRODUCT defect, not a test artefact: deploy cannot accept any
-    # local directory on Windows. Widening a charset allowlist that guards a
-    # path flowing into an `aws s3 sync` subprocess is a security-relevant
-    # change and does not belong in a tests-only change, so it is reported
-    # rather than fixed here. These tests are POSIX-only until it is fixed;
-    # they will start covering Windows for free once the pattern accepts
-    # native paths.
-    pytestmark = pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="deploy's _LOCAL_DIR_RE rejects native Windows paths (product defect)",
-    )
+@pytest.mark.parametrize(
+    "path",
+    [
+        "C:\\Users\\u\\workspace\\site",
+        "D:/work/site",
+        "\\\\server\\share\\site",
+        "/home/u/workspace/c++-site/public",
+        "/home/u/workspace/my site (1)/public",
+        "/home/u/workspace/caf\u00e9/public",
+        "/home/u/workspace/@scope/site",
+    ],
+    ids=[
+        "windows-drive",
+        "windows-drive-forward-slash",
+        "windows-unc",
+        "plus",
+        "space-and-parentheses",
+        "non-ascii",
+        "at-sign",
+    ],
+)
+def test_the_local_dir_charset_admits_every_real_folder_path(path):
+    from kiro_crew.validation import ValidationError, validate_field
 
+    try:
+        assert validate_field(path, handlers._LOCAL_DIR_SPEC) == path
+    except ValidationError as refusal:
+        pytest.fail(f"local_dir {path!r} refused: {refusal}")
+
+
+class TestDoDeployRefusals:
     @pytest.mark.asyncio
     async def test_missing_site_id(self):
         handlers._save_config("p", "us-west-2")
@@ -494,11 +512,92 @@ class TestDoDeployRefusals:
         assert status == 500 and payload["error"] == "artifact store unavailable"
 
     @pytest.mark.asyncio
-    async def test_invalid_local_dir_charset(self):
+    @pytest.mark.parametrize(
+        # local_dir is validated byte-for-byte (item_no_sanitize), so the charset
+        # itself refuses every C0/C1 control character, tab, newline and carriage
+        # return among them.
+        "control",
+        ["\t", "\n", "\r"],
+        ids=["tab", "newline", "carriage-return"],
+    )
+    async def test_invalid_local_dir_charset(self, control):
         handlers._save_config("p", "us-west-2")
         status, payload = await handlers._do_deploy(
-            {"site_id": "s", "local_dir": "/tmp/$(whoami)"})
+            {"site_id": "s", "local_dir": f"/tmp/a{control}b"})
         assert status == 400 and "invalid local_dir" in payload["error"]
+
+    @pytest.mark.asyncio
+    async def test_a_surrogate_in_local_dir_is_refused_by_the_charset(self):
+        handlers._save_config("p", "us-west-2")
+        status, payload = await handlers._do_deploy(
+            {"site_id": "s", "local_dir": "/tmp/a\ud800b"}
+        )
+        assert status == 400 and "invalid local_dir" in payload["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        # A format character (Cf) is refused byte-exact, not stripped: stripping
+        # would change which folder the path names. U+202E is a bidi override,
+        # U+200B a zero-width space.
+        "hidden",
+        ["\u202e", "\u200b"],
+        ids=["bidi-override", "zero-width-space"],
+    )
+    async def test_a_hidden_format_char_in_local_dir_is_refused(self, hidden):
+        handlers._save_config("p", "us-west-2")
+        status, payload = await handlers._do_deploy(
+            {"site_id": "s", "local_dir": f"/tmp/a{hidden}b"})
+        assert status == 400 and "invalid local_dir" in payload["error"]
+
+    @pytest.mark.asyncio
+    async def test_shell_syntax_in_local_dir_is_read_as_a_folder_name(self, tmp_path: Path):
+        # Nothing runs local_dir through a shell, so `$(whoami)` is part of a
+        # folder name: the deploy looks for that folder and reports it missing.
+        handlers._save_config("p", "us-west-2")
+        missing = str(tmp_path / "$(whoami)")
+        status, payload = await handlers._do_deploy({"site_id": "s", "local_dir": missing})
+        assert status == 400 and payload["error"] == f"local_dir not found: {missing}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "name", ["c++-site", "site (1)", "my site", "@scope", "caf\u00e9", "a;b", "$(whoami)"]
+    )
+    async def test_a_real_folder_name_passes_the_charset(self, tmp_path: Path, monkeypatch, name):
+        handlers._save_config("p", "us-west-2")
+        site = tmp_path / name
+        site.mkdir()
+        (site / "index.html").write_text("<h1>hi</h1>", encoding="utf-8", newline="\n")
+        monkeypatch.setattr(handlers, "_allowed_local_roots", lambda: [tmp_path])
+        status, payload = await handlers._do_deploy({"site_id": "s", "local_dir": str(site)})
+        assert status == 200 and payload["requires_confirm"] is True, payload
+
+    @pytest.mark.asyncio
+    async def test_an_nfd_named_non_ascii_folder_deploys(self, tmp_path: Path, monkeypatch):
+        # A folder whose on-disk name is NFD (``cafe`` + U+0301) must deploy:
+        # local_dir is validated byte-for-byte, so it is not rewritten to the NFC
+        # ``café`` that would miss the real directory on a byte-exact filesystem.
+        # The NFC spelling is the parametrized ``café`` case above.
+        handlers._save_config("p", "us-west-2")
+        site = tmp_path / "cafe\u0301"
+        site.mkdir()
+        (site / "index.html").write_text("<h1>hi</h1>", encoding="utf-8", newline="\n")
+        monkeypatch.setattr(handlers, "_allowed_local_roots", lambda: [tmp_path])
+        status, payload = await handlers._do_deploy({"site_id": "s", "local_dir": str(site)})
+        assert status == 200 and payload["requires_confirm"] is True, payload
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["c++", "site (1)", "caf\u00e9"])
+    async def test_traversal_through_a_newly_admitted_name_is_still_refused(
+        self, tmp_path: Path, monkeypatch, name
+    ):
+        handlers._save_config("p", "us-west-2")
+        root = tmp_path / "only"
+        (root / name).mkdir(parents=True)
+        (tmp_path / "outside").mkdir()
+        monkeypatch.setattr(handlers, "_allowed_local_roots", lambda: [root])
+        status, payload = await handlers._do_deploy(
+            {"site_id": "s", "local_dir": os.path.join(str(root), name, "..", "..", "outside")})
+        assert status == 400 and "must resolve within" in payload["error"]
 
     @pytest.mark.asyncio
     async def test_relative_local_dir(self):
@@ -618,7 +717,7 @@ class TestDoDeployRefusals:
         status, payload = await handlers._do_deploy(
             {"site_id": "s", "local_dir": str(_site), "confirm": True})
         assert status == 409
-        assert payload["remediation"].endswith("install-reaper.sh --profile p --region us-west-2")
+        _assert_ends_with_the_reaper_step(payload["remediation"])
 
     @pytest.mark.asyncio
     async def test_missing_base_stack_remediation_creates_base_before_reaper(
@@ -636,7 +735,7 @@ class TestDoDeployRefusals:
             "aws cloudformation deploy --stack-name kirocrew-deploy-base --template-file ")
         assert "base-stack.yaml" in base_step
         assert base_step.endswith("--profile p --region us-west-2")
-        assert reaper_step.endswith("install-reaper.sh --profile p --region us-west-2")
+        _assert_ends_with_the_reaper_step(reaper_step)
         assert "install-reaper.sh exits while the base is missing" in payload["details"]
 
     @pytest.mark.asyncio
@@ -650,7 +749,7 @@ class TestDoDeployRefusals:
             {"site_id": "s", "local_dir": str(_site), "confirm": True})
         assert status == 409 and payload["code"] == "reaper_required"
         assert "cloudformation deploy" not in payload["remediation"]
-        assert payload["remediation"].endswith("install-reaper.sh --profile p --region us-west-2")
+        _assert_ends_with_the_reaper_step(payload["remediation"])
 
     @pytest.mark.asyncio
     async def test_base_stack_parse_error_is_swallowed(self, _site, monkeypatch):
@@ -721,15 +820,6 @@ class TestDoDeployRefusals:
 
 
 class TestDoDeployManifestFailure:
-    # POSIX-only for the same reason as TestDoDeployRefusals: these tests pass a
-    # real filesystem path as local_dir, and deploy's _LOCAL_DIR_RE admits only
-    # POSIX path characters, so a native Windows path is refused before the
-    # manifest branch under test is reached. Product defect, reported not fixed.
-    pytestmark = pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="deploy's _LOCAL_DIR_RE rejects native Windows paths (product defect)",
-    )
-
     """The TTL manifest is the reaper's only input -- a failed write must not
     leave a finite-TTL deploy live and reported as successful."""
 
@@ -911,6 +1001,44 @@ class TestDoList:
         _status, payload = await handlers._do_list()
         assert len(payload["sites"]) == 1
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("failing", "listed", "tail"),
+        [
+            (1, 1, None),
+            (10, 10, None),
+            (11, 11, "1 more failing profile is not listed"),
+            (25, 11, "15 more failing profiles are not listed"),
+        ],
+    )
+    async def test_profile_errors_past_the_tenth_are_counted(
+        self, monkeypatch, failing, listed, tail
+    ):
+        registry = {
+            "profiles": [{"name": f"p{i:02d}", "region": "us-west-2"} for i in range(failing)]
+        }
+        monkeypatch.setattr(profiles_mod, "load_registry", lambda: registry)
+
+        def _boom(profile, region):
+            raise engine.AWSError(f"denied for {profile}")
+
+        monkeypatch.setattr(engine, "list_sites", _boom)
+        status, payload = await handlers._do_list()
+        assert status == 200 and payload["sites"] == []
+        errors = payload["profile_errors"]
+        assert len(errors) == listed
+        named = errors[:10]
+        assert named == [f"p{i:02d}: denied for p{i:02d}" for i in range(min(failing, 10))]
+        assert errors[10:] == ([tail] if tail else [])
+
+    @pytest.mark.asyncio
+    async def test_no_failing_profile_sets_no_profile_errors(self, monkeypatch):
+        registry = {"profiles": [{"name": "p", "region": "us-west-2"}]}
+        monkeypatch.setattr(profiles_mod, "load_registry", lambda: registry)
+        monkeypatch.setattr(engine, "list_sites", lambda *a, **kw: [])
+        _status, payload = await handlers._do_list()
+        assert "profile_errors" not in payload
+
 
 # --- aiohttp adapters -------------------------------------------------------
 
@@ -1018,9 +1146,11 @@ class TestAdapters:
         assert payload["profile"] == "p"
         assert payload["region"] == "eu-west-1"
         assert payload["cloudDeploymentEnabled"] is True
-        # Absolute, so the command the guide prints is runnable as shown.
-        assert os.path.isabs(payload["reaperInstallScript"])
-        assert payload["reaperInstallScript"].endswith("install-reaper.sh")
+        # Absolute, so the command the guide prints is runnable as shown. It is a
+        # shell word: the page pastes it ahead of the flags.
+        (script,) = shlex.split(payload["reaperInstallScript"])
+        assert os.path.isabs(script)
+        assert script.endswith("install-reaper.sh")
 
     @pytest.mark.asyncio
     async def test_deny_restricted_without_app_context(self):
@@ -1565,16 +1695,6 @@ class TestTeardown:
 
 
 class TestPending:
-    # POSIX-only for the same reason as TestDoDeployRefusals: these tests pass a
-    # real filesystem path as local_dir, and deploy's _LOCAL_DIR_RE admits only
-    # POSIX path characters, so a native Windows path is refused before the
-    # pending-deploy branch under test is reached. Product defect, reported not
-    # fixed.
-    pytestmark = pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="deploy's _LOCAL_DIR_RE rejects native Windows paths (product defect)",
-    )
-
     @pytest.mark.asyncio
     async def test_list_redacts_entries(self):
         from kiro_crew.deploy.pending import add_pending
@@ -1613,6 +1733,33 @@ class TestPending:
         assert resp.status == 409 and "no longer exists" in _payload(resp)["error"]
         # The entry is put back so the user can retry after fixing the path.
         assert [e["id"] for e in list_pending()] == [entry["id"]]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw", ["\\\\host\\share\\site", "//host/share/site"])
+    async def test_confirm_refuses_a_unc_stored_local_dir(self, monkeypatch, raw: str):
+        from kiro_crew.deploy.pending import add_pending
+
+        handlers._save_config("p", "us-west-2")
+
+        async def _fake_deploy(_params, **_kwargs):
+            raise AssertionError("a UNC local_dir must not reach the deploy")
+
+        monkeypatch.setattr(handlers, "_do_deploy", _fake_deploy)
+        entry = add_pending(
+            {
+                "site_id": "s",
+                "profile": "p",
+                "region": "us-west-2",
+                "local_dir": raw,
+                "content_digest": "abc",
+            }
+        )
+        resp = await handlers._handle_pending_confirm(
+            _FakeReq({}, match_info={"id": entry["id"]})
+        )
+        assert resp.status == 400
+        assert _payload(resp)["code"] == "local_dir_network_path"
+        assert _payload(resp)["error"] == "invalid local_dir: network paths are not deployable"
 
     @pytest.mark.asyncio
     async def test_confirm_refuses_dir_outside_allowed_roots(self, tmp_path: Path, monkeypatch):

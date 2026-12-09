@@ -23,8 +23,9 @@ import type { DashboardState } from './dashboard/state'
 export type OfflineCause = 'session_ended' | 'refused' | 'remote_off'
 export { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectPersonSlots } from './personSlots'
 
-/** The two user-owned mute flags on a slot. */
-export type MuteFlag = 'mutes_opened' | 'muted'
+/** The user-owned per-session flags the session menu toggles: the two mutes
+ *  and the per-session PR and Issue chip switch. */
+export type MuteFlag = 'mutes_opened' | 'muted' | 'source_links_off'
 /** The `slotMuteFlagError` key for one flag on one slot. */
 export const muteFlagErrorKey = (flag: MuteFlag, slotKey: string) => `${flag}:${slotKey}`
 
@@ -78,6 +79,7 @@ const initialState: DashboardState = {
   sessionColorsMode: safeGet('mc-session-colors-mode', 'tint') as SessionColorMode,
   sessionColorsPalette: safeGet('mc-session-colors-palette', 'horizon') as PaletteName,
   sessionColorsIntensity: safeGet('mc-session-colors-intensity', 'clear') as IntensityName,
+  sessionHeaderBand: safeGet('mc-session-header-band', '1') !== '0',
   enabledAppIds: [],
 }
 
@@ -631,7 +633,7 @@ const patchSlotRowsWhere = (state: DashboardState, patch: RowPatch): void => {
  *  server's serialization is counted too, because the client cannot tell those
  *  two instants apart without a server-minted stamp on the reply. The cost of
  *  that is bounded and self-correcting — the withheld row is re-delivered by the
- *  next authoritative frame (a live push, or the 5 s Worlds poll) — whereas a
+ *  next authoritative frame (a live push, or a later slot list read), whereas a
  *  clobbered local write has no re-delivery path at all, which is the asymmetry
  *  that decides the direction to err in. */
 const localWritesOutranking = (state: DashboardState, requestId: string | undefined): Set<string> => {
@@ -1087,8 +1089,8 @@ const dashboardSlice = createSlice({
         relayUnreadIfHolding(state)
       }
       // Every add site routes through this reducer (resume, fork, companion
-      // chat, Papyrus), so stamping membership here covers them all by
-      // construction: a `fetchSlots` serialized before the add omits the key,
+      // chat, an app's chat panel), so stamping membership here covers them all
+      // by construction: a `fetchSlots` serialized before the add omits the key,
       // and the stamp lets `membersOutranking` re-add the row the whole-list
       // replace would drop (issue #14831). Stamped even when the row is already
       // present — the add still asserts the key is current as of now.
@@ -1279,11 +1281,12 @@ const dashboardSlice = createSlice({
         state.slotPinGenerations[action.payload.key] = (state.slotPinGenerations[action.payload.key] ?? 0) + 1
       })
     },
-    /** Optimistic toggle of a user-owned mute flag: the "mute sessions it
-     *  opens" rule (`mutes_opened`) or the per-row mute (`muted`). Unlike pin
-     *  neither bears on sidebar ordering, so they need none of the pin
-     *  batch/order machinery -- just flip the row and let the authoritative
-     *  `slot_patch` frame reconcile. */
+    /** Optimistic toggle of a user-owned per-session flag: the "mute sessions
+     *  it opens" rule (`mutes_opened`), the per-row mute (`muted`) or the
+     *  per-session chip switch (`source_links_off`). None bears on sidebar
+     *  ordering, so they need none of the pin batch/order machinery -- just
+     *  flip the row and let the authoritative frame reconcile (a `slot_patch`
+     *  for the mutes, a full slots frame for the chips). */
     updateSlotMuteFlag(state, action: PayloadAction<{ key: string; flag: MuteFlag; value: boolean }>) {
       const { key, flag, value } = action.payload
       patchSlotRow(state, key, slot => {
@@ -1473,6 +1476,10 @@ const dashboardSlice = createSlice({
     setSessionColorsIntensity(state, action: PayloadAction<IntensityName>) {
       state.sessionColorsIntensity = action.payload
       savePrefExplicitly('mc-session-colors-intensity', action.payload)
+    },
+    setSessionHeaderBand(state, action: PayloadAction<boolean>) {
+      state.sessionHeaderBand = action.payload
+      savePrefExplicitly('mc-session-header-band', action.payload ? '1' : '0')
     },
     setEnabledAppIds(state, action: PayloadAction<string[]>) {
       state.enabledAppIds = action.payload
@@ -1723,7 +1730,7 @@ const dashboardSlice = createSlice({
 })
 
 export const { triggerRefreshExceptCatalog, sseStatus, sseYolo, setYoloDuration, sseConnected, sseDisconnected, sseSlots, sseSlotsPartial, sseSlotListHolds, setSidebarOrder, sseTodoUpdate, sseMcpReportUpdate, touchSlotActivity, setChannelTrusted, sseSlotTitle, sseSlotPatch, addSlotOptimistic, removeSlotOptimistic, releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, armConfirmedCloseHold, updateSlot, updateSlotFolder, updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, triggerRefresh, triggerLiveRefresh, triggerCronRefresh, markSlotUnread, markSlotRead, remoteSlotRead, setUpdateProgress,
-  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
+  setDesktopUpdateAvailable, sseSlotColor, setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity, setSessionHeaderBand, setEnabledAppIds, patchSlotSourceLinks, patchSlotLink, dropSlotLinks, setPinRanks, setPendingPinOrder, setPinOrderError, setManualRanks, setPendingManualOrder, setManualOrderError } = dashboardSlice.actions
 
 export { slotSurfaceKey, slotIsRemoteBound } from './slotIdentity'
 

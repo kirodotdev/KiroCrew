@@ -33,6 +33,8 @@ body text and configuration never leaks into the prompt.
 from __future__ import annotations
 
 import codecs
+import hashlib
+import json
 import math
 import os
 import re
@@ -41,7 +43,7 @@ from typing import Any
 
 import yaml  # type: ignore[import-untyped]
 
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, loads_user_jsonc
 from kiro_crew.yaml_safe import NoAliasSafeLoader
 
 #: Suffixes an agents directory entry may carry, lower-case. ``.json`` is the
@@ -450,10 +452,8 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     except yaml.YAMLError as exc:
         raise ValueError(f"markdown agent spec frontmatter is not valid YAML: {exc}") from exc
     except RecursionError as exc:
-        # PyYAML composes and constructs nested collections recursively, so a
-        # frontmatter nested hundreds of levels deep (well within the size cap)
-        # exhausts the interpreter stack. That is bad content, not a crash the
-        # caller should see: same class as any other unparseable frontmatter.
+        # The shared loader refuses nesting past its cap as a YAMLError above, so
+        # the composer stays far from the stack limit; this stays the last line.
         raise ValueError("markdown agent spec frontmatter is nested too deeply") from exc
     if loaded is None:
         loaded = {}
@@ -484,22 +484,32 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     return spec
 
 
-def parse_agent_spec_text(text: str, path: str | Path) -> Any:
+def parse_agent_spec_text(text: str, path: str | Path, *, as_written: bool = False) -> Any:
     """Parse *text* as the spec form *path*'s suffix names.
 
     Returns whatever the document holds -- callers reject a non-dict exactly as
     they did for JSON -- and raises ``ValueError`` for either form's syntax
     errors, so one ``except ValueError`` covers both. A path with neither
     suffix is parsed as JSON, the historical behaviour of every caller.
+
+    *as_written* skips the ``excludedTools`` reading below, for a checker that
+    reports the shape the file holds (``kirocrew agent validate``).
     """
-    if is_markdown_spec(path):
-        return parse_markdown_spec(text)
-    return loads_user_json(text)
+    spec = parse_markdown_spec(text) if is_markdown_spec(path) else loads_user_json(text)
+    if not as_written and isinstance(spec, dict) and isinstance(spec.get("excludedTools"), str):
+        # A hand-written ``"excludedTools": "@server"`` is a deny list in the wrong
+        # shape. Every reader takes a non-list as "nothing excluded", so it would
+        # silently grant what the operator meant to withhold. Read it as the
+        # comma-separated list the markdown ``tools`` string already is. The key
+        # stays even when empty: kiro-cli tells the v3 format by the key alone.
+        # It is still a mistake: validate reports it, and kiro-cli reads the file.
+        spec["excludedTools"] = [t.strip() for t in spec["excludedTools"].split(",") if t.strip()]
+    return spec
 
 
-def parse_agent_spec_bytes(raw: bytes, path: str | Path) -> Any:
+def parse_agent_spec_bytes(raw: bytes, path: str | Path, *, as_written: bool = False) -> Any:
     """:func:`parse_agent_spec_text` over UTF-8 bytes; ``UnicodeDecodeError`` propagates."""
-    return parse_agent_spec_text(raw.decode("utf-8"), path)
+    return parse_agent_spec_text(raw.decode("utf-8"), path, as_written=as_written)
 
 
 # MCP env keys whose VALUE a launcher re-stamps on every launch (a per-launch
@@ -519,3 +529,82 @@ def volatile_env_keys() -> frozenset[str]:
     """The MCP env keys whose values identity digests and fingerprints ignore (see above)."""
     extra = os.environ.get(_VOLATILE_ENV_VAR, "")
     return _VOLATILE_ENV_KEYS_DEFAULT | {k.strip() for k in extra.split(",") if k.strip()}
+
+
+#: What a volatile env value hashes as. A fixed marker rather than omission, so the
+#: key's presence is still part of the fingerprint while its per-launch value is not.
+_VOLATILE_VALUE_SENTINEL = "<volatile>"
+
+
+def without_volatile_mcp_entry_env(entry: Any, volatile: frozenset[str] | None = None) -> Any:
+    """One ``mcpServers`` entry with its per-launch env nonce VALUES replaced.
+
+    The per-entry half of :func:`without_volatile_mcp_env`, for a hash of one
+    declared server (the MCP declaration watch's launch digest,
+    ``mcp_gateway.folder_use._launch_digest``). The same list and the same marker,
+    so the two cannot disagree about what a changed value is. An entry that is not
+    a dict, has no ``env`` dict or holds no listed key is returned as it is.
+    *volatile* is :func:`volatile_env_keys` when omitted; a caller hashing many
+    entries passes one read.
+    """
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return entry
+    if volatile is None:
+        volatile = volatile_env_keys()
+    if not any(str(key) in volatile for key in env):
+        return entry
+    return {
+        **entry,
+        "env": {
+            key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
+            for key, value in env.items()
+        },
+    }
+
+
+def without_volatile_mcp_env(document: dict[str, Any]) -> dict[str, Any]:
+    """*document* with per-launch MCP env nonce VALUES replaced, so they cannot move a hash.
+
+    A launcher may re-stamp a nonce into an ``mcpServers`` entry's ``env`` on every
+    session launch (``AIM_CREDS_AGENT_INJECTION`` is written into every agent spec the
+    launcher manages). A nonce is not a grant: the ACP skill views already leave those
+    keys out of their identity digests through :func:`volatile_env_keys`, and a hash
+    taken through this follows the same list.
+
+    Only the VALUE is normalized; the key stays in the hash, so a document that drops
+    the key altogether still hashes differently. Every other env value still counts: a
+    rotated credential is a different grant.
+    """
+    servers = document.get("mcpServers")
+    if not isinstance(servers, dict):
+        return document
+    volatile = volatile_env_keys()
+    stripped = {
+        name: without_volatile_mcp_entry_env(entry, volatile) for name, entry in servers.items()
+    }
+    return {**document, "mcpServers": stripped}
+
+
+def mcp_file_digest(raw: bytes) -> bytes:
+    """SHA-256 of one MCP config file, with the value of a per-launch env nonce left out.
+
+    What tells whether a file the agent specs are built from was edited: the default
+    agent's session start and the MCP declaration watch compare it with an earlier
+    answer and rebuild the specs when it differs. Hashing the nonce made every launch
+    read as an edit, so the specs were rebuilt after each one. Only that value is left
+    out (:func:`without_volatile_mcp_env`): the key itself, every other ``env`` value
+    and the rest of the file still count. A file that holds no such key, or that does
+    not parse, is hashed as its bytes.
+    """
+    try:
+        data = loads_user_jsonc(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return hashlib.sha256(raw).digest()
+    if not isinstance(data, dict):
+        return hashlib.sha256(raw).digest()
+    stable = without_volatile_mcp_env(data)
+    if stable == data:
+        return hashlib.sha256(raw).digest()
+    # Key order is kept, so a reordered file still reads as changed.
+    return hashlib.sha256(json.dumps(stable, separators=(",", ":")).encode("ascii")).digest()

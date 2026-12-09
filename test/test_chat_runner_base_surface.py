@@ -402,7 +402,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -477,7 +477,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_policy_notice",
             "async function",
-            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy') -> 'bool'",
+            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '') -> 'bool'",
         ),
         (
             "_reject_attributed",
@@ -487,7 +487,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -562,7 +562,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_prepare_spec_hooks",
             "async function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool, str | None]'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool | str, str | None]'",
         ),
         (
             "_notice_spec_hooks_run_nowhere",
@@ -957,7 +957,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_drain_parked_queues",
             "async function",
-            "(state: 'DashboardState', slot_keys: 'list[str]') -> 'None'",
+            "(state: 'DashboardState', slot_keys: 'list[str]', *, signout_drain: 'bool' = False) -> 'None'",
         ),
         (
             "drain_idle_parent_queue_for_stall",
@@ -985,7 +985,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_start_next_queued_turn",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_user_during_subagents: 'bool' = False, required_queue_id: 'str | None' = None, predecessor_actor: 'str' = '', predecessor_turn_id: 'str' = '', end_batch: 'bool' = False) -> 'bool'",
+            "(state: 'DashboardState', slot: '_ChatSlot', *, allow_user_during_subagents: 'bool' = False, signout_drain: 'bool' = False, required_queue_id: 'str | None' = None, predecessor_actor: 'str' = '', predecessor_turn_id: 'str' = '', end_batch: 'bool' = False) -> 'bool'",
         ),
     ),
     "turn_entry": (

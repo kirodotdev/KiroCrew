@@ -12,7 +12,7 @@ import { safeSetItem } from '../../utils/safeStorage'
 import { sessionRowIdentity } from './rowIdentity'
 import { HIDDEN_FOLDERS_LS_KEY } from './persistence'
 import { FOLDER_BODY_COLLAPSE_MS } from '../../components/FolderBody'
-import type { SortKey } from '../chat/sessionOrder'
+import { staleCollapseApplies, type SortKey } from '../chat/sessionOrder'
 import type { Slot, RevealBlockingFilter } from './types'
 
 /**
@@ -58,8 +58,10 @@ const REVEAL_FLASH_FADE_MS = 500
 const REVEAL_SETTLE_SLACK_MS = 50
 
 /** Consumes session and folder reveal requests and flashes the target row. */
-export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealBlockingFilters, staleCollapseMs, sortKey, isStaleExempt, slotFolders, setStaleExpanded, expandFolderAncestors, expandConductorAncestors, folders, drawnFolders, foldersSettled, setSlotFilter, setFilterHiddenFolders, setRevealForcedVisible, setFlatView, hideEmptyFolders }: {
+export function useSidebarReveal({ sidebarRootRef, rowsWithheld, dispatch, localSlots, revealBlockingFilters, staleCollapseMs, sortKey, isStaleExempt, slotFolders, setStaleExpanded, expandFolderAncestors, expandConductorAncestors, folders, drawnFolders, foldersSettled, clearSearch, setFilterHiddenFolders, setRevealForcedVisible, setFlatView, hideEmptyFolders }: {
   sidebarRootRef: RefObject<HTMLDivElement>
+  /** Board columns are still loading, so reveal targets are not stable yet. */
+  rowsWithheld: boolean
   dispatch: AppDispatch
   localSlots: Slot[]
   revealBlockingFilters: RevealBlockingFilter[]
@@ -79,7 +81,8 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
    *  missing from `folders` is missing on the server too. False while the
    *  query is in error, because a failed fetch does not show that. */
   foldersSettled: boolean
-  setSlotFilter: Dispatch<SetStateAction<string>>
+  /** Drop the search box's text and the folder scope ("Search in this folder"). */
+  clearSearch: () => void
   setFilterHiddenFolders: Dispatch<SetStateAction<Set<string>>>
   setRevealForcedVisible: Dispatch<SetStateAction<Set<string>>>
   setFlatView: (on: boolean) => void
@@ -236,6 +239,9 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
   }, [sidebarRootRef])
   useEffect(() => {
     if (!revealRequest) return
+    // Rows are temporarily replaced by a loading body; keep the request for the
+    // dependency change that mounts the list again.
+    if (rowsWithheld) return
     // Off screen: wait for the list to come back (see `shownTick`).
     if (sidebarRootRef.current?.isConnected === false) return
     // One field carries both kinds, so each effect answers for its own and leaves
@@ -324,7 +330,7 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // container's section pre-opened whenever the collapse next re-engages.
     // Deliberately NOT gated on `listNarrowed`: the filter clearing two lines
     // up has not committed yet, so it would still read true here.
-    if (staleCollapseMs > 0 && sortKey === 'date-desc' && !isStaleExempt(slot)) {
+    if (staleCollapseMs > 0 && staleCollapseApplies(sortKey) && !isStaleExempt(slot)) {
       const container = slotFolders[key] || 'root'
       setStaleExpanded(prev => (prev.has(container) ? prev : new Set(prev).add(container)))
     }
@@ -348,7 +354,7 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // session could scroll to the peer's row instead. `slot` above is resolved
     // from the LOCAL `slots` prop, so its identity is the right target.
     runReveal('session', key, sessionRowIdentity(slot))
-  }, [revealRequest, shownTick, sidebarRootRef, dispatch, queryClient, localSlots, folders, foldersSettled, revealBlockingFilters, expandFolderAncestors, expandConductorAncestors, runReveal, isStaleExempt, slotFolders, staleCollapseMs, sortKey, setStaleExpanded])
+  }, [revealRequest, rowsWithheld, shownTick, sidebarRootRef, dispatch, queryClient, localSlots, folders, foldersSettled, revealBlockingFilters, expandFolderAncestors, expandConductorAncestors, runReveal, isStaleExempt, slotFolders, staleCollapseMs, sortKey, setStaleExpanded])
   // ── Reveal a FOLDER row ───────────────────────────────────────────────────
   // The folder twin of the session reveal above, driven by the command launcher's
   // Folders group and the palette's Folders tab ("search a folder, land on it").
@@ -360,6 +366,7 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
   // ChatSidebar.revealFilterDimensions pins that).
   useEffect(() => {
     if (!revealRequest) return
+    if (rowsWithheld) return
     if (revealRequest.kind !== 'folder') return
     if (sidebarRootRef.current?.isConnected === false) return
     const folderId = revealRequest.target
@@ -376,8 +383,9 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // A text filter hides every folder whose subtree has no match, so a reveal
     // arriving while the box holds an unrelated query would scroll to nothing.
     // Clearing it is the same "reveal means show me this row" rule the session
-    // reveal applies to its own filter dimensions.
-    setSlotFilter('')
+    // reveal applies to its own filter dimensions. A folder scope narrows the list
+    // the same way, even with an empty box, so it goes too.
+    clearSearch()
     // Un-hide the folder and its ancestors from the flat lane. Hiding a parent
     // hides the subtree (`filterHiddenSubtree`), so clearing only the target
     // itself would leave it hidden behind an ancestor.
@@ -414,6 +422,6 @@ export function useSidebarReveal({ sidebarRootRef, dispatch, localSlots, revealB
     // their preference comes back on reload.
     setFlatView(false)
     runReveal('folder', folderId, folderId)
-  }, [revealRequest, shownTick, sidebarRootRef, dispatch, drawnFolders, expandFolderAncestors, runReveal, setSlotFilter, setFilterHiddenFolders, setFlatView, setRevealForcedVisible, hideEmptyFolders])
+  }, [revealRequest, rowsWithheld, shownTick, sidebarRootRef, dispatch, drawnFolders, expandFolderAncestors, runReveal, clearSearch, setFilterHiddenFolders, setFlatView, setRevealForcedVisible, hideEmptyFolders])
   return { revealFlash }
 }

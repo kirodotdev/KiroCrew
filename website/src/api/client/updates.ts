@@ -11,7 +11,7 @@ import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
 import type { ClientTransport } from './transport'
 
-export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTransport) {
+export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport) {
   /**
    * The one confirmation for a restart that would cut running work. Every
    * caller of `restartGateway` gets it from here: the gateway answers with what
@@ -59,9 +59,24 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
     }
   }
 
+  /**
+   * The same question for a restart that does not go through `/api/restart`
+   * (the desktop app's own stop and respawn): `GET /api/restart` reads what is
+   * running and restarts nothing. Resolves when nothing is, or the person
+   * confirms; a "no" throws `WorkConfirmDeclined`. A read that fails asks
+   * nothing, as the POST restarts when its census cannot be read: the restart
+   * is the person's own act, and the gateway may be what is broken.
+   */
+  const confirmRestartIfWorkRunning = async (): Promise<void> => {
+    const work = asWorkInFlight(await get('/api/restart').then(j).catch(() => null))
+    if (work) await confirmRestartUnderWork(work)
+  }
+
   const lifecycle = {
     // Update
-    checkUpdate: () => fetch('/api/update/check').then(j) as Promise<UpdateCheckResult>,
+    /** `manual` (a click in About) POSTs, so the owner's git config may sign the fetch in. */
+    checkUpdate: (opts?: { manual?: boolean }) =>
+      (opts?.manual ? post('/api/update/check') : fetch('/api/update/check')).then(j) as Promise<UpdateCheckResult>,
     changelog: () => fetch('/api/changelog').then(j),
     releases: () => fetch('/api/releases').then(j),
     /**
@@ -85,6 +100,7 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
      */
     setUpdateChannel: (channel: string) => post('/api/update/channel', { channel }).then(j) as Promise<UpdateCheckResult>,
     restartGateway,
+    confirmRestartIfWorkRunning,
     // In-app wheel update step-up: arming records the request and returns the
     // host command to run; the approval nonce never reaches this client.
     //
@@ -96,8 +112,11 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
     // `offered`: the version the clicked button named. The gateway reads it only
     // to tell an upgrade click from a channel-move click; it arms its own fresh
     // verdict either way.
-    armUpdate: (offered?: string) => post('/api/update/arm', offered ? { offered } : undefined).then(j) as Promise<{ ok?: boolean; armed?: boolean; request_id?: string; version?: string; version_display?: string; expires_in?: number; approve_command?: string; error?: string; code?: string }>,
-    armStatus: () => fetch('/api/update/arm').then(j) as Promise<{ armed: boolean; managed_by?: string; request_id?: string; version?: string; requested_by?: string; armed_at?: number; expires_in?: number; approve_command?: string }>,
+    // A newer release of this build's own channel installs with the click itself:
+    // the answer is then `status: "applying"` (or `"armed"` for the next start on
+    // a gateway that runs from the stable link) and carries no approve command.
+    armUpdate: (offered?: string) => post('/api/update/arm', offered ? { offered } : undefined).then(j) as Promise<{ ok?: boolean; status?: 'applying' | 'armed'; armed?: boolean; request_id?: string; version?: string; version_display?: string; expires_in?: number; approve_command?: string; error?: string; code?: string }>,
+    armStatus: () => fetch('/api/update/arm').then(j) as Promise<{ armed: boolean; managed_by?: string; request_id?: string; version?: string; version_display?: string; requested_by?: string; armed_at?: number; expires_in?: number; approve_command?: string }>,
     // Decline a packaged-app update request. Removes a nudge, grants nothing.
     dismissUpdateArm: (requestId: string) => del(`/api/update/arm?request_id=${encodeURIComponent(requestId)}`).then(j) as Promise<{ ok?: boolean; armed?: boolean; dismissed?: boolean }>,
     cancelUpdate: () => post('/api/update/cancel').then(j),

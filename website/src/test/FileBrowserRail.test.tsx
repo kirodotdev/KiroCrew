@@ -394,7 +394,8 @@ describe('FileBrowserRail New file…', () => {
     ])
     // The upload refuses an empty body, so the new file holds one empty line.
     expect(await (H.api.uploadToDirectory.mock.calls[1][1] as File).text()).toBe('\n')
-    expect(screen.queryByRole('dialog')).toBeNull()
+    // The file opens before the dialog's unmount is committed, so wait for it.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
   it('keeps Create on after a failure the same name may pass on a retry', async () => {
@@ -408,6 +409,38 @@ describe('FileBrowserRail New file…', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
 
     await within(dialog).findByTestId('new-file-error')
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
+  })
+
+  it('keeps Create on after a transport failure', async () => {
+    H.api.uploadToDirectory.mockReset().mockRejectedValueOnce(new Error('Failed to fetch'))
+    mount()
+    fireEvent.click(screen.getByTestId('new-file-request'))
+    const dialog = await screen.findByRole('dialog', { name: 'New file in drafts' })
+
+    fireEvent.change(within(dialog).getByLabelText('File name'), { target: { value: 'notes.md' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    await within(dialog).findByTestId('new-file-error')
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
+  })
+
+  it('keeps Create off after an invalid filename refusal until the name changes', async () => {
+    H.api.uploadToDirectory.mockReset()
+      .mockResolvedValueOnce({ ok: false, status: 400, code: 'invalid_filename', error: 'invalid filename' })
+    mount()
+    fireEvent.click(screen.getByTestId('new-file-request'))
+    const dialog = await screen.findByRole('dialog', { name: 'New file in drafts' })
+    const name = within(dialog).getByLabelText('File name')
+
+    fireEvent.change(name, { target: { value: 'a:b.md' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+
+    expect(await within(dialog).findByTestId('new-file-error')).toHaveTextContent('invalid filename')
+    // The server refuses the same name the same way on every try.
+    expect(within(dialog).getByRole('button', { name: 'Create' })).toBeDisabled()
+
+    fireEvent.change(name, { target: { value: 'a-b.md' } })
     expect(within(dialog).getByRole('button', { name: 'Create' })).toBeEnabled()
   })
 

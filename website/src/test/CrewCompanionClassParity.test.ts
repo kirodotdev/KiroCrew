@@ -53,15 +53,14 @@ function definedClasses(text: string): Set<string> {
 
 const sources = entries.filter((f) => ['.ts', '.tsx'].includes(extname(f)))
 /*
- * Definitions come from three places, and all three are load-bearing:
+ * Definitions come from three places:
  *   .css   — the overlay windows' stylesheets
  *   .html  — the inline <style> block in each window entry, which is where the
  *            pointer-events rules live and the gap this file was written to close
- *   .ts    — CSS-in-TS: the dashboard page ships its rules as a string in styles.ts
- *            and injects them with <style>{CC_CSS}</style>, so a selector there is
- *            every bit as real as one in a .css file
- * Missing the third would report all 32 of the page's classes as undefined and make
- * this test useless noise; missing the second is exactly how the original bug hid.
+ *   .ts    — CSS-in-TS: a module that ships its rules as a string and injects them
+ *            with <style>, so a selector there is every bit as real as one in a
+ *            .css file
+ * Missing the second is exactly how the original bug hid.
  */
 const styles = entries.filter((f) => ['.css', '.html', '.ts'].includes(extname(f)))
 

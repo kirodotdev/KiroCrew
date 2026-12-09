@@ -22,6 +22,7 @@ both are bound. New audits of stored content belong here.
 
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import hashlib as _hashlib
 import json
@@ -458,11 +459,13 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
     _helpers = _submodule("helpers")
 
     try:
-        # ``errors="replace"`` so a file carrying a non-UTF-8 byte is still screened
-        # rather than reported unauditable: the rows around the bad byte are exactly the
-        # ones an attacker would hope a decode error hid. It also means the only failure
-        # this can raise is an OSError -- there is no decode path left to fail.
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        # The BYTES are split into rows, as ``LessonStore`` splits them, so a row ends at
+        # a line feed or a carriage return only. ``str.splitlines`` also cuts at U+2028,
+        # U+2029 and U+0085, which a JSON string may hold unescaped: a row the store
+        # loads would split into two halves that do not parse, and go unscreened. A
+        # leading UTF-8 byte-order mark is dropped as ``LessonStore`` drops it, so the
+        # row it loads first is screened too.
+        rows = path.read_bytes().removeprefix(codecs.BOM_UTF8).splitlines()
     except FileNotFoundError:
         logger.debug("memory store %r has no lessons file at %s", store_name, path)
         return
@@ -476,8 +479,12 @@ def _scan_store_lessons(store_name: str, path: Path, findings: list[dict]) -> No
         )
         findings.append(_unauditable_lessons_finding(store_name, path))
         return
-    for lineno, line in enumerate(raw.splitlines(), start=1):
-        line = line.strip()
+    for lineno, row_bytes in enumerate(rows, start=1):
+        # ``errors="replace"`` so a row carrying a non-UTF-8 byte is still screened
+        # rather than skipped or the file reported unauditable: that row and the rows
+        # around it are exactly the ones an attacker would hope a decode error hid. The
+        # decode cannot raise, so the only failure here is the OSError handled above.
+        line = row_bytes.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         try:

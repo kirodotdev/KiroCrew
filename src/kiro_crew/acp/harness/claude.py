@@ -24,10 +24,15 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from kiro_crew import env as env_mod
 from kiro_crew import model_registry, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp import raw_sdk_tasks
-from kiro_crew.acp.claude_settings_sources import a_source_decides_thinking
+from kiro_crew.acp.claude_settings_sources import (
+    a_source_decides_prompt_cache_ttl,
+    a_source_decides_thinking,
+)
+from kiro_crew.acp.harness import pi_node
 from kiro_crew.acp.harness._common import MembershipHarness
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
@@ -48,9 +53,12 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_AGENT_STARTED_TURNS,
     ACP_BACKENDS_PLAN_CHECKLIST,
     ACP_BACKENDS_SUMMARIZED_THINKING,
+    CLAUDE_PROMPT_CACHE_TTL_ENV,
     NODE_ADAPTER_ENTRY_SEGMENTS,
+    claude_prompt_cache_lifetime,
     model_registry_namespace,
 )
+from kiro_crew.constants import MIN_NODE_VERSION, format_node_version
 from kiro_crew.env import describe_search_path
 
 # The client's logger name: these lines have always been filed under it.
@@ -88,6 +96,19 @@ CLAUDE_ACP_BIN = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CLAUDE]
 # action when the binary is on PATH; otherwise the adapter surfaces its own
 # native-binary error.
 CLAUDE_CODE_BIN = "claude"
+#: How the adapter's SDK hands a session's ``settings`` to the Claude CLI, sent as
+#: ``_meta.claudeCode.options.settingsDelivery`` (:func:`name_settings_delivery`): in
+#: the ``--settings`` flag. claude-agent-acp 0.114.0 chooses the SDK's initialize
+#: request over stdin for every CLI (``cliDelivery`` in its ``dist/claude-cli.js``),
+#: which starts the CLI with ``--initialize-fields=settings``. Claude Code refuses to
+#: start with that beside a ``--settings`` flag, so a launcher that
+#: ``CLAUDE_CODE_EXECUTABLE`` names and that adds its own ``--settings`` fails every
+#: session at startup. The adapter spreads the client's options over its own choice
+#: (v1 and v2 agents), so this value wins there. 0.113.0 chooses that request only for
+#: the CLI it ships and the flag for one ``CLAUDE_CODE_EXECUTABLE`` names. The SDK that
+#: 0.107.x ships reads no such option and uses the flag, so there the key changes
+#: nothing.
+CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
 # with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
 # project dependency); resolution also accepts a copy under a project-local
@@ -122,6 +143,15 @@ CLAUDE_TODO_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS"
 CLAUDE_THINKING_DISPLAY_ENV = "CLAUDE_CODE_THINKING_DISPLAY"
 #: The display a claude launch asks for when nothing else decides it.
 CLAUDE_THINKING_DISPLAY_DEFAULT = "summarized"
+#: Every variable Claude Code reads to choose the main conversation's cache TTL.
+_PROMPT_CACHE_TTL_ENV_NAMES = (
+    CLAUDE_PROMPT_CACHE_TTL_ENV,
+    "FORCE_PROMPT_CACHING_5M",
+    "ENABLE_PROMPT_CACHING_1H",
+)
+#: The session-key namespace of a dashboard chat (Bot threads and conductor chats
+#: included): the long-lived conversations ``session.claude_prompt_cache_ttl`` is for.
+_CHAT_SESSION_KEY_PREFIX = "dashboard:"
 
 # Cache the PATH with the resolution result. A failed resolve is cached too, so
 # recomputing PATH at the error site could report directories that were never searched.
@@ -131,6 +161,25 @@ _claude_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRE
 # process. A wrapper script has no package.json beside it, so this is the only version
 # a pre-spawn check can read for one (:func:`_claude_adapter_known_version`).
 _claude_adapter_handshake_versions: dict[tuple[str, ...], str] = {}
+
+
+def name_settings_delivery(options: dict[str, Any]) -> None:
+    """Name :data:`CLAUDE_SETTINGS_DELIVERY` in *options*, in place.
+
+    *options* is an envelope's ``claudeCode.options``. The key is left out, and
+    taken out, when the ``settings`` they carry are past the envelope's argv budget
+    (``_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET``): one argument that long can fail the
+    spawn, so the adapter's own choice stands, which from 0.114.0 is stdin and has
+    no such limit.
+    """
+    # At call time: that module imports this one.
+    from kiro_crew.acp.client_claude_session import _fits_credential_ask_argv_budget
+
+    settings = options.get("settings")
+    if isinstance(settings, dict) and not _fits_credential_ask_argv_budget(settings):
+        options.pop("settingsDelivery", None)
+    else:
+        options["settingsDelivery"] = CLAUDE_SETTINGS_DELIVERY
 
 
 def _resolve_vendored_claude_acp(pkg_dir: Path | None = None) -> str | None:
@@ -383,6 +432,13 @@ class ClaudeLaunch(ProcessAdapter):
     #: The work directory of the session this launch serves, set by
     #: :meth:`resolve_spawn`, whose project settings :meth:`apply_spawn_env` reads.
     _work_dir: Path | None = None
+    #: Whether this launch serves a chat (:func:`_serves_a_chat`), set by
+    #: :meth:`resolve_spawn`. A launch that never resolved one serves none.
+    _serves_chat: bool = False
+    #: The prompt-cache lifetime the launch's environment names, in seconds, or
+    #: ``None`` when it names none Crew knows; set by :meth:`apply_spawn_env` and read
+    #: by idle compaction (``session_idle_compaction.provider_prompt_cache_lifetime``).
+    prompt_cache_lifetime_secs: float | None = None
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Resolve the adapter, read its version, then seed the session it will serve.
@@ -398,10 +454,12 @@ class ClaudeLaunch(ProcessAdapter):
         session = ctx.session
         assert session is not None, "claude-agent-acp is launched for one session"
         self._work_dir = Path(ctx.work_dir) if ctx.work_dir is not None else None
+        self._serves_chat = _serves_a_chat(getattr(session, "_session_key", None))
         session._model = model_registry.resolve_wire_model_id(
             session._model, model_registry_namespace(self.backend)
         )
         argv = await _resolve_claude_argv()
+        await _refuse_claude_without_node(argv, session._extra_env)
         await prepare_claude_session(cast(ClaudeProcessSession, session), argv)
         # Bound here rather than in AcpClient.__init__ for the same reason: the
         # constructor is shared with kiro-cli.
@@ -427,7 +485,8 @@ class ClaudeLaunch(ProcessAdapter):
 
         Also sets the launch's environment defaults (:func:`_apply_claude_env_defaults`).
         """
-        _apply_claude_env_defaults(env, self.backend, self._work_dir)
+        _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
+        self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         _point_at_claude_code(env)
 
 
@@ -454,6 +513,50 @@ async def _resolve_claude_argv() -> list[str]:
             f"dependency), or set CLAUDE_AGENT_ACP_BIN to its entry script."
         )
     return list(claude_argv)
+
+
+async def _refuse_claude_without_node(argv: list[str], extra_env: Mapping[str, str]) -> None:
+    """Refuse to launch *argv* when its ``node`` shebang would find no Node.js.
+
+    An entry the ladder hands back alone is run as-is, so its shebang picks the Node,
+    and a child started without one dies at exec, before it answers ``initialize``,
+    which the client can only report as a lost connection. Both drivers' spawns call
+    this with the ``extra_env`` they launch with, before anything is seeded.
+    """
+    if len(argv) != 1:
+        return
+    search_path = await asyncio.to_thread(_node_missing_search_path, argv[0], extra_env)
+    if search_path is not None:
+        raise AcpError(
+            _claude_node_missing_message(argv[0], search_path),
+            transient=False,
+            user_worded=True,
+        )
+
+
+def _node_missing_search_path(entry: str, extra_env: Mapping[str, str]) -> str | None:
+    """The PATH searched when *entry*'s ``node`` shebang finds no ``node``, else ``None``.
+
+    The adapter child's PATH, built as ``acp.launch`` builds it: the spawn's
+    *extra_env* over the gateway's ``PATH`` (``agent.env`` cannot set it), augmented,
+    with the contributed MCP dirs last. Only a prediction of what the shebang finds,
+    so a contributed dir is no trust widening. Read now rather than at resolution,
+    which is memoized. Blocking (file read, PATH stats, a ``~user`` lookup).
+    """
+    base = extra_env.get("PATH", os.environ.get("PATH", ""))
+    search_path = env_mod.append_mcp_path_dirs(env_mod.augmented_path(base))
+    return search_path if pi_node.shebang_node_missing(entry, search_path) else None
+
+
+def _claude_node_missing_message(entry: str, search_path: str) -> str:
+    """The refusal for a host with no Node.js, worded for the person who must install it."""
+    floor = format_node_version(MIN_NODE_VERSION)
+    return (
+        "Claude Code cannot start: it needs Node.js, and none was found. Install "
+        f"Node.js v{floor} or newer (24 LTS recommended) from https://nodejs.org, then "
+        f"start a new chat. ({CLAUDE_ACP_BIN} at {entry} is a Node.js program; no 'node' "
+        f"was found, {describe_search_path(search_path)}.)"
+    )
 
 
 def _claude_spawn_plan(argv: list[str], **kwargs: Any) -> SpawnPlan:
@@ -507,7 +610,37 @@ def _is_command_list(msg: Any) -> bool:
     )
 
 
-def _apply_claude_env_defaults(env: dict[str, str], backend: str, work_dir: Path | None) -> None:
+def _serves_a_chat(session_key: str | None) -> bool:
+    """Whether a launch for *session_key* serves a long-lived chat.
+
+    Only a dashboard key does. A launch with no key serves no chat yet: background
+    workers and one-shot app calls launch keyless. shortcut: a warm-pool child is
+    keyless too, so a chat that claims one keeps Claude Code's own tier until its
+    next spawn; mark pool spawns explicitly if the pool serves claude chats often.
+    """
+    return bool(session_key) and str(session_key).startswith(_CHAT_SESSION_KEY_PREFIX)
+
+
+def _chat_prompt_cache_ttl() -> str | None:
+    """The ``session.claude_prompt_cache_ttl`` tier to set, or ``None`` for ``auto``.
+
+    Reads config (blocking on a cache miss); the launch runs off the loop. An
+    unreadable config falls back to the declared default.
+    """
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.config.sections import CLAUDE_PROMPT_CACHE_TTL_AUTO, SessionConfig
+
+    try:
+        ttl = KiroCrewConfig.load().session.claude_prompt_cache_ttl
+    except Exception:
+        logger.debug("session.claude_prompt_cache_ttl unreadable", exc_info=True)
+        ttl = SessionConfig().claude_prompt_cache_ttl
+    return None if ttl == CLAUDE_PROMPT_CACHE_TTL_AUTO else ttl
+
+
+def _apply_claude_env_defaults(
+    env: dict[str, str], backend: str, work_dir: Path | None, *, chat: bool
+) -> None:
     """Set each variable this launch defaults, unless the environment names it.
 
     A value already in the environment, an empty one included, is the operator's
@@ -525,14 +658,29 @@ def _apply_claude_env_defaults(env: dict[str, str], backend: str, work_dir: Path
       ``--thinking=adaptive`` and an explicit display, which would override
       that file. Blocking: it reads those files, so it runs off the loop with
       the rest of a launch's ``apply_spawn_env``.
+    - :data:`CLAUDE_PROMPT_CACHE_TTL_ENV` to ``session.claude_prompt_cache_ttl``
+      on a claude launch serving a chat (*chat*), so an idle chat's next turn still
+      reads its history from the cache. Not when ``FORCE_PROMPT_CACHING_5M`` or
+      ``ENABLE_PROMPT_CACHING_1H`` is set or a Claude Code settings file chooses
+      the TTL: the variable outranks both
+      (https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself).
     """
     if backend in ACP_BACKENDS_PLAN_CHECKLIST:
         env.setdefault(CLAUDE_TODO_TOOLS_ENV, "1")
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    user_dir = Path(config_dir) if config_dir else None
+    if (
+        chat
+        and backend == ACP_BACKEND_CLAUDE
+        and not any(name in env for name in _PROMPT_CACHE_TTL_ENV_NAMES)
+        and (ttl := _chat_prompt_cache_ttl()) is not None
+        and not a_source_decides_prompt_cache_ttl(work_dir, config_dir=user_dir)
+    ):
+        env[CLAUDE_PROMPT_CACHE_TTL_ENV] = ttl
     if backend not in ACP_BACKENDS_SUMMARIZED_THINKING or CLAUDE_THINKING_DISPLAY_ENV in env:
         return
     # The child's own config directory when the environment names one.
-    config_dir = env.get("CLAUDE_CONFIG_DIR")
-    if not a_source_decides_thinking(work_dir, config_dir=Path(config_dir) if config_dir else None):
+    if not a_source_decides_thinking(work_dir, config_dir=user_dir):
         env[CLAUDE_THINKING_DISPLAY_ENV] = CLAUDE_THINKING_DISPLAY_DEFAULT
 
 
@@ -584,6 +732,8 @@ class ClaudeHarness(MembershipHarness):
 
     #: The process's working directory, recorded by :meth:`resolve_spawn`.
     _work_dir: Path | None = None
+    #: As :attr:`ClaudeLaunch.prompt_cache_lifetime_secs`, for the shared process.
+    prompt_cache_lifetime_secs: float | None = None
 
     #: What an ended session's raw SDK state keeps for the next session of the
     #: same id (``raw_sdk_tasks.forget_tasks``): a reload after an MCP change ends
@@ -614,6 +764,7 @@ class ClaudeHarness(MembershipHarness):
 
         try:
             argv = await _resolve_claude_argv()
+            await _refuse_claude_without_node(argv, ctx.extra_env)
         except AcpError as exc:
             raise AcpRuntimeError(str(exc)) from exc
         # The process's own directory, which decides whether a Claude Code
@@ -638,7 +789,9 @@ class ClaudeHarness(MembershipHarness):
         from kiro_crew.config import loader as loader_mod
 
         loader_mod.strip_kiro_cli_api_key(env)
-        _apply_claude_env_defaults(env, self.backend, self._work_dir)
+        # The shared runtime serves only chats (ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS).
+        _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
+        self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         _point_at_claude_code(env)
 
     @property
@@ -999,9 +1152,9 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.94.0
+        Recorded on claude-agent-acp 0.113.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
-        close the session answers ``Session not found``, and a later ``session/load``
+        close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.
         """
         return TeardownPolicy(method=METHOD_SESSION_CLOSE, notification=False)

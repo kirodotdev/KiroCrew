@@ -10,7 +10,7 @@ tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read throug
 it on each call (``seams``).
 
 Instance fields written: ``_active_session_keys``, ``_finished_session_keys``,
-``_interrupt_alert``, ``_push_refresh``, ``_timeout_alert``.
+``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``, ``_timeout_alert``.
 
 Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 """
@@ -84,7 +84,7 @@ def retire_finished_session_key(self: CronService, job_id: str, session_key: str
     """Retire ``session_key`` unless the job's live run registered it and still needs it.
 
     For a cleanup that runs after a finished run, outside any run's claim: the last
-    sub-agent's idle cleanup. A stable key (a persistent job's, a sequence step's)
+    sub-agent's idle cleanup. A stable key (a persistent job's, or its sequence step's)
     is re-attributed to each run that registers it, so a newer run of the job may
     own it now, waiting for the permit or already holding it. That run's reap and
     cancel targeting needs the key, and its own finalizer retires it
@@ -180,10 +180,39 @@ def running_since(self: CronService, job_id: str) -> float | None:
     return self._runs.running_since(job_id)
 
 
+def run_waiting_until(self: CronService, job_id: str) -> float | None:
+    """Return the epoch time a job's claimed run starts executing, or None.
+
+    Set while the run waits out its jitter: the job is claimed, so
+    :meth:`is_running` is true, and it has executed nothing. None for a job with
+    no run, a run that is executing, and a run ``cancel()`` or the reaper has
+    taken (as :meth:`running_since`).
+    """
+    claim = self._runs.claims.get(job_id)
+    if claim is None or claim.taken:
+        return None
+    return claim.waiting_until
+
+
 def run_trigger(self: CronService, job_id: str) -> str | None:
     """How a job's running run was started (``"manual"`` or ``"scheduled"``), or None."""
     claim = self._runs.claims.get(job_id)
     return claim.trigger if claim is not None else None
+
+
+def run_teardown(self: CronService, job_id: str) -> str:
+    """Which teardown has taken a job's running run: ``"cancelled"``, ``"reaped"`` or ``""``.
+
+    ``""`` for a job with no run and for a run no teardown has taken. Read by
+    the gateway's failure handler while the teardown's kill makes the turn
+    raise: the claim is still stored then, taken and flagged.
+    """
+    claim = self._runs.claims.get(job_id)
+    if claim is None or not claim.taken:
+        return ""
+    if claim.cancelled:
+        return "cancelled"
+    return "reaped" if claim.reaped else ""
 
 
 def set_refresh_callback(self: CronService, cb: Any) -> None:
@@ -199,6 +228,16 @@ def set_timeout_alert(self: CronService, cb: Any) -> None:
     timeout reaches the history and the log and no one is told.
     """
     self._timeout_alert = cb
+
+
+def set_run_ending_alert(self: CronService, cb: Any) -> None:
+    """Set the SYNC callback ``cb(run, detail)`` that writes a deadline-ended run into its tab.
+
+    The gateway sets its ending-row writer here. ``run`` is a copy of the job the
+    run executed on, taken when the deadline ended it, so a later run of the job,
+    which resets that object's runtime-only fields, cannot change what it reads.
+    """
+    self._run_ending_alert = cb
 
 
 def set_interrupt_alert(self: CronService, cb: Any) -> None:

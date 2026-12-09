@@ -29,6 +29,7 @@ from kiro_crew.lesson_validation import (
     LESSON_APPLIES_VALUES,
     contains_volatile_lesson_fact,
     normalize_lesson_applies,
+    oversized_lesson_reason,
     utf8_encodable,
 )
 from kiro_crew.project_scope import (
@@ -166,7 +167,10 @@ def write_lesson(
     imperatives in either persisted field are refused here, before embedding or
     deduplication. A model-version literal without either form remains durable. The
     JSONL fallback calls the same predicate, so MCP, dashboard, consolidation,
-    task-runner, and direct callers share the boundary.
+    task-runner, and direct callers share the boundary. A ``rule`` or ``negative``
+    over ``MAX_SHORT_STRING`` characters is refused the same way, as
+    ``rule_too_long`` / ``negative_too_long`` (``oversized_lesson_reason``), for
+    every source but the ``migration`` import.
     """
 
     from kiro_crew import memory_lesson_dedup as _lesson_dedup
@@ -176,6 +180,13 @@ def write_lesson(
 
     if contains_volatile_lesson_fact(rule, negative):
         return LessonWriteResult(LessonWriteOutcome.REFUSED, "volatile_session_fact")
+    # The legacy ``lessons.jsonl`` import carries rows the user already has, so
+    # it is the one source this cap on NEW lessons does not reach. Measured as
+    # stored: the rule raw, the clause stripped (the normalisation below).
+    stored_negative = negative.strip() if isinstance(negative, str) else None
+    too_long = None if source == "migration" else oversized_lesson_reason(rule, stored_negative)
+    if too_long is not None:
+        return LessonWriteResult(LessonWriteOutcome.REFUSED, too_long)
     # A lone surrogate is JSON-legal (the model can emit ``\ud800`` in its
     # output) but not UTF-8 encodable, and ``_lesson_key`` hashes the rule --
     # and the scope with it -- via ``str.encode()`` below. Refuse it here, at
@@ -693,6 +704,7 @@ def write_lesson(
         LessonWriteOutcome.ENRICHED if matched else LessonWriteOutcome.INSERTED,
         superseded=tuple(superseded),
         applies=effective_applies,
+        key=key,
     )
 
 

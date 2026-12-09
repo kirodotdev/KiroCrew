@@ -40,6 +40,13 @@ export interface WorkflowDefinition {
   shadowed_refs?: string[]
 }
 
+/** One step's kept transcript, oldest entry first (`workflows/step_transcripts.py`). */
+export interface WorkflowStepTranscript {
+  entries: { kind: 'text' | 'thinking' | 'tool'; text: string; status?: string }[]
+  /** Earlier entries were dropped to keep it within its bound. */
+  dropped: boolean
+}
+
 export interface WorkflowDefinitionWrite {
   source: string
   format?: 'python' | 'task-plan'
@@ -62,6 +69,9 @@ export function createWorkflowsEndpoints({ get, post, patch, del, j }: ClientTra
      */
     workflowRuns: () =>
       get('/api/workflows/runs').then(j) as Promise<{ runs?: WorkflowRunSummary[] }>,
+    /** A script step's kept transcript; 404 when nothing is kept for it. */
+    workflowStepTranscript: (runId: string, agentId: string) =>
+      get(`/api/workflows/runs/${encodeURIComponent(runId)}/agents/${encodeURIComponent(agentId)}/transcript`).then(j) as Promise<WorkflowStepTranscript>,
     workflowDefinitions: (search = '') =>
       get('/api/workflows/definitions' + (search ? `?q=${encodeURIComponent(search)}` : '')).then(j) as Promise<{ definitions: WorkflowDefinition[] }>,
     authorWorkflow: (intent: string) =>

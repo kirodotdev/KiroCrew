@@ -76,6 +76,8 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPage from '../pages/ChatPage'
 import { api } from '../api/client'
+import { clickOptimizeAsync } from './optimizeRow'
+import { pressMouse } from './mousePress'
 
 function makeStore(
   activeSlot: string,
@@ -128,7 +130,7 @@ async function pickFile() {
   const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
   fireEvent.change(ta, { target: { value: '@mai' } })
   const row = await screen.findByText('main.ts', undefined, { timeout: 3000 })
-  fireEvent.mouseDown(row)
+  pressMouse(row)
   await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
   await screen.findByLabelText('Remove')
   return ta
@@ -619,7 +621,7 @@ describe('ChatPage file chip remove + undo', { timeout: 15_000 }, () => {
       fireEvent.change(ta, { target: { value: 'please review @src/main.ts for the bug' } })
       await waitFor(() => expect(ta.value).toContain('@src/main.ts'))
       // Enter the optimizing (readOnly) state and wait for it.
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Optimize prompt' })) })
+      await clickOptimizeAsync()
       await waitFor(() => expect(ta).toHaveAttribute('readonly'))
 
       const caret = 'please review @src/main.ts'.length
@@ -1041,7 +1043,7 @@ async function optimizePageWith(optimized: string, prepare: () => Promise<HTMLTe
     const store = makeStore('slot-a', [{ key: 'slot-a', project: '/repo' }])
     await renderPage(store)
     const ta = await prepare()
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Optimize prompt' })) })
+    await clickOptimizeAsync()
     await waitFor(() => expect(calls).toBe(1))
     await waitFor(() => expect(ta).not.toHaveAttribute('readonly'))
     return ta

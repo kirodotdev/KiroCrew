@@ -1,0 +1,10 @@
++32
+The heredoc data view, read by the self-subcommand and ssh-to-self floors, takes a
+body as data only when its command is the only one in the text. One predicate (also
+listed in the argv_floor facade's type-checking manifest, with the type-only import
+it is annotated with) lets one leading cd <path> && come before that command when
+the path is a single plain word (ASCII letters, digits and / . _ -, not starting
+with -), the cd has no redirection or heredoc, and the text holds no carriage
+return and no << line ending in a backslash. Such a cd only moves the directory the
+next command runs in, so the body is data only when the same command alone reads
+it as data. Every other cd spelling keeps the body.

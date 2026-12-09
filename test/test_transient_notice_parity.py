@@ -52,7 +52,8 @@ _EN_CATALOG = _REPO / "website" / "src" / "i18n" / "locales" / "en.json"
 # `TRANSIENT_NOTICE_X = "..."` / `GATEWAY_NOTICE_X = "..."` at column 0, excluding
 # the META_KEY / ARGS_KEY entries (which name meta fields, not tokens).
 _BACKEND_RE = re.compile(
-    r'^(?P<name>(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+)\s*=\s*"(?P<token>[^"]+)"',
+    # A value black wrapped in parentheses (a name too long for one line) counts too.
+    r'^(?P<name>(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+)\s*=\s*\(?\s*"(?P<token>[^"]+)"',
     re.MULTILINE,
 )
 _META_KEY_RE = re.compile(
@@ -359,7 +360,7 @@ def _run_time_wording() -> dict[str, list[str]]:
         SESSION_NOT_FOUND_RETRY_TEXT,
     )
     from kiro_crew.dashboard.session_control_parts import delivery_containment as dc
-    from kiro_crew.llm_helpers import CREDENTIAL_RELOAD_RETRY_NOTICE
+    from kiro_crew.llm_helpers import CREDENTIAL_RELOAD_RETRY_NOTICE, credential_give_up_text
 
     # The acp_recovery module reads the give-up text through chat_runner at run
     # time, so the source scan above cannot resolve it.
@@ -367,6 +368,12 @@ def _run_time_wording() -> dict[str, list[str]]:
         "session_reconnect_give_up": [SESSION_NOT_FOUND_GIVE_UP_TEXT],
         "session_reconnecting": [SESSION_NOT_FOUND_RETRY_TEXT],
         "credentials_reloading": [CREDENTIAL_RELOAD_RETRY_NOTICE],
+        # The give-up row quotes the provider at run time; the card reads LEGACY
+        # after it strips the row's ``Error:`` lead.
+        "credentials_reload_failed": [
+            credential_give_up_text("API Error: Could not load AWS credentials")
+            + " Then send your message again."
+        ],
         # The sender's discard notice joins its target and reason at run time; only
         # a cause with a framed reason carries the token.
         "send_discarded": [
@@ -476,7 +483,7 @@ def test_composed_owner_modules_read_the_notice_module_locally() -> None:
             assert not global_reads, (info.name, global_reads)
             if any("gn" in c.co_varnames or "gn" in c.co_freevars for c in codes):
                 readers += 1
-    assert readers == 15
+    assert readers == 16
 
 
 def test_gateway_notice_meta_shape() -> None:

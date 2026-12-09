@@ -8,6 +8,7 @@ facade's globals. These pin that surface and the endpoint contracts no other tes
 from __future__ import annotations
 
 import ast
+import asyncio
 import builtins
 import dis
 import importlib
@@ -242,6 +243,7 @@ _BASE_ROUTES = (
     ("GET", "/api/chat/slots/unrestored", "api_chat_slots_unrestored"),
     ("GET", "/api/chat/slots/{slot}", "api_chat_slot_detail"),
     ("GET", "/api/chat/slots/{slot}/autocompact", "api_chat_slot_autocompact"),
+    ("GET", "/api/chat/slots/{slot}/close-preview", "api_chat_slot_close_preview"),
     (
         "GET",
         "/api/chat/slots/{slot}/selection-capabilities",
@@ -284,6 +286,7 @@ _BASE_ROUTES = (
     ("POST", "/api/chat/slots/{slot}/turn-timeout", "api_chat_slot_turn_timeout"),
     ("POST", "/api/chat/slots/{slot}/ultracode", "api_chat_slot_ultracode"),
     ("POST", "/api/chat/slots/{slot}/fast", "api_chat_slot_fast_mode"),
+    ("POST", "/api/chat/slots/{slot}/auto-mode", "api_chat_slot_auto_mode"),
     ("POST", "/api/chat/slots/{slot}/approve-for-me", "api_chat_slot_approve_for_me"),
     ("POST", "/api/chat/slots/{slot}/workspace", "api_chat_slot_workspace"),
     ("PUT", "/api/chat/slots/{slot}/queue/order", "api_chat_slot_queue_reorder"),
@@ -434,7 +437,9 @@ async def test_resume_reads_the_restore_inputs_off_the_event_loop(tmp_path, monk
     monkeypatch.setattr(ch, "_has_validated_effort_marker", _marker)
     state = _make_state(tmp_path)
     state.conversation_log.append("dashboard:r1", "user", "hello")
-    state.conversation_log.update_metadata("dashboard:r1", {"reasoning_effort": "high"})
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, "dashboard:r1", {"reasoning_effort": "high"}
+    )
     outcome = await ch.resume_slot_from_history(state, name="r1", history_key="dashboard:r1")
     assert outcome.refusal is None and outcome.slot is not None
     assert seen == [("cfg", False, None), ("marker", False, "high")]
@@ -667,10 +672,10 @@ slot_settings | _turn_timeout_payload | async function
 slot_settings | api_chat_slot_turn_timeout | async function
 slot_settings | api_chat_slot_color | async function
 chat_send | _sweep_stale_permissions | function
-chat_send | _send_binds_agent | function
+send_binding | _send_binds_agent | function
 chat_send | _send_harness_command | async function
-chat_send | steer_is_auto | function
-chat_send | decided_message_handling | async function
+send_decision | steer_is_auto | function
+send_decision | decided_message_handling | async function
 chat_send | api_chat | async function
 sse_write | write_sse_or_abort | async function
 app_admission | _app_slot_acquisition_denial | async function
@@ -1539,7 +1544,7 @@ _SYNC_IO_PLANTS = {"time": "time.sleep(1)", "os": 'os.system("true")'}
 _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
-_SYNC_ONLY_OWNERS: frozenset[str] = frozenset()
+_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding"})
 
 
 def _sync_io_gate() -> types.ModuleType:

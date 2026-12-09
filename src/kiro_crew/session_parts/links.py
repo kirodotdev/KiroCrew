@@ -37,6 +37,21 @@ def get_slack_link(self: SessionManager, key: str) -> tuple[str | None, str | No
     return self._session_map.get_slack_link(key)
 
 
+def stage_slack_link(self: SessionManager, key: str, thread_ts: str, channel_id: str) -> str:
+    """Stage a link for the next write and no reader (``SessionMap.stage_slack_link``)."""
+    return self._session_map.stage_slack_link(key, thread_ts, channel_id)
+
+
+def commit_slack_link(self: SessionManager, key: str, nonce: str) -> bool:
+    """Make a staged link, once written, the key's link (``SessionMap.commit_slack_link``)."""
+    return self._session_map.commit_slack_link(key, nonce)
+
+
+def drop_slack_link_claim(self: SessionManager, key: str, nonce: str) -> None:
+    """Forget a staged link (``SessionMap.drop_slack_link_claim``)."""
+    self._session_map.drop_slack_link_claim(key, nonce)
+
+
 def clear_slack_link(self: SessionManager, key: str) -> bool:
     """Remove a session's Slack link (stop mirroring). Returns True if one was present."""
     return self._session_map.clear_slack_link(key)
@@ -59,6 +74,11 @@ def is_slack_paused(self: SessionManager, key: str) -> bool:
 def get_session_for_thread(self: SessionManager, thread_ts: str) -> str | None:
     """Return the session key linked to a Slack thread, or None."""
     return self._session_map.get_session_for_thread(thread_ts)
+
+
+def slack_thread_owners(self: SessionManager, channel_id: str) -> list[str]:
+    """Return the session keys that own a Slack thread in *channel_id*."""
+    return self._session_map.slack_thread_owners(channel_id)
 
 
 def channel_key_for_stem(self: SessionManager, stem: str) -> str:

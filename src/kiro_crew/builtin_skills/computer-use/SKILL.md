@@ -1,6 +1,6 @@
 ---
 name: computer-use
-description: Read and drive native desktop apps through the accessibility layer — list apps, snapshot a window as a numbered element tree, then click/type/scroll/drag by element index or screen coordinates. Use for a desktop app, not a web page. macOS + Windows; off unless enabled in Settings.
+description: Read and drive native desktop apps through the accessibility layer — list apps, snapshot a window as a numbered element tree, then click/type/scroll/drag by element index or screen coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11); off unless enabled in Settings.
 triggers: desktop, desktop app, native app, app window, on screen, click button, type into, accessibility, a11y, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
 ---
 
@@ -9,7 +9,8 @@ triggers: desktop, desktop app, native app, app window, on screen, click button,
 You have MCP tools that read and operate the **user's real applications** through
 the operating system's accessibility layer. This is not a browser: use it when the
 work lives in a desktop app (a spreadsheet, a PDF viewer, a native internal tool,
-a dialog box), and use the `browser` MCP tool (the `web-browse` skill) for web pages.
+a dialog box); use the `browser` MCP tool (the `web-browse` skill) for web pages
+and the file tools for a file's contents.
 
 Two things to internalise before your first call:
 
@@ -19,11 +20,42 @@ Two things to internalise before your first call:
   fallback for canvases, maps and custom-drawn UI that expose no element — see
   [Coordinates and dragging](#coordinates-and-dragging-the-fallback-not-the-default).
 - **It is off unless the user turned it on** (Settings → Computer Use). The full
-  tool set runs on macOS and Windows alike. They differ in ONE way worth relaying:
-  Windows has no per-process input, so a keystroke takes the user's keyboard focus
-  and a coordinate click moves their real cursor. A "disabled" or "not supported"
+  tool set runs on macOS, Windows and Linux. A "disabled" or "not supported"
   refusal is a real configuration answer, not a transient error — relay it and
   stop; do not retry.
+- **Snapshot, act on one element, read the refreshed tree.** Every action returns
+  the tree as it is AFTER the action; that tree, not the action's own wording, is
+  your evidence. When a result says the driver "could not confirm" the effect, look
+  for the change before repeating: a second click can toggle a setting back or
+  submit twice.
+- **Background first.** Actions are delivered without raising the window or moving
+  the user's pointer. On the open-source driver that is the only delivery: when the
+  desktop cannot do it, the refusal says so and names `element_index` for a
+  coordinate click; a drag, key press or scroll has no other route, so report it.
+- **Relay what a result says about the user's pointer and focus.** On every driver,
+  when an action moved the user's real pointer or took their keyboard focus, the
+  result says so, a refusal included. Nothing moves either back, so tell the user.
+
+### Which driver runs
+
+Kiro Crew drives the desktop with one of two drivers, chosen in Settings: its
+built-in macOS/Windows driver, or the open-source driver it downloads and checks
+when the owner installs it (the default on Linux; on Windows only when the owner
+chose it).
+The tools, element indexes and refusals are the same with either. What
+differs:
+
+- **Windows, own driver**: no per-process input, so a keystroke takes the user's
+  keyboard focus and a coordinate click moves their real cursor; relay it.
+- **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
+  and `app_post` do not exist here; coordinate clicks and drags run in the
+  background, and `global` is refused for both, because it would send the input to
+  whatever window is on top at that point. A field whose password status cannot be proven
+  is treated as a password field (`<secure>`): you cannot type into it.
+- **Linux**: X11, or apps running under XWayland on a Wayland desktop. Native
+  Wayland windows are not visible. Without a virtual input device, background key
+  presses, scrolls and coordinate gestures are refused (element clicks, typing and
+  value changes still work), and there is no foreground route to fall back on.
 
 ## The loop
 
@@ -33,10 +65,11 @@ Two things to internalise before your first call:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids, pids and window titles.
-Skip this if the user named an app you can pass straight through — `app` accepts a
-display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`), matched case-insensitively.
+Returns the on-screen applications with their bundle ids (on Windows, image names),
+pids and window titles. Skip this if the user named an app you can pass straight
+through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
+(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
+(`"notepad.exe"`) on Windows, matched case-insensitively.
 
 **If the app you need is not running, open it:**
 
@@ -354,8 +387,9 @@ this is what stops you clicking the same wrong index four times:
   blank `textfield` where you expected "Search" — the tree cannot disambiguate them.
   Use position, or use the containing element.
 - **A near-empty tree from an app that clearly has content.** Electron apps (Slack,
-  VS Code, Obsidian, Freeform) need an accessibility opt-in that takes ~2s; the first
-  snapshot can be a 3-node stub. Snapshot once more before concluding anything.
+  VS Code, Obsidian, Freeform) need an accessibility opt-in that takes ~2s, so the
+  first `computer_get_state` is slow (wait; do not fire a second call) and can
+  return a 3-node stub. Snapshot once more before concluding anything.
 - **The tree disagrees with the screenshot.** Trust the screenshot about what EXISTS
   and the tree about what is ADDRESSABLE. If a control is visible in the image but
   absent from the outline, it is a coordinate target, not a missing feature.
@@ -365,10 +399,6 @@ this is what stops you clicking the same wrong index four times:
 
 ## Things that will bite you if you do not know them
 
-- **Electron apps are slow on the first snapshot.** Slack, VS Code and Obsidian
-  need an accessibility opt-in that takes ~2 seconds to take effect. The first
-  `computer_get_state` on one of them looks like a hang and is not. Wait for it;
-  do not fire a second call.
 - **A password field can look ordinary.** It renders as `<secure>` and its value
   is never shown to you. A window containing one gets **no screenshot at all** —
   that is deliberate, not a bug.

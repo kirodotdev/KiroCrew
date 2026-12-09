@@ -33,7 +33,7 @@ import { usePointerMotion } from '../../hooks/usePointerMotion'
 import { ARTIFACTS_ROW_LIMIT, COPY_KEY, DEBOUNCE_MS, ENTER_KEY, SKELETON_WIDTHS, actionLabel, headerOf, rootRowCopyable, type Scope } from './commandBarOverlayModel'
 import { useCommandBarOverlayEngines } from './useCommandBarOverlayEngines'
 import { useCommandBarOverlayRootRows } from './CommandBarOverlayRootRows'
-import { crewWaitingApprovals } from '../../pages/chat/command-center/model'
+import { crewWaitingApprovals, mateWaitingThreads } from '../../pages/chat/command-center/model'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { useCommandBarOverlaySlots } from './useCommandBarOverlaySlots'
 import { useCommandBarOverlayActivation } from './useCommandBarOverlayActivation'
@@ -194,6 +194,9 @@ export default function CommandBarOverlay({
   const crewMode = useCrewMode()
   // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the conductor mode read crewWaitingApprovals makes
   const crewWaiting = useMemo(() => crewWaitingApprovals(liveSlots), [liveSlots, crewMode])
+  // A live Bot thread's sessions leave the person's list too; what they owe the
+  // person rides on the Bot thread (All Dashboards reads the same `mateWaitingThreads`).
+  const mateWaiting = useMemo(() => mateWaitingThreads(liveSlots), [liveSlots])
   const unreadSlots = useAppSelector(s => s.dashboard.unreadSlots)
   const slotStatusDetail = useAppSelector(s => s.chat.slotStatusDetail ?? {})
   const subagentQueued = useAppSelector(s => s.chat.subagentQueued)
@@ -325,7 +328,7 @@ export default function CommandBarOverlay({
   commandByIdRef.current = commandById
 
   const ranked = useCommandBarOverlayRootRows({
-    liveSlots: personSlots, crewWaiting, unreadSlots, slotStatusDetail, simplifiedToolNames, compactingKeys, dispatch, navigate, store, cycleTheme,
+    liveSlots: personSlots, crewWaiting, mateWaiting, unreadSlots, slotStatusDetail, simplifiedToolNames, compactingKeys, dispatch, navigate, store, cycleTheme,
     commandById, apps, settingsGovernance, resolved, scope, query, usage, attentionExpanded,
     setAttentionExpanded,
   })
@@ -1001,7 +1004,13 @@ export default function CommandBarOverlay({
                     role="option"
                     tabIndex={-1}
                     aria-selected={selected === i}
-                    onMouseDown={() => activateIndex(i, 'pointer')}
+                    // The press's own default action would focus this `tabIndex={-1}`
+                    // row after the activation handed focus to the input, so a view
+                    // entered by click would ignore the keys typed next.
+                    onMouseDown={e => {
+                      e.preventDefault()
+                      activateIndex(i, 'pointer')
+                    }}
                     onMouseMove={e => selectOnPointerMove(i, e)}
                     className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer text-[13px] ${
                       selected === i ? 'bg-bg-hover text-text' : 'text-text'

@@ -157,8 +157,8 @@ names the version and `packaging/kiro-cli-sha256` holds the sha256 of each
 artifact the build stages (the universal macOS DMG, the two Linux gnu zips, and
 the Windows x64 MSI) in
 `sha256sum` format keyed by the artifact's release path, `<version>/<file>`.
-Upstream hosts every release under that prefix but publishes a manifest — the
-only document naming sha256s — for `latest` alone, so a pinned build fetches the
+Upstream hosts every release under that prefix but publishes a manifest for
+`latest` alone, so a pinned build fetches the
 pinned version's own artifact URL and verifies it against the committed sha: it
 never reads the mutable manifest, a hotfix rebuild of an older tag keeps working
 after upstream releases, and a version bump without matching sha lines fails
@@ -173,8 +173,8 @@ build that wants the newest release (still sha256-verified). Bumping both files,
 after testing against the new release, is the whole procedure for
 shipping a newer kiro-cli in such a build ([release](release.md), step 1). On macOS the binary is
 extracted from the universal `Kiro CLI.dmg` (one Mach-O serves both arches; the
-DMG download is ~345 MB for kiro-cli 2.27); Linux uses the matching per-arch zip
-(~150 MB); Windows uses the x64 MSI (~250 MB). Downloads are cached per user
+DMG download is ~375 MB for kiro-cli 2.37.1); Linux uses the matching per-arch zip
+(~165 MB); Windows uses the x64 MSI (~385 MB). Downloads are cached per user
 under `~/.cache/kirocrew-build/kiro-cli`,
 so a rebuild against the same pin fetches nothing. A `BUNDLED-VERSION` file
 beside the payload records provenance; a clean-room smoke — empty `HOME`, minimal
@@ -262,23 +262,61 @@ back at build time through the same reader the gateway uses
 error, not a refusal on the user's first prompt.
 
 Every build stages one root, `backend-dist/kas/`, holding
-`<version>/{bundle,node,install.json}` plus a `BUNDLED-VERSION` file beside the
-version directory. A universal macOS build stages the engine once: its tarball
-is already `darwin-universal`, and `kas_bundle.make_universal_node` fetches the
+`<version>/{bundle,node,install.json,THIRD-PARTY-NOTICES.txt}` plus a
+`BUNDLED-VERSION` file beside the version directory. A universal macOS build
+stages the engine once: its tarball is already `darwin-universal`, and
+`kas_bundle.make_universal_node` fetches the
 other architecture's pinned Node build and `lipo -create`s both into one Mach-O
 at the record's `node_bin` path, probing each slice through `arch -arm64` /
 `arch -x86_64`. A slice probe that times out is rerun once: the slice that is
 not the host's runs under Rosetta, whose first translation of the new binary
 can outlast the 30-second probe on a loaded runner, and the rerun starts from
-Rosetta's cache. The universal build then runs `kas_bundle.trim_for_shipping`:
+Rosetta's cache. The universal build and every Windows build then run
+`kas_bundle.trim_for_shipping`:
 the Node distribution keeps only its binary and `LICENSE` (the engine never
 spawns the distribution's npm, npx or corepack), and the engine loses its C/C++
 sources, headers, source maps and web-tree-sitter's debug build. No reader
-re-hashes the extracted tree, so the record stays valid. A single-arch build
-stages the tree untrimmed, exactly as `kirocrew kas install` lays it down. The
+re-hashes the extracted tree, so the record stays valid. On Windows the trim
+keeps npm's deepest files out of the install, where an update could not move
+them (#41296), and the staged tree is then measured with
+`packaging/check_windows_path_budget.py --prefix 'resources\backend-dist\kas'`.
+Any other single-arch build stages the tree untrimmed, exactly as
+`kirocrew kas install` lays it down. The
 universal staged tree holds only regular files and directories; the universal
 macOS build fails on any symlink or hardlink in it, because the signing service
 refuses a universal bundle with shared trees.
+After the staging and any trim, `packaging/kas_notices.py`
+writes that `THIRD-PARTY-NOTICES.txt`: Node's `LICENSE` and every npm package in
+the engine's `node_modules` with the license and notice files at its package
+root (paths relative to the version directory). A package with no license file
+there (a `NOTICE` alone is not one) takes its license text from
+`packaging/kas-licenses/<package name>-<version>/`, which the notices file
+includes; any other fails the build. The engine's own package is listed with its
+`THIRD-PARTY-NOTICES` and is not held to that rule. Code from other projects
+compiled into a package's binaries keeps its license and notice texts in
+subfolders of that package's folder, one per project, and the notices file
+includes them under the package: onnxruntime's own `ThirdPartyNotices.txt`,
+DirectML and node-addon-api for `onnxruntime-node`, each grammar
+`@unit-mesh/treesitter-artifacts` builds its WebAssembly files from, and the
+emscripten runtime libraries built into the WebAssembly files of
+`web-tree-sitter` (with ICU, whose UTF-8/16 macros the tree-sitter runtime
+compiles in) and `z3-solver`. Each `@vscode/ripgrep-*` package's folder keeps
+ripgrep's license and a `crates.txt` that lists the crates and the PCRE2
+library its build for that platform compiles into `rg`, with the license files
+each ships; `@cedar-policy/cedar-wasm`'s keeps a `crates.txt` of the crates.io
+crates in cedar's `Cargo.lock` that its WebAssembly file compiles in, and
+`@silvia-odwyer/photon-node`'s a `crates.txt` of the crates.io crates its
+WebAssembly file compiles in (photon keeps no `Cargo.lock`; the file says how
+each version was found) and the license of the Roboto font it embeds. Each of
+those Rust-built packages' folders also keeps, in a `rust-<version>/` subfolder
+for the toolchain that built it, the Rust standard library's license and a
+`crates.txt` of what that standard library links in for its target, with the
+license files of each: the crates.io crates it compiles in (and the libm code
+a crates.io `compiler_builtins` bundles), the parts of its tree that keep
+license files of their own, LLVM's compiler-rt and, in the Linux `rg` builds,
+LLVM's libunwind and musl. The
+platform wheels' staging (`scripts/kas_platform_wheel.py`) runs the same step,
+and `test/test_kas_notices.py` pins the generator and both callers.
 The Electron shell (`gateway-env.js`, `bundledKasEnvironment`) reads
 `BUNDLED-VERSION` and the install record beside it, and exports the root as
 `KIROCREW_BUNDLED_KAS_DIR` for either architecture. It runs nothing at boot: the route is off by default outside
@@ -376,6 +414,13 @@ on. A package format also gets its own feed DIRECTORY
 channel FILE name from platform and arch with no hook to change it, so two
 formats sharing a directory would overwrite each other's metadata.
 
+Each Linux channel file also carries `kirocrewSignedManifest`, a manifest
+(version, arch, format, file name, sha512, size) signed with the CLI manifest's
+KMS key. The app installs a Linux update only when the downloaded bytes match a
+manifest that the pinned key signed (`runtime/update/linux-manifest.js`), and it
+refuses a feed that has none; macOS and Windows keep their own signature checks.
+See [packaging/signing/README.md](../../packaging/signing/README.md).
+
 Two properties are load-bearing and worth knowing before you touch that lane:
 
 - **Linux is built natively per arch, never cross-compiled.** `build-desktop.sh`
@@ -396,7 +441,7 @@ Two properties are load-bearing and worth knowing before you touch that lane:
   than assuming it equals the runner's glibc. The AppImage links against
   it, which is why both Linux legs stay on 22.04 (glibc 2.35) rather than moving
   to 24.04 (2.39) — the newer floor would exclude AL2023, Debian 12 and RHEL 9.
-  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.27.1
+  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.37.1
   `kiro-cli-chat` requires `GLIBC_2.34` on x86_64 and `GLIBC_2.30` on aarch64, so
   it does not narrow the supported distro set. Re-measure both pinned zips when
   updating the CLI pin.
@@ -439,9 +484,11 @@ its keys and `feed/<channel>/latest-mac.yml` are byte-identical to before. A
 single-arch app knows which feed to follow from `desktopDistArch` in its own
 `package.json` (`-c.extraMetadata.desktopDistArch=<arch>`, stamped by the
 script on `TARGET_ARCH` builds only): `auto-update.js` resolves that directory
-as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link;
-the universal app carries no stamp and keeps the channel root. On `release.yml`
-the two single-arch callers are required lanes: the stable promotion bundle
+as the feed `variant` and offers `KiroCrew-<arch>.dmg` as the reinstall link.
+The universal app carries no stamp, so it follows its host instead: `arm64` on
+Apple Silicon (also when it runs under Rosetta), `x64` on Intel, and the channel
+root only when the arch cannot be read. On `release.yml` the two single-arch
+callers are required lanes: the stable promotion bundle
 carries all three zip/DMG pairs (the single-arch zip travels as
 `notarized-<arch>.zip` so the flat bundle can hold it beside the universal
 `notarized.zip`), a byte promotion republishes all three, and the GitHub
@@ -512,9 +559,12 @@ than raise the ceiling.
 
 **Trade-off:** the DMG carries two full Python backend trees, so it is
 roughly **2× the size** of a per-arch DMG. That is the price of one artifact
-for both arches. The universal app follows the channel's default feed,
-`feed/<channel>/latest-mac.yml`; the single-arch DMGs above follow their own
-`feed/<channel>/<arch>/latest-mac.yml`.
+for both arches. Once installed, a universal app updates onto the single-arch
+build for its host: it follows `feed/<channel>/<arch>/latest-mac.yml`, like the
+single-arch DMGs above, and the channel's `feed/<channel>/latest-mac.yml` stays
+for installs that predate that and any whose arch cannot be read. An install
+moves on its first update after it starts running a build that routes by host
+arch. An app later copied to a Mac of the other arch needs a reinstall.
 
 Verify a universal build:
 
@@ -546,9 +596,10 @@ include Rosetta 2)
 and uploads a single `unsigned-build-darwin-universal` artifact. Everything
 downstream (codesigning both slices, notarization, stapling, the update
 feed) is arch-indifferent: `feed/<channel>/latest-mac.yml` points at the one
-universal zip, and installed arm64 and Intel apps on the universal build
-auto-update onto it. No Intel runner is needed; the single-arch DMGs come from
-the separate `build-desktop-mac-single-arch` job and their per-arch feeds.
+universal zip, which installs that predate the per-arch routing still read, as
+does any install whose arch cannot be read. Installed universal apps follow the
+per-arch feeds, which come from the separate `build-desktop-mac-single-arch`
+job. No Intel runner is needed.
 
 #### Why no *true* universal2 backend?
 
@@ -676,12 +727,13 @@ About (what the app menu's About item opens) shows no prerelease bug-report note
 and its App chip renders the build in the gateway's four-part spelling
 (`v0.13.0.11`, `editionBuildVersion` in `website/src/utils/displayVersion.ts`). A
 shell beside its own gateway therefore shows one version, and a shell beside
-another build's gateway shows both. Ordering is unchanged: semver, and so
-`isNewerVersion` and electron-updater, rank `0.13.0-11` below `0.13.0`, where the
-backend ranks `0.13.0.11` above it. The marker-driven managed lane never compares
-a candidate with `app.getVersion()`, but on the electron-updater feed lane a `-N`
-build would be offered its own base release as an upgrade, so an edition that
-stamps `-N` ships it on a managed lane. electron-builder also names the
+another build's gateway shows both. `isNewerVersion` ranks the stamp as the
+backend does: `0.13.0-11` is the build `0.13.0.11`, above `0.13.0`. That is the
+comparison the marker-driven managed lane makes between a `checkCommand` version
+and `app.getVersion()`, and the one the feed lane's direction gate
+(`shouldAutoOffer`) makes, so a `-N` build is not offered its own base release.
+electron-updater's own semver still ranks `0.13.0-11` below `0.13.0`. An edition
+that stamps `-N` ships it on a managed lane: electron-builder names the
 update-info file after the prerelease (`11-linux.yml` rather than
 `latest-linux.yml`), which only the feed lane reads. Tests:
 `test/test_build_desktop_shell_version.py`,
@@ -729,6 +781,44 @@ same way). Key details:
   the launcher's readiness check probes is missing from the pruned tree, so a
   drifted probe list breaks the build instead of every user's launch (see
   [How the app finds and launches the backend](#how-the-app-finds-and-launches-the-backend)).
+- **Python notices written** — after the prune, both bundle writers run
+  `packaging/python_notices.py` with the bundle's own interpreter. It writes
+  `THIRD-PARTY-NOTICES.txt` at the bundle root, naming the Python runtime and
+  every installed distribution with the license files it ships (paths relative
+  to the bundle root), and fails the build on a distribution with no license
+  text. A wheel that carries no license file (`rjieba` 0.2.1) takes its source
+  distribution's license file from `packaging/python-licenses/<normalized name>-<version>/`,
+  whose text the notices file includes. The runtime also links native libraries
+  into its own extension modules (OpenSSL, SQLite, Tcl/Tk and others, per
+  platform) and ships no license file for them: `_RUNTIME_LIBRARIES` in the
+  generator names each one by the module that links it, and each one whose
+  module ships is listed with its license text from
+  `packaging/python-licenses/runtime/<folder>/`, copied from the license files
+  of the python-build-standalone release, or from the library's own source
+  release when that release ships none for it (Tk, Itcl, Thread). A library whose
+  text the runtime's own `LICENSE.txt` carries (bzip2, Tcl and Tk on Windows) or
+  that the OS provides (zlib, libedit and ncurses on macOS) has no entry. The
+  table is read from `python/PYTHON.json` in the release's full archive; on
+  Windows it also lists the modules that compile CPython's own copies of Expat,
+  mpdecimal and zlib, which `PYTHON.json` gives no license data for.
+  Code from other projects that Python's license documentation
+  (`Doc/license.rst`) and software bill of materials (`Misc/sbom.spdx.json`)
+  list as part of the runtime is listed where it ships: code compiled into the
+  interpreter (`dtoa`, SipHash, cfuhash) and standard-library code (asyncio's
+  uvloop code, `http.cookies`, `trace`, `uu`, `xmlrpc.client`) in the runtime's
+  own entry with texts from `runtime/cpython/`, and code compiled into one
+  module (the Mersenne Twister, HACL\*, libb2, SoX's G.711 code, and kqueue on
+  macOS) in the table like a native library. `macholib` (`Lib/ctypes/macholib`)
+  has no entry: its shipped `README.ctypes` offers it under the MIT or PSF
+  terms, and the runtime's `LICENSE.txt` carries the PSF terms. The Tcl/Tk
+  folders also keep the texts of the code Tcl and Tk compile in (libtommath,
+  Henry Spencer's regex code, giftoppm, and on Linux and macOS NetBSD code,
+  Info-ZIP code, TclX code and nanosvg). Each text is taken from
+  `Doc/license.rst` at the shipped version, the upstream license file, or the
+  code's own header.
+  The Windows installer job in `.github/workflows/build.yml` runs the same step
+  on its payload.
+  `test/test_python_notices.py` pins the generator and its wiring.
 - **Self-containment verified** — the build script runs
   `PYTHONNOUSERSITE=1 bin/python3.12 -s -P -m kiro_crew --version` (the
   launcher's exact argv) followed by
@@ -849,7 +939,10 @@ restart first proves again that the same pid is still the orphan on the port
 through this decision), then runs `kirocrew stop --port <port>`, the command
 the other warning names. It has no `--expect-pid`, which needs a pidfd macOS
 does not have; the CLI still signals only a Kiro Crew listener on that port
-and refuses a gateway the desktop app runs. The shell then waits for the port
+and refuses a gateway the desktop app runs. While that gateway reports a worktree
+removal or a cutover's writes in progress, the CLI stops nothing and exits 75
+([cli](../system-specs/modules/cli.md) → Stop Command), which the shell treats as a
+stop that left the orphan on the port. The shell then waits for the port
 to clear and for the old process to exit, and starts the bundled backend. A
 stop that leaves the orphan on the port surfaces the start-failure dialog,
 naming its pid. Unknown owners, remote tunnels, separate CLI installs, same or
@@ -993,7 +1086,7 @@ Settings > WakaTime's **Connect with WakaTime** rides the same gate.
 `window.wakatimeConnectAPI.openInBrowser()` takes no argument and invokes
 `wakatime:open-in-browser`, which runs the three checks above (a refusal rejects
 and opens nothing) and then hands one fixed URL to `shell.openExternal`: the
-window's own dashboard origin plus `/settings/overview?view=wakatime`, built in
+window's own dashboard origin plus `/settings/usage?view=wakatime`, built in
 the main process. It answers `true` when the OS took the URL and `false`, with
 one log line, when it did not. The sign-in then finishes in the system browser,
 because the WakaTime callback needs the state cookie of the browser that
@@ -1295,7 +1388,11 @@ call the gateway's `POST /api/restart`: that replaces the process in place with
 `os.execv`, so on macOS and Linux the port is down while the pid stays, and the
 liveness monitor reads a rebind slower than its six missed probes as a wedge
 and kills it; on Windows the exec starts a new process and exits the old one,
-so the app loses its child and no longer stops the gateway on quit. A restart
+so the app loses its child and no longer stops the gateway on quit. Before it
+stops anything the page reads `GET /api/restart`, which restarts nothing: while
+work is running it shows the same "Work is still running" dialog, with the work
+named, as every other restart control, and the app restarts only on "Restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
 through the app ends turns that are mid-reply the way quitting does; they keep
 their Resume button.
 
@@ -1418,6 +1515,20 @@ rail control is to leave focus mode first, with the toggle chord (Alt+Shift+M
 by default, rebindable on the shortcuts page) or this View menu item. While
 keyboard shortcuts are switched off the chord is dead, so the hidden chrome
 is not made inert and Tab still reveals it.
+The View submenu also holds a **Content Text Size** ladder of three radio items,
+Small, Medium and Large (12, 16 and 20 px; `text-size.js:TEXT_SIZE_TIERS`). A pick
+sets Chromium's default font size in every open dashboard window at once
+(`runtime/window/chrome.js:setFontSize`) and is saved as
+`displayPreferences.fontSize`, which seeds each new window's `defaultFontSize`.
+Only text whose CSS gives it no size, or a size in rem, moves; text pinned in px,
+spacing, the built-in terminal and the embedded browser panel stay as they are.
+A stored value that is not on the ladder is left in place and read as 16 px.
+The system-wide summon hotkey (`global-hotkey.js`) is set, changed or cleared
+in Settings → Shortcuts: the row records the next chord and the shell binds it
+at once over IPC (`setGlobalHotkey`), with no restart. It is stored as
+`globalHotkey` in the desktop store; a fresh install starts with it off (`""`),
+and a chord that cannot be bound falls back to the platform default
+(Cmd+Shift+K on macOS, Alt+Shift+K elsewhere).
 When a remote crew is connected, the instance switcher shares the same bounded
 left region as the menu: it is a single trigger naming the crew on screen (see
 InstanceTabBar's SwitcherMenu), not a row of per-crew tabs, so it costs constant
@@ -1496,7 +1607,7 @@ control the band covers is an in-page bubble
 browser tab shows a `title` normally, so only a native window shows the
 difference.
 
-**On macOS and Windows the band alone cannot keep the bar draggable.** Because
+**On macOS, Windows and frameless Linux the band alone cannot keep the bar draggable.** Because
 the band is prepended, every later `no-drag` rectangle that reaches into it
 wins, including ones nobody can see there: a theme pack's decoration iframes
 (the exemption list covers every `iframe`, and a pack's top-bar strip and
@@ -1508,7 +1619,9 @@ move or zoom the window. So whenever the local header is on screen, docked or
 peeked in focus mode, `App.tsx` also renders `.host-drag-strip` divs over the
 band's control-free gaps, painted after everything else. On Windows the band
 they cover stops at the zoom-aware `--mc-win-drag-reserve` (falling back to
-`WIN_CAPTION_OVERLAY_WIDTH`), so no strip reaches the caption buttons. Being last, a strip would also turn any other surface's
+`WIN_CAPTION_OVERLAY_WIDTH`), and on frameless Linux at
+`LINUX_CAPTION_CONTROLS_WIDTH` (108px, the band's own inset), so no strip
+reaches the caption buttons. Being last, a strip would also turn any other surface's
 control in the band into a window drag (the phone nav drawer, the image
 viewer's toolbar, an in-place notice), so the gaps come from
 `computeTitleBandDragGaps` in
@@ -1655,6 +1768,17 @@ graceful, pre-update and tree-kill stops), `reconnect.js` (the liveness
 recoveries that reconnect to an external or adopted gateway instead of killing
 it), and `user-restart.js` (Settings → About's Restart gateway).
 
+The incumbent snapshot (`snapshotGatewayPortPids`) names the port's listener
+pids, or `null` when it cannot. Its callers refuse on `null`, among them the
+proven Windows home-gateway check in `holder-decision.js` and the manual-quit
+takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
+through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
+or failed run does not decide; a run that names no listener is not retried, and
+two failed runs still give `null`. The local-token mint in `token-sources.js`
+reads the port through `mintPortPids`: on Windows that is its own two attempts
+of 5 s, which reject with how the last one failed, and on macOS and Linux it is
+this snapshot.
+
 - Ensures `KIROCREW_HOME` (default `~/.kiro/crew`, overridable via the
   `KIROCREW_HOME` env var) exists, then spawns the backend with
   `["gateway", "--no-open"]`. If a real pre-move `~/.kirocrew` directory exists,
@@ -1691,7 +1815,11 @@ it), and `user-restart.js` (Settings → About's Restart gateway).
 - [`window-lifecycle.js`](../../website/electron/window-lifecycle.js) hides the
   app to the tray on window close, or quits through the same path as the Quit
   menu item when the user chose that (`closeAction` in the app's own config,
-  decided by [`close-action.js`](../../website/electron/close-action.js)), and
+  decided by [`close-action.js`](../../website/electron/close-action.js)), shows
+  a one-time notice on the first such hide and words the tray quit item so it
+  names the background sessions that stop with a gateway the app started,
+  rebuilt whenever the supervisor's spawned child starts or goes away (both in
+  [`close-hide-notice.js`](../../website/electron/close-hide-notice.js)), and
   creates or removes the tray icon to match `showTrayIcon` (decided by
   [`tray-icon.js`](../../website/electron/tray-icon.js), which keeps the icon on
   Windows and Linux while the close button hides the window), and hides a
@@ -1707,6 +1835,21 @@ it), and `user-restart.js` (Settings → About's Restart gateway).
   `kirocrew gateway` command gets SIGTERM, then SIGKILL after a grace window.
   Identity is re-read before each signal, so a recycled pid or a `kirocrew mcp-*`
   child is never signalled.
+- The liveness monitor's wedge kill (`killGatewayProcessTree` in
+  `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
+  gateway child this app spawned without reading its command line first: the
+  child is still alive and the app holds its handle, so its pid cannot have
+  been reused, and a read that times out on a busy machine must not shrink the
+  tree kill to the parent alone. Every other Windows kill (a port holder, an
+  adopted gateway, the graceful stop's bounded tree kill) still goes through
+  `windowsTaskkill`, which refuses unless the command line is trusted. When the
+  graceful stop's tree kill rejects, the launch log gets `gateway tree kill
+  failed for pid=<pid>: <code>; falling back to a single-pid kill` before that
+  kill, which can leave the gateway's children running. `<code>` is taskkill's
+  exit code, its spawn error code, the signal its own 5 second bound sent, or
+  `refused` when `windowsTaskkill` refused before running taskkill; never the
+  error's message, which carries taskkill's path and output. Pinned by
+  `website/electron/test/gateway-stop.test.js`.
 - When the other release family's app (Kiro Crew vs Kiro Crew Nightly) holds the
   port, macOS
   offers **Quit <other> & Continue**. When the holder is that family's macOS
@@ -2102,8 +2245,16 @@ updater off, no metadata and nothing to run. Packagers that want the managed
 commands honored must install the resources directory root-owned.
 
 On the managed path the app treats a `checkCommand` that exits 0 and prints a
-version as an available update. **`updateCommand` runs only on the user's quit,
-never while the app runs** (the rulings are in
+version newer than the running app as an available update. The command prints
+the bare version alone, and exits non-zero once the install is current. A
+printed version equal to or older than the running one also reads as up to date,
+so the build already installed is not offered, but the re-check after an apply
+(below) reads that output as an install that did not change. A version
+`isNewerVersion` cannot rank, or a line that is more than a bare version
+(`kirocrew 0.13.0.12`), is still offered. That comparison reads an edition
+shell's `0.13.0-11` stamp as the four-part build `0.13.0.11`.
+**`updateCommand` runs only on the user's quit, never while the app runs** (the
+rulings are in
 the 2026-11-10 decision "updates never restart a running gateway"):
 
 - **A click arms.** `install()` (the Install button, the "Restart to update"
@@ -2149,7 +2300,8 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `app.exit` is the only exit. The feed lane holds quits for its gateway stop
   the same way. Pinned by `website/electron/test/update-second-quit-keeps-apply.test.js`.
 - **An apply the quit left behind is finished at the next app start.** If the
-  quit-time apply was interrupted or failed, the arm stays. The next start runs
+  quit-time apply was interrupted or failed, or a Windows session end left the
+  update unapplied, the arm stays. The next start runs
   it in Electron main (`startup-apply.js`) before the gateway spawns and before
   the main window opens, clears the arm, and relaunches once into the new bundle.
   While the update command runs, the boot splash shows in its own window
@@ -2210,12 +2362,20 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   failure the app records and shows says the same (a timeout reads `timed out
   after 30 minutes`): a timeout is never reported as `exited 1`. The output text itself is not logged, because an update tool can
   print credential URLs or tokens. `checkCommand` runs log no such lines, so
-  the 30 second poll stays quiet. Pinned by
+  the 30 second poll stays quiet. On Windows a timeout ends the command's
+  process tree with `taskkill /T /F`; when taskkill fails or cannot start,
+  `[update] managed command tree kill failed: <code>; single kill used` is
+  written first, for a check run too, and the single kill that follows ends
+  `cmd.exe` alone. `<code>` is taskkill's exit code, its spawn error code or
+  the signal its own 10 second bound sent, never its message or output. Pinned by
   `test/managed-apply-log.test.js`.
 
 Windows shutdown, restart and sign-out end the app without a quit, so on Windows
-the app shows a "Kiro Crew update ready" notice at session end instead, telling
-the user to quit from the tray to install. It never runs `updateCommand` then:
+the app shows a "Kiro Crew update ready" notice at session end instead. For an
+armed update (Install, or an arm adopted from the dashboard), it says Kiro Crew
+tries to install it when it next starts (the start-time apply above), or that a
+tray quit installs it now; for a found update that was not armed, it tells the
+user to quit from the tray to install. It never runs `updateCommand` then:
 Windows gives the app a few seconds, and an apply cut short can leave a
 half-installed app. The notice appears only while a quit would apply an update,
 and not once an install has started.

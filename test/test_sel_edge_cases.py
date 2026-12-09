@@ -26,12 +26,10 @@ from kiro_crew import sel_rotation
 from kiro_crew.sel import SecurityEventLog
 from kiro_crew.testing.clock import ManualClock
 
-# ─────────────────────────────────────────────────────────────────────────
 # Edge-case tests — paths the baseline coverage push doesn't exercise:
 # HMAC-tamper vs chain-break detection, the 4 KB-boundary backward scan
 # in ``_read_last_hash``, redaction of forwarded callback payloads, and
 # robustness paths around malformed/blank lines in the on-disk JSONL.
-# ─────────────────────────────────────────────────────────────────────────
 
 
 class TestSecurityEventDataclass:

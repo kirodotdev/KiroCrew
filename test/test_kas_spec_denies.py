@@ -63,7 +63,7 @@ def _shell(command: str) -> AcpEvent:
     )
 
 
-def _write(path: Path) -> AcpEvent:
+def _write(path: Path | str) -> AcpEvent:
     return _kas_builtin_flow(
         "fs_write", title="Write", kind="edit", raw_input={"path": str(path), "content": "x"}
     )
@@ -253,13 +253,13 @@ def test_a_deny_kas_carries_records_nothing() -> None:
 
 
 def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
-    """``a|b`` is outside what Crew reads as wide as kiro-cli: it refuses nothing, as
-    before, and the notice names it as not refused. The readable entry beside it
-    still refuses, and is not named."""
+    """A repeated alternation is outside what Crew reads as wide as kiro-cli and
+    has no glob: it refuses nothing, as before, and the notice names it as not
+    refused. The readable entry beside it still refuses, and is not named."""
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
     spec = {
-        "toolsSettings": {"shell": {"deniedCommands": ["curl|wget", r"docker\s+push.*"]}},
+        "toolsSettings": {"shell": {"deniedCommands": ["(curl|wget)+", r"docker\s+push.*"]}},
     }
     out, grant = _project(**spec)
     assert grant is not None and grant.denied_commands == (r"docker\s+push.*",)
@@ -270,11 +270,11 @@ def test_an_unreadable_uncarried_deny_refuses_nothing_and_is_named() -> None:
     )
     decoded = [json.loads(item)["deniedCommand"] for item in lost]
     assert {(item["entry"], item["conditional"]) for item in decoded} == {
-        ("curl|wget", False),
+        ("(curl|wget)+", False),
         (r"docker\s+push.*", True),
     }
     notice = spec_keys_notice("a", lost)
-    assert "curl|wget" in notice and "is not refused" in notice
+    assert "(curl|wget)+" in notice and "is not refused" in notice
     assert "It does not judge any other command" in notice
     assert "a newline, a trailing &, a tab, a ( ) group" in notice
     assert "so such a command runs without a refusal." in notice
@@ -321,7 +321,7 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
     """``git push.*$`` reaches KAS as ``git push*``; only the entry neither KAS nor
     the gate enforces may be named."""
     spec = {
-        "toolsSettings": {"shell": {"deniedCommands": ["git push.*$", "curl|wget"]}},
+        "toolsSettings": {"shell": {"deniedCommands": ["git push.*$", "(curl|wget)+"]}},
     }
     lost = kas_agents.spec_keys_without_carrier(
         {"name": "a", **spec}, translates_tools_settings=True
@@ -329,7 +329,7 @@ def test_a_carried_dollar_anchored_deny_is_not_named_beside_an_uncarried_one() -
     assert len(lost) == 1
     item = json.loads(lost[0])["deniedCommand"]
     assert item["key"] == "toolsSettings.shell.deniedCommands"
-    assert item["entry"] == "curl|wget" and item["conditional"] is False
+    assert item["entry"] == "(curl|wget)+" and item["conditional"] is False
 
 
 def test_readable_entries_past_the_bound_are_named_as_not_refused() -> None:
@@ -372,6 +372,9 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     notice = spec_keys_notice("a", lost)
     assert "no effect" not in notice and "is not refused" not in notice
     assert "refuses a plain command they name, and each command of a plain chain" in notice
+    assert "a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [[ in a chain" in (
+        notice
+    )
 
 
 @pytest.mark.parametrize(
@@ -379,6 +382,10 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     [
         ("cd app && docker push x", True),
         ("ls; docker push x", True),
+        ("cd D:/app && docker push x", True),
+        ("cd D:\\app && docker push x", False),
+        ("cd café && docker push x", False),
+        ("ls --% && docker push x", False),
         ("echo $(docker push x)", False),
         ("echo `docker push x`", False),
         ("docker push x > out", False),
@@ -518,6 +525,52 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
     spec["toolsSettings"]["write"]["deniedPaths"] = ["secret/**"]
     out, grant = _project("", **spec)
     assert grant is None
+
+
+_windows_only = pytest.mark.skipif(
+    sys.platform != "win32", reason="the local-drive alias fold is identity off Windows"
+)
+
+
+def _alias(prefix: str, path: Path) -> str:
+    """*path* spelled with a Windows local-drive alias *prefix* (``//?/`` with ``/``)."""
+    return prefix + (str(path).replace("\\", "/") if prefix == "//?/" else str(path))
+
+
+@_windows_only
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\.\\", "//?/"])
+def test_an_alias_of_a_write_a_deny_covers_is_refused_on_windows(
+    tmp_path: Path, prefix: str
+) -> None:
+    """``\\\\?\\C:\\...``, ``\\\\.\\C:\\...`` and ``//?/C:/...`` open the plain file, so
+    a deny that covers the plain spelling refuses each of them."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
+    target = _alias(prefix, tmp_path / "autopilot" / "secret" / "key.txt")
+    verdict = _judge(_write(target), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+@pytest.mark.parametrize(
+    "target",
+    [
+        lambda t: "\\\\?\\" + str(t / "autopilot" / "run-report.md"),
+        lambda t: "\\\\?\\" + str(t / "autopilot" / "secret" / "key.txt."),
+        lambda t: "\\\\?\\UNC\\server\\share\\autopilot\\secret\\key.txt",
+    ],
+    ids=["no-deny-covers-it", "trailing-dot", "verbatim-unc"],
+)
+def test_an_alias_whose_plain_spelling_no_deny_covers_is_not_refused_or_granted_on_windows(
+    tmp_path: Path, target: Any
+) -> None:
+    """An alias whose plain spelling no deny covers, a name only the verbatim spelling
+    reaches, and a UNC target are not refused by the deny, and the grant does not
+    answer them either."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
+    verdict = _judge(_write(target(tmp_path)), out, grant)
+    assert verdict.tier != "spec-denies" and verdict.action != TOOL_AUTO_APPROVE
 
 
 # ── plumbing ──────────────────────────────────────────────────────────────────

@@ -132,7 +132,8 @@ jobs:
       # is the two-dot `<merge-base>..<tip>`. A two-dot diff compares two trees
       # and needs no history, and it is the same diff the three-dot range gave
       # on a full clone.
-      #   pr          merge-base of base.sha and the PR head (committed evidence)
+      #   pr          merge-base of the base tip (`base_tip`) and the PR head
+      #               (committed evidence)
       #   patch_base  the merge ref's first parent, which is its own merge-base
       #               with it; where the checkout is not a merge commit, the
       #               merge-base of base.sha and the checkout
@@ -146,12 +147,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           # The base-owned redactor is staged from this commit.
           need "$BASE_SHA"
           need "$HEAD_SHA"
-          pr="$(merge_base "$BASE_SHA" "$HEAD_SHA")"
+          base="$(base_tip "$BASE_SHA")"
+          pr="$(merge_base "$base" "$HEAD_SHA")"
           need "$pr"
           if git rev-parse -q --verify HEAD^2 >/dev/null; then
             patch_base="$(git rev-parse HEAD^1)"
@@ -163,7 +165,7 @@ jobs:
             echo "pr=$pr"
             echo "patch_base=$patch_base"
           } >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and $HEAD_SHA: $pr; patch base: $patch_base"
+          echo "merge-base of $base and $HEAD_SHA: $pr; patch base: $patch_base"
 
       - name: Resolve human override
         if: github.event.pull_request.head.repo.full_name == github.repository
@@ -249,8 +251,8 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          # The listing runs from the merge-base of base.sha and this head,
-          # the commit the three-dot `BASE_SHA...HEAD_SHA` range diffed from.
+          # The listing runs from the merge-base of the base tip and this
+          # head, the commit a three-dot `<base tip>...HEAD_SHA` diffs from.
           MERGE_BASE: ${{ steps.merge_base.outputs.pr }}
           # The revision the committed media is listed against and read AT.
           # The checkout is the pull request's merge ref, whose second parent
@@ -393,10 +395,33 @@ jobs:
           # falls back to it only where the checkout is not a merge commit and
           # has no parent to read the base from.
           BASE: ${{ steps.merge_base.outputs.patch_base }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
           set -uo pipefail
-          git diff --no-color "$BASE..HEAD" > "$PATCH"
+          # The base-owned builder omits whole-file deletion bodies, run from its
+          # base blob, never this checkout; the cap below applies to its output.
+          # See docs/ci/ci-and-reviews.md, "The diff a review lane reads".
+          builder=.github/scripts/review_diff.py
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $builder; failing closed."
+            exit 1
+          elif [ -n "$listed" ]; then
+            staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
+            git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$BASE..HEAD" > "$PATCH" \
+              || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
+          else
+            echo "::warning::$builder is absent on the base commit ($BASE_SHA); reviewing the raw diff (bootstrap for the pull request that introduces it)."
+            if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
+              git --attr-source="$BASE_SHA" diff --no-color "$BASE..HEAD" > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            else
+              echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
+              git diff --no-color "$BASE..HEAD" --text --no-textconv --no-ext-diff > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            fi
+          fi
           if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
             echo "::error::diff exceeds 1 MB; failing closed (split the PR)."
             exit 1

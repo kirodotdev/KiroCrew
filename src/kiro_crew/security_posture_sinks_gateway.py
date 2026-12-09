@@ -276,7 +276,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "with a longer reach than an egress response, not a lesser one. Every "
         "body passes the shared credential chain (inside URLs too) in the "
         "emitter rather than at its call sites, so a new call site cannot forget, "
-        "and a redaction that fails writes the empty string instead of the input.",
+        "and a redaction that fails writes the empty string instead of the input. "
+        "An app's own entries (`apps/chat_slot_crew_log.py`) pass the same chain over "
+        "every key and value of their `data`, through `_safe_work_value`, before "
+        "they are sized and queued.",
     ),
     (
         "Live browser metadata broadcasts",
@@ -296,11 +299,11 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "fence-neutralized and capped, before it leaves the op route.",
     ),
     (
-        "Browser sign-in completion",
-        "browser_harness/sign_in.py",
-        "The page URL a provider's sign-in completion lands on, the only part of it the "
-        "agent sees, passes the exfiltration-URL and credential redactors before it is "
-        "returned or written to the step label.",
+        "Browser per-origin sign-in",
+        "browser_harness/sign_in_guard.py",
+        "A provider's sign-in outcome reaches the agent as the site's host, a fixed "
+        "reason code and a note; the provider's own message passes the exfiltration-URL "
+        "and credential redactors whole before it is cut to 200 printable characters.",
     ),
     (
         "Browser action change reports",
@@ -353,6 +356,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Record detail, correction previews, and bulk operation results served to "
         "the memory editor. Nested fields pass through the shared credential "
         "chain (inside URLs too) before reaching the browser.",
+    ),
+    (
+        "Memory graph activity frames",
+        "memory_graph_activity.py",
+        "The memory_activity frame sent to owner dashboard sockets when memories "
+        "are read: store, kind, time and up to 64 memory ids, never memory text. "
+        "Each id passes through the graph routes' own id redaction before the frame "
+        "is broadcast.",
     ),
     (
         "Member memory recall and copy responses",
@@ -527,19 +538,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "chain (inside URLs too) at the source, before it is put on an `Identity`.",
     ),
     (
-        "Azure DevOps comment bodies",
-        "apps/builtins/issue_radar/backend/azure_client_writes.py",
-        "The text Issue Radar posts as a work-item or pull-request comment on Azure "
-        "DevOps. A comment body is frequently model-authored -- a crew's reply, or an "
-        "AI summary the user accepted -- and publishing it is irreversible: it lands "
-        "somewhere public and permanent on the customer's own organization, so a "
-        "credential, inside a URL or not, cannot be walked back. `_comment_text` "
-        "therefore runs the two-pass chain at the client, immediately before the body "
-        "reaches `az devops invoke`, rather than trusting each caller to have "
-        "redacted; the crew path already redacts and loses nothing, because both "
-        "passes are idempotent.",
-    ),
-    (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
@@ -673,14 +671,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "output-boundary reason as the sibling subagent-task text.",
     ),
     (
-        "Mochi notify + pin egress",
-        "apps/builtins/mochi/hooks.py",
-        "Agent-authored notify text (perform_pet_action summary/chatMessage) crosses to "
-        "the browser via the `mochi:notify` broadcast and the chat push; `redact_tree` "
-        "scrubs credentials, inside URLs too, before publish, the same "
-        "output-boundary reason as the app plan/activity-log sinks.",
-    ),
-    (
         "Session transfer bundle",
         "dashboard/session_transfer.py",
         "Transcript content copied to another Kiro Crew instance over an Instances "
@@ -734,27 +724,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "code identifiers and shortened paths, but the artifact exists to be sent "
         "to a maintainer, and py-spy's raw output embeds absolute paths from the "
         "target process — so it is an egress boundary, redacted on the way out.",
-    ),
-    (
-        "md-notebook error middleware",
-        "apps/builtins/md_notebook/server_http.py",
-        "Every md-notebook API error body. Handlers drive git and filesystem work "
-        "over caller-supplied vault URLs, ids and note paths, so an unmodeled "
-        "exception carries absolute paths and git stderr; `_safe_error` scrubs "
-        "credentials (inside URLs too) and host paths before the JSON reaches the "
-        "browser — the same output-boundary reason as the dashboard error sinks.",
-    ),
-    (
-        "Issue Radar provider CLI stderr",
-        "apps/builtins/issue_radar/backend/errors.py",
-        "`gh`/`glab` stderr quoted into provider exception messages, which the "
-        "issue-radar routes return in their error bodies and the frontend renders "
-        "verbatim. `sanitize_cli_stderr` runs only the host-path pass plus a "
-        "private-host filter, not the credential scanner: both CLIs take their "
-        "token from the environment rather than argv and neither echoes it, so host "
-        "topology is the disclosure risk here. The actionable phrasing (auth, "
-        "not-found, 403, timeout) is deliberately preserved so the user can "
-        "self-diagnose.",
     ),
     (
         "Auto-Improvement fallback tool audit",
@@ -988,6 +957,64 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Streamed and non-streamed completions served to third-party clients.",
     ),
     (
+        "Crew API responses",
+        "dashboard/crew_api_responses.py",
+        "The reply text and the failure reason of a POST /v1/responses turn, redacted "
+        "before the answer leaves. `metadata`, the model name and the names of ignored "
+        "fields go back as the caller sent them. The turn's record holds that answer, "
+        "with the same fields as sent, and each input text is redacted here before "
+        "it is written to the record.",
+    ),
+    (
+        "Crew API response read-back",
+        "dashboard/crew_api_response_reads.py",
+        "The reply text, the failure reason and the input texts of a kept POST "
+        "/v1/responses turn, served again by GET /v1/responses/{response_id} and its "
+        "input_items. Each is redacted again with the route's _redact on its way out; "
+        "a record file that is not the one shape the store writes is not served, and "
+        "in that shape every other field is a fixed value or one of the three sent "
+        "back as they are. No stream event is kept: a stream's events are made again "
+        "from the redacted answer, and from the kept text of its deltas only when "
+        "that redaction changes nothing in them, judged joined. `metadata`, the "
+        "model name and the names of ignored fields go back as the owner sent them.",
+    ),
+    (
+        "Crew API conversation history",
+        "dashboard/crew_api_conversation_lists.py",
+        "The input texts and the reply text of each kept turn of a conversation, "
+        "served by GET /v1/conversations/{conversation_id}/items. Each is redacted "
+        "again with the route's _redact on its way out, as a turn read back is. A "
+        "turn's failure reason is not served here.",
+    ),
+    (
+        "Crew API artifact comments",
+        "dashboard/crew_api_artifact_comments.py",
+        "The text of each comment on an artifact, served by GET "
+        "/v1/crew/artifacts/{artifact_id}/comments and in the answer to its POST, "
+        "redacted with the route's _redact (the exfiltration-URL scanner, then the "
+        "credential scanner, as the dashboard's own comment list runs them) on its way out. A comment posted through the route is redacted before "
+        "it is stored. The author's login goes to the machine owner alone; an app "
+        "gets the author's kind.",
+    ),
+    (
+        "Crew API response stream",
+        "dashboard/crew_api_response_stream.py",
+        "The text deltas of a streamed POST /v1/responses turn pass through "
+        "StreamRedactor with the route's _redact before they leave. Its final text "
+        "is the concatenation of those deltas, including on failure. Held text is "
+        "redacted at the turn's end; oversized sensitive runs are replaced and their "
+        "continuations discarded. Approved links' token values are redacted too.",
+    ),
+    (
+        "Crew API chat list",
+        "dashboard/crew_api_chat_rows.py",
+        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
+        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
+        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "gets null. Every other field of a row is an id, a time, a model name or a fixed "
+        "value, never text written in the chat.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "
@@ -1096,6 +1123,24 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "cut to 200 characters.",
     ),
     (
+        "Managed-environment failed step output",
+        "managed_env/engine.py",
+        "What a managed environment printed in a launch step that failed, kept before "
+        "the environment is deleted: its last 20 lines go to the gateway log, and the "
+        "first and last line that names a cause, each cut to 120 characters, to the "
+        "launch error the dashboard shows. Both pass the exfiltration-URL and "
+        "credential redactors first.",
+    ),
+    (
+        "Failed launch log on the launch card",
+        "cloud/launch_failure_log.py",
+        "What a machine printed before a launch that did not start removed it, kept "
+        "on the launch job and shown on the failed launch card behind Show log: the "
+        "credential redactors run over the whole text, the user name in a home path "
+        "becomes ~, and only the last 60 lines of at most 400 characters are kept. "
+        "When redaction cannot run, the text is withheld.",
+    ),
+    (
         "Browser page text handed to an app",
         "apps/browser_page_port.py",
         "Every string `ctx.browser.page(slot)` returns to an app's backend: the page "
@@ -1113,5 +1158,114 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "URLs too, before the name is cut to 64 characters; a host whose "
         "policy cannot be composed lists no name. The CLI repeats it on what "
         "it prints.",
+    ),
+    (
+        "A chat's history search results",
+        "dashboard/chat_history_search.py",
+        "The excerpt each search hit shows in the browser, cut from a transcript "
+        "row. The row's text passes both redactors (exfiltration URLs and "
+        "credentials) whole before URLs are shortened and the excerpt is cut, so "
+        "a credential inside a long URL never reaches the excerpt.",
+    ),
+    (
+        "An app's sandboxed child output",
+        "apps/backend_sdk/children.py",
+        "Each line a long-lived sandboxed child writes to stdout or stderr, on its way to "
+        "the app that started it (App Kit seam level 29). Each pipe is decoded and passed "
+        "through `StreamRedactor` over the active credential policy (`redact_via_context`, "
+        "both scanners) under `always_scan`, so a credential split across reads is masked "
+        "whole. Output the pass cannot redact is dropped and the child stopped.",
+    ),
+    (
+        "An app's gh output",
+        "apps/github_cli_sdk.py",
+        "The stdout and stderr of a gh command the gateway ran for an app through "
+        "`ctx.github_cli` (App Kit seam level 32), on their way to the app. Both are "
+        "passed through `redact_via_context` (both scanners) under `always_scan`, so a "
+        "token gh printed is replaced before the app reads it. The token itself is never "
+        "in the app's environment: the gateway spawns gh and passes the app no env.",
+    ),
+    (
+        "An app's AWS CLI output",
+        "apps/aws_cli_sdk.py",
+        "The stdout and stderr of each AWS CLI call an app runs through `ctx.aws_cli`, on "
+        "their way to the app (App Kit seam level 33). Both pass `security.redact` before "
+        "the app reads them and are withheld when it cannot run; the one exception is "
+        "`s3 presign`'s stdout, the signed share link the app asked for.",
+    ),
+    (
+        "An app's workflow runs",
+        "apps/workflows_sdk.py",
+        "The status, events and result of a Dynamic Workflow run an app started through "
+        "`ctx.workflows` (App Kit seam level 35), and a refused start's reason, on their "
+        "way to the app. Each is a detached copy passed through the workflow routes' own "
+        "`_redact_obj` (exfiltration URLs and credentials, mapping keys included) under "
+        "`always_scan`, so agent output a step returned is masked before the app reads it.",
+    ),
+    (
+        "An app's agent turn replies",
+        "apps/agent_turn_sdk.py",
+        "The reply text an app's agent turn hands back to the app, from `ctx.turns.run` and "
+        "`ctx.turns.run_oneshot` (App Kit seam level 2). The whole reply passes "
+        "`redacted_for_app` in a worker thread, the app pass the gh output takes too: the "
+        "active credential policy, both scanners, under `always_scan`, so a secret the model "
+        "repeats from a file or a tool result is masked before the app reads it.",
+    ),
+    (
+        "A pooled agent turn's tool titles",
+        "apps/agent_turn_pool.py",
+        "The title of each tool an app's pooled agent turn calls, on its way to the app's "
+        "event callback (App Kit seam level 38). The whole title passes `redacted_for_app`, the "
+        "app pass the replies take (`redact_via_context`, both scanners, under `always_scan`), and "
+        "only then is it cut to 200 characters, so a credential the cut would split is "
+        "still masked. The tool's input and output never reach the callback.",
+    ),
+    (
+        "A session's first title, to the app whose row created it",
+        "dashboard/app_title_notice.py",
+        "The first automatic title of a session an app's Sessions New row created, on its way "
+        "to the app's `on_session_title_ready` hook. Titling runs inside the chat output seam, "
+        "where the owner's redaction switch can stand the chat pass down, so the title passes "
+        "`redacted_for_app` in a worker thread (both scanners, under `always_scan`) before the "
+        "hook is called. The row id and the session's project directory go with it; no "
+        "message of the session does.",
+    ),
+    (
+        "An app's host export archives",
+        "apps/host_exports_sdk.py",
+        "The archives the gateway builds for an app through `ctx.host_exports` (App Kit seam "
+        "level 41) and writes into the app's own `exports` folder. The data-home snapshot "
+        "goes through the snapshot format's own egress pass (`snapshot.redacted_bundle_copy`) "
+        "under the app's credential policy; each chat or kiro-cli session file is read as "
+        "UTF-8 and passed through `redacted_for_app` before it is archived, and a member name "
+        "that pass would change is left out. A pass that cannot complete refuses the export, "
+        "and a refusal's message is masked the same way before the app reads it.",
+    ),
+    (
+        "An app's copy of kiro-cli's conversation tables",
+        "apps/host_export_conversations.py",
+        "kiro-cli's conversation tables the gateway adds to an app's sessions export through "
+        "`ctx.host_exports` (App Kit seam level 41): two allowlisted tables read read-only "
+        "into a fresh database, every text cell passed through `redacted_for_app` and bounded "
+        "before it is written, under core's own credential-read audit row. A cell the pass "
+        "cannot redact, or an audit row that cannot be recorded, drops the tables.",
+    ),
+    (
+        "A Bot's held limits on its Profile tab",
+        "mate_held_rules.py",
+        "The stored text of each limit a Bot's move held for a person, on its way "
+        "to the Bot's Profile tab. The text can quote an old permission rule's "
+        "match, so each one passes the "
+        "exfiltration-URL and credential redactors (`redact`) before it leaves the "
+        "record, and a release compares the list it was sent with that same view.",
+    ),
+    (
+        "A relayed remote pane's reads",
+        "dashboard/instance_pane_body_redaction.py",
+        "Every text and JSON body the pane relay and its doc relay return from a remote "
+        "crew, on its way to the capability holder's browser. Only the credential "
+        "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
+        "the body is the remote's own read, not model output carrying a link; binary "
+        "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
 )

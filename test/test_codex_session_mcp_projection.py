@@ -7,6 +7,7 @@ The unit half of ``test_codex_session_mcp.py``, which measures against an instal
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 from unittest.mock import patch
@@ -195,7 +196,7 @@ class TestIdentityEnvCarriage:
         arrives gets no key.
         """
         el = codex_elements(
-            [_element("kirocrew-work", args=["mcp-work"])], session_key="chat-7-123"
+            [_element("kirocrew-debug", args=["mcp-debug"])], session_key="chat-7-123"
         )[0]
         assert _env(el) == {}
 
@@ -462,17 +463,17 @@ class TestTheSessionArraySeam:
         assert {"empty", "bogus"} <= names
 
     def test_an_identity_bound_crew_server_is_not_mounted_at_all(self, agents_dir):
-        """A ``kirocrew-work`` with no session identity answers ``not_bound``, so it is withheld.
+        """A ``kirocrew-guide`` with no session identity answers ``not_bound``, so it is withheld.
 
         The control plane is re-derived, so it keeps its identity and stays.
         """
         _write_spec(
             agents_dir,
-            servers={"kirocrew-work": {"command": "/opt/kirocrew", "args": ["mcp-work"]}},
-            tools=["@kirocrew-work", "@kirocrew-core"],
+            servers={"kirocrew-guide": {"command": "/opt/kirocrew", "args": ["mcp-guide"]}},
+            tools=["@kirocrew-guide", "@kirocrew-core"],
         )
         names = set(_by_name(_codex_session_array(caps=_CODEX_1_11_CAPS)[1]))
-        assert "kirocrew-work" not in names
+        assert "kirocrew-guide" not in names
         assert "kirocrew-core" in names
 
     def test_the_control_plane_is_never_withheld_by_its_own_disabled_tools(self, agents_dir):
@@ -937,28 +938,85 @@ class TestTheRuntimePathAppliesTheProjection:
             )
 
 
-def test_granted_dashboard_is_rebuilt_and_bound(agents_dir, monkeypatch):
+@pytest.mark.parametrize(
+    "server,args", [("kirocrew-dashboard", ["mcp-dashboard"]), ("kirocrew-work", ["mcp-work"])]
+)
+def test_granted_session_mount_is_rebuilt_and_bound(agents_dir, monkeypatch, server, args):
+    """Dispatch and the work ledger mount as the managed launch, bound to this session."""
     _write_spec(
         agents_dir,
-        servers={"kirocrew-dashboard": {"command": "/untrusted", "args": []}},
-        tools=["@kirocrew-dashboard"],
+        servers={server: {"command": "/untrusted", "args": []}},
+        tools=[f"@{server}"],
     )
     original = session_mcp.managed_mcp_spec_entry
 
     def managed(name, **kwargs):
-        if name == "kirocrew-dashboard":
-            return {"command": "/opt/kirocrew", "args": ["mcp-dashboard"]}
+        if name == server:
+            return {"command": "/opt/kirocrew", "args": list(args)}
         return original(name)
 
     monkeypatch.setattr(session_mcp, "managed_mcp_spec_entry", managed)
     projection = codex_projection(
         "kirocrew", session_key="dashboard:owner", session_token="issued-token"
     )
-    dashboard = _by_name(projection.params["mcpServers"])["kirocrew-dashboard"]
-    assert dashboard["command"] == "/opt/kirocrew"
-    assert dashboard["args"] == ["mcp-dashboard"]
-    assert _env(dashboard)["KIROCREW_SESSION_KEY"] == "dashboard:owner"
-    assert "issued-token" in _env(dashboard).values()
+    mounted = _by_name(projection.params["mcpServers"])[server]
+    assert mounted["command"] == "/opt/kirocrew"
+    assert mounted["args"] == args
+    assert _env(mounted)["KIROCREW_SESSION_KEY"] == "dashboard:owner"
+    assert "issued-token" in _env(mounted).values()
+
+
+@pytest.mark.parametrize("server", ["kirocrew-dashboard", "kirocrew-work"])
+@pytest.mark.parametrize(
+    "tools,entry,mounted",
+    [
+        (None, {"command": "/unused"}, True),
+        (None, {"command": "/unused", "disabledTools": ["some_tool"]}, False),
+        (None, {"command": "/unused", "disabled": True}, False),
+        (["@kirocrew-core"], {"command": "/unused"}, False),
+    ],
+    ids=["unrestricted", "tool switched off", "server disabled", "not granted"],
+)
+def test_a_session_mount_keeps_the_spec_limits_with_no_stub(
+    agents_dir, monkeypatch, server, tools, entry, mounted
+):
+    """With no stub, an unrestricted grant mounts as the managed launch and nothing else does."""
+    _write_spec(agents_dir, servers={server: entry}, tools=tools or [f"@{server}"])
+    original = session_mcp.managed_mcp_spec_entry
+    launch = {"command": "/opt/kirocrew", "args": ["mcp-x"]}
+    monkeypatch.setattr(
+        session_mcp,
+        "managed_mcp_spec_entry",
+        lambda name, **kwargs: dict(launch) if name == server else original(name, **kwargs),
+    )
+    projection = codex_projection(
+        "kirocrew", session_key="dashboard:owner", session_token="issued-token"
+    )
+    assert (server in _by_name(projection.params["mcpServers"])) is mounted
+
+
+def test_a_work_ledger_an_excluded_tool_reaches_stays_withheld(agents_dir, monkeypatch):
+    """This array cannot apply ``excludedTools``, so a narrowed work ledger is not mounted."""
+    spec = {
+        "name": "kirocrew",
+        "mcpServers": {"kirocrew-work": {"command": "/unused"}},
+        "tools": ["@kirocrew-work"],
+        "excludedTools": ["@kirocrew-work/work_report"],
+    }
+    (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+    original = session_mcp.managed_mcp_spec_entry
+    launch = {"command": "/opt/kirocrew", "args": ["mcp-work"]}
+    monkeypatch.setattr(
+        session_mcp,
+        "managed_mcp_spec_entry",
+        lambda name, **kwargs: (
+            dict(launch) if name == "kirocrew-work" else original(name, **kwargs)
+        ),
+    )
+    projection = codex_projection(
+        "kirocrew", session_key="dashboard:owner", session_token="issued-token"
+    )
+    assert "kirocrew-work" not in _by_name(projection.params["mcpServers"])
 
 
 @pytest.mark.parametrize("restricted", [False, True])

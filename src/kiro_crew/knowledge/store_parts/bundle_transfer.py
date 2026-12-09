@@ -252,11 +252,6 @@ def export_all(self: KnowledgeStore, namespace: str | None = None) -> dict:
             self._serialize_item(r)
             for r in self.db.execute("SELECT * FROM items WHERE namespace = ?", (namespace,))
         ]
-        item_ids = {i["id"] for i in items}
-    else:
-        items = [self._serialize_item(r) for r in self.db.execute("SELECT * FROM items")]
-        item_ids = None
-    if item_ids is not None:
         items_subq = "SELECT id FROM items WHERE namespace = ?"
         relations = [
             dict(r)
@@ -280,6 +275,7 @@ def export_all(self: KnowledgeStore, namespace: str | None = None) -> dict:
             )
         ]
     else:
+        items = [self._serialize_item(r) for r in self.db.execute("SELECT * FROM items")]
         relations = [dict(r) for r in self.db.execute("SELECT * FROM entity_relations")]
         source_locations = [dict(r) for r in self.db.execute("SELECT * FROM source_locations")]
         mentions = [dict(r) for r in self.db.execute("SELECT * FROM mentions")]
@@ -548,7 +544,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 raise KnowledgeBundleError("'sources' repeats an id under two different uris")
             restored = src.get("sync_status")
             if not isinstance(restored, str) or not restored:
-                restored = json.loads(props_text or "{}").get("sync_status")
+                restored = props.get("sync_status")
             # A source whose scan WALKS A TREE is never restored as scannable,
             # whatever the bundle says. The allowlist above admits 'active', and a
             # bundle is untrusted input that names its own uri -- so restoring the
@@ -699,7 +695,10 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                     _validated_embedding_sig(item.get("embedding_sig")),
                     item.get("status", "active"),
                     item.get("created_at", now),
-                    now,
+                    # The exported stamp, not the import clock: ``created_at <>
+                    # updated_at`` is how dedup and the extraction backfill tell an
+                    # item the person edited, so an unedited item stays unedited.
+                    item.get("updated_at") or item.get("created_at", now),
                 ),
             )
             if cursor.rowcount > 0:
@@ -732,9 +731,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 entities_created += 1
                 inserted_entities.add(ent["id"])
                 # Same transaction as the row, like every alias writer.
-                index_entity_aliases(
-                    self.db, ent["id"], json.loads(aliases_text) if aliases_text else []
-                )
+                index_entity_aliases(self.db, ent["id"], json.loads(aliases_text))
         # Every row below points at an item by foreign key, so one naming an item
         # this import withheld has nothing to attach to. Skipping such a row keeps
         # the rest of an otherwise valid bundle: leaving it in makes the constraint

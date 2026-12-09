@@ -320,8 +320,27 @@ describe('EmbeddedInstanceTabBar relay targetOrigin', () => {
     const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
     await fireAll()
     const types = post.mock.calls.map(c => (c[0] as { type: string }).type)
-    expect(types).toEqual(expect.arrayContaining(['mc-set-crew-pin', 'mc-set-stable-order', 'mc-switch-instance']))
+    expect(types).toEqual(expect.arrayContaining(['mc-set-crew-pin', 'mc-set-stable-order', 'mc-switch-instance', 'mc-relay-crews-watched']))
     for (const call of post.mock.calls) expect(call[1]).toBe(HUB)
+  })
+
+  it('tells the hub its Remote Crews rows are being looked at each time the menu opens, and only then', async () => {
+    const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+    const store = createTestStore({
+      instances: { warm: {}, activeId: null, mru: [], unread: {}, host: model({ activeId: null }) },
+    })
+    renderWithProviders(<InstanceTabBar variant="inline" />, { store })
+    const watched = () => post.mock.calls.filter(c => (c[0] as { type: string }).type === 'mc-relay-crews-watched').length
+    expect(watched()).toBe(0)
+    await userEvent.click(screen.getByRole('button', { name: /Switch crew/i }))
+    await screen.findByRole('menuitemradio', { name: /Cloud One/ })
+    expect(watched()).toBe(1)
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: /Cloud One/ })).toBeNull())
+    expect(watched()).toBe(1)
+    await userEvent.click(screen.getByRole('button', { name: /Switch crew/i }))
+    await screen.findByRole('menuitemradio', { name: /Cloud One/ })
+    expect(watched()).toBe(2)
   })
 
   it.each([

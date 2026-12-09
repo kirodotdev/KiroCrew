@@ -17,6 +17,21 @@
 // here driveable as real role="option" nodes.
 vi.mock('@radix-ui/react-select', async () => await import('./__mocks__/@radix-ui/react-select'))
 
+// The phone-layout case flips this; every other case is a desktop window.
+const layout = vi.hoisted(() => ({ phone: false }))
+vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => layout.phone,
+}))
+
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -33,6 +48,7 @@ const BASE_DASH = {
   quick_send: false,
   session_grid: false,
   tail_fork_enabled: false,
+  fork_inherits_pin: true,
   link_previews: false,
   mcp_app_panel: false,
   folder_suggestions_enabled: true,
@@ -51,6 +67,12 @@ const BASE_MC = {
   knowledge: { embed_rate_limit: 120 },
 }
 
+const OPTIMIZER_PROMPT = vi.hoisted(() => ({
+  framing: 'Fixed framing.\n\n',
+  default_instructions: '## Rules\n1. Keep the intent.',
+  max_chars: 4000,
+}))
+
 const {
   dashboardConfigMock,
   updateDashboardConfigMock,
@@ -59,6 +81,8 @@ const {
   modelsMock,
   tipsStatusMock,
   tipsFeedbackMock,
+  optimizerInstructionsMock,
+  agentResolvedModelMock,
 } = vi.hoisted(() => ({
   dashboardConfigMock: vi.fn(),
   updateDashboardConfigMock: vi.fn(() => Promise.resolve({})),
@@ -73,6 +97,8 @@ const {
   ),
   tipsStatusMock: vi.fn(() => Promise.resolve({ enabled_config: true, opted_out: false })),
   tipsFeedbackMock: vi.fn(() => Promise.resolve({ ok: true })),
+  optimizerInstructionsMock: vi.fn(),
+  agentResolvedModelMock: vi.fn(),
 }))
 
 vi.mock('../api/client', () => ({
@@ -81,9 +107,11 @@ vi.mock('../api/client', () => ({
     updateDashboardConfig: updateDashboardConfigMock,
     kirocrewConfig: kirocrewConfigMock,
     kirocrewAgents: () => Promise.resolve({ agents: [], default_agent: 'default' }),
-    agentResolvedModel: () => Promise.resolve({ model: '', pinned: false }),
+    agentResolvedModel: agentResolvedModelMock,
     patchConfig: patchConfigMock,
     models: modelsMock,
+    // The Title instructions editor on the Sessions page loads the built-in prompt.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
     sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
     updateVoiceConfig: () => Promise.resolve({}),
@@ -98,16 +126,19 @@ vi.mock('../api/client', () => ({
       cached: 0, total: 0, downloading: null,
     }),
     featureVideoFetchAll: () => Promise.resolve({ ok: true }),
+    optimizerInstructions: optimizerInstructionsMock,
   },
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
+import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
 import { markModelsAuthRequired, markModelsDegraded } from '../providers/modelListHealth'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { resolveDefaultMemoryMode } from '../api/queryClient'
-import { MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
+import { CONTENT_WIDTH, MAX_MESSAGE_FONT_SIZE } from '../pages/chat/ChatSettings'
 import { DURABLE_PREF_KEYS } from '../lib/uiPrefs'
 import { useSettingHighlight } from '../hooks/useSettingHighlight'
 
@@ -121,16 +152,16 @@ import { createTestStore } from './helpers'
 
 const LS_KEY = 'mc-chat-config'
 
-function wrap(sub = 'transcript', opts: { onCommit?: () => void } = {}) {
+function wrap(sub = 'transcript', opts: { onCommit?: () => void; store?: ReturnType<typeof createTestStore> } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}>
-    <Provider store={createTestStore()}>
+    <Provider store={opts.store ?? createTestStore()}>
     <QueryClientProvider client={qc}>
       {/* `onRender` runs in the commit phase, after the DOM is written and before
           passive effects, so a probe there sees exactly what one commit shows. */}
       <React.Profiler id="chat" onRender={() => opts.onCommit?.()}>
-        <ChatPanel />
+        <UIModeProvider><ChatPanel /></UIModeProvider>
       </React.Profiler>
     </QueryClientProvider>
     </Provider>
@@ -145,6 +176,20 @@ function storedChat(): Record<string, unknown> {
 }
 
 /** Seed the Kiro Crew config query with a deep-merged override of BASE_MC. */
+/** What the gateway says an unset Optimize Prompt Model and Effort run on. */
+/** What the resolver says a new session of the optimizer's agent runs on: the rows' unset value. */
+function inheritForOptimizer(model: string, effort: string) {
+  agentResolvedModelMock.mockReset()
+  agentResolvedModelMock.mockImplementation((agent: string) =>
+    Promise.resolve(agent === OPTIMIZER_AGENT
+      ? { model, reasoning_effort: effort, pinned: false }
+      : { model: '', pinned: false })
+  )
+}
+
+const optimizerResolverCalls = () =>
+  agentResolvedModelMock.mock.calls.filter(([agent]) => agent === OPTIMIZER_AGENT).length
+
 function seedMc(over: {
   session?: Record<string, unknown>
   agent?: Record<string, unknown>
@@ -222,6 +267,9 @@ beforeEach(() => {
     Promise.resolve({ enabled_config: true, opted_out: false }) as never
   )
   tipsFeedbackMock.mockImplementation(() => Promise.resolve({ ok: true }) as never)
+  optimizerInstructionsMock.mockReset()
+  optimizerInstructionsMock.mockImplementation(() => Promise.resolve(OPTIMIZER_PROMPT))
+  inheritForOptimizer('', '')
   seedMc()
 })
 
@@ -462,6 +510,31 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().contentWidth).toBe('full'))
   })
 
+  it('in the phone layout keeps the Content Width control and shows the phone line under it', async () => {
+    layout.phone = true
+    try {
+      wrap()
+      const group = await screen.findByRole('radiogroup', { name: 'Content Width' })
+      // The control stays: the choice still applies when this browser is in the desktop layout.
+      const widths = Object.keys(CONTENT_WIDTH)
+      expect(widths.length).toBeGreaterThan(0)
+      const radios = within(group).getAllByRole('radio')
+      expect(radios).toHaveLength(widths.length)
+      for (const width of widths) {
+        expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
+      }
+      expect(within(group.closest('[data-setting-label]') as HTMLElement).getByTitle(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+    } finally {
+      layout.phone = false
+    }
+  })
+
+  it('off the phone layout shows no phone line', async () => {
+    wrap()
+    await screen.findByRole('radiogroup', { name: 'Content Width' })
+    expect(screen.queryByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeNull()
+  })
+
   it('steps the message font size up and down from the default', async () => {
     wrap()
     await screen.findByText('Message Font Size')
@@ -595,17 +668,78 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
+  it('offers Approval Mode for New Chats as Normal or Reads and saves the pick', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    fireEvent.click(opts[1])
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
+    )
+  })
+
+  it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts[1].closest('[data-guide-trust-root]')).not.toBeNull()
+  })
+
+  it('refuses a second Approval Mode for New Chats pick until the first save settles', async () => {
+    let settle!: (value: unknown) => void
+    updateDashboardConfigMock.mockImplementationOnce(
+      () => new Promise(resolve => { settle = resolve }) as never,
+    )
+    const view = wrap('sessions')
+    await pickOption('Approval Mode for New Chats', 1)
+    await waitFor(() => expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1))
+    const trigger = screen.getByRole('combobox', { name: 'Approval Mode for New Chats' })
+    await waitFor(() => expect(trigger).toHaveAttribute('aria-busy', 'true'))
+    fireEvent.click(trigger)
+    expect(updateDashboardConfigMock).toHaveBeenCalledTimes(1)
+    await act(async () => { settle({}) })
+    view.unmount()
+  })
+
+  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads', async () => {
+    const store = createTestStore()
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads'] } })
+    wrap('sessions', { store })
+    const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
+    expect(trigger).toHaveAttribute('data-disabled')
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied'))).toBeInTheDocument()
+  })
+
+  it('says what each Approval Mode for New Chats choice asks about', async () => {
+    wrap('sessions')
+    await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(/still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+  })
+
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
     const label = 'Start New Chats in conductor mode'
     wrap('sessions')
     const sw = await settledSwitch(label)
     expect(sw).toHaveAttribute('aria-checked', 'false')
-    // What conductor mode does is on the row itself, not only behind the "i" tooltip.
+    // What conductor mode does is in the row's info tip.
     const row = document.querySelector('[data-setting-key="dashboard.new_chat_crew_mode"]') as HTMLElement
-    expect(within(row).getByText(/Conductor mode runs each task in its own chat/)).toBeVisible()
+    expect(within(row).getByTitle(/Conductor mode runs each task in its own chat/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_crew_mode: true })
+    )
+  })
+
+  it('offers the previous chat\'s working directory for New chats off by default, and persists turning it on', async () => {
+    wrap('sessions')
+    const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
+    expect(sw).toHaveAttribute('aria-checked', 'false')
+    const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
+    expect(within(row).getByTitle(/New opens in the working directory of the chat you opened last/)).toBeInTheDocument()
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
     )
   })
 
@@ -638,27 +772,27 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
-  it('shows Since you left briefs right after Session summaries, on by default, and PATCHes it off', async () => {
+  it('shows Since you left briefs right after Session summaries, off by default, and PATCHes it on', async () => {
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
     const switches = screen.getAllByRole('switch')
     expect(switches.indexOf(sw)).toBe(switches.indexOf(screen.getByRole('switch', { name: 'Session summaries' })) + 1)
-    expect(sw).toHaveAttribute('aria-checked', 'true')
+    expect(sw).toHaveAttribute('aria-checked', 'false')
     expect(document.querySelector('[data-setting-key="dashboard.warm_task_brief"]')).toContainElement(sw)
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
     )
   })
 
-  it('reflects a stored-off Since you left briefs flag and turns it back on', async () => {
-    seedMc({ dashboard: { warm_task_brief: false } })
+  it('reflects a stored-on Since you left briefs flag and turns it back off', async () => {
+    seedMc({ dashboard: { warm_task_brief: true } })
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
     )
   })
 
@@ -798,6 +932,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['Split View (Session Grid)', 'session_grid', true],
     ['Tail-only Fork', 'tail_fork_enabled', true],
+    ['Pin forks of pinned sessions', 'fork_inherits_pin', false],
     ['Restore Sessions', 'restore_sessions', true],
   ])('persists %s through the dashboard config', async (label, key, expected) => {
     wrap('sessions')
@@ -901,7 +1036,7 @@ describe('ChatPanel — Context', () => {
     await waitFor(() => expect(input).toHaveValue(63.5))
     expect(input).toHaveAttribute('min', '5')
     expect(input).toHaveAttribute('max', '90')
-    expect(screen.getByText(/Type any value from 5 to 90/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Type any value from 5 to 90/)).toBeInTheDocument()
   })
 
   it('hides the exact field while a preset is picked, and opens it from Custom… without saving', async () => {
@@ -1034,7 +1169,7 @@ describe('ChatPanel — Context', () => {
         <Provider store={createTestStore()}>
           <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <Highlighter />
-            <ChatPanel />
+            <UIModeProvider><ChatPanel /></UIModeProvider>
           </QueryClientProvider>
         </Provider>
       </MemoryRouter>
@@ -1153,10 +1288,10 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     expect(input).toHaveValue(60)
   })
 
-  it('says the unit and what 0 means without a hover', async () => {
+  it('says the unit and what 0 means in the row tip', async () => {
     wrap('advanced')
     await field()
-    expect(screen.getByText('Longest a compaction may run. 0 = default (300 s). Otherwise 60 to 3,600 s.')).toBeInTheDocument()
+    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default \(300 s\), or 60 to 3,600 s\./)).toBeInTheDocument()
   })
 
   it('locks the field while a save is in flight, so its result cannot erase a newer draft', async () => {
@@ -1382,6 +1517,95 @@ describe('ChatPanel — per-role reasoning effort', () => {
     await waitFor(() =>
       expect(patchConfigMock).toHaveBeenCalledWith('agent.role_efforts.background', 'low')
     )
+  })
+})
+
+describe('ChatPanel — Optimize prompt model and effort', () => {
+  it.each([
+    ['Optimize Prompt Model', 'claude-opus-4.8', 'agent.role_models.optimizer', 'claude-opus-4.8'],
+    ['Optimize Prompt Effort', 'High', 'agent.role_efforts.optimizer', 'high'],
+  ])('%s PATCHes its own config path', async (label, option, path, value) => {
+    // A reasoning-capable Background model, so the effort row is live unset.
+    seedMc({ agent: { role_models: { background: 'claude-opus-4.8' } } })
+    wrap('composer')
+    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
+    await openSelect(label)
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(path, value))
+  })
+
+  it.each([
+    ['Optimize Prompt Model', 'Same as Background (claude-sonnet-4.6)'],
+    ['Optimize Prompt Effort', 'Same as Background (Low)'],
+  ])(
+    '%s labels its unset value with what the gateway resolves: %s',
+    async (label, unsetLabel) => {
+      // The Background and Default rows say Opus; the gateway's resolver answers
+      // for the optimizer session (a template pin here), and the label follows it.
+      seedMc({ agent: { model: 'claude-opus-4.8', role_models: { background: 'claude-opus-4.8' } } })
+      inheritForOptimizer('claude-sonnet-4.6', 'low')
+      wrap('composer')
+      await waitFor(() => expect(screen.getByRole('combobox', { name: label })).toHaveTextContent(unsetLabel))
+      const opts = await openSelect(label)
+      expect(opts[0].textContent).toBe(unsetLabel)
+    }
+  )
+
+  it.each([
+    ['Optimize Prompt Model', 'Same as Background (Auto)'],
+    ['Optimize Prompt Effort', 'Same as Background (Model default)'],
+  ])('%s reads %s while nothing is inherited', async (label, unsetLabel) => {
+    wrap('composer')
+    await waitFor(() => expect(screen.getByRole('combobox', { name: label })).toHaveTextContent(unsetLabel))
+  })
+
+  it('saves Optimize Prompt Instructions to its own config path', async () => {
+    seedMc()
+    wrap('composer')
+    const box = await screen.findByLabelText('Optimize Prompt Instructions')
+    await waitFor(() => expect(box).not.toBeDisabled())
+    expect(box).toHaveValue(OPTIMIZER_PROMPT.default_instructions)
+    fireEvent.change(box, { target: { value: 'One short paragraph.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(patchConfigMock).toHaveBeenCalledWith('agent.optimizer_instructions', 'One short paragraph.')
+    )
+  })
+
+  it('takes the saved instructions from the PATCH reply when the config re-read fails', async () => {
+    seedMc()
+    wrap('composer')
+    const box = await screen.findByLabelText('Optimize Prompt Instructions')
+    await waitFor(() => expect(box).not.toBeDisabled())
+    patchConfigMock.mockImplementation((() => Promise.resolve({
+      ...BASE_MC, agent: { ...BASE_MC.agent, optimizer_instructions: 'Custom rules.' },
+    })) as never)
+    kirocrewConfigMock.mockImplementation(() => Promise.reject(new Error('gateway restarting')))
+    fireEvent.change(box, { target: { value: 'Custom rules.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith('agent.optimizer_instructions', ''))
+  })
+
+  it('shows a failed Optimize prompt resolver read in the load-error banner, whose Retry re-asks it', async () => {
+    agentResolvedModelMock.mockImplementation((agent: string) =>
+      agent === OPTIMIZER_AGENT ? Promise.reject(new Error('gateway restarting')) : Promise.resolve({ model: '', pinned: false }))
+    wrap('composer')
+    expect(await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_config'))).toBeInTheDocument()
+    const asked = optimizerResolverCalls()
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.chatPanel.retry') }))
+    await waitFor(() => expect(optimizerResolverCalls()).toBeGreaterThan(asked))
+  })
+
+  it('replaces Optimize Prompt Instructions with the load error when the first read fails', async () => {
+    optimizerInstructionsMock.mockImplementation(() => Promise.reject(new Error('gateway restarting')))
+    wrap('composer')
+    expect(await screen.findByText(i18nT('pages.settings.chatPanel.failed_to_load_optimize_prompt_instructions'))).toBeInTheDocument()
+    expect(screen.queryByLabelText('Optimize Prompt Instructions')).toBeNull()
+    // The Composer page's soft-stop draft stays on screen, so the notice offers no hand-off.
+    expect(screen.queryByText(i18nT('components.askAgent.ask_the_agent'))).toBeNull()
   })
 })
 

@@ -816,6 +816,12 @@ async def apply_approval_mode(
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
 
+    from kiro_crew import kept_grants
+
+    if not await kept_grants.settle():  # the answer waits for the disk
+        state.notify(
+            "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
+        )
     state.push_slots_update()
     return web.json_response({"ok": True, "mode": mode})
 
@@ -1174,6 +1180,21 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     action = body.get("action", "rejected")
     original_action = action
     request_id = body.get("request_id", "")
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, original_action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
     # ``response_id`` names this one click, so a retry of it replays the same
     # outcome and a different collaborator's late click gets the winner back.
     # Imported here: owner functions run on the handlers module's globals.

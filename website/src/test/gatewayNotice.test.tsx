@@ -416,6 +416,12 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'p keeps returning server errors — running on f until p recovers.',
       tone: 'warn',
     })
+    // A prompt stream that sent nothing for its first minute, worded from its seconds.
+    expect(resolveGatewayNotice(row('notice', 'first_event_wait', { seconds: 60 }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'The model sent nothing back for 60 s after the message was sent.',
+      tone: 'info',
+    })
     // The mode a harness's session moved to, by the name the session advertised.
     expect(resolveGatewayNotice(row('notice', 'harness_mode_changed', { mode: 'Plan' }), [], 0)).toEqual({
       card: 'notice',
@@ -577,6 +583,8 @@ describe('the status rows composed outside the dashboard', () => {
   it('keeps the error-family rows on the red ErrorCard, localized, with their args', () => {
     expect(resolveGatewayNotice(row('error', 'turn_interrupted_restart'), [], 0)).toEqual({ card: 'error', text: GN.turn_interrupted_restart })
     expect(resolveGatewayNotice(row('error', 'crew_turn_no_permit'), [], 0)).toEqual({ card: 'error', text: GN.crew_turn_no_permit })
+    // A turn the backend cut at its request cap: a red card, so the chat offers Continue.
+    expect(resolveGatewayNotice(row('error', 'turn_step_limit'), [], 0)).toEqual({ card: 'error', text: GN.turn_step_limit })
     expect(resolveGatewayNotice(row('error', 'eager_spawn_stopped', { failures: 3, detail: 'BootError' }), [], 0)?.text).toBe(
       GN.eager_spawn_stopped_other.replace('{{count}}', '3').replace('{{detail}}', 'BootError'),
     )
@@ -630,13 +638,14 @@ describe('the status rows composed outside the dashboard', () => {
 
 describe('wire parity with the gateway constants', () => {
   // `TRANSIENT_NOTICE_<NAME>` in chat_utils.py and `GATEWAY_NOTICE_<NAME>` in
-  // gateway_notice.py, at column 0 (the META_KEY / ARGS_KEY entries name meta
-  // fields, not tokens); every token must be known to the frontend on exactly
-  // one row role, or its row falls back to raw English on every locale.
+  // gateway_notice.py, at column 0, its value bare or in parentheses (the META_KEY
+  // / ARGS_KEY entries name meta fields, not tokens); every token must be known to
+  // the frontend on exactly one row role, or its row falls back to raw English on
+  // every locale.
   const read = (file: string) => readFileSync(join(__dirname, '../../../src/kiro_crew/dashboard', file), 'utf8')
   const sources = [read('chat_utils.py'), read('gateway_notice.py')]
   const backend = sources.flatMap((py) =>
-    [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+\s*=\s*"([^"]+)"/gm)].map((m) => m[1]),
+    [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_(?!META_KEY|ARGS_KEY)[A-Z_]+\s*=\s*\(?\s*"([^"]+)"/gm)].map((m) => m[1]),
   )
   const metaKeys = sources.flatMap((py) => [...py.matchAll(/^(?:TRANSIENT|GATEWAY)_NOTICE_META_KEY\s*=\s*"([^"]+)"/gm)].map((m) => m[1]))
   // Every column-0 assignment of a token name, whatever its right-hand side: the
@@ -783,5 +792,71 @@ describe('the row for an agent whose built-in tools were not ready', () => {
     expect(screen.getByTestId('error-card')).toHaveTextContent(GN.tools_not_ready)
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
     cleanup()
+  })
+})
+
+describe('the auto-rejected sub-agent permission row', () => {
+  // The ACP handle refuses a sub-agent's request on its own and says why. The
+  // dashboard words the reason in the reader's language; the tool title the
+  // gateway reported stays exactly as it was, symbols and line breaks and all.
+  const TOOL = 'Running: sha256sum x && echo "<ok>"\necho done'
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['permission_auto_rejected_stranded', 'stranded between turns'],
+    ['permission_auto_rejected_no_security_context', 'missing security context'],
+  ] as const)('draws %s localized, with the tool verbatim, from a token or from the English row on disk', async (token, phrase) => {
+    await i18next.changeLanguage('de')
+    expect(i18next.resolvedLanguage).toBe('de')
+    const english = `Blocked: permission auto-rejected (${phrase}): ${TOOL}`
+    const expected = {
+      card: 'notice',
+      tone: 'blocked',
+      text: i18next.t(`pages.chat.gatewayNotice.${token}`, { tool: TOOL }),
+    }
+    expect(expected.text).toContain(TOOL)
+    expect(expected.text).not.toContain('auto-rejected')
+    const tokenized = msg('notice', { content: english, meta: { notice: token, notice_args: { tool: TOOL } } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokenized, [tokenized], 0)).toEqual(expected)
+    // A row on disk carries the word lead current handles write, or the glyph older ones did.
+    for (const content of [english, `⛔ permission auto-rejected (${phrase}): ${TOOL}`]) {
+      const legacy = msg('notice', { content })
+      expect(resolveGatewayNotice(legacy, [legacy], 0)).toEqual(expected)
+    }
+  })
+})
+
+describe('the rows for refused or unloadable cloud credentials', () => {
+  // The provider's sentence is English and stays verbatim as the detail; the
+  // card around it is read in the dashboard's language.
+  const DETAIL =
+    'AWS authentication failed · refresh your AWS credentials (SSO sign-in, access keys, API key or proxy token) and retry · if credentials are current, check AWS permissions and model access · API Error: 403 The security token included in the request is expired'
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each(['credentials_refused', 'credentials_reload_failed'] as const)('draws %s in Japanese, with the provider text as its detail', async token => {
+    await i18next.changeLanguage('ja')
+    expect(i18next.resolvedLanguage).toBe('ja')
+    const row = msg('error', {
+      content: 'Error: the English fallback',
+      meta: { kind: 'sign_in_required', notice: token, notice_args: { detail: DETAIL } },
+    } as Partial<ChatMessage>)
+    const shown = resolveGatewayNotice(row, [row], 0)
+    expect(shown).toEqual({ card: 'error', text: i18next.t(`pages.chat.gatewayNotice.${token}`, { detail: DETAIL }) })
+    expect(shown?.text).toContain(DETAIL)
+    expect(shown?.text).toContain('認証情報')
+    expect(shown?.text).not.toContain('English fallback')
+  })
+
+  it('reads a give-up row stored before its token in the reader\'s language', async () => {
+    await i18next.changeLanguage('ja')
+    const provider =
+      'API Error: Could not load AWS credentials · Could not load credentials from any providers. Check or refresh your AWS credentials and try again.'
+    const legacy = msg('error', {
+      content: `Error: The agent still could not load its cloud credentials after a restart. Fix them first. The provider said: ${provider} Then send your message again.`,
+    })
+    expect(resolveGatewayNotice(legacy, [legacy], 0)).toEqual({
+      card: 'error',
+      text: i18next.t('pages.chat.gatewayNotice.credentials_reload_failed', { detail: provider }),
+    })
   })
 })

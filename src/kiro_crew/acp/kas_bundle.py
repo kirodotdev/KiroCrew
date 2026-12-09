@@ -13,10 +13,10 @@ the only auth owner this route has.
 
 What is on disk, under ``<data home>/engines/kas/``::
 
-    0.66.117/
+    0.66.157-node22.23.4/
       install.json                what was installed, and where its two entry points are
       bundle/node_modules/@kiro/agent/dist/server/acp-server.js
-      node/node-v22.23.3-linux-x64/bin/node
+      node/node-v22.23.4-linux-x64/bin/node
 
 The desktop app stages the same layout into its resources. A universal Mac app
 stages it once, with a Node binary holding both architectures
@@ -40,14 +40,14 @@ The manifest's own sha256 is pinned beside the version, which makes the
 manifest the trust root for everything else. Its shape::
 
     {
-      "version": "0.66.117",
+      "version": "0.66.157-node22.23.4",
       "package": "@kiro/agent",
       "platforms": {
         "linux-x64": {"file": "kas-linux-x64.tar.xz", "sha256": "...", "size": 21280012},
         ...
       },
       "node": {
-        "version": "22.23.3",
+        "version": "22.23.4",
         "builds": {
           "linux-x64": {"file": "node-v22.23.3-linux-x64.tar.xz", "sha256": "...", "size": ...},
           ...
@@ -89,10 +89,14 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from kiro_crew import asset_downloader, platform_compat
-from kiro_crew.acp.kas_pin import (
-    KAS_PIN_LINUX_GLIBC_FLOOR,
+from kiro_crew.acp.kas_pin import (  # noqa: F401 - the default pin is re-exported
+    KAS_PIN_AL2_MANIFEST_SHA256,
+    KAS_PIN_AL2_VERSION,
+    KAS_PIN_GLIBC_FLOORS,
     KAS_PIN_MANIFEST_SHA256,
+    KAS_PIN_MANIFESTS,
     KAS_PIN_VERSION,
+    host_pin_version,
     pinned_version,
 )
 from kiro_crew.config.paths import data_home
@@ -275,19 +279,17 @@ def host_node_key(system: str | None = None, machine: str | None = None) -> str:
 def _glibc_floor(node_key: str | None, version: str | None) -> tuple[int, int]:
     """Lowest glibc the release *version* runs on for Linux Node key *node_key*.
 
-    Only the pinned release has a recorded floor
-    (:data:`kiro_crew.acp.kas_pin.KAS_PIN_LINUX_GLIBC_FLOOR`, which moves with the
-    pin's version and digest). *version* None means the pin. Any other version, or
-    a key the pin does not list, gets the floor of the official nodejs.org builds
+    Only the two pins have a recorded floor
+    (:data:`kiro_crew.acp.kas_pin.KAS_PIN_GLIBC_FLOORS`, which moves with each pin's
+    version and digest). Any other version, or a key a pin does not list, gets the
+    floor of the official nodejs.org builds
     (:data:`kiro_crew.constants._OFFICIAL_NODE_GLIBC_FLOOR`), which every release
     used before AL2 builds existed.
     """
     from kiro_crew import constants
 
     default = constants._OFFICIAL_NODE_GLIBC_FLOOR
-    if version is not None and version != KAS_PIN_VERSION:
-        return default
-    return KAS_PIN_LINUX_GLIBC_FLOOR.get(node_key or "", default)
+    return KAS_PIN_GLIBC_FLOORS.get(version or "", {}).get(node_key or "", default)
 
 
 def _require_loadable_glibc(
@@ -296,7 +298,7 @@ def _require_loadable_glibc(
     """Refuse the install on a Linux host whose glibc is too old to run the bundle.
 
     The floor is per architecture and per release (:func:`_glibc_floor`; *version*
-    None means the pin). A release whose ``linux-x64`` Node and onnxruntime come
+    None means this host's pin, :func:`kiro_crew.acp.kas_pin.host_pin_version`). A release whose ``linux-x64`` Node and onnxruntime come
     from nodejs.org and npm needs glibc 2.28 (Node) and 2.27 (onnxruntime); one
     republished from Amazon Linux 2 builds needs 2.26. Stop here, before any engine
     or Node artifact is downloaded or extracted, with one message naming the found
@@ -316,11 +318,12 @@ def _require_loadable_glibc(
         node_key: str | None = f"linux-{_host_arch(machine or platform.machine())}"
     except KasHostUnsupported:
         node_key = None  # the architecture check names that refusal itself
+    version = version or host_pin_version(system, machine)
     floor = _glibc_floor(node_key, version)
     if glibc is None or glibc >= floor:
         return
     need = f"{floor[0]}.{floor[1]}"
-    release = f"KAS {version or KAS_PIN_VERSION}"
+    release = f"KAS {version}"
     if floor >= constants._OFFICIAL_NODE_GLIBC_FLOOR:
         why = (
             f"{release} records no lower floor for {node_key or 'this architecture'}, so it "
@@ -354,9 +357,9 @@ def _artifact(section: Any, *, what: str) -> ArtifactRef:
     file = section.get("file")
     sha256 = section.get("sha256")
     size = section.get("size")
-    if not isinstance(file, str) or not _FILE_NAME_RE.match(file):
+    if not isinstance(file, str) or not _FILE_NAME_RE.fullmatch(file):
         raise KasBundleError(f"manifest {what}: 'file' must be a bare object name, got {file!r}")
-    if not isinstance(sha256, str) or not _SHA256_RE.match(sha256.lower()):
+    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256.lower()):
         raise KasBundleError(f"manifest {what}: 'sha256' must be 64 hex digits")
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise KasBundleError(f"manifest {what}: 'size' must be a positive byte count")
@@ -368,7 +371,7 @@ def _artifact_map(section: Any, *, what: str) -> dict[str, ArtifactRef]:
         raise KasBundleError(f"manifest {what}: expected a non-empty object")
     out: dict[str, ArtifactRef] = {}
     for key, value in section.items():
-        if not isinstance(key, str) or not _FILE_NAME_RE.match(key):
+        if not isinstance(key, str) or not _FILE_NAME_RE.fullmatch(key):
             raise KasBundleError(f"manifest {what}: bad platform key {key!r}")
         out[key] = _artifact(value, what=f"{what}[{key}]")
     return out
@@ -379,7 +382,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(data, Mapping):
         raise KasBundleError("manifest: expected a JSON object at the top level")
     version = data.get("version")
-    if not isinstance(version, str) or not _VERSION_RE.match(version):
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"manifest: bad 'version' {version!r}")
     package = data.get("package", "@kiro/agent")
     if not isinstance(package, str) or not package or ".." in package or package.startswith("/"):
@@ -396,7 +399,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(node, Mapping):
         raise KasBundleError("manifest: 'node' must be an object with 'version' and 'builds'")
     node_version = node.get("version")
-    if not isinstance(node_version, str) or not _VERSION_RE.match(node_version):
+    if not isinstance(node_version, str) or not _VERSION_RE.fullmatch(node_version):
         raise KasBundleError(f"manifest: bad node 'version' {node_version!r}")
     node_builds = _artifact_map(node.get("builds"), what="node.builds")
     return KasBundleManifest(
@@ -419,7 +422,7 @@ def manifest_url_for(base_url: str, version: str) -> str:
     """``<base>/kas/<version>/manifest.json``. Every caller names a version: the
     harness runs the release's pin, so there is no "current" pointer to follow."""
     base = base_url.rstrip("/")
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"bad version {version!r}")
     return f"{base}/kas/{version}/{KAS_BUNDLE_MANIFEST_NAME}"
 
@@ -925,7 +928,7 @@ def installed_versions(*, root: Path | None = None) -> list[str]:
         names = [p.name for p in root.iterdir() if p.is_dir()]
     except FileNotFoundError:
         return []
-    return sorted(n for n in names if _VERSION_RE.match(n) and not n.startswith("."))
+    return sorted(n for n in names if _VERSION_RE.fullmatch(n) and not n.startswith("."))
 
 
 def remove_version(version: str, *, root: Path | None = None) -> None:
@@ -974,28 +977,29 @@ def install_pinned(
     """
     explicit_root = root is not None
     root = root or kas_engines_root()
-    present = installed_bundle(root=root, version=KAS_PIN_VERSION)
+    # This host's pin (the AL2 one on a Linux host below glibc 2.28), read
+    # now: a host whose glibc moved since its last install gets the other pin.
+    pin = host_pin_version()
+    present = installed_bundle(root=root, version=pin)
     if present is None and not explicit_root:
         # A platform wheel carries the pin inside the package: nothing to fetch.
-        present = installed_bundle(version=KAS_PIN_VERSION)
+        present = installed_bundle(version=pin)
         if present is not None and not present.packaged:
             present = None
     if present is not None:
         return present
     # The local host checks install_bundle repeats; none of them reads the network.
-    _require_loadable_glibc(None, None)
+    _require_loadable_glibc(None, None, pin)
     host_platform_key()
     host_node_key()
-    manifest, url = fetch_manifest(
-        base_url, version=KAS_PIN_VERSION, sha256=KAS_PIN_MANIFEST_SHA256
-    )
+    manifest, url = fetch_manifest(base_url, version=pin, sha256=KAS_PIN_MANIFESTS[pin])
     # A directory at the pin's name that did not resolve above is a damaged
     # install (an interrupted --force, a hand edit): replace it rather than refuse.
     return install_bundle(
         manifest,
         source=url,
         root=root,
-        force=(root / KAS_PIN_VERSION).exists(),
+        force=(root / pin).exists(),
         on_progress=on_progress,
     )
 
@@ -1211,7 +1215,7 @@ def installed_bundle(
     spawn path can ask without a try/except.
     """
     version = version or pinned_version()
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         logger.warning("KAS engine version %r is not a version name; ignoring it", version)
         return None
     if root is not None:

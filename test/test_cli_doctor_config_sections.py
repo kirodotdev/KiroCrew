@@ -983,6 +983,24 @@ class TestNameGrantPlatformScopeRow:
         assert "approval card" in out
         assert "✅" not in out
 
+    def test_a_profile_under_a_spaced_documents_folder_prints_whole(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        # OneDrive for work moves Documents under "OneDrive - <Org>". The path is longer
+        # than a wrapped line, so a wrap free to break at its spaces has to.
+        from kiro_crew import name_grant
+
+        documents = tmp_path / "OneDrive - Contoso (Sales + Support)" / "Documents"
+        profile = documents / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("function ls { evil }\n", encoding="utf-8")
+        monkeypatch.setattr(name_grant.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            name_grant.platform_compat, "windows_powershell_profile_paths", lambda: (str(profile),)
+        )
+        cli_doctor._doctor_name_grant_platform_scope()
+        assert str(profile) in capsys.readouterr().out
+
     def test_windows_without_a_profile_reports_that_grants_can_be_satisfied(
         self, monkeypatch, capsys, tmp_path
     ):

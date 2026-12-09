@@ -85,9 +85,7 @@ _REAL = object()
 _LIFETIME_TOTAL_NAMES = pg.LIFETIME_TOTAL_METRICS
 
 
-# ---------------------------------------------------------------------------
 # tier 1 — real live build, real exporter, records read back off disk
-# ---------------------------------------------------------------------------
 
 
 #: Fixed readings installed over the real probes for the duration of a driven
@@ -435,9 +433,7 @@ def test_no_mcp_server_name_appears_anywhere_on_the_wire(tmp_path, monkeypatch):
     assert classes.get(ig.MCP_CLASS_THIRD_PARTY) == 1, "the roster was not actually observed"
 
 
-# ---------------------------------------------------------------------------
 # tier 2 — real OTLP/HTTP export into an in-process receiver
-# ---------------------------------------------------------------------------
 
 
 def _otlp_available():

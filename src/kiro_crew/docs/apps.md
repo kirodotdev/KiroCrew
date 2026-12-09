@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Twenty-one apps ship inside the Kiro Crew package (Meetings,
-Papyrus, Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
+backend process. Four apps ship inside the Kiro Crew package (Dev Fleet,
+Workflows and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -20,7 +20,7 @@ Two main pages, one set of data:
 | **Discover** | `/apps` | The storefront: featured collections, a category rail, and every app the catalog offers. Install from here. |
 | **Library** | `/apps/library` | Your installed apps as an icon grid: enabled apps first, disabled ones in their own section below. Click a tile to open the app; its ⋯ menu holds the actions that apply to it in its current state. |
 | Detail | `/apps/detail/:name` | One app's description, screenshots, highlights, publisher and version. On the desktop app, another program can open it with `kirocrew://apps/detail/<name>`; the link shows the page and nothing more. |
-| Updates | `/apps/-/updates` | Every pending update in one worklist, with **Update All**. |
+| Updates | `/apps/-/updates` | Every pending update in one worklist, with **Update All**; below it, enabled apps with permissions waiting for approval. |
 | Migration | `/apps/migrate/:name` | Guidance for an app that used to ship inside the package and no longer does. |
 
 Discover's shelf comes from the published catalog at `apps.crew.kiro.dev`, cached for
@@ -30,6 +30,17 @@ catalog alone carries is not on it until the fetch succeeds again. Library is
 unaffected: it reads your own machine, so everything installed is still listed.
 **Sources** (the gear in the Discover header) is where you add an organization's own
 registry, or install a local directory from a path.
+
+Installing or updating an App Store app needs git on this machine. Without it, the
+install or update stops before it starts and leaves the app as it was: the page says
+git is missing, links to a git download for your system, and offers **Retry**. On
+Windows, Retry also finds a Git for Windows you install after the gateway started.
+
+Library's header has a **Discover apps** button that opens Discover. To take the
+Discover row off the left rail, turn off **Show Discover in the sidebar** in
+**Settings → Display → Sidebar**. The switch is kept per browser, like a sidebar pin.
+While it is off, the app updates count shows on the Library row, and Discover still
+opens from Search Everywhere and at `/apps`.
 
 ### Enable, disable, update, uninstall
 
@@ -44,12 +55,13 @@ registry, or install a local directory from a path.
 
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
-[Task Runner](task-runner.md), and Channels. Turn the first two off or back on in
-**Settings → Display → View**. Channels, a shared room where several agents work one
+[Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
+**Settings → General → Controls**, and Task Runner in **Settings → Display →
+Sidebar**. Channels, a shared room where several agents work one
 problem in the open with no private agent-to-agent messaging, is off until you turn
 it on with `kirocrew app enable channels` (or
-`kirocrew config set dashboard.channels_enabled true`); while it is on, the same
-Settings page has its switch. `kirocrew app enable` and `app disable` work for all
+`kirocrew config set dashboard.channels_enabled true`); while it is on, Settings →
+Display → Sidebar has its switch. `kirocrew app enable` and `app disable` work for all
 three, and change the setting.
 
 ## What ships
@@ -61,55 +73,27 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Dev Fleet** (`dev-fleet`) | A control panel for working on Kiro Crew itself: every feature worktree with its pull-request state, and any of them brought up as a preview pod. |
-| **Code Review Sage** (`code-review-sage`) | Deep-reviews GitHub pull requests and tells you which changes actually deserve your attention. |
 | **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
-| **Issue Radar** (`issue-radar`) | An issue triage assistant that remembers — GitHub, GitLab and Azure DevOps items with suggested labels and a local findings ledger. |
-| **Spec Builder** (`spec-builder`) | Spec-driven development in-app: a feature idea becomes Requirements → Design → Tasks, then an execution session. |
-| **Design Tweak** (`design-tweak`) | Select elements in your live app preview and turn them into scoped, source-mapped edit requests for the agent. |
-| **Design Critique** (`design-critique`) | A design critique you can run before you ask a colleague, from a screenshot, a flow, a Figma file, a repo or a live URL. |
-| **Create Folders From Project** (`project-scaffolder`) | Reads a project directory, works out which sub-projects live inside, and makes a matching sidebar folder for each. |
-
-### Write, present and record
-
-| App | What it does |
-|---|---|
-| **Papyrus** (`papyrus`) | A LaTeX paper editor with live PDF preview and an AI co-author. |
-| **PPTX Maker** (`pptx-maker`) | Describe the deck you want in chat and get a real `.pptx` back. |
-| **Notes** (`md-notebook`) | A markdown notebook that lives in a git repository, so your notes are versioned and readable by any other editor. |
-| **Meetings** (`meetings`) | An AI meeting assistant: live transcription, structured notes, and action items you review before filing. |
 
 ### Run work on its own
 
 | App | What it does |
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
-| **Research Lab** (`auto-research`) | Multi-cycle research campaigns that keep working after you walk away. See [research-lab.md](research-lab.md). |
-| **Ops Mission Control** (`ops-mission-control`) | An autonomous ops first responder: claims what fires, investigates it, proposes a fix, and keeps what it learns. |
 
-### Your machine and your cloud
+### Your cloud
 
 | App | What it does |
 |---|---|
-| **Files** (`file-explorer`) | Browse and read files on the machine running Kiro Crew, in tabs, with git status and folder search. Read-only by design. |
 | **AWS Control** (`aws-control`) | Your cloud accounts in plain language, plus an S3-backed cloud drive with time-boxed share links. |
 
-### Company while you work
-
-| App | What it does |
-|---|---|
-| **Mochi** (`mochi`) | A desktop companion that lives on your screen, watches pages and feeds for you, and taps you on the shoulder only when something changed. |
-| **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
-| **Agent Worlds** (`agent-worlds`) | Turns your running agents into characters in an animated pixel-art scene, so a glance tells you how busy Kiro Crew is. |
-| **Personal Shopper** (`personal-shopper`) | A personal advisor that researches real stores. It never buys anything — you do. |
-
-Mochi and Crew Companion need the Kiro Crew **desktop app** for their own windows;
-enabling them from a browser works, but the window does not appear. Workflows is
+No app that ships in the package needs the Kiro Crew **desktop app**. Workflows is
 deliberately hidden from Discover and Library while disabled; reach it through the
 features that use it, or enable it from the CLI.
 
 ## Where an app's pages live
 
-A shipped app's page is at the route its manifest declares — Mochi's is `/mochi` —
+A shipped app's page is at the route its manifest declares — Dev Fleet's is `/dev-fleet` —
 and an app you installed yourself is hosted at `/apps/:name`. Either way the sidebar
 entry is created for you; you do not need to know the route.
 
@@ -118,23 +102,24 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Meetings ships three (a note taker, a sketch artist, a task
-  extractor), PPTX Maker four, Mochi two, Auto-Improvement four, Personal Shopper
-  one. They are registered under the app's own namespace, so two apps can ship an
-  agent with the same name without colliding.
-- **Skills.** Code Review Sage, Design Critique, Design Tweak, Spec Builder,
-  Personal Shopper, Auto-Improvement, Dev Fleet and Mochi each add one or more. They
-  behave exactly like the skills in [skills.md](skills.md).
-- **MCP tools.** Mochi and Auto-Improvement each run their own MCP server, and its
-  tools are merged into the agents that are allowed them.
-- **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
-  enable and removed on disable.
+- **Agents.** Auto-Improvement ships four. They are
+  registered under the app's own namespace, so two apps can ship an agent with the
+  same name without colliding.
+- **Skills.** Auto-Improvement and Dev Fleet each add one or
+  more. They behave exactly
+  like the skills in [skills.md](skills.md).
+- **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
+  into the agents that are allowed them.
 
-An app can also declare command-line tools it wants on your `PATH` — `gh` for Code
-Review Sage, `pdflatex` or `tectonic` for Papyrus, `aws` and `gh` for Ops Mission
-Control, `gh` / `glab` / `az` for Issue Radar. A missing one never blocks the
+An app can also declare command-line tools it wants on your `PATH` — `gh` or
+`glab` for Auto-Improvement. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
+
+Rather than finding `gh` on your `PATH`, an app can have the gateway run a fixed list
+of `gh` commands for it with your `gh` login (`permissions.githubCli`). The trust
+prompt lists those commands, a command added in an update waits on the app's page
+until you approve it, and the app never sees the token.
 
 ## Permissions and trust
 
@@ -155,6 +140,16 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   at the moment you change the setting, at the next gateway start, and by a periodic
   liveness check that re-reads the policy. It is never a label that changes nothing.
 - **Every app load is audited** in the Security Event Log with its trust class.
+- **What an install or update holds back waits on the app's detail page**
+  (`/apps/detail/<name>`), also for an app already installed: a permission the install
+  did not approve, or one an update added, such as a Kiro operation the app calls with
+  your Kiro sign-in. The app runs without it until you approve it there, while the app
+  is enabled, with **Approve these Kiro operations**, **Approve these permissions**
+  (when only permissions an install leaves off wait and none of them is approved yet, as
+  after an install) or **Approve new permissions**. The app's Library tile and sidebar
+  row wear a **Permissions waiting for approval** mark. When an update leaves new
+  permissions waiting on an enabled app, the bell gets one note naming the app; it
+  opens that page and approves nothing.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
@@ -164,7 +159,17 @@ The full boundary, including what revocation cannot reach, is in
 
 Discover flags an app whose catalog version is newer than yours. `/apps/-/updates`
 collects every one of those into a worklist with **Update All**; Library shows a
-one-line hint pointing there, and each tile keeps its own Update button.
+one-line hint pointing there, and each tile keeps its own Update button. A locked
+built-in app, or an app that handles its own updates, shows no update there.
+
+To skip the click, turn on **Update apps automatically** in Settings → About
+(`app_updates.mode`, off by default). Kiro Crew then checks every 6 hours and
+updates each app installed from the App Store or a registry once it is idle: no
+turn in flight in its sessions, and none of its cron jobs running. It uses the
+Update button's own steps. A version that asks for a new permission is not
+installed; you get a note asking you to update it yourself. Each outcome posts
+one note. `apps.<name>.auto_update` overrides the setting for one app: `always`
+or `never`.
 
 `/apps/migrate/:name` handles a different case: an app that used to ship inside the
 package and now lives outside it. The page tells you whether to install the external
@@ -183,13 +188,25 @@ and the start after that makes it.
 After the switch the app updates and uninstalls like any App Store app, and once
 uninstalled it stays uninstalled.
 
+A later release stops shipping the built-in copy; Personal Shopper, Create Folders
+From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
+Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
+Files, Issue Radar and Ops Mission Control no longer ship one. Mochi's desktop pet, chat panel and their
+windows, and Crew Companion's windows, are still drawn by the desktop app.
+On that release a machine that already switched keeps running the app from its
+own copy, as before. A machine that has not switched yet keeps the app's data, but
+there is no built-in left to run, so the app is missing until the switch: Kiro
+Crew fetches the repository version on the first start and the app is back after
+the next restart. A machine that cannot reach GitHub keeps the data and stays
+without the app until it can fetch.
+
 ## From the command line
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info meetings             # one app's details
-kirocrew app enable meetings
-kirocrew app disable meetings
+kirocrew app info dev-fleet            # one app's details
+kirocrew app enable dev-fleet
+kirocrew app disable dev-fleet
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data
@@ -197,6 +214,17 @@ kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another di
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+`app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
+approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in
+an agent's sandboxed shell, or when the read fails). It only reports; you approve on
+the detail page. **Apps → Updates** lists each enabled app that waits under **Permissions waiting for
+approval**, each with a **Review permissions** button that opens its detail page.
+
+An app whose code runs on every dashboard load shows a **Run on dashboard load** card on
+its detail page: **Enabled**, **Approval needed** or **Not running**, with the command to
+copy (`kirocrew app startup <name>` to approve, `--revoke` to withdraw). Run it in a
+terminal on the gateway machine, then press **Check again**.
 
 A git URL (`https://`, `ssh://` or `git@host:org/repo.git`) is cloned with your own git
 setup, so it installs whenever you could `git clone` it yourself, private repositories
@@ -227,6 +255,13 @@ The App Kit is the developer documentation: scaffolding, every `app.json` field,
 SDK surface, publishing, and migrating across a breaking platform version. It lives
 in the repository, not in this package —
 [docs/app-kit/](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md).
+
+Kiro Crew answers some paths in an app's own namespace itself, such as `config`,
+`enable` and, from App Kit level 12, `kiro` (`POST /api/apps/<name>/kiro/<operation>`).
+An app route that one of them also matches is not reached at that path, and the
+gateway log names each such route when the app loads. An app that served its own
+`/kiro/` routes declares its operations in `permissions.kiroOperations` instead
+([Kiro calls](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/api-reference.md#kiro-calls)).
 
 A new app, first-party included, ships from a dedicated GitHub repository listed in
 the App Store's official registry

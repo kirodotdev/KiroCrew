@@ -14,6 +14,8 @@ const {
   createFreshnessGate,
 } = require("./freshness-gate");
 const { noteRelaunch } = require("../../relaunch-intent");
+const { verifyLinuxUpdate: defaultVerifyLinuxUpdate } = require("./linux-manifest");
+const { shellQuote } = require("../../sandbox-profile");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 // darwin: how long after `before-quit-for-update` Squirrel's own quit may take
@@ -24,6 +26,9 @@ const DARWIN_HANDOFF_DEADLINE_MS = 60 * 1000;
 // ~900MB stage takes about 40s; this bound only keeps a wedged installer from
 // leaving an app the user can never quit.
 const STAGING_QUIT_HOLD_MAX_MS = 10 * 60 * 1000;
+
+// The command that installs a staged Linux package by hand, by package format.
+const MANUAL_INSTALL_COMMANDS = { deb: "sudo dpkg -i", rpm: "sudo rpm -U" };
 
 /** Native notices are optional: a platform without them must not fail the path. */
 function showNotice(Notification, title, body) {
@@ -66,8 +71,12 @@ function createFeedLane({
   onInstallDispatched,
   onInstallFailed,
   osPlatform,
+  osArch = process.arch,
   linux,
   macDistArch,
+  // Linux only: whether downloaded bytes match the signed manifest. Injected so
+  // the lane tests can drive both verdicts without a signed fixture.
+  verifyLinuxUpdate = defaultVerifyLinuxUpdate,
   nativeAutoUpdater,
   getAllWindows = () => [],
   // On Windows, session-end fires on BaseWindow (not App). When provided, the
@@ -100,6 +109,8 @@ function createFeedLane({
   // the bytes came from, not just where the latest check was sent.
   let stagedChannel = null;
   let stagedNotes = "";
+  // The downloaded file, which a failed Linux package install names to the user.
+  let stagedFile = null;
   // Was the staged build fetched by the auto-download policy rather than asked
   // for? It decides whether turning the preference OFF also disarms the
   // install-on-quit: a stage the user never requested must not land on a user
@@ -221,8 +232,8 @@ function createFeedLane({
     feedChannel = channel;
     // A package install reads its channel file from a per-format subdirectory,
     // so the two Linux formats never overwrite each other's metadata; a
-    // single-arch mac build reads its own per-arch subdirectory for the same
-    // reason (the universal build's variant is "", i.e. the channel root).
+    // mac install reads its own per-arch subdirectory for the same reason
+    // (the variant is "" only when the arch cannot be resolved).
     const variant = osPlatform === "darwin" ? macDistArch : linux.format;
     const url = buildFeedBase({ base: feedBase, channel, variant });
     autoUpdater.setFeedURL({ provider: "generic", url });
@@ -1062,6 +1073,24 @@ function createFeedLane({
   }
 
   /**
+   * The same failure for a .deb or .rpm, whose installer asks for the password
+   * through pkexec. When pkexec cannot elevate, the quit ends on the old version
+   * and a notice shown on the way out is easy to miss, so the quit waits on a
+   * dialog that names the command which installs the staged package by hand.
+   */
+  function showManualInstall(command) {
+    return Promise.resolve()
+      .then(() => dialog.showMessageBox({
+        type: "warning",
+        buttons: ["OK"],
+        title: "Update not installed",
+        message: "The update could not be installed.",
+        detail: `To install it yourself, run this command in a terminal while Kiro Crew is closed:\n\n${command}\n\nOtherwise you\u2019ll be offered it again next launch.`,
+      }))
+      .catch(() => { /* no dialog: the quit still finishes */ });
+  }
+
+  /**
    * "A check was still running, so the quit did not risk installing the wrong
    * build." Separate copy again, for the same reason: nothing was withdrawn or
    * superseded on this path, and the SAME version is re-offered next launch, so
@@ -1210,6 +1239,12 @@ function createFeedLane({
         // again next launch, which is what the notification promises.
         deferredInstalling = false;
         log.error("[update] deferred install on quit failed — quitting without installing", err);
+        const manual = MANUAL_INSTALL_COMMANDS[linux.format];
+        if (manual && stagedFile) {
+          emitError(phase, err);
+          void showManualInstall(`${manual} ${shellQuote(stagedFile)}`).then(quitWithoutInstalling);
+          return;
+        }
         notifyDeferredInstallFailed();
         emitError(phase, err);
         quitWithoutInstalling();
@@ -1565,6 +1600,32 @@ function createFeedLane({
     });
   });
   autoUpdater.on("update-downloaded", (info) => {
+    if (osPlatform !== "linux") {
+      stageDownloaded(info);
+      return;
+    }
+    // Linux bytes are staged only once they match a manifest the pinned release
+    // key signed (see linux-manifest.js). `downloading` stays set until then, so
+    // no check runs over the verify.
+    const format = linux.kind === "appimage" ? "appimage" : linux.format;
+    Promise.resolve()
+      .then(() => verifyLinuxUpdate({ info, arch: osArch, format, channel: foundChannel || feedChannel }))
+      .then(
+        (verdict) => (verdict && verdict.ok ? stageDownloaded(info) : refuseDownloaded(info, verdict && verdict.reason)),
+        (err) => refuseDownloaded(info, String((err && err.message) || err)),
+      );
+  });
+
+  // A Linux download the signed manifest does not vouch for: nothing is staged,
+  // nothing installs, and the running app carries on.
+  function refuseDownloaded(info, reason) {
+    downloading = false;
+    const err = new Error(`Linux update ${(info && info.version) || ""} not installed: ${reason || "unverified"}`);
+    err.code = "ERR_KIROCREW_UPDATE_UNVERIFIED";
+    emitError("download", err);
+  }
+
+  function stageDownloaded(info) {
     // If policy governance arrived while this download was in flight, discard
     // the build. The policy provider owns updates on this install; installing
     // from the feed lane would violate the exclusive-owner goal.
@@ -1586,6 +1647,7 @@ function createFeedLane({
     // that record still describes this download.
     stagedChannel = foundChannel || feedChannel;
     stagedNotes = notesFrom(info);
+    stagedFile = (info && info.downloadedFile) || null;
     stagedWasAutomatic = downloadWasAutomatic;
     stagedArmed = false;
     log.info(`[update] downloaded ${stagedVersion} — ${uiDriven ? "notifying UI" : "prompting"}`);
@@ -1598,7 +1660,7 @@ function createFeedLane({
     } else {
       promptInstall(stagedVersion, stagedNotes);
     }
-  });
+  }
 
   configureFeed();
   const launchTimer = setTimeout(safeCheck, launchCheckDelayMs);

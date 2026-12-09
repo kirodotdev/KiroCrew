@@ -21,6 +21,8 @@ if TYPE_CHECKING:
     from kiro_crew.publish_provider import PublishProvider
     from kiro_crew.platform.interfaces import (
         BrowserCredentialTarget,
+        CredentialFreshness,
+        DecisionModelEntry,
         ImportSource,
         InboundToken,
         McpScope,
@@ -44,6 +46,8 @@ from kiro_crew.platform.interfaces import (
     MobileConnectMethod,
     OtlpDestination,
     RemoteProvisioner,
+    SessionMasks,
+    SpawnIdentity,
 )
 
 # ``agent``, ``sandbox``, ``embeddings``, ``apps.registry`` and ``slack.enterprise``
@@ -168,6 +172,18 @@ class DefaultAgentRuntime:
         # WIRED: ``crewmate_worktree.ensure``. Every repository gets a Bot worktree.
         return False
 
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        # WIRED: ``crewmate_worktree.ensure``. A Bot's workers share its one worktree.
+        return None
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree.ensure``, after ``git worktree add``.
+        return None
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree``, after each ``git worktree remove``.
+        return None
+
 
 class DefaultAgentExecutableResolver:
     """Use the executable selected by the public installation unchanged."""
@@ -188,6 +204,10 @@ class DefaultSandboxPolicy:
         from kiro_crew import sandbox  # circular import: sandbox imports platform
 
         return list(sandbox._CC_DIRS)
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        # Nothing per session: every spawn keeps exactly the harness's own mask.
+        return SessionMasks()
 
 
 class DefaultCredentialPolicy:
@@ -283,6 +303,11 @@ class DefaultIdentityProvider:
         # rotated-credential file path(s) here.
         return []
 
+    def credential_freshness(self) -> Optional[CredentialFreshness]:
+        # The public edition's tools sign in on their own, so no host sign-in
+        # can hold a scheduled run. A companion reads its host credential here.
+        return None
+
 
 class DefaultAgentIdentityProvider:
     """Disabled agent-identity seam — standalone has no workload or Gateway.
@@ -358,6 +383,15 @@ class DefaultMcpToolingProvider:
         return []
 
     def kas_relayed_env_references(self) -> FrozenSet[str]:
+        return frozenset()
+
+    def custom_agent_servers(self) -> Tuple[str, ...]:
+        return ()
+
+    def launch_token_normalizer(self, token: str) -> str:
+        return token
+
+    def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
 
@@ -837,6 +871,13 @@ class DefaultSpeechProviderRegistry:
 
     def default_tts(self) -> Optional[str]:
         return None
+
+
+class DefaultDecisionModelRegistry:
+    """No edition decision models: the Decision model list holds the built-in ones."""
+
+    def entries(self) -> "Tuple[DecisionModelEntry, ...]":
+        return ()
 
 
 class DefaultCloudInstancePolicyProvider:

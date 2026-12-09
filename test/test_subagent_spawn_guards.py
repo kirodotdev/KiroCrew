@@ -635,6 +635,8 @@ class TestSpawnMemoryModeSnapshot:
         await await_until(asyncio.ensure_future(asyncio.gather(*manager._tasks.values())))
         running = manager.get(info.id)
         assert running is not None and running.memory_mode == mode
+        # ``_run`` is a double here, so nothing else waits for the folder write.
+        await manager._await_spawn_record(running)
         assert read_run_memory_mode(info.id) == mode
         resolver.assert_called_once_with("dashboard:parent")
 
@@ -659,6 +661,8 @@ class TestSpawnMemoryModeSnapshot:
         info = SubagentInfo(id="mode-write-failure", task="task", memory_mode="temporary")
         with patch("kiro_crew.subagent.create_agent_folder", side_effect=OSError("write failed")):
             manager._log_spawned(info)
+        # The folder write runs off the loop; its outcome is recorded once it lands.
+        await manager._await_spawn_record(info)
         assert info.error.startswith("memory_unavailable:")
         with pytest.raises(RuntimeError, match="memory_unavailable"):
             await manager._run_inner(info, f"subagent:{info.id}")
@@ -691,6 +695,8 @@ class TestSpawnMemoryModeSnapshot:
             modes.clear()
             approved.set_result(True)
             await await_until(asyncio.ensure_future(asyncio.gather(*manager._tasks.values())))
+            # ``_run`` is a double here, so nothing else waits for the folder write.
+            await manager._await_spawn_record(info)
             assert info.memory_mode == mode
             assert read_run_memory_mode(info.id) == mode
         finally:

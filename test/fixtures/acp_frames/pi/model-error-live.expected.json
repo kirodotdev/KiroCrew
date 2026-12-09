@@ -16,7 +16,7 @@
         "list": {}
       }
     },
-    "agent_version": "0.0.34",
+    "agent_version": "0.0.35",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -25,15 +25,15 @@
     "config_options": [
       {
         "category": "model",
-        "currentValue": "amazon-bedrock/us.anthropic.claude-opus-4-6-v1",
+        "currentValue": "amazon-bedrock/us.anthropic.claude-opus-5-5",
         "description": "Select the model for this session",
         "id": "model",
         "name": "Model",
         "options": [
           {
             "description": null,
-            "name": "amazon-bedrock/Claude Opus 4.6 (US)",
-            "value": "amazon-bedrock/us.anthropic.claude-opus-4-6-v1"
+            "name": "amazon-bedrock/Claude Opus 5.5 (US)",
+            "value": "amazon-bedrock/us.anthropic.claude-opus-5-5"
           }
         ],
         "type": "select"
@@ -60,15 +60,30 @@
       "advertised": true,
       "current": "medium",
       "ids": [
-        "off",
         "minimal",
         "low",
         "medium",
         "high",
+        "xhigh",
         "max"
       ]
     },
     "session_id": "pi-session-1"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "pi v1.7.0\n---\n"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "pi v1.7.0\n---\n",
+      "thinking": false
+    }
   },
   {
     "action": "update",
@@ -148,17 +163,23 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "text_chunk",
-        "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"28691d4ea166409686b3fbf55703bee8\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}"
+        "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"baf1a8e6922b4db6a586c54d17123285\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}"
       }
     ],
     "frame": "session/update",
     "pi_model_error": "pi's model call failed (amazon-bedrock/amazon.nova-micro-v1:0): Could not load credentials from any providers",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"28691d4ea166409686b3fbf55703bee8\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}",
+      "text": "{\"kiro-crew-model-error\":1,\"nonce\":\"baf1a8e6922b4db6a586c54d17123285\",\"provider\":\"amazon-bedrock\",\"model\":\"amazon.nova-micro-v1:0\",\"error\":\"Could not load credentials from any providers\"}",
       "thinking": false
     }
   },
@@ -168,7 +189,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      9064,
+      49832,
       128000
     ],
     "usage_cost": null

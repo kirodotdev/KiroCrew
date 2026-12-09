@@ -29,10 +29,13 @@ import math
 import os
 import tempfile
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
 
 logger = logging.getLogger(__name__)
@@ -262,6 +265,65 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
     read as looping has its stall wake SUPPRESSED, which an uncertain answer must not
     do -- the same rule :func:`worker_running` keeps.
     """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) or _monitor_can_fire(loop),
+    )
+
+
+def _monitor_can_fire(loop: Any) -> bool:
+    """Whether *loop* is an active structured monitor (``monitor_watch``) with budget left.
+
+    A structured monitor is always bounded, but by ``monitor.budgets`` (its runtime
+    budget is mandatory), not by the prompt loop's ``max_cycles`` and
+    ``max_runtime_secs``, which it leaves at zero, so :func:`_loop_can_fire` reads it
+    as unbounded. Budget left is the controller's own stop rule
+    (``monitor_budget_reason``); a settled watch (``outcome`` set) and one held on an
+    approval wake nobody. Anything unreadable answers False.
+    """
+    try:
+        from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+        from kiro_crew.monitoring.decision import monitor_budget_reason
+
+        if getattr(loop, "active", False) is not True or not is_structured_monitor_loop(loop):
+            return False
+        if getattr(loop, "approval_stalled", False):
+            return False
+        monitor = loop.monitor
+        return monitor.outcome is None and not monitor_budget_reason(monitor, now=time.time())
+    except Exception:
+        logger.debug("wake gate: monitor state unreadable", exc_info=True)
+        return False
+
+
+def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds an ACTIVE loop whose next tick fires a turn.
+
+    :func:`worker_looping` less a structured monitor and a loop in its person-wait
+    hold. A structured monitor fires a turn only when its probe has something to
+    report, so a wake that skipped on it would skip the worker's check-ins. A
+    work-ledger watch holds (``_holds_for_person_wait``, ``waiting_on_person``) while
+    every open item waits on a person and nothing moved since its last turn. A held
+    tick fires no turn and the hold has no bound of its own, yet
+    :func:`worker_looping` still counts the loop, on purpose: the worker it shelters
+    stays unflaggable and the crew row keeps reading it as work. A gateway wake that
+    skips only while a loop will fire again (``goal_reminder._monitor_loop_drives``)
+    reads this one. Judged per loop, so a held patrol under one key spelling does not
+    hide a loop that will fire under another.
+
+    Anything unreadable answers False, the same direction :func:`worker_looping`
+    takes, so such a wake runs as it would with no loop.
+    """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) and not getattr(loop, "waiting_on_person", False),
+    )
+
+
+def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
+    """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
     if nudge_service is None or not session_key:
         return False
     getter = getattr(nudge_service, "get_by_slot", None)
@@ -273,7 +335,7 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and _loop_can_fire(loop):
+        if loop is not None and fires(loop):
             return True
     return False
 
@@ -498,6 +560,31 @@ def _rate_path(conductor_key: str):
     return irq.state_path("work-ledger-rate", conductor_key, "rate")
 
 
+@contextmanager
+def _rate_lock(conductor_key: str) -> Iterator[None]:
+    """Hold this conductor's rate file for one read-change-write.
+
+    Two watches on one ledger share the file (see :func:`_rate_path`), and each
+    charge reads it, changes it in memory and renames a new copy over it. Two
+    charges that overlap would both start from the same copy, and the second
+    rename would drop the first one's wake and seen token: a wake not counted
+    against the hour, and a watch that wakes its conductor again for a report it
+    already delivered.
+
+    A sidecar beside the file, taken with the shared cross-process helper, which
+    raises ``OSError`` rather than letting a caller in unserialized. The directory
+    is screened for a link first, as :func:`_write_rate` does, so the lock file is
+    never created through one.
+    """
+    path = _rate_path(conductor_key)
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if platform_compat.is_link_or_junction(parent):
+        raise OSError("the rate file's directory is a symlink or junction")
+    with open_lock_file(path.with_name(f"{path.name}.lock")) as fd, file_lock(fd):
+        yield
+
+
 def _read_rate(conductor_key: str) -> dict[str, Any]:
     """The rate map, or empty when there is nothing to trust.
 
@@ -591,15 +678,25 @@ def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
 
     The probe calls this for items that closed. A closed item never wakes again, so
     keeping its tokens only grows the file. Writes only when one of the items is
-    present, so a quiet tick with closed items costs a read and no write.
+    present, so a quiet tick with closed items costs a read and no write or lock.
+    The write re-reads under :func:`_rate_lock`, so a charge another watch made
+    since the first read is kept; a lock that cannot be taken answers False.
     """
     current = _read_rate(conductor_key)
-    present = [item_id for item_id in item_ids if item_id in current]
-    if not present:
+    if not any(item_id in current for item_id in item_ids):
         return True
-    for item_id in present:
-        current.pop(item_id, None)
-    return _write_rate(conductor_key, current)
+    try:
+        with _rate_lock(conductor_key):
+            current = _read_rate(conductor_key)
+            present = [item_id for item_id in item_ids if item_id in current]
+            if not present:
+                return True
+            for item_id in present:
+                current.pop(item_id, None)
+            return _write_rate(conductor_key, current)
+    except OSError:
+        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        return False
 
 
 def note_wake(
@@ -631,44 +728,57 @@ def note_wake(
     A caller that treats False as authorization has no bound at all, though, because
     an unwritable file leaves every later tick reading an unspent budget -- so the
     probe refuses the wake it could not charge and folds it forward instead.
+
+    The read, the change and the write run under :func:`_rate_lock`, so two watches
+    charging at once both land. A lock that cannot be taken answers False, the same
+    as a write that did not land.
     """
     moment = time.time() if now is None else now
-    current = _read_rate(conductor_key)
-    entry = current.get(item_id)
-    remembered = _seen_tokens(entry, watcher)
-    charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
-    if not isinstance(entry, dict):
-        entry = {}
-    entry["wakes"] = charged[:_MAX_STORED_WAKES]
-    entry.pop("window_start", None)
-    entry.pop("count", None)
-    entry.pop("recent_tokens", None)
-    if token:
-        # Newest first, bounded by what the probe can still re-read; see
-        # ``_MAX_REMEMBERED_TOKENS``.
-        kept = [t for t in remembered if t != token and not (replaces and t.startswith(replaces))]
-        head = [token]
-        if cause:
-            kept = [t for t in kept if not t.startswith(CAUSE_KEY)]
-            head.append(cause)
-        stored = entry.get("seen")
-        seen = {
-            str(key): value
-            for key, value in (stored.items() if isinstance(stored, dict) else ())
-            if key != watcher and isinstance(value, list)
-        }
-        # Re-inserted last, so dict order is write order and the oldest set goes first.
-        seen[watcher] = head + kept[: _MAX_REMEMBERED_TOKENS - len(head)]
-        entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
-    current[item_id] = entry
-    if len(current) > _MAX_TRACKED_ITEMS:
-        ordered = sorted(
-            current.items(),
-            key=lambda kv: max(_wake_times(kv[1], since=-1.0), default=-1.0),
-            reverse=True,
-        )
-        current = dict(ordered[:_MAX_TRACKED_ITEMS])
-    return _write_rate(conductor_key, current)
+    try:
+        with _rate_lock(conductor_key):
+            current = _read_rate(conductor_key)
+            entry = current.get(item_id)
+            remembered = _seen_tokens(entry, watcher)
+            charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
+            if not isinstance(entry, dict):
+                entry = {}
+            entry["wakes"] = charged[:_MAX_STORED_WAKES]
+            entry.pop("window_start", None)
+            entry.pop("count", None)
+            entry.pop("recent_tokens", None)
+            if token:
+                # Newest first, bounded by what the probe can still re-read; see
+                # ``_MAX_REMEMBERED_TOKENS``.
+                kept = [
+                    t
+                    for t in remembered
+                    if t != token and not (replaces and t.startswith(replaces))
+                ]
+                head = [token]
+                if cause:
+                    kept = [t for t in kept if not t.startswith(CAUSE_KEY)]
+                    head.append(cause)
+                stored = entry.get("seen")
+                seen = {
+                    str(key): value
+                    for key, value in (stored.items() if isinstance(stored, dict) else ())
+                    if key != watcher and isinstance(value, list)
+                }
+                # Re-inserted last, so dict order is write order and the oldest set goes first.
+                seen[watcher] = head + kept[: _MAX_REMEMBERED_TOKENS - len(head)]
+                entry["seen"] = dict(list(seen.items())[-_MAX_WATCHERS_PER_ITEM:])
+            current[item_id] = entry
+            if len(current) > _MAX_TRACKED_ITEMS:
+                ordered = sorted(
+                    current.items(),
+                    key=lambda kv: max(_wake_times(kv[1], since=-1.0), default=-1.0),
+                    reverse=True,
+                )
+                current = dict(ordered[:_MAX_TRACKED_ITEMS])
+            return _write_rate(conductor_key, current)
+    except OSError:
+        logger.debug("wake gate: the rate file's lock could not be taken", exc_info=True)
+        return False
 
 
 def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:
@@ -754,6 +864,17 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     Structural only, for the reason :func:`wake_brief` gives.
     """
     return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+
+
+def recheck_brief(*, item_id: str) -> str:
+    """Text for a ``pending`` acceptance whose recheck time has come.
+
+    Neither a report nor a silence: the conductor's own ``pending`` verdict named a
+    ``pending_wake_at``, and the patrol reached it. ``status=done`` sends the conductor
+    to ``accept_eval`` for the item (:data:`WAKE_READ_POINTER`). Structural only, for
+    the reason :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=recheck_due status=done"
 
 
 def undelivered_wake_brief(*, item_id: str, tool: str) -> str:

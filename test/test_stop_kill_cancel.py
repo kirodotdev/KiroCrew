@@ -640,6 +640,7 @@ class TestAbortModule:
 
     def test_build_abort_frame(self):
         frame = abort_mod.build_abort_frame([100, 200], "test stop")
+        frame.pop("control_proof", None)
         assert frame == {
             "type": "abort",
             "pids": [100, 200],
@@ -716,9 +717,13 @@ class TestConservativeShutdown:
             pass
 
         mgr._fire_event = noop_fire
+        # The reap's kill chokepoint, on this manager only: every SIGKILL the reap
+        # issues goes through ``_sigkill_sessions``, and the reset is the graceful
+        # teardown that ends a runtime. Both are this manager's own attributes, so
+        # a signal another thread of the worker sends never reaches them.
+        mock_kill = mgr._sigkill_sessions = AsyncMock()
 
-        with patch("os.kill") as mock_kill, \
-             patch("kiro_crew.subagent.sel") as mock_sel, \
+        with patch("kiro_crew.subagent.sel") as mock_sel, \
              patch("kiro_crew.subagent.Stats") as mock_stats:
             mock_sel.return_value = MagicMock()
             mock_sel.return_value.log_tool_invocation = MagicMock()
@@ -729,6 +734,7 @@ class TestConservativeShutdown:
 
         # Must NEVER kill the shared runtime — only shutdown the provider handle
         mock_kill.assert_not_called()
+        mgr._sessions.reset.assert_not_called()
         info._shared_provider.shutdown.assert_called_once()
         # SEL audit records conservative-shutdown
         audit_calls = [
@@ -782,9 +788,10 @@ class TestConservativeShutdown:
             pass
 
         mgr._fire_event = noop_fire
+        # The reap's kill chokepoint: see test_session_sharing_never_kills_runtime.
+        mock_kill = mgr._sigkill_sessions = AsyncMock()
 
-        with patch("os.kill") as mock_kill, \
-             patch("kiro_crew.subagent.sel") as mock_sel, \
+        with patch("kiro_crew.subagent.sel") as mock_sel, \
              patch("kiro_crew.subagent.Stats") as mock_stats:
             mock_sel.return_value = MagicMock()
             mock_sel.return_value.log_tool_invocation = MagicMock()
@@ -795,6 +802,7 @@ class TestConservativeShutdown:
 
         # Should NOT kill — conservative shutdown regardless of co-tenants
         mock_kill.assert_not_called()
+        mgr._sessions.reset.assert_not_called()
         info_a._shared_provider.shutdown.assert_called_once()
         # Only the reaped run is marked and released; its co-tenant runs on.
         assert (info_a.reaped, info_b.reaped) == (True, False)

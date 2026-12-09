@@ -152,7 +152,6 @@ class CompactionDeps:
     """
 
     logger: logging.Logger
-    is_claude_backend: Callable[[Any], bool]
     is_cc_managed: Callable[[Any], bool]
     get_recorder: Callable[[], Any]
     context_pct_is_unknown: Callable[[LLMProvider], bool]
@@ -344,6 +343,7 @@ class CompactionCoordinator:
         if session:
             session.prompt_count += 1
             self._record_floor(key, session, provider, pct)
+        self._observe_for_upkeep(key, provider, pct)
 
         # Only the proactive threshold may yield to an admitted human answer.
         # Keep the critical ceiling, unknown readings, pending verdicts and
@@ -373,6 +373,21 @@ class CompactionCoordinator:
             elif pct > 0:
                 self._deps.logger.info("Session %s context at %.0f%%", key, pct)
         return pct
+
+    def _observe_for_upkeep(self, key: str, provider: LLMProvider, pct: float) -> None:
+        """Hand the turn's reading to the pinned-memory upkeep reminder; never raises."""
+        try:
+            from kiro_crew import pinned_memory_upkeep
+
+            known = pct > 0 and not self._deps.context_pct_is_unknown(provider)
+            pinned_memory_upkeep.observe(
+                key,
+                pct if known else None,
+                self.effective_autocompact_pct(key),
+                self._deps.context_warn_margin_pct,
+            )
+        except Exception:
+            self._deps.logger.debug("pinned memory upkeep: reading not kept", exc_info=True)
 
     def _record_floor(self, key: str, session: Any, provider: LLMProvider, pct: float) -> None:
         """Pin a session that started with no history to its first confirmed reading.
@@ -1008,8 +1023,8 @@ class CompactionCoordinator:
                 # ``compact_if_idle`` checked both in the step it committed; a
                 # change since then is activity, and the idle trigger yields to it.
                 return "absent" if session is None else "busy"
-            if session and self._deps.is_claude_backend(session.provider):
-                # Claude keeps the same native session across its compact
+            if session and capabilities_of(session.provider).keeps_session_across_compaction:
+                # The harness keeps the same native session across its compact
                 # boundary, so the durable mapping remains untouched.
                 claude_session = session
 

@@ -10,13 +10,14 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_settings_authored``,
-``_claude_settings_claim_unrevoked``, ``_claude_settings_shared``,
-``_claude_settings_written``, ``_claude_worker_builtin_tools``,
+Instance fields written: ``_claude_project_memory_loaded``, ``_claude_settings_authored``,
+``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``,
+``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_worker_builtin_tools``,
 ``_permission_surface_share_validated``.
 
-Instance fields read: ``_agent``, ``_seed_owner``, ``_session_key``,
-``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_work_dir``.
+Instance fields read: ``_agent``, ``_claude_tools_withheld_reason``, ``_seed_owner``,
+``_session_key``, ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``,
+``_work_dir``.
 """
 
 from __future__ import annotations
@@ -97,7 +98,7 @@ def _settings_path_bytes(path: Path, expectation: tuple[int, str] | None) -> byt
             return None
         # ONE byte past the recorded length, so a file that grew between the
         # fstat and the read is rejected on length rather than matching on a
-        # prefix hash. Bounded either way: a few hundred bytes, never the file.
+        # prefix hash. Bounded either way: the recorded length, never the file.
         chunk = bounded_read_fd(fd, size + 1)
         if len(chunk) == size and hashlib.sha256(chunk).hexdigest() == sha:
             return chunk
@@ -283,20 +284,50 @@ async def _discard_claude_settings_seed(self: ClaudeAcpClient) -> None:
     # against state that changed underneath it.
     payload = getattr(self, "_claude_settings_written", None)
     expectation = self._expected_settings_fingerprint()
+    folder_identity = getattr(self, "_claude_settings_dir_identity", None)
+    settle_transaction = self._settle_claude_settings_seed
+
+    def settle_and_tidy() -> None:
+        settle_transaction(path, owner, payload, expectation)
+        if folder_identity is not None:
+            _remove_folder_if_empty(path.parent, folder_identity)
+
     # A task rather than a bare coroutine: ``shield`` protects a future that
     # already exists, and the point is that this one is scheduled and therefore
     # WILL run even if the cancellation arrives before the first step. Needs no
     # done-callback to consume an exception because the transaction contracts
     # never to raise -- which is also what keeps a cancelled awaiter from
     # leaving an unretrieved error behind.
-    settle = asyncio.ensure_future(
-        asyncio.to_thread(self._settle_claude_settings_seed, path, owner, payload, expectation)
-    )
+    settle = asyncio.ensure_future(asyncio.to_thread(settle_and_tidy))
     try:
         await asyncio.shield(settle)
     finally:
         self._claude_settings_authored = False
         self._claude_settings_written = None
+        self._claude_settings_dir_identity = None
+
+
+def _remove_folder_if_empty(folder: Path, identity: tuple[int, int]) -> None:
+    """Remove the ``.claude`` folder a session created for its seed, once nothing is in it.
+
+    Only the folder with *identity*, the ``(st_dev, st_ino)`` the seed write recorded
+    when it created it: a folder made in its place since is someone else's. ``rmdir``
+    removes only an empty directory, so a folder that still holds the seed, a
+    moved-aside entry or anything a user put there stays as it is. ``lstat`` reads a
+    link or junction in the folder's place as itself, so its identity never matches
+    and it is left alone (Windows ``rmdir`` would remove a directory link whatever its
+    target holds). A sibling session starting on the same work dir in
+    the window before its seed lands makes the folder again in its create
+    (``_write_claude_local_settings``). Never raises: the teardown it ends must not
+    fail over a folder.
+    """
+    try:
+        found = os.lstat(folder)
+        if (found.st_dev, found.st_ino) != identity:
+            return
+        os.rmdir(folder)
+    except OSError:
+        logger.debug("left %s in place: it is not an empty folder", folder, exc_info=True)
 
 
 def _hand_back_unrevoked_claim(self: ClaudeAcpClient, path: Path, owner: str) -> None:
@@ -430,6 +461,7 @@ def release_settings_seed_claim(self: ClaudeAcpClient) -> None:
     self._claude_settings_claim_unrevoked = False
     self._claude_settings_shared = False
     self._permission_surface_share_validated = False
+    self._claude_settings_dir_identity = None
 
 
 def _foreign_settings_owner(self: ClaudeAcpClient, local_settings: Path) -> str:
@@ -478,6 +510,44 @@ def settings_withheld_cause(self: ClaudeAcpClient) -> str:
     if not os.path.lexists(local_settings):
         return ""
     return SETTINGS_WITHHELD_BY_PROJECT
+
+
+#: What :meth:`settings_withheld_reason` says per :meth:`settings_withheld_cause` answer
+#: when the decline recorded no words of its own: why, then what the person can do.
+_SETTINGS_WITHHELD_DEFAULT_REASONS = {
+    SETTINGS_WITHHELD_BY_SESSION: (
+        "another open Crew session in the same folder uses a different model or "
+        "permission mode and holds the folder's .claude/settings.local.json",
+        "To get the tools back, close that session, then start a new session here.",
+    ),
+    SETTINGS_WITHHELD_BY_PROJECT: (
+        "the folder's own .claude/settings.local.json controls tool approvals there, "
+        "and Crew could not safely set it aside",
+        "To use Crew's tools here, work in another folder, then start a new session.",
+    ),
+}
+
+
+def settings_withheld_reason(self: ClaudeAcpClient, *, with_fix: bool = False) -> str:
+    """Why Crew's MCP tools are withheld from this session, as one clause, or ``""``.
+
+    ``""`` exactly when :meth:`settings_withheld_cause` is. Another open session's
+    seed is named as such; the project's own file by the words the seed recorded
+    where it declined (``_claude_tools_withheld_reason``), else a general clause.
+    The clause is a fact any reader may get, a parent model included. *with_fix*
+    appends the one thing the person can do, for a surface only a person reads:
+    a model told to strip a project's hooks could act on it. Reads a file as
+    :meth:`settings_withheld_cause` does: call it off the event loop.
+    """
+    cause = self.settings_withheld_cause()
+    if not cause:
+        return ""
+    recorded = getattr(self, "_claude_tools_withheld_reason", None)
+    if cause == SETTINGS_WITHHELD_BY_PROJECT and recorded:
+        why, fix = recorded
+    else:
+        why, fix = _SETTINGS_WITHHELD_DEFAULT_REASONS[cause]
+    return f"{why}. {fix}" if with_fix else why
 
 
 def _settle_claude_settings_seed_locked(
@@ -626,9 +696,10 @@ def _worker_settings_lag(self: ClaudeAcpClient, spec: dict[str, Any] | None) -> 
     Crew's durable seed record names (no link followed, bounded); a file that is
     not that seed counts as no rules. No spec, or any other session, is never held.
     """
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 
-    is_worker = self._agent == MATE_WORKER_AGENT and bool(self._session_key)
+    # A Bot's own chat is held too: its array carries per-session app servers.
+    is_worker = self._agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT) and bool(self._session_key)
     if not (self.backend == ACP_BACKEND_CLAUDE and is_worker) or not isinstance(spec, dict):
         return False
     in_force: Any = self._session_mcp_inline_settings
@@ -660,6 +731,7 @@ def _reset_settings_seed_state(self: ClaudeAcpClient) -> None:
         self._claude_settings_authored = False
         self._claude_settings_written = None
     self._claude_settings_claim_unrevoked = False
+    self._claude_settings_dir_identity = None
     if getattr(self, "_work_dir", None) is not None:
         path = self._claude_local_settings_path()
         # The seed itself and its durable holder are removed by
@@ -693,6 +765,8 @@ def _reset_settings_seed_state(self: ClaudeAcpClient) -> None:
     self._claude_settings_shared = False
     self._permission_surface_share_validated = False
     self._claude_worker_builtin_tools = None
+    # The project memory the last envelope let load died with the process.
+    self._claude_project_memory_loaded = False
 
 
 async def _discard_settings_seed(self: ClaudeAcpClient) -> None:

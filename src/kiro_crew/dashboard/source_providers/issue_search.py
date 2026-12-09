@@ -1414,10 +1414,11 @@ async def search_issues(body: Any, *, refresh: bool = False) -> dict[str, Any]:
     # Load the host allowlists off the loop before validation reads them.
     await hosts.ensure_gitlab_hosts_loaded()
     provider, query = parse_issue_query(body)
-    return await cache.search_issues(
-        query.cache_key(),
-        lambda: provider.fetch(query),
-        lambda rows: provider.project(query, rows),
-        finish_issue_list,
-        refresh=refresh,
-    )
+    with runner._cli_needed_notice(query.provider, "issues"):
+        return await cache.search_issues(
+            query.cache_key(),
+            lambda: provider.fetch(query),
+            lambda rows: provider.project(query, rows),
+            finish_issue_list,
+            refresh=refresh,
+        )

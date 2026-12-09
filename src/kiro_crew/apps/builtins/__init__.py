@@ -2,22 +2,10 @@
 
 BUILTIN_NAMES: list[str] = [
     "auto_improvement",
-    "auto_research",
     "aws_control",
-    "code_review_sage",
-    "crew_companion",
-    "design_critique",
     # Spawned backend AND in-gateway routes: the live-target cutover must run in the
     # gateway process (gateway_routes.py), so the package exports register_routes.
     "dev_fleet",
-    "issue_radar",
-    "meetings",
-    "ops_mission_control",
-    "papyrus",
-    "mochi",
-    "personal_shopper",
-    "pptx_maker",
-    "spec_builder",
 ]
 
 # Deploy-web lives in the core deploy module, not as a separate builtin.

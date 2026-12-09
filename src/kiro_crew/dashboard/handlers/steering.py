@@ -49,12 +49,13 @@ from kiro_crew.atomic_write import (
     open_access_control_source,
     pinned_parent_replace_supported,
 )
-from kiro_crew.context import steering_target_admissible
+from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
 from kiro_crew.slugs import slug_hash_fallback
 
@@ -413,7 +414,9 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
                 # refuses to resolve for write (see resolve_steering_file),
                 # so the entry is not editable.
                 link_base = _link_trust_base(source, root, base_resolved)
-                if not steering_target_admissible(resolved, link_base):
+                refusal = steering_target_refusal(resolved, link_base)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     # kiro-cli follows a leaf link wherever it points, so a
                     # target outside the link trust base still loads. List the
                     # name so the tab does not under-report, but never open,
@@ -505,16 +508,21 @@ def _link_trust_base(source: str, root: Path, base_resolved: Path) -> Path:
 
 
 def _target_outside(resolved: Path, link_base: Path) -> bool:
-    """True iff *resolved* lies outside *link_base*, judged from the path alone.
+    r"""True iff *resolved* lies outside *link_base*, judged from the path alone.
 
     No ``stat`` of *resolved*: the caller lists such a link without opening
     its target. A link to the base directory itself is not outside it, and an
-    unresolvable base answers False, so both stay hidden.
+    unresolvable base answers False, so both stay hidden. Windows' ``\\?\``
+    prefix is folded off both sides first, lexically: a resolve racing a swap
+    of the target keeps it, and a target inside its base must not be listed as
+    unreadable for that spelling alone.
     """
     try:
         base_real = link_base.resolve(strict=True)
     except (OSError, RuntimeError):
         return False
+    resolved = strip_extended_length_prefix(resolved)
+    base_real = strip_extended_length_prefix(base_real)
     return resolved != base_real and not str(resolved).startswith(str(base_real) + os.sep)
 
 
@@ -573,8 +581,6 @@ def _contained(candidate: Path, base_resolved: Path) -> bool:
         return False
     # Windows' ``\\?\`` prefix folded off both sides first, so one resolve
     # keeping it is not read as an escape. Lexical only.
-    from kiro_crew.platform_compat import strip_extended_length_prefix
-
     probe_resolved = strip_extended_length_prefix(probe_resolved)
     base_resolved = strip_extended_length_prefix(base_resolved)
     return probe_resolved == base_resolved or base_resolved in probe_resolved.parents
@@ -1131,6 +1137,11 @@ def _offload(fn: Any, *args: Any) -> Any:
 
 async def api_steering(request: web.Request) -> web.Response:
     """GET /api/steering — list the effective steering files (both roots)."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "steering.list")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     project_dir, project_state = active_project_state(state, _read_session_key(request))
     # rglob + per-file stat/head-read over two roots is browser-triggerable
@@ -1353,6 +1364,12 @@ def _project_precondition(
 
 async def api_steering_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/steering/{key} — read, update, or delete one file."""
+    if request.method == "GET":
+        from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+        owner_denied = await require_owner_for_dashboard_caller(request, "steering.read")
+        if owner_denied is not None:
+            return owner_denied
     state: DashboardState = request.app["state"]
     key = request.match_info["key"]
     project_dir = active_project_dir(state, _read_session_key(request))
@@ -1403,9 +1420,8 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         # Content is returned verbatim, NOT credential-redacted, and that is
         # deliberate: this response populates the editor and is written straight
         # back on save, so redacting here would overwrite the user's own file
-        # with [REDACTED] markers — a data-loss bug traded for no real
-        # confidentiality gain, since the recipient is the same local OS user who
-        # owns the file. Same reasoning (and same behavior) as api_skill_detail.
+        # with [REDACTED] markers. Only the owner or an admitted teammate gets
+        # here (the gate at the top). Same reasoning as api_skill_detail.
         # Listing metadata IS redacted — see _redact_meta().
         return web.json_response(
             {

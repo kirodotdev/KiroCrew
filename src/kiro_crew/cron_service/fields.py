@@ -13,6 +13,7 @@ The store transaction around them -- lock, reload, save -- is the service's.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import uuid
@@ -104,7 +105,7 @@ def cron_session_cwd(job: CronJob, resolved_cwd: str | None) -> str | None:
         refusal = RuntimeError(
             f"Cron '{job.name}': project_path {job.project_path!r} can no longer be "
             f"used ({exc}), so the run did not start. Fix the directory, or clear it "
-            f"with `kirocrew cron update {job.id} --project-path ''`."
+            f"with `kirocrew cron update {job.id} --project-path=`."
         )
         # Not weather: the transient-retry ladder must count it a failure.
         refusal.transient = False  # type: ignore[attr-defined]
@@ -114,8 +115,9 @@ def cron_session_cwd(job: CronJob, resolved_cwd: str | None) -> str | None:
 # Shown verbatim under the Schedule form's Save button, so it names the rule
 # and the next step rather than only the refusal.
 _CHAT_FOLDER_NEEDS_PERSISTENT = (
-    "Filing runs into a chat folder needs a persistent session: a stateless job "
-    "has no job-wide tab to file. Clear the chat folder, or keep the session."
+    "Filing runs into a chat folder needs a chat tab to file: a stateless job "
+    "has one only when it starts each run in a new chat. Clear the chat folder, "
+    "keep the session, or turn new_chat_per_run on."
 )
 
 _NEW_CHAT_PER_RUN_NEEDS_STATELESS = (
@@ -131,6 +133,10 @@ _NEW_CHAT_PER_RUN_TOO_OFTEN = (
     "or turn new_chat_per_run off."
 )
 
+_NOTIFY_ONLY_MESSAGE_ONLY = (
+    "A reminder (notify_only) delivers its message as written: it cannot also "
+    "run a script, a command or several agents."
+)
 _NEW_CHAT_PER_RUN_AGENT_ONLY = (
     "A new chat per run applies to a single-agent (message) job: a script, "
     "command or multi-agent job never opens a chat tab."
@@ -155,8 +161,10 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("source_template_prompt", MAX_CRON_MESSAGE),
     ("folder_id", MAX_SHORT_STRING),
     ("chat_folder_id", MAX_SHORT_STRING),
+    ("target_session_key", MAX_SHORT_STRING),
     # CLI-only today (no CRON_ADD_SCHEMA entry), so the general ID cap applies.
     ("project_path", MAX_SHORT_STRING),
+    ("header", MAX_SHORT_STRING),
     ("session_key", MAX_SHORT_STRING),
     ("model", MAX_SHORT_STRING),
     ("command", 5000),
@@ -173,6 +181,20 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("secret_env_pending_pin", MAX_SHORT_STRING),
     ("secret_env_resurfaced_pin", MAX_SHORT_STRING),
 )
+
+#: A character a job's ``name`` may not carry: every ``Cc`` control character but
+#: TAB, plus the two Unicode line/paragraph separators Python does not end a line
+#: at. The name is interpolated with ``%s`` into dozens of gateway log lines
+#: (``cron_exec``, ``cron_fire``, ``cron_failure``, ``cron_delivery`` and the
+#: rest), so one line break in it splits a single log line in two and the
+#: continuation reads as an unlabelled message. Checked beside the caps table on
+#: purpose: this is the one gate EVERY create and update surface runs -- MCP
+#: tool, REST, CLI, apps SDK, onboarding import -- which is also why the name's
+#: cap lives here (``test/test_cron_name_cap.py``). TAB is kept: it draws on one
+#: line, the same Cc-but-tab rule ``change_card_catalog_kinds`` applies to the
+#: text a card draws. ``message`` deliberately gets no such rule: it is a
+#: multi-line prompt and is meant to carry line breaks.
+_NAME_LINE_BREAK_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 # The shape of an installer's provenance key (CronJob.managed_by). Deliberately
@@ -216,7 +238,7 @@ def _validate_cron_string_fields(
     *,
     required: frozenset[str] = frozenset(),
 ) -> None:
-    """Type+length gate for every caller-supplied string field.
+    """Type+length gate for every caller-supplied string field, plus ``name``'s shape.
 
     Iterates _CRON_STRING_FIELD_CAPS. For each field:
     - If in *required*: always validates (rejects non-str or over-cap).
@@ -224,6 +246,10 @@ def _validate_cron_string_fields(
       other value — including falsy non-strings like ``[]`` or ``0``, which
       a bare truthiness test would silently admit — must be a string within
       the cap.
+
+    ``name`` is then held to one more rule it needs and no other field has:
+    it must be a single line (:data:`_NAME_LINE_BREAK_RE`), because that is
+    the field the gateway's log lines interpolate.
     """
     for field_name, cap in _CRON_STRING_FIELD_CAPS:
         val = values.get(field_name)
@@ -239,6 +265,17 @@ def _validate_cron_string_fields(
                 raise ValueError(f"{field_name} must be a string")
             if len(val) > cap:
                 raise ValueError(f"{field_name} exceeds max length {cap}")
+    # Beside the loop rather than in it: only ``name`` carries a shape rule, and
+    # reading it out of the same dict keeps the table a table of caps. Absent
+    # from ``values`` (an update that does not touch the name) means nothing to
+    # check, and a name the caps already rejected never gets here.
+    name = values.get("name")
+    if isinstance(name, str) and _NAME_LINE_BREAK_RE.search(name):
+        raise ValueError(
+            "name must be on one line: it carries a line break or control "
+            "character, which would split the gateway log line that names the "
+            "job; remove it"
+        )
 
 
 def _check_timeout_secs_range(timeout_secs: int) -> None:
@@ -321,14 +358,17 @@ def build_job(
     member_id: str = "",
     model: str = "",
     silent: bool = False,
+    header: str | None = None,
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
+    notify_only: bool = False,
     on_tab_close: str = "resume",
     folder_id: str = "",
     chat_folder_id: str = "",
+    target_session_key: str = "",
     project_path: str = "",
     command: str = "",
     script: str = "",
@@ -397,7 +437,9 @@ def build_job(
             "created_by": created_by,
             "folder_id": folder_id,
             "chat_folder_id": chat_folder_id,
+            "target_session_key": target_session_key,
             "project_path": project_path,
+            "header": header,
             "session_key": session_key,
             "model": model,
             "command": command,
@@ -407,7 +449,8 @@ def build_job(
         },
         required=frozenset({"name", "message"}),
     )
-    if chat_folder_id and not persistent_session:
+    # A tab to file: the job's one tab, or each run's own (new_chat_per_run).
+    if chat_folder_id and not persistent_session and not new_chat_per_run:
         raise ValueError(_CHAT_FOLDER_NEEDS_PERSISTENT)
     if new_chat_per_run and persistent_session:
         raise ValueError(_NEW_CHAT_PER_RUN_NEEDS_STATELESS)
@@ -416,6 +459,8 @@ def build_job(
         raise ValueError(_NEW_CHAT_PER_RUN_AGENT_ONLY)
     if project_path and (command or script):
         raise ValueError(_PROJECT_PATH_AGENT_ONLY)
+    if notify_only and (command or script or agent_sequence_dispatches(agent_sequence or [])):
+        raise ValueError(_NOTIFY_ONLY_MESSAGE_ONLY)
     project_path = resolve_project_path(project_path)
     validate_create_timeouts(timeout, timeout_secs, command=command, script=script)
     _auto_pause = (
@@ -467,14 +512,17 @@ def build_job(
         member_id=member_id,
         model=str(model or "").strip(),
         silent=silent,
+        header=header,
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=bool(new_chat_per_run),
+        notify_only=bool(notify_only),
         on_tab_close=on_tab_close,
         folder_id=folder_id,
         chat_folder_id=chat_folder_id,
+        target_session_key=target_session_key,
         project_path=project_path,
         command=command,
         script=script,
@@ -523,24 +571,28 @@ def apply_job_update(
     _validate_cron_string_fields(
         {f: kwargs[f] for f, _ in _CRON_STRING_FIELD_CAPS if f in kwargs},
     )
-    # Cross-field: only a persistent job has a job-wide tab to file,
-    # so a request that itself names a folder for a job this update
-    # leaves stateless is refused. Turning persistence off on a filed
-    # job is NOT refused: CLI ``cron update`` exposes
-    # ``persistent_session`` without ``chat_folder_id``, so a refusal
-    # there would be a dead end; the assignment below clears the
-    # folder instead and reports it through the transition sink.
-    # Read the flag through the same coercion the assignment below
-    # applies, so the guard judges the value that gets stored.
-    if (kwargs.get("chat_folder_id") or "") and not bool(
-        kwargs.get("persistent_session", job.persistent_session)
-    ):
+    # The flags this update leaves, read through the same coercion the
+    # assignment below applies, so every guard judges the stored values.
+    # Re-persisting a job turns its new chat per run off below.
+    _persistent = bool(kwargs.get("persistent_session", job.persistent_session))
+    _per_run = (
+        bool(kwargs["new_chat_per_run"])
+        if "new_chat_per_run" in kwargs
+        else job.new_chat_per_run and not _persistent
+    )
+    # Cross-field: a job has a tab to file when it keeps one session or
+    # starts each run in a new chat, so a request that itself names a
+    # folder for a job this update leaves plain stateless is refused.
+    # Leaving a filed job plain stateless without naming the folder is
+    # NOT refused: CLI ``cron update`` exposes ``persistent_session``
+    # without ``chat_folder_id``, so a refusal there would be a dead
+    # end; the assignment below clears the folder instead and reports
+    # it through the transition sink.
+    if (kwargs.get("chat_folder_id") or "") and not (_persistent or _per_run):
         raise ValueError(_CHAT_FOLDER_NEEDS_PERSISTENT)
     # A per-run tab needs a per-run session. Refused only when this request
     # names the switch on; re-persisting a per-run job turns it off below.
-    if bool(kwargs.get("new_chat_per_run")) and bool(
-        kwargs.get("persistent_session", job.persistent_session)
-    ):
+    if bool(kwargs.get("new_chat_per_run")) and _persistent:
         raise ValueError(_NEW_CHAT_PER_RUN_NEEDS_STATELESS)
     if bool(kwargs.get("new_chat_per_run")) and (
         job.command or job.script or agent_sequence_dispatches(job.agent_sequence)
@@ -582,12 +634,6 @@ def apply_job_update(
         )
     elif kwargs.get("every_secs"):
         _schedule = CronSchedule(kind="every", every_secs=int(kwargs["every_secs"]))
-    _per_run = (
-        bool(kwargs["new_chat_per_run"])
-        if "new_chat_per_run" in kwargs
-        else job.new_chat_per_run
-        and not bool(kwargs.get("persistent_session", job.persistent_session))
-    )
     if (
         _per_run
         and ("new_chat_per_run" in kwargs or _schedule is not job.schedule)
@@ -750,6 +796,9 @@ def apply_job_update(
         job.approval_mode = kwargs["approval_mode"] or ""
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
+    if "header" in kwargs:
+        # Not coerced: ``""`` (no caption) and ``None`` (the default) differ.
+        job.header = kwargs["header"]
     if "skip_dates" in kwargs:
         job.skip_dates = kwargs["skip_dates"] or []
     if "timezone" in kwargs:
@@ -758,6 +807,7 @@ def apply_job_update(
         release_legacy_zone(job)
     if "strict_schedule" in kwargs:
         job.strict_schedule = bool(kwargs["strict_schedule"])
+    _was_persistent = job.persistent_session
     if "persistent_session" in kwargs:
         job.persistent_session = bool(kwargs["persistent_session"])
     if "minimal_context" in kwargs:
@@ -786,10 +836,20 @@ def apply_job_update(
         if chat_folder_out is not None and job.chat_folder_id != _chat_folder_next:
             chat_folder_out["chat_folder_was"] = job.chat_folder_id
         job.chat_folder_id = _chat_folder_next
-    elif "persistent_session" in kwargs and not job.persistent_session and job.chat_folder_id:
-        # Un-persisting takes the job-wide tab away, so the folder goes
-        # with it: cleared here and reported exactly as an explicit
-        # clear is, so the caller moves the tab the same way.
+    elif job.chat_folder_id and (
+        ("persistent_session" in kwargs and _was_persistent and not job.persistent_session)
+        or (
+            ("persistent_session" in kwargs or "new_chat_per_run" in kwargs)
+            and not job.persistent_session
+            and not job.new_chat_per_run
+        )
+    ):
+        # Un-persisting takes the job-wide tab away, and turning a new chat
+        # per run off leaves a stateless job no tab at all, so the folder
+        # goes with it: cleared here and reported exactly as an explicit
+        # clear is, so the caller moves the tab the same way. Un-persisting
+        # clears it even when the same update turns a new chat per run on;
+        # only a request that also names the folder keeps one.
         if chat_folder_out is not None:
             chat_folder_out["chat_folder_was"] = job.chat_folder_id
         job.chat_folder_id = ""
@@ -911,5 +971,42 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
         if still() and not call_is_held():
             return True
         return bool(await fallback(event))
+
+    return _approve
+
+
+#: How much of a call's title ``approval_wait_marker`` keeps for the timeout line.
+_AWAITING_TITLE_CAP = 200
+
+
+def cancelled_wait_raises(_request_id: str, _cause: str) -> None:
+    """A cron ``on_host_decision``: records nothing, so a cancelled wait raises."""
+
+
+def approval_wait_marker(job: CronJob, approver: Any) -> Any:
+    """*approver*, with *job* naming the call its run waits on while the prompt is open.
+
+    A deadline that ends the run during the wait reads ``job.awaiting_approval``
+    (``_execute_with_timeout``), so the run is reported as timed out while that
+    call waited for approval, not as a refused call. *approver* must raise a
+    cancelled wait rather than answer ``False`` (``_interactive_approval``'s
+    ``on_host_decision``); a cancellation leaves the mark for the handler to read.
+    """
+
+    async def _approve(event: Any) -> bool:
+        from kiro_crew.cron_history import keep_ends
+        from kiro_crew.messaging.renderer import display_safe
+
+        title = str(getattr(event, "title", "") or "") or "a tool call"
+        job.awaiting_approval = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        try:
+            approved = bool(await approver(event))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            job.awaiting_approval = ""
+            raise
+        job.awaiting_approval = ""
+        return approved
 
     return _approve

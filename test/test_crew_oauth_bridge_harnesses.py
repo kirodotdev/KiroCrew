@@ -42,6 +42,9 @@ from kiro_crew.mediated_request_capability import ApprovalMint
 FRAMES = Path(__file__).parent / "fixtures" / "acp_frames"
 GITHUB_URL = "https://api.githubcopilot.com/mcp/"
 SESSION = "dashboard_chat-bridge-1"
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 @pytest.fixture(autouse=True)
@@ -309,7 +312,7 @@ def _replay(path: str, backend: str, tmp_path, args):
 
 
 def _goose_event(args, tmp_path):
-    """goose 1.50.1 in approve mode: identity on ``_meta.goose.toolCall``, and both
+    """goose 1.61.1 in approve mode: identity on ``_meta.goose.toolCall``, and both
     frames' ``rawInput`` is the ``arguments`` its MCP server received."""
     return _replay("goose/crew-oauth-bridge-args-live.jsonl", ACP_BACKEND_GOOSE, tmp_path, args)
 
@@ -426,7 +429,7 @@ def test_a_ceiling_denying_the_server_refuses_the_dsh_ask_before_any_mint(tmp_pa
 
 
 def test_opencode_stays_out_because_its_ask_carries_no_arguments(tmp_path):
-    """opencode 1.19.1 in ask mode: both the ``tool_call`` and the request carry
+    """opencode 1.19.6 in ask mode: both the ``tool_call`` and the request carry
     ``rawInput`` ``{}``, and the arguments the server got arrive only after the answer."""
     frames = _frames("opencode/crew-oauth-bridge-args-live.jsonl")
     ask = next(f for f in frames if f.get("method") == "session/request_permission")
@@ -657,10 +660,12 @@ def test_a_claude_session_asks_for_every_bridged_tool_despite_an_allow_rule(tmp_
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_CLAUDE)
     client._session_key = SESSION
     client._session_mcp_cache = [{"name": "github", "type": "stdio"}, {"name": "other"}]
-    assert "settings" not in client._claude_session_meta()["claudeCode"]["options"]
+    assert client._claude_session_meta()["claudeCode"]["options"]["settings"] == {
+        "permissions": {"ask": _SCHEDULER_ASKS}
+    }
     _register("github")
     meta = client._claude_session_meta()["claudeCode"]["options"]
-    assert meta["settings"]["permissions"]["ask"] == ["mcp__github"]
+    assert meta["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "mcp__github"]
     assert meta["allowDangerouslySkipPermissions"] is False
 
 

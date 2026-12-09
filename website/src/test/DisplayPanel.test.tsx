@@ -1,16 +1,23 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { screen, waitFor, within, fireEvent, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { GeneralSettings } from '../pages/settings/GeneralSettings'
+import { SessionColorsSettings } from '../pages/settings/SessionColorsSettings'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 import { experiencePack, readExperience, saveExperienceChoice } from '../utils/themeConsent'
 import { registerThemeBranding } from '../themeBranding'
+import type { ThemeSchedule } from '../utils/themeSchedule'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 // The rail mounts one item at a time; each describe sets the item it exercises
 // in its beforeEach and renders through this helper.
 let displaySub = 'view'
 const renderPanel = () => renderWithProviders(<DisplayPanel />, { route: `/settings?tab=display&sub=${displaySub}` })
+// The desktop-app rows moved to Settings > General (GeneralSettings.tsx); their
+// blocks below render that page instead of the Display panel.
+const renderGeneral = () => renderWithProviders(<GeneralSettings />, { route: '/settings/general' })
 
 // Mock useZoomCtx — DisplayPanel uses it for zoom/font controls. The object is
 // module-scoped and mutable so individual tests can flip zoomSupported to
@@ -320,6 +327,7 @@ describe('DisplayPanel – theme install', () => {
       renderPanel()
       await chooseLocalFolder()
       expect(screen.queryByRole('button', { name: 'Browse…' })).toBeNull()
+      await waitForMenuFocusRestore()
     })
 
     it('is absent for a GitHub source even when the shell can pick', async () => {
@@ -549,16 +557,15 @@ describe('DisplayPanel – plain diffs setting lives on the Chat tab', () => {
   })
 })
 
-// Settings > Display > View > Desktop app (#12204). The row mounts only after
+// Settings > General > Desktop app (#12204). The row mounts only after
 // the main window's close-action read succeeds, so these drive it through the
-// real panel: its late-mount highlight anchor and its save-failure notice are
+// real page: its late-mount highlight anchor and its save-failure notice are
 // composed here, not in the hook or the toggle primitive.
-describe('DisplayPanel – desktop app close-button row', () => {
+describe('GeneralSettings – desktop app close-button row', () => {
   const ROW_ID = 'display.keep-running-in-the-background-after-closing-the-window'
   const LABEL = 'Keep running in the background after closing the window'
 
   beforeEach(() => {
-    displaySub = 'view'
     vi.clearAllMocks()
     localStorage.clear()
   })
@@ -567,7 +574,7 @@ describe('DisplayPanel – desktop app close-button row', () => {
   })
 
   it('stays absent without the bridge (browser, PWA)', () => {
-    renderPanel()
+    renderGeneral()
     expect(screen.queryByRole('switch', { name: LABEL })).toBeNull()
   })
 
@@ -581,7 +588,7 @@ describe('DisplayPanel – desktop app close-button row', () => {
       })),
     }
     ;(window as unknown as { closeActionAPI?: unknown }).closeActionAPI = closeActionAPI
-    const { container } = renderPanel()
+    const { container } = renderGeneral()
 
     // Not yet answered: no row, so a deep link must wait for its anchor.
     expect(container.querySelector(`[data-setting-id="${ROW_ID}"]`)).toBeNull()
@@ -606,11 +613,11 @@ describe('DisplayPanel – desktop app close-button row', () => {
   })
 })
 
-// Settings > Display > View > Desktop app > Show tray icon (#21924). Off macOS
+// Settings > General > Desktop app > Show tray icon (#21924). Off macOS
 // the icon is the way back to a window the close button hid, so the main
 // process locks it on until the close button quits; the row reads its state
 // again whenever the close-button value changes.
-describe('DisplayPanel – desktop app tray icon row', () => {
+describe('GeneralSettings – desktop app tray icon row', () => {
   const CLOSE_LABEL = 'Keep running in the background after closing the window'
   const TRAY_LABEL = 'Show tray icon'
 
@@ -635,7 +642,6 @@ describe('DisplayPanel – desktop app tray icon row', () => {
   }
 
   beforeEach(() => {
-    displaySub = 'view'
     vi.clearAllMocks()
     localStorage.clear()
   })
@@ -647,7 +653,7 @@ describe('DisplayPanel – desktop app tray icon row', () => {
 
   it('is locked on with its reason while the close button hides the window, and unlocks once it quits', async () => {
     const trayIconAPI = fakeMain()
-    renderPanel()
+    renderGeneral()
 
     const tray = await screen.findByRole('switch', { name: TRAY_LABEL })
     expect(tray).toHaveAttribute('aria-checked', 'true')
@@ -665,10 +671,10 @@ describe('DisplayPanel – desktop app tray icon row', () => {
   })
 })
 
-// Settings > Display > View > Desktop app > Minimize to tray (#21924). Offered
+// Settings > General > Desktop app > Minimize to tray (#21924). Offered
 // only where a tray can bring the window back, and locked off while the tray
 // icon is hidden; the row reads its state again whenever the icon changes.
-describe('DisplayPanel – desktop app minimize to tray row', () => {
+describe('GeneralSettings – desktop app minimize to tray row', () => {
   const TRAY_LABEL = 'Show tray icon'
   const MINIMIZE_LABEL = 'Minimize to tray'
   const BRIDGES = ['closeActionAPI', 'trayIconAPI', 'minimizeToTrayAPI'] as const
@@ -695,7 +701,6 @@ describe('DisplayPanel – desktop app minimize to tray row', () => {
   }
 
   beforeEach(() => {
-    displaySub = 'view'
     vi.clearAllMocks()
     localStorage.clear()
   })
@@ -706,7 +711,7 @@ describe('DisplayPanel – desktop app minimize to tray row', () => {
 
   it('turns on, and is locked off with its reason while the tray icon is hidden', async () => {
     const minimizeToTrayAPI = fakeMain(true)
-    renderPanel()
+    renderGeneral()
 
     fireEvent.click(await screen.findByRole('switch', { name: MINIMIZE_LABEL }))
     expect(minimizeToTrayAPI.set).toHaveBeenCalledWith(true)
@@ -722,7 +727,7 @@ describe('DisplayPanel – desktop app minimize to tray row', () => {
 
   it('is not offered where no tray can bring the window back', async () => {
     const minimizeToTrayAPI = fakeMain(false)
-    renderPanel()
+    renderGeneral()
 
     await screen.findByRole('switch', { name: TRAY_LABEL })
     await waitFor(() => expect(minimizeToTrayAPI.get).toHaveBeenCalled())
@@ -770,7 +775,7 @@ describe('DisplayPanel – zoom setting', () => {
     renderPanel()
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
-    expect(screen.getByText(/Use your browser's zoom/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Use your browser's zoom/)).toBeInTheDocument()
     // No zoom % value button renders in browser mode (other steppers keep theirs).
     expect(screen.queryByText(/^\d+%$/)).not.toBeInTheDocument()
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
@@ -1069,9 +1074,10 @@ describe('DisplayPanel – Font Family picker (OpenDyslexic option)', () => {
   })
 })
 
-describe('DisplayPanel – sidebar session colors', () => {
+// Session colors now sit at the foot of Settings > Chat > Sessions
+// (SessionColorsSettings.tsx), so this block renders that section.
+describe('SessionColorsSettings – sidebar session colors', () => {
   beforeEach(() => {
-    displaySub = 'sidebar'
     vi.clearAllMocks()
   })
 
@@ -1080,7 +1086,7 @@ describe('DisplayPanel – sidebar session colors', () => {
   // slice back proves the wiring end to end — the fixed-color swatches and the
   // No color / Auto choices are one exclusive group over the same field.
   it('dispatches palette, intensity, display mode and default color to the store', () => {
-    const { store } = renderPanel()
+    const { store } = renderWithProviders(<SessionColorsSettings />, { route: '/settings?tab=chat&sub=sessions' })
     const state = () => store.getState().dashboard
 
     fireEvent.click(screen.getByRole('radio', { name: 'Gradient' }))
@@ -1093,6 +1099,15 @@ describe('DisplayPanel – sidebar session colors', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: 'Horizon' }))
     expect(state().sessionColorsPalette).toBe('horizon')
+
+    const band = screen.getByRole('switch', { name: 'Color the thread header' })
+    expect(band).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(false)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('0')
+    fireEvent.click(band)
+    expect(state().sessionHeaderBand).toBe(true)
+    expect(localStorage.getItem('mc-session-header-band')).toBe('1')
 
     const defaults = within(
       screen.getByText('Default for New Sessions').parentElement as HTMLElement,
@@ -1152,5 +1167,100 @@ describe('DisplayPanel – Scheduled mode times', () => {
     expect(screen.getByText("Couldn't save these times. This device uses them; other devices keep the old ones. Try again.")).toBeInTheDocument()
     fireEvent.blur(screen.getByLabelText('Light from'))
     expect(setSchedule).toHaveBeenCalledWith({ light: '07:00', dark: '19:00' })
+  })
+
+  it('offers Fixed times by default, with the two time fields and no location', () => {
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00' },
+    }))
+    renderPanel()
+    expect(screen.getByRole('radio', { name: 'Fixed times' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByLabelText('Light from')).toHaveValue('07:00')
+    expect(screen.getByLabelText('Dark from')).toHaveValue('19:00')
+    expect(screen.queryByLabelText('Latitude')).toBeNull()
+  })
+
+  it('choosing Sunrise and sunset keeps it in this browser and says the fixed times apply until a location is typed', () => {
+    const setSunSchedule = vi.fn()
+    const setSchedule = vi.fn()
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00' },
+      setSunSchedule,
+      setSchedule,
+    }))
+    const { rerender } = renderPanel()
+    fireEvent.click(screen.getByRole('radio', { name: 'Sunrise and sunset' }))
+    expect(setSunSchedule).toHaveBeenCalledWith({ method: 'sun' })
+
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00', method: 'sun' },
+      setSunSchedule,
+      setSchedule,
+    }))
+    rerender(<DisplayPanel />)
+    expect(screen.getByLabelText('Latitude')).toBeInTheDocument()
+    expect(screen.getByLabelText('Longitude')).toBeInTheDocument()
+    expect(screen.getByText('Your location and this choice stay in this browser or app, at this address. Other addresses use the fixed times.')).toBeInTheDocument()
+    expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent('Without a valid latitude and longitude, the Light from and Dark from times below apply.')
+
+    const latitude = screen.getByLabelText('Latitude')
+    fireEvent.change(latitude, { target: { value: '95' } })
+    fireEvent.blur(latitude)
+    expect(setSunSchedule).toHaveBeenCalledTimes(1)
+    expect(latitude).toHaveValue(null)
+    fireEvent.change(latitude, { target: { value: '47.61' } })
+    fireEvent.blur(latitude)
+    expect(setSunSchedule).toHaveBeenLastCalledWith({ latitude: 47.61 })
+    expect(setSchedule).not.toHaveBeenCalled()
+  })
+
+  it("names today's switch times for a valid location", () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date('2026-06-21T12:00:00Z'))
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      preference: 'schedule',
+      schedule: { light: '07:00', dark: '19:00', method: 'sun', latitude: 51.5074, longitude: -0.1278 },
+      setSunSchedule: vi.fn(),
+    }))
+    renderPanel()
+    expect(screen.getByTestId('theme-schedule-sun-status')).toHaveTextContent(/^Today: light from 3:4\d AM, dark from 8:2\d PM\.$/)
+  })
+
+  // The row's info tip is its `title` while closed.
+  const FALLBACK_HINT = 'Sunrise and sunset decides here. This time applies where no location is set, such as other browsers, and here when Fixed times is chosen.'
+  const scheduledWith = (schedule: ThemeSchedule) => mockUseTheme.mockImplementation(() => ({
+    ...DEFAULT_THEME, preference: 'schedule', schedule, setSunSchedule: vi.fn(), setSchedule: vi.fn(),
+  }))
+
+  it('labels the two times as the fallback while the sun decides at a valid location', () => {
+    scheduledWith({ light: '07:00', dark: '19:00', method: 'sun', latitude: 47.61, longitude: -122.33 })
+    renderPanel()
+    expect(screen.getByLabelText('Light from (without a location)')).toHaveValue('07:00')
+    expect(screen.getByLabelText('Dark from (without a location)')).toHaveValue('19:00')
+    expect(screen.queryByLabelText('Light from')).toBeNull()
+    expect(screen.getAllByTitle(FALLBACK_HINT)).toHaveLength(2)
+    expect(screen.queryByTitle("Scheduled mode switches to light at this time, in this device's time zone.")).toBeNull()
+  })
+
+  it.each([
+    ['Sunrise and sunset without a location', { light: '07:00', dark: '19:00', method: 'sun' as const }],
+    ['Sunrise and sunset with only a latitude', { light: '07:00', dark: '19:00', method: 'sun' as const, latitude: 47.61 }],
+    ['Fixed times with a stored location', { light: '07:00', dark: '19:00', latitude: 47.61, longitude: -122.33 }],
+  ])('keeps the plain time labels and hints for %s', (_, schedule) => {
+    scheduledWith(schedule)
+    renderPanel()
+    expect(screen.getByLabelText('Light from')).toHaveValue('07:00')
+    expect(screen.getByLabelText('Dark from')).toHaveValue('19:00')
+    expect(screen.getByTitle("Scheduled mode switches to light at this time, in this device's time zone.")).toBeInTheDocument()
+    expect(screen.getByTitle("Scheduled mode switches to dark at this time, in this device's time zone.")).toBeInTheDocument()
+    expect(screen.queryByTitle(FALLBACK_HINT)).toBeNull()
   })
 })

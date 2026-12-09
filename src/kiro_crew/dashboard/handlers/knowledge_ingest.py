@@ -20,12 +20,15 @@ from pathlib import Path
 from aiohttp import web
 
 from kiro_crew.dashboard import part_stream
-from kiro_crew.dashboard.handlers._shared import open_multipart, read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    open_multipart,
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS, _content_matches_ext
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _audited_write,
     _pipeline,
-    _require_knowledge_owner,
     _sel_log,
     _store,
 )
@@ -33,9 +36,11 @@ from kiro_crew.dashboard.handlers.knowledge_sync import (
     _add_source_unique,
     _finalize_sync_status,
     _hand_off_under_gate,
+    _remove_staged_file,
     _set_sync_status,
     _source_row,
 )
+from kiro_crew.dashboard.handlers.office_slides import _KeyedLocks
 from kiro_crew.dashboard.upload_limits import bytes_to_mb_figure, knowledge_upload_max_bytes
 from kiro_crew.knowledge.ingestion import FileTooLargeError, ImportChunkBudgetError, _redact
 from kiro_crew.knowledge.readers import FileReader
@@ -44,10 +49,18 @@ from kiro_crew.zip_vet import ZipInventoryRejected, vet_zip_inventory
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
+#: One lock per re-used upload row, held from an upload's row re-read through its
+#: ingest. Two uploads of one file name share the ``upload://<name>`` row, and an
+#: ingest replaces the item group it read at its gate: unserialised, a second
+#: gate that runs before the first ingest has written reads that same stale group,
+#: and both versions stay searchable. Waiting, not refusing, so the
+#: later upload replaces the earlier one exactly as two uploads apart do.
+_UPLOAD_ROW_LOCKS = _KeyedLocks()
+
 
 async def ingest_text(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/ingest-text -- agent submits fetched text."""
-    owner_denied = await _require_knowledge_owner(request, "knowledge.source.ingest_text")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.ingest_text")
     if owner_denied is not None:
         return owner_denied
     source_id = request.match_info["id"]
@@ -116,7 +129,11 @@ async def ingest_text(request: web.Request) -> web.Response:
             tmp.write(text.encode())
             tmp.close()
             job_id = await pipeline.ingest_file(
-                tmp.name, original_name=name, namespace=namespace, source_id=source_id
+                tmp.name,
+                original_name=name,
+                namespace=namespace,
+                source_id=source_id,
+                keep_edited_group=True,
             )
             # Update source status. INVARIANT: the 'synced' write and the
             # source.ingest_text audit ride in ONE worker take (_audited_write),
@@ -153,7 +170,7 @@ async def ingest_text(request: web.Request) -> web.Response:
                 logger.exception("Agent ingest_text failed for source %s", source_id)
             return web.json_response({"error": "internal server error"}, status=500)
         finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            _remove_staged_file(tmp.name)
 
 
 # ---------- Ingestion ----------
@@ -215,7 +232,7 @@ def _inspect_zip_archive(path: str) -> str | None:
 
 async def ingest_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/ingest -- multipart file upload."""
-    owner_denied = await _require_knowledge_owner(request, "knowledge.ingest")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.ingest")
     if owner_denied is not None:
         return owner_denied
     pipeline = _pipeline(request)
@@ -249,7 +266,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         # are still in memory, so rejected content never reaches the filesystem.
         # Cleanup on cancellation is the helper's, not this function's -- see
         # part_stream's docstring.
-        await part_stream.stream_part_to_file(
+        written = await part_stream.stream_part_to_file(
             field,  # type: ignore[arg-type]
             staged,
             max_bytes=max_ingest_bytes,
@@ -264,6 +281,15 @@ async def ingest_file(request: web.Request) -> web.Response:
         _sel_log("ingest", filename=filename, outcome="rejected")
         return web.json_response(
             {"error": f"file content does not match its type: {ext}"}, status=400
+        )
+    # An empty file holds no document. Ingested, it would replace a same-named
+    # document's items with none and leave a row reading ``synced``. The agent's
+    # document add refuses empty content with the same error text.
+    if written == 0:
+        _remove_staged_file(staged)
+        _sel_log("ingest", filename=filename, outcome="rejected", reason="empty_file")
+        return web.json_response(
+            {"error": "content is required", "code": "content_required"}, status=400
         )
 
     # Bound before the try so the handler's own failure path can reclaim it even
@@ -280,7 +306,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         if ext in _ZIP_CONTAINER_EXTS:
             reason = await asyncio.to_thread(_inspect_zip_archive, str(staged))
             if reason is not None:
-                staged.unlink(missing_ok=True)
+                _remove_staged_file(staged)
                 _sel_log("ingest", filename=filename, outcome="rejected", reason=reason)
                 return web.json_response(
                     {"error": f"{ext} archive rejected ({reason})"}, status=400
@@ -296,7 +322,7 @@ async def ingest_file(request: web.Request) -> web.Response:
         try:
             budget_token = await pipeline.reserve_import_budget()
         except ImportChunkBudgetError as exc:
-            staged.unlink(missing_ok=True)
+            _remove_staged_file(staged)
             _sel_log("ingest", filename=filename, outcome="deferred")
             return web.json_response(
                 {"error": str(exc), "code": "import_budget_exceeded"}, status=429
@@ -323,8 +349,11 @@ async def ingest_file(request: web.Request) -> web.Response:
             # nothing is re-created behind a delete, and the client already
             # holds an id that the delete answered for.
             try:
-                async with pipeline.ingestion_in_flight():
+                async with pipeline.ingestion_in_flight(), contextlib.AsyncExitStack() as row:
                     gate_taken.set()
+                    # After the hand-off, so the response does not wait: an earlier
+                    # upload of this name still ingesting finishes first.
+                    await row.enter_async_context(_UPLOAD_ROW_LOCKS.hold(src_id))
                     # Off-loop: the store hands out one connection per thread.
                     if await asyncio.to_thread(_source_row, store, src_id) is None:
                         logger.info("Upload: source %s removed before ingest; skipping", src_id)
@@ -371,6 +400,7 @@ async def ingest_file(request: web.Request) -> web.Response:
                         # because the budget is disabled, which is the default.
                         count_toward_import_budget=False,
                         import_budget_token=budget_token,
+                        keep_edited_group=True,
                     )
             except BaseException as exc:
                 # No dedicated ImportChunkBudgetError branch here, and none is
@@ -413,7 +443,7 @@ async def ingest_file(request: web.Request) -> web.Response:
                 # holding a stale prior status over a deleted upload.
                 await asyncio.to_thread(_set_sync_status, store, src_id, "error")
             finally:
-                Path(tmp_path).unlink(missing_ok=True)
+                _remove_staged_file(tmp_path)
 
         # The gate is held from the lookup, through the re-used row's 'syncing'
         # stamp, until the task holds its own gate: an itemless row in a
@@ -466,13 +496,13 @@ async def ingest_file(request: web.Request) -> web.Response:
         # window for its duration and refuse imports that should pass. Once the
         # background task exists, ingest_file's finally owns the token.
         pipeline.release_import_budget(budget_token)
-        staged.unlink(missing_ok=True)
+        _remove_staged_file(staged)
         return web.json_response({"error": "internal server error"}, status=500)
 
 
 async def get_job(request: web.Request) -> web.Response:
     """GET /api/knowledge/jobs/{id}."""
-    owner_denied = await _require_knowledge_owner(request, "knowledge.job.read")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.job.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)

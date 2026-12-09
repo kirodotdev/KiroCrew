@@ -16,7 +16,9 @@ must not choose:
   name and key prefix and raises :class:`ChatSlotRefused` otherwise, so an app
   cannot drive, stop or archive a person's chat, a core session, or another app's
   slot that happens to share a key. An unscoped slot under the app's key (a chat a
-  person opened with that name) is someone else's and is refused too.
+  person opened with that name) is someone else's and is refused too. A former
+  built-in whose pin row froze a legacy prefix may spell a key under it too, and
+  that key reaches only a slot already stamped with its name.
 * **Admission.** A turn runs through the gateway's own chat runner, bounded by the
   session's turn ceiling, so it passes the same admission, approval and stop paths
   a typed dashboard message does. A message sent while a turn runs is queued with
@@ -31,6 +33,11 @@ must not choose:
   a loop that merely shares the key prefix: an app name can extend another's;
   :meth:`ChatSlotSDK.arm_nudge` arms through the shared authorization chokepoint
   ``POST /api/autonudge`` uses, with ``source="app:<this app>"``.
+* **Crew log.** :meth:`ChatSlotSDK.append_log_entry` appends an entry under this
+  app's own type namespace to the crew log of its own live slot, bounded in size and
+  in a per-app byte budget, and :meth:`ChatSlotSDK.read_log` reads back only those
+  entries (``chat_slot_crew_log``), and, asked, the gateway-written entries of the core
+  types a former built-in's pin row names.
 
 Present on ``ctx.chat_slots`` only when the manifest declares
 ``permissions.chatSlots`` as the literal ``true`` (App Kit seam level 7). Every
@@ -50,10 +57,13 @@ import asyncio
 import importlib
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+
+if TYPE_CHECKING:
+    from kiro_crew.apps.chat_slot_crew_log import SlotLogAppend, SlotLogCursor, SlotLogRead
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +78,37 @@ _APP_TURN_ACTOR = "app"
 #: The ``queued`` row's text when the message could not be redacted.
 QUEUED_TEXT_WITHHELD = "[unavailable: redaction is not available]"
 
+#: The app-isolation denial reasons the level-24 refusals record with no host route
+#: wording to reuse: the seam's own checks, written through the host's writer
+#: (``slot_ownership.audit_app_slot_denial``). An agent that cannot be judged records
+#: the host's own ``slot_ownership.AGENT_CHECK_UNAVAILABLE``, as the new-chat route does.
+LEGACY_KEY_DENIED = "a legacy slot key opens only a slot the app already holds"
+STALE_SLOT_DENIED = "app's slot object is not the live slot under its key"
+
+#: The stop reasons AutoNudge records on a loop it stopped by itself, by the name
+#: :meth:`ChatSlotSDK.nudge_stop_reasons` gives each, and the ``kiro_crew.autonudge``
+#: constant it reads.
+_NUDGE_STOP_REASONS = {
+    "stop_directive": "AUTONUDGE_STOP_REASON",
+    "session_start_failures": "SESSION_START_FAILURE_REASON",
+    "consecutive_failures": "CONSECUTIVE_FAILURE_REASON",
+}
+
 
 class ChatSlotRefused(PermissionError):
     """The slot or loop is not one of this app's own."""
+
+
+class ChatSlotProjectRefused(ValueError):
+    """``open(project=)`` named a directory the new-chat route refuses (seam level 21).
+
+    *code* is the route's own: ``not_a_directory``, ``sensitive_path`` or
+    ``workspace_overlaps_data_home``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _host(module: str, name: str) -> Any:
@@ -134,6 +172,22 @@ async def _await_cancelled(task: asyncio.Task[Any], what: str) -> None:
         logger.debug("turn task raised while %s", what, exc_info=True)
 
 
+def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*meta* without its ``sendId`` when the dashboard's own check refuses it.
+
+    ``chat_delivery.normalize_send_id``, read when called: the shape (the id
+    alphabet, at most ``SEND_ID_MAX_LEN``) and a credential scan that finds nothing.
+    A refused id is removed, never rewritten, as every dashboard send treats it.
+    """
+    if not isinstance(meta, dict) or "sendId" not in meta:
+        return meta
+    normalize = _host("kiro_crew.dashboard.chat_delivery", "normalize_send_id")
+    if normalize(meta.get("sendId")) is not None:
+        return meta
+    kept = {key: value for key, value in meta.items() if key != "sendId"}
+    return kept or None
+
+
 class ChatSlotSDK:
     """Create and drive chat slots for one app, under that app's own key prefix."""
 
@@ -160,14 +214,43 @@ class ChatSlotSDK:
         At most :func:`_max_key_chars` long: a key the registry folds names a
         different slot and transcript than the one spelled, so every lookup by the
         spelled key would miss, and a longer key's transcript file name would not fit.
+        A key under one of the app's pin row's legacy prefixes (:meth:`is_legacy_key`)
+        is spelled as one of its keys too. Spelling proves nothing about ownership.
         """
-        prefix = f"{self._app}-"
-        return (
-            isinstance(key, str)
-            and key.startswith(prefix)
-            and len(key) <= _max_key_chars()
-            and _KEY_ID_RE.fullmatch(key[len(prefix) :]) is not None
+        if not isinstance(key, str) or len(key) > _max_key_chars():
+            return False
+        return any(
+            key.startswith(prefix) and _KEY_ID_RE.fullmatch(key[len(prefix) :]) is not None
+            for prefix in (f"{self._app}-", *self._legacy_prefixes())
         )
+
+    def is_legacy_key(self, key: object) -> bool:
+        """Whether *key* is spelled under a legacy prefix the app's pin row froze (seam level 24).
+
+        A former built-in opened its worker slots under a prefix of its own (a crew's
+        ``crew-<id>``) before this seam existed. Its pin row carries those prefixes
+        (``builtin_adoption_pins.LEGACY_SLOT_KEY_PREFIXES_KEY``), so the app keeps
+        reaching the slots it already holds under them; no other app has any. Such a
+        key reaches only a slot already stamped with this app's name: :meth:`open`
+        never creates one under it. A key spelled ``<app>-<id>`` is never legacy, even
+        when a legacy prefix also starts it.
+        """
+        if not isinstance(key, str) or len(key) > _max_key_chars():
+            return False
+        own = f"{self._app}-"
+        if key.startswith(own) and _KEY_ID_RE.fullmatch(key[len(own) :]) is not None:
+            return False
+        return any(
+            key.startswith(prefix) and _KEY_ID_RE.fullmatch(key[len(prefix) :]) is not None
+            for prefix in self._legacy_prefixes()
+        )
+
+    def _legacy_prefixes(self) -> tuple[str, ...]:
+        reader = _optional_host("kiro_crew.apps.builtin_adoption_pins", "legacy_slot_key_prefixes")
+        if reader is None:
+            return ()
+        prefixes = reader(self._app)
+        return tuple(p for p in prefixes if isinstance(p, str) and p and p != f"{self._app}-")
 
     def check_key(self, key: object) -> str:
         """*key* when it is one of this app's slot keys; else :class:`ValueError`."""
@@ -201,6 +284,40 @@ class ChatSlotSDK:
             raise ChatSlotRefused(f"chat slot {slot.key!r} is not the live slot under its key")
         return slot
 
+    def _audit_denial(self, operation: str, key: object, reason: str) -> None:
+        """One app-isolation SEL denial row for this app, through the host's own writer.
+
+        ``slot_ownership.audit_app_slot_denial``, the row a dashboard route writes when it
+        refuses an app a slot, named by the host *operation* the refusal stands for.
+        Best-effort, as there: a log fault never changes the refusal.
+        """
+        audit = _host("kiro_crew.dashboard.chat_handlers", "audit_app_slot_denial")
+        audit(self._app, operation, str(key or ""), reason)
+
+    def _require_live_audited(
+        self, state: Any, slot: Any, operation: str, *, foreign_reason: str = ""
+    ) -> Any:
+        """:meth:`_require_live`, with one SEL denial row when it refuses (seam level 24).
+
+        The reason is the host route's for a slot that is not the app's (``foreign_reason``
+        when that route words it its own way, else ``deny_app_slot_access``'s), and
+        :data:`STALE_SLOT_DENIED` for an object that is still this app's but is not
+        the live slot under its key.
+        """
+        try:
+            return self._require_live(state, slot)
+        except ChatSlotRefused:
+            if self.owns(slot):
+                reason = STALE_SLOT_DENIED
+            elif foreign_reason:
+                reason = foreign_reason
+            elif getattr(slot, "_app", ""):
+                reason = "app does not own this slot"
+            else:
+                reason = "app cannot access unscoped slots"
+            self._audit_denial(operation, getattr(slot, "key", ""), reason)
+            raise
+
     def _saved_meta(self, state: Any, key: str) -> dict[str, Any]:
         """The metadata line of the saved transcript under *key*; ``{}`` for none. Blocking."""
         log = getattr(state, "conversation_log", None)
@@ -228,6 +345,34 @@ class ChatSlotSDK:
         getter = getattr(state, "get_slot", None)
         slot = getter(key) if callable(getter) else None
         return slot if self.owns(slot) else None
+
+    def slots(self, state: Any) -> list[Any]:
+        """Every live slot this app owns, in the registry's order (seam level 24).
+
+        A slot is listed when :meth:`owns` holds for it, so a slot whose key merely
+        starts with this app's prefix (another app's, a person's chat under that
+        name) is never listed. Live slots only: a slot idle cleanup dropped is not
+        here until :meth:`restore` brings it back. Answers without blocking.
+        """
+        registry = getattr(state, "_slots", None) or {}
+        return [slot for slot in list(registry.values()) if self.owns(slot)]
+
+    def status(self, state: Any, key: str) -> dict[str, Any] | None:
+        """A read-only status of this app's live slot *key*, with no transcript (seam level 24).
+
+        ``None`` when no live slot under *key* is this app's. Otherwise the slot's
+        state as its own sidebar row answers it (running, queued, waiting on an
+        approval or a person, interrupted), its agent, workspace and model, and the
+        role of each row it holds, never a row's text
+        (``chat_slot_status.slot_status``). Seam level 52 adds the model's pick
+        generation and whether the runtime wrote it, the backend's verdict on the model,
+        and whether a retry carrying a turn's consumption callbacks is queued, never the
+        entry or a callback. Answers without blocking.
+        """
+        slot = self.get(state, key)
+        if slot is None:
+            return None
+        return _host("kiro_crew.apps.chat_slot_status", "slot_status")(slot)
 
     async def restore(self, state: Any, key: str, *, adopt_closed: bool) -> Any | None:
         """Bring *key*'s persisted transcript back into a cold slot; the slot, or ``None``.
@@ -258,7 +403,17 @@ class ChatSlotSDK:
         await _load_window(restored)
         return restored
 
-    async def open(self, state: Any, key: str, *, hidden: bool = False) -> tuple[Any, bool]:
+    async def open(
+        self,
+        state: Any,
+        key: str,
+        *,
+        hidden: bool = False,
+        project: str | None = None,
+        model: str | None = None,
+        agent: str | None = None,
+        workspace: str | None = None,
+    ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
         A slot already under *key* that is not this app's (another app's, or an
@@ -270,7 +425,10 @@ class ChatSlotSDK:
         between. Read the key back from ``slot.key``:
         the gateway folds it to the charset of a session file name. A slot restored
         as a sidebar row has its rows read in, off the event loop, before it is
-        returned; :meth:`send` refuses one that has not.
+        returned; :meth:`send` refuses one that has not. A legacy key
+        (:meth:`is_legacy_key`, seam level 24) opens only a slot this app already
+        holds, live or saved under its name; with neither it raises
+        :class:`ChatSlotRefused` and creates nothing.
 
         *hidden* creates the slot under this app's own mode, which keeps it out of
         the session lists (``apps/hidden_sessions.py``), the mode
@@ -279,13 +437,48 @@ class ChatSlotSDK:
         while ``may_hide_sessions`` holds for this app (read off the event loop);
         otherwise :class:`ChatSlotRefused` and nothing is created. An existing slot
         keeps the mode it has.
+
+        *project* and *model* (seam level 21) are stamped on a new slot only, as
+        ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
+        check that route runs (``slot_birth_project._resolved_birth_project``: a directory,
+        no Windows share outside the gateway's roots, not a sensitive path, not
+        overlapping the data home), off the event loop and before the last lookup,
+        and a refusal raises :class:`ChatSlotProjectRefused` with the route's code
+        and creates nothing; *model* must be a string, ``""`` the default, which the
+        chat runner resolves at each turn as for any slot. An existing slot keeps the
+        project and model it has, and neither is judged then.
+
+        *agent* and *workspace* (seam level 24) are stamped on a new slot only too.
+        *agent* is resolved by the route's own resolution
+        (``slot_create._resolved_birth_bindings``, in the judged *project*'s scope),
+        off the event loop and before the last lookup: one that would run the session
+        as a Bot's own (``selects_bot_identity``) raises :class:`ChatSlotRefused`, is
+        audited under this app, and creates nothing, and so does an agent the config
+        cannot judge: a load or resolution that raises, or a load that could not read
+        the rows naming the Bots (see :meth:`_judged_agent`). An
+        agent nothing answers to is stamped as named, as the route stores it. With no
+        *workspace*, the agent's bound workspace is stamped, the one the route derives;
+        a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
+        takes one. ``""`` or ``None`` leaves either to the slot's default.
         """
         self.check_key(key)
+        for name, value in (("model", model), ("agent", agent), ("workspace", workspace)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
         existing = state.get_slot(key)
+        birth_project = ""
+        birth_workspace = ""
         if existing is None:
             meta = await asyncio.to_thread(self._saved_meta, state, key)
             if meta and str(meta.get("app") or "") != self._app:
                 raise ChatSlotRefused(f"the saved conversation under {key!r} is not this app's")
+            if self.is_legacy_key(key) and str(meta.get("app") or "") != self._app:
+                # A legacy prefix is not namespaced to this app: it reaches a slot the
+                # app already holds (live, or saved under its name) and mints none.
+                self._audit_denial("chat_slot_create", key, LEGACY_KEY_DENIED)
+                raise ChatSlotRefused(
+                    f"{key!r} is a legacy key: it opens only a slot this app already holds"
+                )
             if hidden:
                 may_hide = _host("kiro_crew.apps.hidden_sessions", "may_hide_sessions")
                 if not await asyncio.to_thread(may_hide, self._app):
@@ -293,21 +486,83 @@ class ChatSlotSDK:
                         f"{self._app!r} may not hide its chats: it must declare "
                         "permissions.hiddenSessions and be enabled and trusted"
                     )
+            if project is not None:
+                birth_project = await self._judged_project(project)
+            if agent:
+                birth_workspace = await self._judged_agent(key, agent, birth_project)
             existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        # An empty model leaves the choice to the chat runner, as the route does, and
+        # an empty agent or workspace leaves the slot's own default.
+        chosen: dict[str, Any] = {
+            field: value
+            for field, value in (
+                ("model", model),
+                ("agent", agent),
+                ("workspace", workspace or birth_workspace),
+            )
+            if value
+        }
         if hidden:
-            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app)
+            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app, **chosen)
         else:
-            slot = state.get_or_create_slot(name=key, app=self._app)
+            slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
         # get_or_create_slot folds the key to the session-file charset and answers
         # a slot already under the folded form; one that is not this app's is
         # refused like an existing one.
         if getattr(slot, "_app", None) != self._app:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
+        if birth_project and not getattr(slot, "project", ""):
+            slot.project = birth_project
         return slot, True
+
+    async def _judged_project(self, project: str) -> str:
+        """*project* resolved by the new-chat route's own check, or :class:`ChatSlotProjectRefused`."""
+        judge = _host("kiro_crew.dashboard.chat_handlers", "_resolved_birth_project")
+        resolved, refusal = await judge(project, caller=f"app:{self._app}")
+        if refusal is None:
+            return str(resolved)
+        _status, payload = refusal
+        raise ChatSlotProjectRefused(
+            str(payload.get("code") or "not_a_directory"),
+            f"project refused: {payload.get('error') or 'not a directory'}",
+        )
+
+    async def _judged_agent(self, key: str, agent: str, project: str) -> str:
+        """The workspace *agent* is bound to, or :class:`ChatSlotRefused`.
+
+        Judged by the rule the new-chat route applies to an app
+        (``slot_ownership.app_agent_refusal``): an agent whose bindings run as a Bot's
+        own is refused, and so is one the config cannot judge. That last case fails
+        closed exactly when the config load raises, the resolution raises, or the
+        load could not read the rows that name the Bots (``config.json`` or
+        ``config.local.json`` present but unparseable and loaded as defaults, or its
+        ``agents`` section discarded on this read: ``bot_rows_unreadable``). Where the
+        loader serves the endorsed copy of an unparseable file, the read succeeds and
+        the agent is judged on that copy. Each refusal writes one denial row.
+        """
+        handlers = "kiro_crew.dashboard.chat_handlers"
+        unavailable = str(_host(handlers, "AGENT_CHECK_UNAVAILABLE"))
+        try:
+            cfg = await asyncio.to_thread(_host(handlers, "KiroCrewConfig").load)
+            resolve = _host(handlers, "_resolved_birth_bindings")
+            bindings = await resolve(cfg, agent, project_dir=project or None)
+        except Exception as exc:  # noqa: BLE001 - an unchecked agent is refused
+            logger.warning("%s: could not resolve agent %r", self._app, agent, exc_info=True)
+            self._audit_denial("chat_slot_create", key, unavailable)
+            raise ChatSlotRefused(f"agent {agent!r} could not be checked") from exc
+        reason = str(_host(handlers, "app_agent_refusal")(cfg, bindings) or "")
+        if reason:
+            self._audit_denial("chat_slot_create", key, reason)
+            if reason == unavailable:
+                raise ChatSlotRefused(f"agent {agent!r} could not be checked")
+            raise ChatSlotRefused(reason)
+        if not getattr(bindings, "requested_resolved", True):
+            logger.info("%s: agent %r resolves to no agent yet; stamped as named", self._app, agent)
+        return str(_host(handlers, "_workspace_name_for_dir")(cfg, bindings.workspace_dir) or "")
 
     def set_title(self, state: Any, slot: Any, title: str, *, only_untitled: bool = False) -> bool:
         """Title this app's *slot* and push it to the sidebar; whether it was set.
@@ -334,6 +589,64 @@ class ChatSlotSDK:
         if callable(push):
             push(slot.key, slot.title)
         return True
+
+    def set_model(self, state: Any, slot: Any, model: str) -> str:
+        """Point this app's *slot*'s next turn at *model*; ``""`` once set, else why it waits.
+
+        Seam level 24. Between turns only, as a queued ``session_set_model`` pick lands:
+        a running slot, a picker transaction in flight, another alias mid-turn or a
+        queued pick answers its reason and writes nothing, so the caller asks again
+        later; otherwise the deferred session reset is armed, so the next turn resumes
+        the conversation on *model* and the running session is never cut. A slot linked
+        to a session that is not its own (a channel thread) raises
+        :class:`ChatSlotRefused`, as the model picker refuses an app there. *model* is
+        held to the model picker's rules for a caller that is not the owner: ``""`` is
+        the default, an id the slot's harness cannot run raises ``ValueError`` and the
+        "Auto (decision model)" entry raises :class:`ChatSlotRefused`
+        (``chat_slot_controls.switch_model``).
+        """
+        self._require_live_audited(state, slot, "slot_model")
+        if not isinstance(model, str):
+            raise ValueError("model must be a string")
+        switch = _host("kiro_crew.apps.chat_slot_controls", "switch_model")
+        return str(switch(state, slot, model, app=self._app))
+
+    def revoke_trust(self, state: Any, slot: Any) -> bool:
+        """Take auto-approval off this app's *slot*; whether it held it (seam level 24).
+
+        Only removes: the slot's trust and that of every slot sharing its session are
+        cleared and the session's cached auto policy is dropped, so the next tool call
+        asks again (``chat_utils_slots.revoke_slot_trust``). Nothing is granted, no
+        approval mode is set, and a read-only trust or a scoped grant is left alone. A
+        slot bound to a session that is not its own raises :class:`ChatSlotRefused`
+        (``chat_slot_controls.revoke_trust``).
+        """
+        denied = str(_host("kiro_crew.dashboard.chat_handlers", "SESSION_CONTROL_DENIED"))
+        self._require_live_audited(state, slot, "chat_mode", foreign_reason=denied)
+        revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
+        return bool(revoke(state, slot, app=self._app))
+
+    def set_close_hooks(
+        self,
+        on_closed: Callable[[str], Awaitable[None] | None],
+        on_undone: Callable[[str], Awaitable[None] | None],
+    ) -> None:
+        """Be told, by slot key, when one of this app's slots is closed and when that is undone.
+
+        Seam level 24, by reference to the teardown registry under this app's name, so
+        the gateway calls the pair only for a slot stamped with it. *on_closed* runs
+        before a person's close (or :meth:`archive`) commits, and one that raises fails
+        the close; *on_undone* runs when a close that already told the app fails after
+        all. Registered together, replacing an earlier pair; the registry is process
+        memory, so register again after a restart (``chat_slot_controls.set_close_hooks``).
+        """
+        _host("kiro_crew.apps.chat_slot_controls", "set_close_hooks")(
+            self._app, on_closed, on_undone
+        )
+
+    def clear_close_hooks(self) -> None:
+        """Drop this app's close hook pair (seam level 24). Safe when none is registered."""
+        _host("kiro_crew.apps.chat_slot_controls", "clear_close_hooks")(self._app)
 
     def track(self, state: Any, task: asyncio.Task[Any]) -> None:
         """Hold *task* with the gateway's background work until it finishes.
@@ -374,19 +687,39 @@ class ChatSlotSDK:
         it is already there. *user_origin* says a person sent this text (so a
         session directive in it may act on the user's behalf) and *typed* that
         they typed it rather than composed it from a template; both default to
-        the cautious answer. *on_consumed* and *on_irreversibly_consumed* are the
+        the cautious answer. The app's own message (no *user_origin*) finishes
+        without the turn-complete chime, and a person's message (*user_origin*,
+        typed or not) finishes with it; this marks the sound only, never the actor
+        or the authority.
+        *on_consumed* and *on_irreversibly_consumed* are the
         chat runner's own consumption callbacks, passed through. A slot restored as
         a sidebar row must come through :meth:`open` or :meth:`restore` first, which
         read its rows in off the event loop; one that has not raises
         ``RuntimeError``.
+
+        A ``sendId`` in *meta* is checked by the dashboard's own rule
+        (``chat_delivery.normalize_send_id``, seam level 21): an id outside its
+        alphabet or length, or one the credential scan would redact, is dropped
+        before the user row or the queue entry carries it, as ``POST /api/chat``
+        treats it as absent. It is persisted and pushed without the outbound
+        redaction the message text gets, so it is never rewritten, only kept or
+        dropped.
         """
         self._require_live(state, slot)
+        meta = _with_usable_send_id(meta)
         if getattr(slot, "window_pending", False) is True:
             raise RuntimeError("open() the slot first: its rows are not read in yet")
         if reservation is not None and getattr(slot, "task", None) is reservation:
             slot.task = None
         if getattr(slot, "running", False):
-            self._queue(state, slot, message, meta=meta, user_origin=user_origin and typed)
+            self._queue(
+                state,
+                slot,
+                message,
+                meta=meta,
+                user_origin=user_origin and typed,
+                person_sent=user_origin,
+            )
             return None
         run_chat = _host("kiro_crew.dashboard.chat_runner", "_run_chat")
         spawn = _host("kiro_crew.dashboard.turn_dispatch", "spawn_guarded_turn")
@@ -409,6 +742,8 @@ class ChatSlotSDK:
             _directive_user_origin=user_origin,
             _message_is_typed=typed,
             _turn_actor=_APP_TURN_ACTOR,
+            # Only the app's own send is known automation; a person's chimes.
+            _sound_automation=None if user_origin else True,
             _on_consumed=on_consumed,
             _on_irreversibly_consumed=on_irreversibly_consumed,
         )
@@ -435,6 +770,7 @@ class ChatSlotSDK:
         *,
         meta: dict[str, Any] | None,
         user_origin: bool,
+        person_sent: bool,
     ) -> None:
         try:
             # An app slot is scoped, so an UNSTAMPED entry would fail the drain's
@@ -442,12 +778,18 @@ class ChatSlotSDK:
             # at admission, as every plain queue producer does.
             containment_meta = _host("kiro_crew.dashboard.session_control", "containment_meta")
             actor_key = _host("kiro_crew.dashboard.chat_delivery", "TURN_ACTOR_META_KEY")
+            sound_key = _host("kiro_crew.dashboard.chat_delivery", "SOUND_AUTOMATION_META_KEY")
+            # Sound only: the app's own send drains quietly, a person's chimes. The
+            # SDK sets the mark, so a caller's own copy of the key is dropped.
+            entry_meta = {k: v for k, v in (meta or {}).items() if k != sound_key}
+            sound = {} if person_sent else {sound_key: True}
             slot.queue_append(
                 message,
                 meta={
-                    **(meta or {}),
+                    **entry_meta,
                     **containment_meta(state, slot),
                     actor_key: _APP_TURN_ACTOR,
+                    **sound,
                 },
                 directive_user_origin=user_origin,
             )
@@ -513,7 +855,8 @@ class ChatSlotSDK:
         before they stop anything; call it yourself only to clear without stopping.
         """
         self._require_own(slot)
-        for attr in ("_queue", "_pending_steers"):
+        # ``_held_reports``: the sub-agent reports a person's Stop set aside.
+        for attr in ("_queue", "_pending_steers", "_held_reports"):
             seq = getattr(slot, attr, None)
             if seq is None:
                 continue
@@ -566,14 +909,44 @@ class ChatSlotSDK:
         (replaced since the caller captured it) is left alone. A slot-close hook
         this app registered runs, as for a person's close.
 
-        Returns ``False`` when the close did not commit: the gateway has put the
-        slot back where the key allows, and the caller should not report the
+        A running turn is cancelled BEFORE the close and waited for up to
+        :data:`TURN_CANCEL_WAIT_SECS` (seam level 21). One that outlives the wait
+        (a provider that suppresses cancellation) keeps the slot registered and
+        open, untouched by the close, and the archive answers ``False``: the slot
+        stays addressable for a retry once the turn ends, and the caller knows a
+        task that can still act for it is alive. So does a turn the queue started
+        on the slot during the wait, in place of the cancelled one.
+
+        Returns ``False`` when the close did not commit, too: the gateway has put
+        the slot back where the key allows, and the caller should not report the
         conversation gone.
         """
         self._require_own(slot)
         if state.get_slot(slot.key) is not slot:
             return True
         self.discard_queued(slot)
+        task = getattr(slot, "task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await _await_cancelled(task, "archiving a slot")
+            if not task.done():
+                logger.warning(
+                    "%s: a cancelled turn outlived the wait; the slot stays open", self._app
+                )
+                return False
+            if state.get_slot(slot.key) is not slot:
+                return True
+            # The wait is an await: a send in it may have queued work again, and the
+            # queue's hand-off may already have started the next turn on this slot.
+            self.discard_queued(slot)
+            successor = getattr(slot, "task", None)
+            if successor is not None and successor is not task and not successor.done():
+                logger.warning(
+                    "%s: a queued turn started while the cancelled one ended; the slot "
+                    "stays open",
+                    self._app,
+                )
+                return False
         close = _host("kiro_crew.dashboard.chat_handlers", "close_slot")
         try:
             await close(state, slot, slot.key)
@@ -610,6 +983,59 @@ class ChatSlotSDK:
 
         return await asyncio.to_thread(_read)
 
+    # ── crew log ────────────────────────────────────────────────────────────
+
+    async def append_log_entry(
+        self, state: Any, key: str, action: str, data: dict[str, Any]
+    ) -> SlotLogAppend:
+        """Append one of this app's own entries to the crew log of its live slot *key*.
+
+        Seam level 30. The entry is ``app:<this app>/<action>``, signed ``app:<this app>``,
+        in the session log of the live slot under *key*, which must be this app's
+        (:meth:`owns`) and run on its own session: any other slot raises
+        :class:`ChatSlotRefused` and is audited. *action* is a plain name of at most 64
+        characters and *data* a JSON object, else ``ValueError``. An entry that does not
+        fit one crew log line, an exhausted per-app byte budget, a slot with no crew log
+        yet and an append the writer refused raise ``ChatSlotLogError`` with its ``code``.
+        Answers whether the entry was read back from the log, with the entry as the log
+        holds it (``chat_slot_crew_log.append_entry``).
+        """
+        append = _host("kiro_crew.apps.chat_slot_crew_log", "append_entry")
+        return await append(self, state, key, action, data)
+
+    async def read_log(
+        self,
+        state: Any,
+        key: str,
+        *,
+        since: SlotLogCursor | None = None,
+        limit: int = 0,
+        legacy: bool = False,
+    ) -> SlotLogRead:
+        """This app's own entries in the crew log of its slot *key*, oldest first (seam level 30).
+
+        Only the entries signed with this app's name under its own type namespace, across
+        every unit the slot ran under: never a turn's entry, never another app's. The
+        slot is this app's when the live slot under *key* is (:meth:`owns`) or, with none
+        live, when its saved conversation records this app; any other key raises
+        :class:`ChatSlotRefused` and is audited. *since* is the cursor an earlier read
+        returned, and the read continues after it unless it cannot do so in order
+        (``restarted``). *limit* caps the entries returned (``0`` is the most a read
+        returns), and a read it stops answers ``complete=False``
+        (``chat_slot_crew_log.read_entries``).
+
+        *legacy* (seam level 53) also returns, from the same units, the entries of the
+        core types this app's adoption pin row names (``legacyLogEntryTypes``) that the
+        gateway's own writer signed: the record a former built-in's ledger appended before
+        this seam existed. Each carries its whole type as ``legacy_type``. With no such
+        row, or a row naming none, it reads what a read without it reads; a pin table or
+        row that cannot be read refuses the read as ``crew_log_unreadable`` and is audited.
+        """
+        read = _host("kiro_crew.apps.chat_slot_crew_log", "read_entries")
+        most = int(_host("kiro_crew.apps.chat_slot_crew_log", "READ_LIMIT"))
+        chosen = most if limit == 0 and not isinstance(limit, bool) else limit
+        return await read(self, state, key, since=since, limit=chosen, legacy=legacy)
+
     # ── AutoNudge ───────────────────────────────────────────────────────────
 
     def nudges(self, state: Any = None) -> AppNudges | None:
@@ -627,6 +1053,20 @@ class ChatSlotSDK:
         if service is None:
             return None
         return AppNudges(self, service, self._state(state))
+
+    def nudge_stop_reasons(self) -> dict[str, str]:
+        """The ``stopped_reason`` values AutoNudge writes on a loop it stopped (seam level 24).
+
+        By reference to ``kiro_crew.autonudge``, read at each call, so an app compares
+        a loop's ``stopped_reason`` with the gateway's own spelling:
+        ``stop_directive`` (the session asked its own loop to stop),
+        ``session_start_failures`` (its cycles kept failing to get a session) and
+        ``consecutive_failures`` (its delivered cycles kept failing).
+        """
+        return {
+            name: str(_host("kiro_crew.autonudge", constant))
+            for name, constant in _NUDGE_STOP_REASONS.items()
+        }
 
     @asynccontextmanager
     async def nudge_maintenance(self, state: Any = None) -> AsyncIterator[AppNudges]:
@@ -661,6 +1101,7 @@ class ChatSlotSDK:
         max_cycles: int,
         stop_sentinel_path: str = "",
         caller: str = "",
+        max_runtime_secs: int | None = None,
     ) -> tuple[Any | None, str | None, int]:
         """Arm an AutoNudge loop on this app's *slot*: ``(loop, error, status)``.
 
@@ -670,8 +1111,28 @@ class ChatSlotSDK:
         *caller* is the requesting user, for the audit row. A loop is armed only
         when *error* is ``None``. When AutoNudge is not running the answer is
         ``(None, <reason>, 503)``.
+
+        *max_runtime_secs* bounds the loop: 1 up to the owner's
+        ``monitoring.max_runtime_secs`` ceiling, which is also the default, so an
+        app loop always ends, ``max_cycles=0`` included. Out of range is
+        ``(None, <reason>, 400)``.
+
+        The arm commits only while *slot* is still the live slot under its key, in
+        the mode it was authorized in and not closing: the chokepoint hands the
+        service its own admission check, asked under the service's lock as the arm
+        commits, so an app passes none of its own.
         """
         self._require_live(state, slot)
+        limits = _host("kiro_crew.monitoring.limits", "runtime_ceiling_secs")
+        validate = _host("kiro_crew.monitoring.limits", "validate_runtime_secs")
+        try:
+            runtime = (
+                limits()
+                if max_runtime_secs is None
+                else validate(max_runtime_secs, allow_unbounded=False)
+            )
+        except ValueError as exc:
+            return None, str(exc), 400
         get_instance = _optional_host("kiro_crew.autonudge", "get_instance")
         service = get_instance() if get_instance is not None else None
         if service is None:
@@ -685,6 +1146,7 @@ class ChatSlotSDK:
             idle_secs=idle_secs,
             max_cycles=max_cycles,
             stop_sentinel_path=stop_sentinel_path,
+            max_runtime_secs=runtime,
             source=f"app:{self._app}",
             caller=caller,
         )
@@ -780,6 +1242,42 @@ class AppNudges:
         if not loop_id or (only_loop_id is not None and loop_id != only_loop_id):
             return False
         return await self.remove(loop_id, stop_reason=stop_reason)
+
+    async def update(
+        self,
+        loop_id: str,
+        *,
+        active: bool | None = None,
+        stopped_reason: str | None = None,
+    ) -> Any | None:
+        """Pause or revive this app's loop *loop_id* (seam level 37); the loop, or ``None``.
+
+        ``active=False`` pauses it. *stopped_reason* is a marker of the app's own,
+        1 to 48 of ``a-z 0-9 _`` starting with a letter, recorded on the loop as
+        ``app:<this app>:<marker>`` and only while the loop is still running; without
+        one the host records ``manual``. ``active=True`` revives a loop stopped as a
+        plain pause (``manual``) or by the host's app-disable stop (``app_disabled``),
+        while this app's own live slot holds its key, and never resets a spent bound,
+        so a loop stopped for any other reason, the app's own markers included, stays
+        stopped: remove it and arm a new one. ``None`` when nothing was applied; a
+        refused revival also writes one denial row. Through the chokepoint
+        ``PATCH /api/autonudge/{id}`` uses, audited under ``app:<this app>`` before
+        the write (``chat_slot_nudge_update``). Raises :class:`ChatSlotRefused` for a
+        loop that is not this app's and inside :meth:`ChatSlotSDK.nudge_maintenance`,
+        ``ValueError`` for a malformed call.
+        """
+        from kiro_crew.apps.chat_slot_nudge_update import update_own_loop
+
+        return await update_own_loop(
+            sdk=self._sdk,
+            service=self._service,
+            state=self._state,
+            owns_loop=self._own,
+            maintenance=self._maintenance,
+            loop_id=loop_id,
+            active=active,
+            marker=stopped_reason,
+        )
 
     async def deactivate_and_wait(self, loop_id: str, *, stopped_reason: str | None = None) -> bool:
         """Pause this app's loop *loop_id* and wait out a fire in flight; whether it was found.

@@ -24,6 +24,7 @@ import {
   pluginRefusalReport,
 } from '../pages/settings/remoteCrewPluginRefusal'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
+import { copyToClipboard } from '../utils/clipboard'
 import type { CloudPreflight } from '../api/client'
 
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }))
@@ -65,7 +66,7 @@ vi.mock('../api/client', () => {
     },
   }
 })
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 
 const PLUGIN = '/usr/local/sessionmanagerplugin/bin/session-manager-plugin'
 const CHOWN = 'sudo chown -R root:wheel /usr/local/sessionmanagerplugin'
@@ -229,6 +230,50 @@ describe('RemoteCrewPanel refused plugin row', () => {
       session_manager_plugin_refused_owner_uid: 502,
     }))
     expect(within(row).queryByRole('link', { name: /Remote Crew on EC2 guide/ })).toBeNull()
+  })
+})
+
+describe('RemoteCrewPanel sandbox refusal copy', () => {
+  /** Open the setup tab with the AWS check refused by the sandbox, as the gateway's 503 says. */
+  async function openRefused(kind: string, remedy: string, fixCommand: string | null = null) {
+    vi.mocked(api.cloudPreflight).mockRejectedValue(new ApiError(503, 'x', JSON.stringify({
+      code: 'sandbox_unavailable', kind, detail: 'probe', remedy, fix_command: fixCommand,
+    })))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await u.click(await screen.findByRole('button', { name: 'Add Crew' }))
+    await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
+  }
+
+  it.each(['transient', 'no_backend'])('names a cap read as 0 on a %s refusal', async (kind) => {
+    // The probe read user.max_user_namespaces as 0, so no moment clears it and the
+    // host does have a sandbox once the cap is raised: neither older sentence fits.
+    await openRefused(kind, 'userns_cap_zero')
+
+    const message = await screen.findByText(/user namespaces are disabled on this host/)
+    expect(message).toHaveTextContent(/kirocrew doctor/)
+    expect(screen.queryByText(/temporary limit/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Re-check in a moment/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/has no sandbox for the aws command/)).not.toBeInTheDocument()
+  })
+
+  it('keeps the busy copy for the ambiguous cap token', async () => {
+    await openRefused('transient', 'max_user_namespaces')
+
+    expect(await screen.findByText(/temporary limit/)).toBeInTheDocument()
+    expect(screen.queryByText(/user namespaces are disabled on this host/)).not.toBeInTheDocument()
+  })
+
+  it('offers the fix the gateway names for an AppArmor denial as a command to copy', async () => {
+    const command = "/opt/kc/bin/kirocrew sandbox install-profile --path '/opt/Kiro Crew.AppImage'"
+    await openRefused('no_backend', 'apparmor_userns', command)
+
+    const alert = (await screen.findByText(/an AppArmor setting on this computer stops the sandbox/)).closest('[role="alert"]') as HTMLElement
+    expect(alert).toHaveTextContent(/asks for your sudo password/)
+    expect(alert).not.toHaveTextContent(/kirocrew doctor/)
+    expect(within(alert).getByText(command, { selector: 'code' })).toBeInTheDocument()
+    await userEvent.setup().click(within(alert).getByRole('button', { name: 'Copy command' }))
+    expect(copyToClipboard).toHaveBeenCalledWith(command)
   })
 })
 

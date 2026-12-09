@@ -117,7 +117,9 @@ def capability_app_fixture(editor):
         return await handler(request)
 
     app = web.Application(middlewares=[owner])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=refreshes.append)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=refreshes.append, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     return app, refreshes

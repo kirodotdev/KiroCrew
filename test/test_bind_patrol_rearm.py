@@ -35,6 +35,15 @@ from kiro_crew.monitoring.models import MonitorOutcome
 WORKER = "chat-r-worker"
 DASHBOARD = "chat-r-conductor"
 
+#: The kept-stop note spelled out rather than read off ``conductor_patrol``: a
+#: parametrize list is built at collection, so a name the module lacks would fail
+#: there, before any assertion could say the reply carried the wrong note.
+KEPT_STOP_NOTE = (
+    "No patrol runs on your session: its loop was stopped and is kept. Arm none and "
+    "do not wait on this round. If the user wants watching again, ask them to resume "
+    "or clear it in the goal popover."
+)
+
 
 class _Svc:
     """One loop per slot, admitting a create-only arm the way the real store does."""
@@ -231,7 +240,7 @@ async def test_a_user_stopped_loop_is_refused_not_rearmed(svc, conductor, outcom
 
     assert body["patrol"] == conductor_patrol.REFUSED
     assert body["patrol_reason"] == "user-stopped"
-    assert body["patrol_note"] == conductor_patrol.ARM_YOURSELF_NOTE
+    assert body["patrol_note"] == KEPT_STOP_NOTE
     assert svc.added == []
     assert svc.loops[slot] is kept
 
@@ -315,7 +324,7 @@ async def test_real_store_admits_a_default_over_a_finished_own_loop(tmp_path):
     [
         ("armed", "replaced-system-stopped", None),
         ("existing", "active-work-ledger", None),
-        ("refused", "user-stopped", conductor_patrol.ARM_YOURSELF_NOTE),
+        ("refused", "user-stopped", KEPT_STOP_NOTE),
         ("unsupported", "autonudge-disabled", conductor_patrol.ARM_YOURSELF_NOTE),
     ],
 )

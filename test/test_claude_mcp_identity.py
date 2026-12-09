@@ -8,7 +8,7 @@ session array (``source == "dynamic"`` and a placed name) and the tool name is
 exactly ``mcp__<server>__<tool>`` as the tool_call frame stamped it. Every other
 frame keeps the empty identity it had before.
 
-The positive cases replay the two live captures (claude-agent-acp 0.94.0); the
+The positive cases replay the two live captures (claude-agent-acp 0.113.0); the
 gate-level cases run the real hook gate, heartbeat allowlist and permission
 resolution on the event the parser built.
 """

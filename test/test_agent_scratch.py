@@ -927,10 +927,6 @@ class TestLivenessSweep:
         assert path.is_dir()
         assert f"it has no owner record, but live pid {os.getpid()} still uses it" in caplog.text
 
-    @pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="Windows has no change time, so a far-future date stands there",
-    )
     def test_a_far_future_mtime_is_not_a_write_but_clock_skew_is(self, scratch_root: Path) -> None:
         # A write stamps the current clock, so a file utime() dated years ahead
         # (a test fixture's) must not keep a dead tree until that date; a few
@@ -1603,6 +1599,23 @@ class TestGitTreesAreQuarantined:
             assert line.levelname == "INFO"
             assert f"moved {path.name} to {moved} instead of deleting it" in line.getMessage()
             assert expires in line.getMessage()
+
+    def test_the_move_line_names_the_repair_a_moved_linked_worktree_needs(
+        self, scratch_root: Path, upstream: Path, caplog
+    ) -> None:
+        caplog.set_level("INFO", logger=sc.__name__)
+        path, clone = self._local_feature(upstream)
+        _git(clone, "worktree", "add", "-q", "-b", "work", str(path / "wt"))
+
+        assert self._sweep_later() == 0
+
+        moved = self._moved(path)
+        [line] = [r for r in caplog.records if str(moved) in r.getMessage()]
+        assert "`git -C <repository> worktree repair <worktree>`" in line.getMessage()
+        with pytest.raises(subprocess.CalledProcessError):
+            _git(moved / "wt", "status")
+        _git(moved / "clone", "worktree", "repair", str(moved / "wt"))
+        assert _git(moved / "wt", "log", "-1", "--format=%s") == "feature\n"
 
     def test_a_tree_stays_in_place_when_the_quarantine_cannot_receive_it(
         self, scratch_root: Path, upstream: Path, caplog

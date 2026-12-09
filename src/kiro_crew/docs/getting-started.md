@@ -41,22 +41,42 @@ faster one, or `--version X.Y.Z` to pin an exact release. The installer uses
 `pipx` when available, otherwise it creates a managed venv and symlinks
 `kirocrew` into `~/.local/bin`.
 
-`pip install kirocrew` alone does **not** work: Kiro Crew is not published to
-PyPI. To install with pip directly, point it at a release channel's index:
+Kiro Crew is not published to PyPI, and a different project named `kirocrew`
+is. So `pip install kirocrew` installs that project, and so does any pip setup
+that adds the release channel's index beside PyPI (`--extra-index-url`): pip
+takes the highest version from either index. Install from one index instead.
+
+**uv** tracks a channel. uv's default index strategy takes `kirocrew` only from
+the first index that has it, and PyPI serves only its dependencies:
 
 ```bash
 umask 022
-pip install kirocrew \
-  --extra-index-url https://updates.crew.kiro.dev/feed/stable/simple/
+cat > kirocrew-uv.toml <<'EOF'
+[[index]]
+url = "https://updates.crew.kiro.dev/feed/stable/simple/"
+# The CDN answers 403 for a package it does not host; this sends uv on to PyPI.
+ignore-error-codes = [403]
+EOF
+uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
 
-Stable versions carry no prerelease suffix, so this needs no `--pre`. The
-`insider` and `nightly` indexes publish only prerelease versions and need
-`pip install --pre`, which also lets pip pick prerelease versions of
-third-party dependencies.
+uv records the index with the tool, so `uv tool upgrade kirocrew` upgrades from
+the same channel. Swap `stable` for `nightly` to track nightly builds. The
+`insider` index lists both stable and prerelease versions, and uv prefers the
+stable one; use the wheel URL below for insider.
 
-`--extra-index-url` (not `--index-url`) is required, because the channel index
-carries only `kirocrew` and pip still needs PyPI to resolve its dependencies.
+**pip** installs one exact wheel by URL. Read the channel's current wheel and
+its sha256 from `latest-cli.json`, then install it:
+
+```bash
+umask 022
+curl -fsS https://updates.crew.kiro.dev/feed/stable/latest-cli.json
+# Copy wheel_url and sha256 from the output:
+pip install "<wheel_url>#sha256=<sha256>"
+```
+
+pip checks the hash and looks up no `kirocrew` name on any index. Swap `stable`
+for `insider` or `nightly` in the URL for another channel.
 
 Create the venv and install under `umask 022`. Under umask `002`, a common
 default on Ubuntu and Fedora, `python -m venv` and pip leave the venv
@@ -102,11 +122,68 @@ settings tab (a chat that needs it
 offers the same sign-in above the message box), or in a terminal on the gateway host with
 `kirocrew kas login`. A chat error saying "Not signed in to Kiro" or "Access
 denied. Please check your authentication." is fixed there; then send the message
-again.
+again. A company (IAM Identity Center) sign-in that can use several Kiro profiles
+asks in the dashboard which profile, and so which credit pool, to use.
+`kirocrew kas login` does not ask: it keeps the profile you are already signed in
+with when it is offered, else the first, and names the one it used. To switch
+later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
+is needed, and a chat on this sign-in starts a new agent on the new profile
+before its next turn.
+
+**Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
+holds one Kiro account at a time, and every chat, sub-agent and cron job on the
+Kiro Agent that uses Kiro Crew's sign-in uses that account. **Switch account**
+and **Sign out** on the **Kiro account** tab, and `kirocrew kas logout`, apply to
+all of that work without asking first; **Change Kiro profile** says what it will
+do before you confirm. What happens next:
+
+- After **Switch account** or **Change Kiro profile**, an idle chat or cron job
+  moves to the new account on its next message or run. Its transcript is kept;
+  the agent starts a new conversation. After **Sign out** or `kirocrew kas
+  logout` it is retired the same way, and what replaces it is described below.
+- A reply or cron run that is already running is not stopped. It keeps the
+  access token it already holds until that token expires, then is given the new
+  account's (after **Sign out**, it is told it is not signed in), so one long
+  run can be billed partly to each account. It may also fail at that point;
+  Kiro Crew does not test what happens when the account changes mid-reply. It
+  is replaced at its next turn.
+- After **Switch account**, sub-agents that are already running keep running
+  and are not cancelled, and are given the new account the same way. A
+  sub-agent that a still-replying chat starts, or one queued before the switch,
+  can run inside the chat's agent process and so on the old account. Other new
+  sub-agents usually start on the new account, but one can still be handed an
+  older sub-agent process that is busy and has no record of its account.
+- After **Sign out**, the running sub-agents of an idle chat are cancelled.
+  Those of a chat that is still replying keep running until that reply ends;
+  the next account check that sweeps after that cancels the rest. Then nothing
+  more runs on the Kiro Agent until you sign in again, except: Kiro Crew's own helper prompts
+  (such as chat titles) can still use a helper process from before the sign-out
+  until it is retired; when the Kiro Agent goes through kiro-cli (`kirocrew kas
+  route` now prints `kiro-cli`), new work runs on kiro-cli's own sign-in if it
+  has one; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
+  on and `KIRO_API_KEY` set, new work runs on the key's account; and an agent in
+  a container that runs Kiro Crew's own engine and borrows its host's Kiro
+  sign-in uses the host's.
+
+Kiro Crew checks the account before a chat turn, a cron run, a channel reply, a
+task step, a workflow task or a finished sub-agent's report. The check is
+best-effort: if it fails (or, for anything other than a chat turn, takes more
+than 30 seconds), the work goes ahead on the process it already has, which can
+still be on the old account.
+
+To keep work on one account, change the sign-in only when no chat is replying
+and no sub-agent, task, workflow or cron job is running. Pause the cron jobs that
+belong to the old account first (`kirocrew cron pause <id>`), because later
+runs use whichever account is signed in then. Signing out and then in again, as
+`kirocrew kas logout` then `kirocrew kas login` does, is treated as a sign-out if
+an account check runs in between, so prefer **Switch account** when sub-agents
+are running.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
 what carries over (agents, MCP servers, steering, your login), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
+Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
+says what Kiro Crew adds around it and how to run Claude Code as the harness.
 
 ## First-Time Setup
 
@@ -177,6 +254,8 @@ is at `http://localhost:5476`.
 kirocrew chat                            # interactive REPL
 kirocrew chat -m "what's the weather like?"   # single message
 kirocrew chat --continue                 # reopen your last chat in this folder
+kirocrew chat --resume <id>              # reopen one of the chats --list shows
+kirocrew chat --continue --or-new -m "next step"   # continue, or start a chat if there is none
 kirocrew chat --list                     # your recent terminal chats
 ```
 

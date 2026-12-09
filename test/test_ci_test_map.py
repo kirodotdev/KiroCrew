@@ -6,10 +6,12 @@ Four properties are pinned:
 
 * RECORD -- the plugin, in a real pytest session, links each test file to the
   repository files its tests executed, and to nothing another test ran; for a
-  listed file, to the functions they ran.
-* BUILD -- plugin parts merge into the file -> test-file map, and the listed
-  files' function -> test-file table; `bundle` adds the co-change and guard
-  tables to it, leaving out a table it cannot build.
+  listed file, to the functions they ran; marks a link it made only while
+  a module was being imported; and records what each module's body imported.
+* BUILD -- plugin parts merge into the file -> test-file map, the listed
+  files' function -> test-file table, the import-only links and the import
+  edges; `bundle` adds the co-change and guard tables to it, leaving out a
+  table it cannot build.
 * SELECT -- every fall-back rule in the module docstring yields the full suite,
   a mapped edit yields its tests plus the guard tier, and an edit inside one
   function of a listed file yields only the tests that ran it.
@@ -21,8 +23,10 @@ from __future__ import annotations
 
 import gzip
 import io
+import itertools
 import json
 import os
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -96,20 +100,46 @@ def test_parts_merge_into_test_files_and_node_counts() -> None:
         for span in ([3, 4], [6, 7])
     )
     assert ctm.merge_parts([getter, setter], commit="")["functions"] == {"x": {"C.p": [3, 7, [0]]}}
+    # The span widens both ways and the test sets join, whichever part comes first.
+    late = {"u.py": {"nodes": 1, "files": ["x"], "functions": [["x", "C.p", 2, 5]]}}
+    for parts in ([setter, late, getter], [late, getter, setter, getter]):
+        assert ctm.merge_parts(parts, commit="")["functions"] == {"x": {"C.p": [2, 7, [0, 1]]}}
     # One part saw C.p run during an import: no part's runs of it are trusted.
     imported = {ctm.IMPORT_TIME: [["x", "C.p"]]}
     assert ctm.merge_parts([getter, imported], commit="")["functions"] == {}
+    # A link is import-only when every part that has it says so.
+    body = {"t.py": {"nodes": 1, "files": ["x", "y"], "import_only": ["x", "y"]}}
+    ran = {"t.py": {"nodes": 1, "files": ["x"], "import_only": []}}
+    assert ctm.merge_parts([body, ran], commit="")["import_only"] == {"y": [0]}
+    # Import edges and preloaded files join across parts, and name no test file.
+    first = {**ran, ctm.IMPORT_EDGES: {"t.py": ["x"]}, ctm.PRELOADED: ["p"]}
+    second = {ctm.IMPORT_EDGES: {"t.py": ["y"], "x": ["y"]}, ctm.PRELOADED: ["q", "p"]}
+    joined = ctm.merge_parts([first, second], commit="")
+    assert joined["tests"] == {"t.py": 1}
+    assert joined["import_edges"] == {"t.py": ["x", "y"], "x": ["y"]}
+    assert joined["preloaded"] == ["p", "q"]
 
 
-def test_build_cli_reads_parts_and_refuses_an_empty_directory(tmp_path: Path) -> None:
+def test_build_cli_reads_parts_and_refuses_an_empty_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     (tmp_path / "s1").mkdir()
-    (tmp_path / "s1" / "part-gw0.json").write_text(
-        json.dumps({"test/test_a.py": {"nodes": 1, "files": ["src/kiro_crew/a.py"]}}),
-        encoding="utf-8",
-    )
+    entry = {"nodes": 1, "files": ["src/kiro_crew/a.py", "src/kiro_crew/b.py"]}
+    part = {
+        "test/test_a.py": {**entry, "import_only": ["src/kiro_crew/b.py"]},
+        ctm.IMPORT_EDGES: {"src/kiro_crew/a.py": ["src/kiro_crew/b.py", "src/kiro_crew/c.py"]},
+        ctm.PRELOADED: ["conftest.py"],
+    }
+    (tmp_path / "s1" / "part-gw0.json").write_text(json.dumps(part), encoding="utf-8")
     out = tmp_path / "map.json"
     assert ctm.main(["build", "--parts", str(tmp_path), "--out", str(out), "--commit", "c"]) == 0
-    assert ctm.load_map(out)["files"] == {"src/kiro_crew/a.py": [0]}
+    assert ctm.load_map(out)["files"] == {"src/kiro_crew/a.py": [0], "src/kiro_crew/b.py": [0]}
+    printed = capsys.readouterr().out
+    assert (
+        "import-only: 1 of 2 src links (50.0%); 1 of 2 src files have no other link (50.0%)"
+        in printed
+    )
+    assert "import edges: 2 from 1 files; 1 files imported before the recorder started" in printed
     (tmp_path / "empty").mkdir()
     assert ctm.main(["build", "--parts", str(tmp_path / "empty"), "--out", str(out)]) == 2
 
@@ -209,7 +239,10 @@ def test_bundle_cli_writes_one_gzip_file_select_reads(
     assert before <= datetime.fromisoformat(doc.pop("built_at")) <= datetime.now(timezone.utc)
     assert "built_at" not in ctm.bundle(MAP, repo, timeout=FALLBACK_TIMEOUT_SECS)[0]
     # The map as it was, with the two tables beside it.
-    assert {k: v for k, v in doc.items() if k not in ctm.BUNDLE_TABLES} == MAP
+    built = (*ctm.BUNDLE_TABLES, ctm.UNRECORDED)
+    assert {k: v for k, v in doc.items() if k not in built} == MAP
+    # The tracked test files the map has no entry for.
+    assert doc[ctm.UNRECORDED] == [t for t in ctm.tracked_test_files(repo) if t not in MAP["tests"]]
     assert doc["guard"] == TIER
     assert doc["cochange"]["src/kiro_crew/a.py"] == ["test/test_a.py"]
     assert doc["os_sensitive"] == {"src/kiro_crew/lock.py": "W2"}
@@ -259,7 +292,10 @@ def test_a_table_that_cannot_be_built_is_absent_not_empty(
         # Every table is in the file with rows, or named as left out: never both, never empty.
         assert {t for t in ctm.BUNDLE_TABLES if t in doc} == set(ctm.BUNDLE_TABLES) - set(absent)
         assert all(doc[t] for t in ctm.BUNDLE_TABLES if t in doc)
-        assert {k: v for k, v in doc.items() if k not in ctm.BUNDLE_TABLES} == MAP
+        # The repository tracks test files the map has no entry for, so that table is built.
+        assert doc[ctm.UNRECORDED] and ctm.UNRECORDED not in absent
+        built = (*ctm.BUNDLE_TABLES, ctm.UNRECORDED)
+        assert {k: v for k, v in doc.items() if k not in built} == MAP
     # A table the map already carries is rebuilt or left out, never carried over.
     stale = {**MAP, "cochange": {"src/kiro_crew/a.py": ["test/test_stale.py"]}, "guard": ["x"]}
     monkeypatch.setattr(ctm, "guard_tier", scan_fails)
@@ -267,7 +303,7 @@ def test_a_table_that_cannot_be_built_is_absent_not_empty(
     assert sorted(absent) == ["cochange", "guard"] and not {"cochange", "guard"} & set(doc)
     # The same in a tree where no table can be built: the map alone is left.
     doc, absent = ctm.bundle(stale, tmp_path / "no-tree", timeout=FALLBACK_TIMEOUT_SECS)
-    assert doc == MAP and sorted(absent) == sorted(ctm.BUNDLE_TABLES)
+    assert doc == MAP and sorted(absent) == sorted((*ctm.BUNDLE_TABLES, ctm.UNRECORDED))
     # The CLI names each table it left out, and still writes the map.
     map_path = tmp_path / "map.json"
     map_path.write_text(json.dumps(MAP), encoding="utf-8")
@@ -279,7 +315,7 @@ def test_a_table_that_cannot_be_built_is_absent_not_empty(
     assert "bundle: tables os_sensitive, windows_targeting," in printed
     assert all(f"::warning::{table} left out" in printed for table in ("cochange", "guard"))
     left = {k: v for k, v in ctm.load_map(out).items() if k not in ctm.BUNDLE_TABLES}
-    assert {k: v for k, v in left.items() if k != "built_at"} == MAP
+    assert {k: v for k, v in left.items() if k not in ("built_at", ctm.UNRECORDED)} == MAP
 
 
 def _run_pytest_with_recorder(project: Path, out: Path) -> subprocess.CompletedProcess[str]:
@@ -322,6 +358,9 @@ def recorded_parts(tmp_path_factory: pytest.TempPathFactory) -> Path:
     project = tmp_path / "proj"
     (project / "pkg").mkdir(parents=True)
     (project / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    # The rootdir conftest is imported before the recorder starts, and so is what it imports.
+    (project / "conftest.py").write_text("import early\n", encoding="utf-8")
+    (project / "early.py").write_text("READY = True\n", encoding="utf-8")
     (project / "pkg" / "one.py").write_text(
         "def f():\n    return 1\n\n\ndef unused():\n    return 0\n\n\n"
         "def limit():\n    return 3\n\n\nLIMIT = limit()\n",
@@ -339,7 +378,17 @@ def recorded_parts(tmp_path_factory: pytest.TempPathFactory) -> Path:
         encoding="utf-8",
     )
     (project / "pkg" / "two.py").write_text("def g():\n    return 2\n", encoding="utf-8")
-    (project / "pkg" / "consts.py").write_text("LIMIT = 3\n", encoding="utf-8")
+    (project / "pkg" / "consts.py").write_text(
+        "def three():\n    return 3\n\n\nLIMIT = three()\n", encoding="utf-8"
+    )
+    # A test's own first import of pkg/lazy.py runs build(), and then the test calls it.
+    (project / "pkg" / "lazy.py").write_text(
+        "def build():\n    return 4\n\n\nBUILT = build()\n", encoding="utf-8"
+    )
+    (project / "test_lazy.py").write_text(
+        "def test_lazy():\n    from pkg import lazy\n\n    assert lazy.build() == lazy.BUILT\n",
+        encoding="utf-8",
+    )
     (project / "test_one.py").write_text(
         "import threading\nfrom pkg import one, two\n\n"
         "def test_f():\n    t = threading.Thread(target=one.f)\n    t.start()\n    t.join()\n",
@@ -351,6 +400,16 @@ def recorded_parts(tmp_path_factory: pytest.TempPathFactory) -> Path:
     (project / "test_x.py").write_text(
         "from pkg.consts import LIMIT\n\nCASES = list(range(LIMIT))\n\n"
         "def test_cases():\n    assert CASES == [0, 1, 2]\n",
+        encoding="utf-8",
+    )
+    # Collected last. pkg/names.py loads pkg.two by name, which test_one.py loaded, and the
+    # test imports pkg.lazy, which test_lazy.py's test loaded: no code of theirs runs.
+    (project / "pkg" / "names.py").write_text(
+        'import importlib\n\nTWO = importlib.import_module("pkg.two")\n', encoding="utf-8"
+    )
+    (project / "test_y.py").write_text(
+        "import pkg.names\n\n\ndef test_cached():\n    from pkg import lazy\n\n"
+        '    assert pkg.names.TWO.__name__ == "pkg.two" and lazy.BUILT == 4\n',
         encoding="utf-8",
     )
     (project / "scripts").mkdir()
@@ -366,10 +425,12 @@ def test_the_plugin_records_what_each_test_file_ran(recorded_parts: Path) -> Non
     # test_one.py imported pkg first: the module bodies are linked to it alone.
     # Of the listed pkg/one.py, only the functions it ran are named: f in its test,
     # limit while its import ran pkg/one.py's body, which marks limit import time.
+    # Only pkg/__init__.py's and pkg/two.py's bodies ran for it: it ran no function of theirs.
     assert part["test_one.py"] == {
         "nodes": 1,
         "files": ["pkg/__init__.py", "pkg/one.py", "pkg/two.py", "test_one.py"],
         "functions": [["pkg/one.py", "f", 1, 2], ["pkg/one.py", "limit", 9, 10]],
+        "import_only": ["pkg/__init__.py", "pkg/two.py"],
     }
     assert part["sub/test_rate.py"]["functions"] == [["rates.py", "rate", 1, 2]]
     assert part[ctm.IMPORT_TIME] == [["pkg/one.py", "limit"], ["rates.py", "rate"]]
@@ -377,7 +438,32 @@ def test_the_plugin_records_what_each_test_file_ran(recorded_parts: Path) -> Non
         "nodes": 1,
         "files": ["pkg/two.py", "test_two.py"],
         "functions": [],
+        "import_only": [],
     }
+    # three() ran, but only while pkg/consts.py was being imported.
+    assert part["test_x.py"]["import_only"] == ["pkg/consts.py"]
+    # build() ran under the import first and then outside it, in the same test.
+    assert part["test_lazy.py"]["files"] == ["pkg/lazy.py", "test_lazy.py"]
+    assert part["test_lazy.py"]["import_only"] == []
+
+
+def test_the_plugin_records_every_import_and_who_made_it(recorded_parts: Path) -> None:
+    part = json.loads((recorded_parts / "part-main.json").read_text(encoding="utf-8"))
+    # A test's import of a loaded module runs none of its code: the links stay as they were.
+    assert part["test_y.py"]["files"] == ["pkg/names.py", "test_y.py"]
+    # Every import is an edge: from the module whose body made it, loaded modules and an
+    # import by name included, else from the test file being collected or run.
+    assert part[ctm.IMPORT_EDGES] == {
+        "pkg/names.py": ["pkg/__init__.py", "pkg/two.py"],
+        "sub/conftest.py": ["rates.py"],
+        "sub/test_rate.py": ["rates.py"],
+        "test_lazy.py": ["pkg/__init__.py", "pkg/lazy.py"],
+        "test_one.py": ["pkg/__init__.py", "pkg/one.py", "pkg/two.py"],
+        "test_two.py": ["pkg/__init__.py", "pkg/two.py"],
+        "test_x.py": ["pkg/__init__.py", "pkg/consts.py"],
+        "test_y.py": ["pkg/__init__.py", "pkg/lazy.py", "pkg/names.py"],
+    }
+    assert part[ctm.PRELOADED] == ["conftest.py", "early.py"]
 
 
 def test_a_module_body_run_at_collection_is_linked_to_its_test_file(
@@ -386,6 +472,7 @@ def test_a_module_body_run_at_collection_is_linked_to_its_test_file(
     built = ctm.merge_parts(ctm.read_parts(recorded_parts), commit="c")
     # pkg/consts.py is read only while test_x.py is imported, never during a test.
     assert built["files"]["pkg/consts.py"] == [list(built["tests"]).index("test_x.py")]
+    assert built["import_only"]["pkg/consts.py"] == built["files"]["pkg/consts.py"]
     # limit and rate built LIMIT and RATE at import, which later readers use without
     # running them: neither is trusted, though a test ran rate.
     assert built["functions"] == {
@@ -577,6 +664,8 @@ def test_core_lists_the_src_files_linked_to_over_half_the_test_files(tmp_path: P
     # builder reads the recorder's import-time key.
     assert ci_test_file_map.CORE_LIST == ctm.CORE_LIST
     assert ci_test_file_map.IMPORT_TIME == ctm.IMPORT_TIME
+    assert ci_test_file_map.IMPORT_EDGES == ctm.IMPORT_EDGES
+    assert ci_test_file_map.PRELOADED == ctm.PRELOADED
     assert ci_test_file_map._core_files(tmp_path / ctm.CORE_LIST) == {"src/kiro_crew/a.py"}
 
 
@@ -737,8 +826,10 @@ def test_workflow_is_shadow_only_and_cannot_be_cancelled_by_main() -> None:
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert doc["permissions"] == {"contents": "read"}
     assert doc["concurrency"]["cancel-in-progress"] is False
-    for job in doc["jobs"].values():
-        assert "permissions" not in job
+    for name, job in doc["jobs"].items():
+        # The map job also reads actions, for the last published bundle its drift step reads.
+        widened = {"contents": "read", "actions": "read"} if name == "map" else None
+        assert job.get("permissions") == widened
         for step in job["steps"]:
             if "actions/checkout@" in str(step.get("uses", "")):
                 assert step["with"]["persist-credentials"] is False
@@ -753,3 +844,214 @@ def test_only_the_shadow_workflow_loads_the_recorder() -> None:
     ]:
         if path != WORKFLOW:
             assert "ci_test_file_map" not in path.read_text(encoding="utf-8"), path
+
+
+SCRIPT = "scripts/ci_test_map.py"
+# The retention the publishing issue asks for at least: a reader must still find
+# a bundle after a run of red nights.
+MIN_RETENTION_DAYS = 14
+
+
+def _map_job_calls() -> dict[str, tuple[int, dict[str, Any], list[str]]]:
+    """Each subcommand of the script the `map` job runs: its step index, step and argv."""
+    calls: dict[str, tuple[int, dict[str, Any], list[str]]] = {}
+    for index, step in enumerate(_workflow()["jobs"]["map"]["steps"]):
+        for line in str(step.get("run", "")).splitlines():
+            words = list(shlex.shlex(line, posix=True, punctuation_chars=True))
+            if SCRIPT not in words:
+                continue
+            argv = words[words.index(SCRIPT) + 1 :]
+            piped = "|" in argv
+            argv = argv[: argv.index("|")] if piped else argv
+            assert argv[0] not in calls, f"{argv[0]} runs twice"
+            # Without pipefail a pipe ends green on its last command's status.
+            assert not piped or step.get("shell") == "bash", line
+            calls[argv[0]] = (index, step, argv)
+    return calls
+
+
+def _option(argv: list[str], name: str) -> str:
+    return argv[argv.index(name) + 1]
+
+
+def _tables_reported_missing(printed: str) -> set[str]:
+    """The bundle tables `check` printed an error for."""
+    return {t for t in ctm.BUNDLE_TABLES if f"::error::the bundle has no {t} table" in printed}
+
+
+def test_map_job_publishes_the_checked_bundle_as_its_one_artifact() -> None:
+    steps = _workflow()["jobs"]["map"]["steps"]
+    calls = _map_job_calls()
+    uploads = [
+        (i, s) for i, s in enumerate(steps) if "actions/upload-artifact@" in str(s.get("uses", ""))
+    ]
+    assert len(uploads) == 1
+    at, upload = uploads[0]
+    # What is built is what is bundled; what is bundled is what is checked and uploaded.
+    assert _option(calls["bundle"][2], "--map") == _option(calls["build"][2], "--out")
+    bundle_out = _option(calls["bundle"][2], "--out")
+    assert _option(calls["check"][2], "--bundle") == bundle_out == upload["with"]["path"]
+    order = [calls[name][0] for name in ("build", "bundle", "check")]
+    assert order == sorted(order) and order[-1] < at
+    # Nothing lets the upload run after a failed check, or a failed check pass.
+    for step in (upload, *(calls[name][1] for name in calls)):
+        assert "if" not in step and "continue-on-error" not in step
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["retention-days"] >= MIN_RETENTION_DAYS
+    # The checkout holds the window `bundle` reads by default, and the commit before it.
+    assert "--commits" not in calls["bundle"][2] and "--ref" not in calls["bundle"][2]
+    depths = [
+        s["with"].get("fetch-depth", 1)
+        for s in steps[: calls["bundle"][0]]
+        if "actions/checkout@" in str(s.get("uses", ""))
+    ]
+    assert len(depths) == 1
+    assert depths[0] == 0 or depths[0] > ctm.CO_CHANGE_COMMITS
+
+
+def test_map_job_commands_pass_only_on_a_clone_that_holds_the_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _fixture_repo(tmp_path)
+    calls = _map_job_calls()
+    window = 2
+    monkeypatch.setattr(ctm, "CO_CHANGE_COMMITS", window)
+    monkeypatch.setattr(ctm, "GIT_LOG_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
+    map_name = _option(calls["bundle"][2], "--map")
+    out_name = _option(calls["bundle"][2], "--out")
+    works = iter(tmp_path / f"work-{n}" for n in itertools.count())
+
+    def run(root: Path, tier: list[str]) -> tuple[int, str, Path]:
+        """The job's own `bundle` and `check` lines against `root`, in a new directory."""
+        work = next(works)
+        work.mkdir()
+        (work / map_name).write_text(json.dumps(MAP), encoding="utf-8")
+        monkeypatch.chdir(work)
+        monkeypatch.setattr(ctm, "guard_tier", lambda root: tier)
+        assert ctm.main(["--root", str(root), *calls["bundle"][2]]) == 0
+        capsys.readouterr()
+        status = ctm.main(["--root", str(root), *calls["check"][2]])
+        if status == 0:
+            doc = ctm.load_map(work / out_name)
+            assert all(doc[table] for table in ctm.BUNDLE_TABLES)
+        return status, capsys.readouterr().out, work / out_name
+
+    # The fixture has four commits: a shallow clone passes from `window + 1` commits up.
+    for depth in range(1, 5):
+        status, printed, _ = run(_shallow_clone(repo, depth), TIER)
+        assert status == (0 if depth > window else 1), depth
+        assert _tables_reported_missing(printed) == ({"cochange"} if depth <= window else set())
+    status, printed, written = run(repo, TIER)
+    assert status == 0 and "::error::" not in printed
+    # The summary line: the commit, the build time, the file's size and each table's rows.
+    assert f"commit `{MAP['commit']}`, built_at {ctm.load_map(written)['built_at']}," in printed
+    assert f"{written.stat().st_size} bytes" in printed
+    rows = ctm.bundle_rows(ctm.load_map(written))
+    assert all(f"{name} {count}" in printed for name, count in rows.items())
+    assert set(rows) > set(ctm.BUNDLE_TABLES) and all(rows.values())
+    # A dead guard scan fails the job as a short history does.
+    status, printed, _ = run(repo, [])
+    assert status == 1 and _tables_reported_missing(printed) == {"guard"}
+
+
+def test_check_fails_on_every_bundle_that_lacks_a_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    whole = {**MAP, **{table: ["row"] for table in ctm.BUNDLE_TABLES}}
+    path = tmp_path / "bundle.json.gz"
+    for count in range(len(ctm.BUNDLE_TABLES) + 1):
+        for gone in itertools.combinations(ctm.BUNDLE_TABLES, count):
+            # Absent and empty read the same: neither holds a row.
+            for doc in (
+                {k: v for k, v in whole.items() if k not in gone},
+                {k: (type(v)() if k in gone else v) for k, v in whole.items()},
+            ):
+                path.write_bytes(gzip.compress(json.dumps(doc).encode("utf-8")))
+                assert ctm.main(["check", "--bundle", str(path)]) == (1 if gone else 0)
+                printed = capsys.readouterr().out
+                assert _tables_reported_missing(printed) == set(gone)
+    # The build time is printed when the file has one, and decides nothing.
+    for extra in ({}, {"built_at": "not a time"}):
+        path.write_bytes(gzip.compress(json.dumps({**whole, **extra}).encode("utf-8")))
+        assert ctm.main(["check", "--bundle", str(path)]) == 0
+        assert ("built_at not a time" in capsys.readouterr().out) == bool(extra)
+    # A file that is not a readable schema-1 map is a usage error, never a pass.
+    data = path.read_bytes()
+    for damaged in (data[: len(data) // 2], b"{}", gzip.compress(b"[]")):
+        path.write_bytes(damaged)
+        assert ctm.main(["check", "--bundle", str(path)]) == 2
+    assert ctm.main(["check", "--bundle", str(tmp_path / "absent.json.gz")]) == 2
+
+
+# -- an attempt's job listing that GitHub refuses with HTTP 502 ---------------------
+
+_BAD_GATEWAY = "gh: Server Error (HTTP 502)"
+
+
+def _attempt_listing(
+    monkeypatch: pytest.MonkeyPatch, jobs: list[dict[str, Any]], refused: dict[int, str]
+) -> list[str]:
+    """Serve `jobs` page by page; a page size in `refused` fails with what gh says."""
+    calls: list[str] = []
+
+    def fake(args: list[str], root: Path) -> dict[str, Any]:
+        url = args[1]
+        calls.append(url)
+        per_page = int(url.split("per_page=")[1].split("&")[0])
+        page = int(url.split("page=")[-1])
+        if per_page in refused:
+            raise subprocess.CalledProcessError(1, ["gh", *args], stderr=refused[per_page])
+        start = (page - 1) * per_page
+        return {"total_count": len(jobs), "jobs": jobs[start : start + per_page]}
+
+    monkeypatch.setattr(shadow, "_gh_json", fake)
+    return calls
+
+
+def _jobs(count: int) -> list[dict[str, Any]]:
+    return [{"id": n, "name": f"job {n}", "conclusion": "success"} for n in range(1, count + 1)]
+
+
+def test_a_listing_refused_with_502_is_read_again_in_smaller_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _attempt_listing(monkeypatch, _jobs(61), {shadow.ATTEMPT_PAGE: _BAD_GATEWAY})
+
+    found = shadow.attempt_jobs(7, 2, ROOT)
+
+    assert [job["id"] for job in found] == list(range(1, 62))
+    base = f"repos/{shadow.REPO}/actions/runs/7/attempts/2/jobs"
+    assert calls == [
+        f"{base}?per_page=100&page=1",
+        f"{base}?per_page=50&page=1",
+        f"{base}?per_page=50&page=2",
+    ]
+
+
+def test_a_listing_that_reads_pays_for_no_smaller_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _attempt_listing(monkeypatch, _jobs(61), {})
+
+    assert len(shadow.attempt_jobs(7, 1, ROOT)) == 61
+    assert calls == [f"repos/{shadow.REPO}/actions/runs/7/attempts/1/jobs?per_page=100&page=1"]
+
+
+@pytest.mark.parametrize(
+    ("refused", "said"),
+    [
+        pytest.param({100: "gh: Not Found (HTTP 404)"}, "HTTP 404", id="another-status"),
+        pytest.param({100: ""}, "", id="nothing-said"),
+        pytest.param({100: _BAD_GATEWAY, 50: _BAD_GATEWAY}, "HTTP 502", id="502-twice"),
+    ],
+)
+def test_any_other_failure_or_a_second_502_raises_with_what_gh_said(
+    monkeypatch: pytest.MonkeyPatch, refused: dict[int, str], said: str
+) -> None:
+    calls = _attempt_listing(monkeypatch, _jobs(61), refused)
+
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        shadow.attempt_jobs(7, 2, ROOT)
+
+    assert said in (raised.value.stderr or "")
+    # One re-read at most, and only after a 502.
+    assert len(calls) == (2 if refused.get(100) == _BAD_GATEWAY else 1)
+    assert shadow.run_jobs(7, 2, ROOT) is None

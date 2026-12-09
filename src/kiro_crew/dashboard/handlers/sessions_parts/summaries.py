@@ -191,7 +191,11 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
         return ""
     try:
         text = await run_bg_oneliner(
-            state.sessions, prompt, model=_SUMMARIZE_MODEL, timeout=_SUMMARIZE_TIMEOUT_SECS
+            state.sessions,
+            prompt,
+            model=_SUMMARIZE_MODEL,
+            timeout=_SUMMARIZE_TIMEOUT_SECS,
+            sel_source="session_summary",
         )
     except Exception:
         logger.debug("Session summary generation failed for %s", key, exc_info=True)
@@ -223,12 +227,20 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
     # same-key tightening cannot land between the privacy check and publication.
     if sig is not None:
 
-        def _publish_if_derivation_is_allowed() -> None:
+        def _publish_if_derivation_is_allowed() -> bool:
             with log.publication_hold(key):
-                log.set_cached_summary(key, summary, sig, generation)
+                # A delete during the model call reaped the sidecar: writing it
+                # would bring back a deleted chat's text. A changed signature
+                # makes an entry no read would serve.
+                current = log.session_mtime(key)
+                if current == sig:
+                    log.set_cached_summary(key, summary, sig, generation)
+                return current is not None
 
         try:
-            await loop.run_in_executor(None, _publish_if_derivation_is_allowed)
+            if not await loop.run_in_executor(None, _publish_if_derivation_is_allowed):
+                logger.debug("Discarding summary for %s: the session was deleted", key)
+                return ""
         except TranscriptBusy:
             logger.debug(
                 "Summary for %s withheld: the transcript lock was busy at publication",

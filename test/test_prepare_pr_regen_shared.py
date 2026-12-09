@@ -20,6 +20,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -52,7 +53,14 @@ def _env() -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=_env())
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -165,6 +173,36 @@ def test_a_file_the_base_moved_also_counts(repo: Path) -> None:
     assert code == 20
 
 
+def test_the_default_base_is_the_remote_default_branch_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no base argument, the base comes from ``refs/remotes/origin/HEAD``.
+    Beside a local branch named ``origin/trunk``, git's ``--short`` record of it turns
+    into ``remotes/origin/trunk``; read in full, it still names ``trunk``."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+    monkeypatch.setattr(rs, "REGEN", [])
+    monkeypatch.chdir(repo)
+
+    assert rs.main(["regen_shared.py"]) == 0
+
+
+def test_a_local_branch_named_like_the_remote_base_does_not_hide_its_move(repo: Path) -> None:
+    """The base is read as ``refs/remotes/origin/main``. A short ``origin/main``
+    resolves a local branch of that name first, and one left at the old base would
+    hide the base's edit to the generated file."""
+    _git(repo, "branch", "origin/main", "refs/remotes/origin/main")
+    _git(repo, "checkout", "-q", "-b", "upstream", "refs/remotes/origin/main")
+    _write(repo / "gen" / "out.txt", "base moved\n")
+    _git(repo, "commit", "-q", "-am", "base edits generated file")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    code, _ = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
+    assert code == 20
+
+
 def test_an_uncommitted_edit_counts_as_the_branchs_own(repo: Path) -> None:
     _write(repo / "gen" / "out.txt", "edited, not committed\n")
     code, _ = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
@@ -227,6 +265,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         cwd=root,
         capture_output=True,
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert stopped.returncode != 0, "the rebase must stop on the generated file"
     _git(root, "checkout", "--ours", "--", "gen/out.txt")
@@ -237,6 +276,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         check=True,
         capture_output=True,
         env={**_env(), "GIT_EDITOR": "true"},
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
     changed = subprocess.run(
@@ -247,6 +287,7 @@ def test_taking_the_base_side_of_a_conflicted_output_is_still_stale(tmp_path: Pa
         encoding="utf-8",
         env=_env(),
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.split()
     assert changed == ["src.txt"], "the output now equals the base side"
 

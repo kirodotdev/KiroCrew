@@ -25,8 +25,10 @@ from pod_helpers import (  # noqa: F401 -- the fixtures register by import
     requires_posix_pod_lifecycle,
 )
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
+from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic
 from kiro_crew.testing.wait import default_timeout
 
 
@@ -207,6 +209,26 @@ class TestPodEnvCredentialScrub:
         survivors = set(CREDENTIAL_KEYS) & set(env)
         assert survivors == {CRED_KIRO_API_KEY, CRED_OWNER_ID}
 
+    def test_drops_the_callers_scratch_and_keeps_its_own_temp_dir(
+        self, cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An agent session's temp dir is its scratch, which the sandbox masks; a
+        `pod exec eval` that inherited it built its workspace there and the pod's
+        agent could not start its MCP servers. A temp dir outside the scratch
+        root is the user's own and stays."""
+        from kiro_crew import agent_scratch
+
+        scratch = agent_scratch.scratch_root() / "abc123"
+        for key in ("TMPDIR", "KIROCREW_SCRATCH"):
+            monkeypatch.setenv(key, str(scratch))
+        monkeypatch.setenv("KIRO_CHAT_LOG_FILE", str(scratch / "kiro-log" / "kiro-chat.log"))
+        own_tmp = str(tmp_path / "own-tmp")
+        for key in ("TMP", "TEMP"):
+            monkeypatch.setenv(key, own_tmp)
+        env = rt.build_pod_env(cfg, tmp_path / "home", 7999, tmp_path / "co")
+        assert {"TMPDIR", "KIROCREW_SCRATCH", "KIRO_CHAT_LOG_FILE"}.isdisjoint(env)
+        assert (env["TMP"], env["TEMP"]) == (own_tmp, own_tmp)
+
     @pytest.mark.parametrize("inherited", ["::1", "0.0.0.0", "192.168.1.5"])
     def test_bind_is_pinned_to_the_loopback_every_pod_client_dials(
         self, cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inherited: str
@@ -310,7 +332,7 @@ class TestSeedPodOsHome:
 
     The ``.aws/sso/cache`` corridor is created (the pod's kiro-cli writes MCP OAuth
     grants there) and left empty: a copied host bearer token would be readable by any
-    agent shell in the pod, and sign-in comes from ``_RUNTIME_AUTH_STORES``.
+    agent shell in the pod, and sign-in comes from ``_runtime_auth_store_mappings()``.
 
     ``Path.home()`` here is the per-test ``HOME`` pin of ``_isolate_pod_host_state``
     (``pod_helpers.py``); tests fill its ``.aws/sso/cache`` as "the real host".
@@ -526,10 +548,10 @@ class TestAnAcpTurnHasNoInheritedAwsCredentials:
 
         assert "AWS_SECRET_ACCESS_KEY" not in scrubbed
         assert "AWS_SESSION_TOKEN" not in scrubbed
-        # The key id survives (no AWS_ACCESS prefix in the sensitive list) but a
-        # key id without its secret is not a credential -- which is the whole
-        # reason the corrected posture says "no credentials on any path".
-        assert scrubbed.get("AWS_ACCESS_KEY_ID") == "AKIAEXAMPLE"
+        # The key id goes with them: alone it is not a credential, and it makes
+        # every ``aws`` call in the child fail on a partial key.
+        assert "AWS_ACCESS_KEY_ID" not in scrubbed
+        assert scrubbed == {"PATH": "/usr/bin"}
 
     def test_the_prefixes_the_posture_depends_on_are_pinned(self) -> None:
         """If either prefix left the list, the corrected claim would silently
@@ -689,9 +711,9 @@ class TestEnvFileWriteReadsItsBaseStrictly:
 
     Merging onto ``{}`` would drop ``CHECKOUT``, ``PORT``, ``SEED`` and ``APPROVAL``,
     and a dropped ``APPROVAL`` boots the pod on auto-approve. A file that cannot be
-    read is simulated by failing ``Path.read_bytes`` for the env file only, which
+    read is simulated by failing the no-follow open for the env file only, which
     is the call every read attempt makes. Riding out a brief Windows sharing hold
-    is ``atomic_write.read_bytes_with_retry``'s own contract; these pin that the
+    is ``atomic_write.retry_read_sharing_window``'s own contract; these pin that the
     write's base read goes through it and refuses when the read still fails.
     """
 
@@ -699,14 +721,14 @@ class TestEnvFileWriteReadsItsBaseStrictly:
 
     @staticmethod
     def _fail_reads(mp: pytest.MonkeyPatch, target: Path) -> None:
-        real = Path.read_bytes
+        real = platform_compat.open_file_no_reparse
 
-        def read_bytes(self: Path) -> bytes:
-            if self == target:
-                raise PermissionError(13, "The process cannot access the file", str(self))
-            return real(self)
+        def open_file_no_reparse(path, *args, **kwargs):
+            if Path(path) == target:
+                raise PermissionError(13, "The process cannot access the file", str(path))
+            return real(path, *args, **kwargs)
 
-        mp.setattr(Path, "read_bytes", read_bytes)
+        mp.setattr(platform_compat, "open_file_no_reparse", open_file_no_reparse)
 
     def test_the_base_read_rides_out_a_sharing_hold_and_keeps_every_key(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -717,13 +739,13 @@ class TestEnvFileWriteReadsItsBaseStrictly:
         env.parent.mkdir(parents=True, exist_ok=True)
         env.write_text(self.BEFORE, encoding="utf-8", newline="")
         seen: list[Path] = []
-        real = rt.read_bytes_with_retry
+        real = rt.retry_read_sharing_window
 
-        def recording(path, **kwargs):
-            seen.append(Path(path))
-            return real(path, **kwargs)
+        def recording(read, target):
+            seen.append(Path(target))
+            return real(read, target)
 
-        monkeypatch.setattr(rt, "read_bytes_with_retry", recording, raising=False)
+        monkeypatch.setattr(rt, "retry_read_sharing_window", recording)
         rt.write_env_file(c, "p1", {"LIMIT": "1"})
         assert seen == [env]
         assert rt.read_env_file(c, "p1") == {
@@ -758,6 +780,129 @@ class TestEnvFileWriteReadsItsBaseStrictly:
         c = PodConfig.load()
         rt.write_env_file(c, "fresh", {"PORT": "4200"})
         assert rt.read_env_file(c, "fresh") == {"PORT": "4200"}
+
+
+class TestEnvFileWriteNeverFollowsALink:
+    """The merge-write's base read refuses a link at the env file's name.
+
+    The pods directory is writable from inside the agent sandbox, while the pod CLI
+    and the gateway that rewrite this file run outside it. A ``<name>.env`` swapped
+    for a link to a credential file must not be parsed through the link and
+    published back as a regular file in the pods directory, where the agent reads.
+    """
+
+    @staticmethod
+    def _plane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
+        monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "pods"))
+        c = PodConfig.load()
+        c.pods_dir.mkdir(parents=True, exist_ok=True)
+        return c
+
+    @staticmethod
+    def _bytes_under(root: Path) -> bytes:
+        """Every regular file's bytes under *root*, links skipped, concatenated."""
+        return b"".join(
+            p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()
+        )
+
+    def test_a_symlink_to_a_credential_file_is_refused_and_copies_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Listed in ``test/requires-real-symlinks.txt``: a file link needs a real symlink."""
+        c = self._plane(tmp_path, monkeypatch)
+        secret_key, token = aws_secret(), github_classic()
+        credentials = tmp_path / "elsewhere" / "credentials"
+        credentials.parent.mkdir()
+        original = f"[default]\naws_secret_access_key = {secret_key}\nGH_TOKEN={token}\n"
+        credentials.write_text(original, encoding="utf-8")
+        env = c.env_file("p1")
+        env.symlink_to(credentials)
+
+        with pytest.raises(rt.PodError, match="is a link"):
+            rt.pin_checkout(c, "p1", Path("/abs/co"))
+        with pytest.raises(rt.PodError, match="is a link"):
+            rt.write_env_file(c, "p1", {"LIMIT": "1"})
+
+        copied = self._bytes_under(c.pods_dir)
+        assert secret_key.encode() not in copied and token.encode() not in copied
+        assert env.is_symlink() and os.path.samefile(env, credentials)
+        assert credentials.read_text(encoding="utf-8") == original
+
+    def test_a_link_at_the_name_is_refused_on_every_platform(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A junction on Windows (no privilege needed), a symlink elsewhere.
+
+        A link aimed at a directory fails a following read too, so the assertion is on
+        the link refusal's own wording rather than on any refusal.
+        """
+        c = self._plane(tmp_path, monkeypatch)
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        (target / "keep").write_text("kept\n", encoding="utf-8")
+        env = c.env_file("p1")
+        platform_compat.symlink_or_junction(str(target), str(env))
+
+        with pytest.raises(rt.PodError, match="is a link"):
+            rt.pin_checkout(c, "p1", Path("/abs/co"))
+
+        assert platform_compat.is_link_or_junction(env)
+        assert sorted(p.name for p in target.iterdir()) == ["keep"]
+
+    def test_the_mark_comes_from_the_one_read_and_the_name_is_not_reopened(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The byte-order mark is taken from the bytes the base read returned.
+
+        Any by-name pathlib open of the env file fails here, so a second open for the
+        mark check (or a following read) cannot pass this test.
+        """
+        c = self._plane(tmp_path, monkeypatch)
+        env = c.env_file("p1")
+        env.write_bytes(b"\xef\xbb\xbfSEED='s1'\n")
+        opened: list[Path] = []
+        real_open, real_path_open = platform_compat.open_file_no_reparse, Path.open
+
+        def no_reparse(path, *args, **kwargs):
+            opened.append(Path(path))
+            return real_open(path, *args, **kwargs)
+
+        def path_open(self: Path, *args, **kwargs):
+            if self == env:
+                raise PermissionError(13, "the env file was reopened by name", str(self))
+            return real_path_open(self, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(platform_compat, "open_file_no_reparse", no_reparse)
+            mp.setattr(Path, "open", path_open)
+            rt.pin_checkout(c, "p1", Path("/abs/co"))
+
+        assert opened.count(env) == 1
+        assert env.read_bytes() == (
+            b"\xef\xbb\xbfSEED='s1'\nCHECKOUT='" + str(Path("/abs/co")).encode() + b"'\n"
+        )
+
+    def test_a_name_resolving_into_a_protected_location_is_refused_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The seed reader's gate, applied to the resolved name once the open settled it."""
+        c = self._plane(tmp_path, monkeypatch)
+        env = c.env_file("p1")
+        env.write_text("CHECKOUT='/checkout'\n", encoding="utf-8", newline="")
+        before = env.read_bytes()
+        judged: list[str] = []
+
+        def is_sensitive_path(path: str, base_dir: str | None = None) -> bool:
+            judged.append(path)
+            return True
+
+        monkeypatch.setattr("kiro_crew.security.is_sensitive_path", is_sensitive_path)
+
+        with pytest.raises(rt.PodError, match="protected location"):
+            rt.write_env_file(c, "p1", {"LIMIT": "1"})
+
+        assert os.path.realpath(env) in judged
+        assert env.read_bytes() == before
 
 
 class TestEnvFileConcurrentWrite:

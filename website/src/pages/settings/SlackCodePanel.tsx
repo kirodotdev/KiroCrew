@@ -3,9 +3,10 @@
  * sessions, Code channels and Slack tools for your agents; see `slackCodeSwitches`), the code-channel defaults (folder /
  * agent / model / effort), and the "Update your Slack app" panel.
  *
- * The draft lives in `SlackPanel` (one Save for the whole page); this module
- * owns the shape of the Slack Code slice of it, how it is read from the GET and
- * written to the PUT, and how it renders.
+ * The draft lives in `SlackPanel`; this module owns the shape of the Slack Code
+ * slice of it, how it is read from the GET and written to the PUT, and how it
+ * renders. A switch saves when it is flipped; the defaults wait for the page's
+ * Save button.
  */
 import { Suspense, lazy } from 'react'
 import { Trans } from 'react-i18next'
@@ -13,17 +14,18 @@ import { AlertTriangle, CheckCircle2, Info } from 'lucide-react'
 import { SettingsSection, SettingsCard, SettingsToggle } from '../../components/settings'
 import { Badge } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import type { SlackCapability, SlackConfigData } from '../../api/client'
+import type { SlackCapability, SlackConfigData, SlackConfigSave } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { SlackManifestUpdate, useInstallRecheckFailed, useSlackManifestStatus } from './SlackManifestUpdate'
 import { SLACK_CODE_SWITCHES } from './slackCodeSwitches'
-import type { SlackCodeDraft } from './slackCodeDraft'
+import { SlackSwitchSaved } from './SlackUnsavedMark'
+import type { SlackCodeDraft, SlackCodeFlip } from './slackCodeDraft'
 import { tipDocHref } from '../../utils/docsLink'
 
 /** The Connections guide: its opening section says how the gallery is turned back on. */
 const CONNECTIONS_GUIDE_URL = tipDocHref('connections.md') ?? undefined
 
-export { slackCodeDraftFrom, slackCodePayload, type SlackCodeDraft } from './slackCodeDraft'
+export { slackCodeDraftFrom, slackCodePayload, type SlackCodeDraft, type SlackCodeFlip } from './slackCodeDraft'
 
 const SlackCodeChannelDefaults = lazy(() => import('./SlackCodeChannelDefaults'))
 
@@ -52,25 +54,45 @@ function CapabilityLine({ capability, updatePending }: { capability?: SlackCapab
   return null
 }
 
-export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText, onSave, saving }: {
+export function SlackCodeSection({ data, draft, saved, onChange, onFlip, savedSwitch, readOnly, manifestText }: {
   data: SlackConfigData
   draft: SlackCodeDraft
+  /** The slice as saved, so the defaults card can mark a pick that is not. */
+  saved: SlackCodeDraft
+  /** A defaults pick: kept in the draft until the page's Save button. */
   onChange: (patch: Partial<SlackCodeDraft>) => void
+  /** A switch flip: *patch* is its change to the draft, *body* what the page
+   *  stores for it right away. */
+  onFlip: (patch: SlackCodeFlip, body: Partial<SlackConfigSave>) => void
+  /** The PUT key of the switch whose flip was just stored: it shows "Saved.". */
+  savedSwitch?: string | null
   readOnly: boolean
   /** The manifest the SAVED switches render (GET /api/slack/manifest). */
   manifestText: string | undefined
-  /** The page's own save (one save for the whole Slack page), offered in the
-   *  update panel while a switch change is unsaved. */
-  onSave: () => void
-  saving: boolean
 }) {
   // Where config.local.json lives, as the server names it (home shown as ~).
   const overlayPath = data.code_channel_dispatch_overlay_path || '~/.kiro/crew/config.local.json'
+  const savedAt = (key: string) => savedSwitch === key && <SlackSwitchSaved />
   // Turning Agent sessions on only changes the manifest this page generates, so
   // the switch flips like any other. The permanent step is saving that manifest
   // in Slack, and the warning sits there, at the update steps.
   const setAgentSessions = (on: boolean) => {
-    onChange({ switches: { ...draft.switches, agent_sessions: on } })
+    onFlip({ switches: { agent_sessions: on } }, { agent_sessions: on })
+  }
+  const setCodeChannels = (on: boolean) => {
+    // A first enable turns helper agents on with it (the server does the same).
+    const dispatch = on && data.code_channel_dispatch_on_enable === true ? true : draft.dispatch
+    // Turning it on sends the helper value shown: the server would otherwise
+    // decide helpers from the files as they are now, which a card read
+    // earlier may not show, and an off shown here is then stored as an
+    // explicit off. Not while config.local.json sets helper agents, or may:
+    // the server refuses that write. The helper value is part of the flip
+    // only when it is sent.
+    const sendsDispatch = on && data.code_channel_dispatch_overlay !== true
+    onFlip(
+      { switches: { code_channels: on }, ...(sendsDispatch ? { dispatch } : {}) },
+      { code_channels: on, ...(sendsDispatch ? { code_channel_dispatch: dispatch } : {}) },
+    )
   }
   // The note's "nothing yet ... in the steps below" holds only while there are
   // steps to do: not once the feature is live, or once a reading asks for no
@@ -92,13 +114,11 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
     || (!!installRead && NO_UPDATE_STEPS.has(installRead.status)))
 
   return (
-    <SettingsSection title={i18nT('pages.settings.slackPanel.slackCode.section')}>
+    <SettingsSection title={i18nT('pages.settings.slackPanel.slackCode.section')} hint={i18nT('pages.settings.slackPanel.slackCode.intro')}>
       <SettingsCard index={2}>
         {/* Framed, unlike the page's other borderless cards: it is the one
             section whose switches change the Slack app itself. */}
         <div className="rounded-lg border border-border p-4" data-testid="slack-code-section">
-          <p className="text-[12px] text-muted m-0 mb-2">{i18nT('pages.settings.slackPanel.slackCode.intro')}</p>
-
           {/* ── Switches, one row each, in registry order. The Agent sessions
               row (#21422) is the first, above Code channels. ── */}
           <div className="flex flex-col gap-4" data-testid="slack-code-switches">
@@ -106,6 +126,7 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.slackPanel.slackCode.agent_sessions')}
+                labelBadge={savedAt('agent_sessions')}
                 hint={i18nT('pages.settings.slackPanel.slackCode.agent_sessions_desc')}
                 checked={draft.switches.agent_sessions}
                 onChange={setAgentSessions}
@@ -127,14 +148,10 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.slackPanel.slackCode.code_channels')}
+                labelBadge={savedAt('code_channels')}
                 description={i18nT('pages.settings.slackPanel.slackCode.code_channels_desc')}
                 checked={draft.switches.code_channels}
-                // A first enable turns helper agents on with it (the server does
-                // the same); turning it back off before saving undoes that.
-                onChange={v => onChange({
-                  switches: { ...draft.switches, code_channels: v },
-                  ...(draft.dispatchOnEnable ? { dispatch: v } : {}),
-                })}
+                onChange={setCodeChannels}
                 disabled={readOnly}
                 configKey="slack.code_channels"
               />
@@ -149,16 +166,17 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
                 <div className="mt-3 ml-6 border-l border-border pl-4" data-testid="slack-code-dispatch">
                   <SettingsToggle
                     label={i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch')}
+                    labelBadge={savedAt('code_channel_dispatch')}
                     description={i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_desc')}
                     checked={draft.dispatch}
-                    onChange={v => onChange({ dispatch: v })}
+                    onChange={v => onFlip({ dispatch: v }, { code_channel_dispatch: v })}
                     disabled={readOnly || data.code_channel_dispatch_overlay === true}
                     configKey="slack.code_channel_dispatch"
                   />
                   {data.code_channel_dispatch_overlay === true && data.code_channel_dispatch_overlay_state === 'unreadable' && (
-                    /* No hand-off: the card sits beside the unsaved Slack settings
-                       draft, and the agent-chat navigation would discard it. The
-                       toggle stays disabled until the file reads again. */
+                    /* No hand-off: the card sits beside the Slack settings draft,
+                       and the agent-chat navigation would discard what of it is
+                       not saved. The toggle stays disabled until the file reads again. */
                     <div className="mt-1" data-testid="slack-code-dispatch-overlay" data-state="unreadable">
                       <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_overlay_unreadable', { path: overlayPath })} />
                     </div>
@@ -182,9 +200,10 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.slackPanel.slackCode.slack_mcp')}
+                labelBadge={savedAt('slack_mcp')}
                 description={i18nT('pages.settings.slackPanel.slackCode.slack_mcp_desc')}
                 checked={draft.switches.slack_mcp}
-                onChange={v => onChange({ switches: { ...draft.switches, slack_mcp: v } })}
+                onChange={v => onFlip({ switches: { slack_mcp: v } }, { slack_mcp: v })}
                 disabled={readOnly}
                 configKey="slack.slack_mcp"
               />
@@ -209,8 +228,8 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
                   below, where it happens, never on the switch. */}
               {/* Only once the switch is on: that is when the manifest carries
                   these lines and saving it in Slack is the next step. No link
-                  to Connections: this page holds an unsaved draft (the switch
-                  just turned on), and leaving the page would drop it. */}
+                  to Connections: this page may hold fields that are not saved
+                  yet, and leaving the page would drop them. */}
               {draft.switches.slack_mcp && (
                 <div className="flex items-start gap-2 rounded-md border border-warn/40 bg-warn/10 px-3 py-2 mt-2" data-testid="slack-mcp-before">
                   <AlertTriangle size={12} className="text-warn flex-none mt-0.5" aria-hidden />
@@ -246,11 +265,11 @@ export function SlackCodeSection({ data, draft, onChange, readOnly, manifestText
             // Its own chunk: loaded only once the switch is on, so the Settings
             // page does not carry the defaults card for every visitor.
             <Suspense fallback={null}>
-              <SlackCodeChannelDefaults data={data} draft={draft} onChange={onChange} readOnly={readOnly} />
+              <SlackCodeChannelDefaults data={data} draft={draft} saved={saved} onChange={onChange} readOnly={readOnly} />
             </Suspense>
           )}
 
-          <SlackManifestUpdate data={data} draft={draft} manifestText={manifestText} onSave={readOnly ? undefined : onSave} saving={saving} />
+          <SlackManifestUpdate data={data} manifestText={manifestText} />
         </div>
       </SettingsCard>
     </SettingsSection>

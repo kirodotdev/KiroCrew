@@ -122,10 +122,16 @@ def _in_startup(info: SubagentInfo) -> bool:
     stagger and in-startup checks a fresh spawn passes, so ``_startup_cap``
     holds through the flood without the parked agents ever counting.
     """
+    # A shared start counts before ``_exec_started`` once it is handed to its run
+    # (``_startup_before_exec``: at registration, or at its approval release): it
+    # does not stamp the stagger clock, so nothing else covers the step before its
+    # run begins, and a burst admitted in one pass would otherwise all pass the
+    # bound. One still parked at, or waiting for release from, the prompt does not.
+    begun = info._exec_started is not None or getattr(info, "_startup_before_exec", False)
     return (
         not info.done
         and not info._reap_started
-        and info._exec_started is not None
+        and begun
         and info.turns == 0
         and info._pid is None
         and info._first_stream_started is None
@@ -313,10 +319,12 @@ def spawn(
     crew: str = "",
     target_member: str | None = None,
     delegation: dict[str, str] | None = None,
+    memory_shadow: bool = False,
     backend: str | None = None,
     failover_from: str | None = None,
     label: str = "",
     isolate: str = "",
+    require: "tuple[str, ...] | list[str]" = (),
     _execution_context: dict | None = None,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
@@ -364,10 +372,12 @@ def spawn(
         crew=crew,
         target_member=target_member,
         delegation=delegation,
+        memory_shadow=memory_shadow,
         backend=backend,
         failover_from=failover_from,
         label=label,
         isolate=isolate,
+        require=require,
         _execution_context=_execution_context,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
@@ -440,6 +450,7 @@ async def _check_agent_off_loop(
     app: str = "",
     execution_context: "Mapping[str, Any] | None" = None,
     prevalidated: bool = False,
+    conversation_key: str = "",
 ) -> "AgentCheck | None":
     """The gate's two agent-directory checks for *agent*, on a worker thread.
 
@@ -447,9 +458,10 @@ async def _check_agent_off_loop(
     run will use, keyed by their inputs so the gate uses the answer only for
     the same ``(agent, cwd, app)`` (``AgentCheck``). An explicit *cwd* is
     canonicalized here exactly as the gate resolves it (``validate_cwd``
-    against the configured roots), and the app is the one the gate settles
-    on (the captured *execution_context*'s app wins over the caller's, as
-    ``resolve_spawn_execution`` does), so the keys match. None when there is
+    against the configured roots, then, for a continuation, its
+    *conversation_key*'s own run directory), and the app is the one the gate
+    settles on (the captured *execution_context*'s app wins over the caller's,
+    as ``resolve_spawn_execution`` does), so the keys match. None when there is
     nothing to check, or when the cwd will be refused anyway."""
     if prevalidated:
         return None
@@ -470,7 +482,11 @@ async def _check_agent_off_loop(
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)
-            if err:
+            if err and conversation_key:
+                from kiro_crew.session_work_dir import conversation_run_dir
+
+                resolved = conversation_run_dir(cwd, conversation_key)
+            if not resolved:
                 return None
             effective = resolved
         checked = named or _inherited_member_agent(selection_kind, template_id, effective)
@@ -497,7 +513,23 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     ``spawn`` start the run with ``_store_accepted=True`` -- the SQLite
     lock wait never blocks the loop, and the caller is still acked only
     once the row exists. Without a durable store this is plain ``spawn``.
+
+    The same holds for the run's folder. A start that ``spawn`` confirmed
+    hands its ``state.json`` write to a worker thread (``_log_spawned``), and
+    this call answers only once that write has landed and its outcome is on
+    the record: the caller reads a seeded run, or ``memory_unavailable`` on
+    ``info.error``.
     """
+    info = await self._spawn_async_start(task, **kwargs)
+    if info is not None:
+        await self._await_spawn_record(info)
+    return info
+
+
+async def _spawn_async_start(
+    self: SubagentManager, task: str, **kwargs: Any
+) -> SubagentInfo | None:
+    """:func:`spawn_async` up to the started (or queued, or refused) run."""
     # Snapshot loop-owned policy inputs before reading a missing durable
     # carrier. The admission gate below still runs on-loop after the await.
     if (
@@ -647,6 +679,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
             app=str(kwargs.get("app") or ""),
             execution_context=kwargs.get("_execution_context"),
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
+            conversation_key=str(kwargs.get("conversation_key") or ""),
         )
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the
@@ -797,8 +830,10 @@ def _announce_rejection(self: SubagentManager, info: SubagentInfo) -> SubagentIn
     return self._admission._announce_rejection_impl(info)
 
 
-def _should_stagger_queue(self: SubagentManager, now: float) -> tuple[bool, bool]:
-    return self._admission._should_stagger_queue_impl(now)
+def _should_stagger_queue(
+    self: SubagentManager, now: float, *, shared: bool = False
+) -> tuple[bool, bool]:
+    return self._admission._should_stagger_queue_impl(now, shared=shared)
 
 
 def _memory_pressure_hold(self: SubagentManager, *, floor_gb: float | None = None) -> int | None:

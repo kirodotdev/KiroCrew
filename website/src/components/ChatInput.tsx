@@ -2,13 +2,15 @@ import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId, useSta
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import { useGuidePredicate } from '../guide/guidePredicates'
 import { markComposerResize } from '../utils/composerResize'
-import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, ClipboardList, Terminal, Clock, X } from 'lucide-react'
+import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, Clock, X } from 'lucide-react'
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
+import { OverrideMirrorBox } from './chat-input/OverrideScrollBox'
 import { ApprovalActions } from './chat-input/ApprovalActions'
+import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 import { DenyOverrideWarning } from './DenyOverrideDropdown'
 import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
@@ -18,8 +20,7 @@ import { switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent } from '../lib/composeIntent'
 import { ToolDetails } from '../pages/chat/ToolDetails'
-import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { savePrefExplicitly } from '../lib/uiPrefs'
+import { safeSetItem } from '../utils/safeStorage'
 import { offlineProps } from '../utils/offline'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { ProjectPendingBadge, useStagedProject } from './chat-input/stagedProject'
@@ -31,11 +32,14 @@ import { useComposerInlineMarkdown } from '../hooks/useComposerInlineMarkdown'
 import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
+import { useStopTurnShortcut } from './chat-input/stopTurnShortcut'
+import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { focusComposerAfterPick as pickerFocusAfterPick } from './chat-input/pickerFocus'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import PromptLengthNotice from './PromptLengthNotice'
 import RunInTerminalConfirm from './RunInTerminalConfirm'
 import { useTerminalCommand } from '../hooks/useTerminalCommand'
@@ -47,7 +51,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice, type ComposerVoiceInputProps } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -63,14 +67,14 @@ import { COMPOSER_RADIUS } from './composerRadius'
 import type { ChatInputProps } from './chat-input/props'
 import { LexicalComposerInput, ComposerLoadBoundary, useComposerEngine } from './chat-input/engine'
 import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/lazyChips'
-import { LIST_HINT_DISMISSED_KEY, useTextareaListContinuation } from './chat-input/listContinuation'
+import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { usePickerSource } from './dashboardPickerSource'
-import { useDictationControls, useHoldToTalk } from './chat-input/voice'
+import { NO_VOICE, useDictationControls, useHoldToTalk } from './chat-input/voice'
 import { HoldToTalkBar, MicButton, VoiceCaptureStatus } from './chat-input/VoiceControls'
 import { AgentChip, ContextUsageControl, ModelChip, SessionControlChips, useContextPopover, useShelfMeasure } from './chat-input/ContextShelf'
 import { useAutoCompactThreshold } from './chat-input/autoCompact'
@@ -82,10 +86,12 @@ import { PromptStashMenuItems } from './PromptStashBadge'
 import { ComposerMoreMenu } from './chat-input/ComposerMoreMenu'
 import { useComposerPromptStash, usePromptStashTrackedSends } from './chat-input/composerPromptStash'
 import { BusySendControls, CompactingIndicator, useComposerSend } from './chat-input/busySend'
+import { composerSendSlot } from './chat-input/stopControl'
 import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } from './chat-input/collapse'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
-import { useComposerStopKey } from './chat-input/stopKey'
+import { useComposerOptimizeEscape } from './chat-input/optimizeEscape'
+import { useComposerEditableLog } from './chat-input/editableLog'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { INPUT_DEFAULT_MAX_H, INPUT_DRAG_MIN_H, INPUT_PREFILL_MAX_H, useInputAreaKeyboardLift, useManualHeight, useStripHeights, useTextareaAutosize } from './chat-input/sizing'
 import { usePromptHistory } from './chat-input/draftHistory'
@@ -93,8 +99,12 @@ import { useUndoHistory } from '../chat-core/composer/undoHistory'
 import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } from './chat-input/optimizer'
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
 import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
+import { UploadingStrip } from './chat-input/UploadingStrip'
+import { useComposerUploadsRunning } from '../utils/composerSendHolds'
 import { RaisedBy, TypingLockBanner } from './chat-input/TypingLockBanner'
+import { AskedBySubagent, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
 import { useTypingLockKeys } from './chat-input/typingLockKeys'
+import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 
@@ -114,7 +124,7 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
 // Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
 // extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video/* type is listed, so an
+// the library by: iOS shows videos only when a video MIME type is listed, so an
 // extension-only hint is what made a phone able to attach photos and nothing else.
 // One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
 // in a picker's filter, so omitting it hides a file the server would accept.
@@ -125,24 +135,8 @@ const VIDEO_ACCEPT = 'video/mp4,video/x-m4v,video/quicktime,video/webm'
 // gate. Extensions align the picker exactly with the verified server allowlist
 // instead of broadening the dialog to neighboring unsupported formats.
 const AUDIO_ACCEPT = '.mp3,.m4a,.wav,.ogg,.oga,.opus,.flac'
-// Half the one-row box: the 44px text line plus its 1px border each side.
-const COMPOSER_ONE_ROW_RADIUS = 23
-// The one-row text line's padding, equal above and below so the line sits on
-// the buttons' centre whatever its height. INPUT_TYPO's 12px over 4px puts it
-// lower by half of (line height - 20px): 2px at the 16px touch floor. Set on
-// the text column, so the textarea, its paste mirror and the Lexical editor
-// all take it; `1.5em` is INPUT_TYPO's `leading-normal` line, and resolves on
-// each of them at its own font size. Not `1lh`: Safari before 16.4 has no
-// such unit, and an invalid value would drop the padding to 0.
-const ONE_ROW_TEXT_PAD = '[--composer-pt:max(0px,calc((44px_-_1.5em)_/_2))] [--composer-pb:max(0px,calc((44px_-_1.5em)_/_2))]'
-// The one-row clusters' edge padding (pl-1.5 + pr-1.5), which the text column
-// gives up besides the clusters themselves.
-const ONE_ROW_CLUSTER_PAD_PX = 12
-// The glass rim is a slice of the pane's smaller side. A one-row composer
-// would get half the rim of a two-row one, so the rim is sized from the
-// two-row height (one wrapped line of text plus the toolbar) in both shapes.
-const COMPOSER_RIM_FROM_PX = 102
-const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
+const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
+const FILE_ACCEPT = IMAGE_ACCEPT + ',' + VIDEO_ACCEPT + ',' + AUDIO_ACCEPT + ',.txt,.text,.xwiki,.md,.json,.jsonl,.excalidraw,.har,.yaml,.yml,.xml,.drawio,.csv,.tsv,.log,.rem,.ret,.eml,.msg,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.sh,.bash,.rb,.go,.rs,.java,.c,.cpp,.h,.hpp,.php,.sql,.kt,.swift,.cs,.vue,.toml,.pdf,.doc,.docx,.dotx,.xls,.xlsx,.xltx,.ppt,.pptx,.potx,.odt,.ods,.odp,.rtf,.zip,.tar,.gz,.tgz'
 
 import ApprovalModePicker, { APPROVAL_MODE_ADJUSTED_LS_KEY } from './ApprovalModePicker'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
@@ -156,9 +150,6 @@ export {
 } from '../lib/effort'
 export { UNATTENDED_APPROVAL_SOURCES } from './chat-input/approval'
 export type { ComposerBusyMode } from './chat-input/props'
-
-/** No Voice atom mounted: every dictation value at its idle default. */
-const NO_VOICE: Partial<ComposerVoiceInputProps> = {}
 
 function ChatInput({
   aboveComposer,
@@ -179,13 +170,11 @@ function ChatInput({
   onUploadFiles,
   uploading = false,
   holdSend = false,
-  onCancelUpload,
-  uploadCount = 0,
   uploadSlot,
   pendingFiles = [],
   pendingDirs = [],
   resizedInfo,
-  onRemoveFile: onRemoveFileProp,
+  onRemoveFile: onRemoveFileProp, onPendingFilesChange: onPendingFilesChangeProp,
   onRemoveDir,
   attachmentAnnouncement,
   pendingSessions = [],
@@ -202,7 +191,7 @@ function ChatInput({
   agentIsInheritedDefault,
   agentMemory,
   modelIsInheritedDefault,
-  modelIsAutoChosen,
+  modelIsAutoChosen, modelIsAgentSet,
   modelIsJevRouted,
   harnessBackend,
   agentSource,
@@ -229,6 +218,7 @@ function ChatInput({
   compacting = false,
   stopDeclined = false,
   onStop,
+  stopShortcut = false,
   continuable = false,
   continueIsRecovery = false,
   resumeAfterSignIn = false,
@@ -243,6 +233,7 @@ function ChatInput({
   afterApprovalMode,
   reasoningEffort,
   effortIsDefault = false,
+  effortNotOffered = '',
   hasEffort,
   providerId: _providerId,
   onFileSelect: onFileSelectProp,
@@ -280,6 +271,7 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
+  followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -297,6 +289,7 @@ function ChatInput({
   connected = true,
   onOptimizeResult,
   onOptimizingChange,
+  onCloseSidePanel,
 }: ChatInputProps) {
   // Under a `<Composer draft>` root the text arrives through the root's store,
   // subscribed HERE, so a keystroke re-renders this composer and not its host.
@@ -323,7 +316,7 @@ function ChatInput({
     voiceDrainCancellable = false,
     voiceBusyElsewhere = false,
     voiceBusyElsewhereSession = null,
-    voiceHeldLanded = false,
+    voiceHeldLanded = false, voiceTranscriptStarted = false,
     onVoiceToggle,
     onVoiceCancel,
     onVoicePrewarm,
@@ -336,10 +329,9 @@ function ChatInput({
     voiceDeviceLabel = '',
     voiceDeviceId = '',
     voiceDictationPanel = false,
-    voiceSubmitOnRelease = false, voiceSlideToSend = false, voicePttBinding = null, voiceMuted = false, onVoiceToggleMute,
-    voiceStreaming = false,
+    voiceSubmitOnRelease = false, voiceEditedDuringCapture = false, voiceSlideToSend = false, voicePttBinding = null, voiceMuted = false, onVoiceToggleMute, onVoiceComposing, onVoiceCompositionCheck, onVoiceUserInput, onVoiceValue,
+    voiceTransport = null,
     voiceSampleRef,
-    voicePartial = '',
     voiceDownload = null,
     voiceCaretRef,
     voicePendingCaretRef,
@@ -391,8 +383,9 @@ function ChatInput({
     approvalNotice, setApprovalNotice, approvalNoticeKind, showApprovalError, showApprovalStatus,
     approvalToolInput, approvalIsUnattended,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
-    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, showGhost, showInChat,
+    approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat,
   } = approval
+  const GhostScrollBox = approvalDenyRule ? OverrideMirrorBox : 'div'
   const activeSlot = slotId
   // Read the composer-spellcheck preference here rather than as a prop, so every
   // render site of this component honours it and none can forget to pass it.
@@ -415,6 +408,7 @@ function ChatInput({
   const { showFullPastes, showContextPct, showContextTokens } = useComposerSettings({
     showFullPastes: showFullPastesProp, showContextPct: showContextPctProp, showContextTokens: showContextTokensProp,
   })
+  const fencePastedCode = useChatSetting('fencePastedCode')
 
   // Stop button: killing-state escape hatch (re-enable after 15s)
   const { escaped: killingEscaped } = useStopEscapeHatch(stopState)
@@ -426,8 +420,8 @@ function ChatInput({
   const {
     inputRef, composerAnchorRef, lexicalControlRef, lexicalLoadFailed, setLexicalLoadFailed,
     lexicalFailedNoticeDismissed, setLexicalFailedNoticeDismissed, lexicalControlRevision, markLexicalReady,
-    composerControl, setTextareaRef,
-  } = useComposerEngine({ lexicalComposer })
+    composerControl, placeCaret, setTextareaRef,
+  } = useComposerEngine({ lexicalComposer, scopeKey: slotId })
   // Whether the editor held focus when the model chip was pressed. Taken on
   // `mousedown`, which runs BEFORE the browser's default action moves focus
   // onto the chip — by `click` the editor has already lost it. Consumed and
@@ -467,29 +461,25 @@ function ChatInput({
   }, [lexicalComposer, lexicalLoadFailed, lexicalControlRevision, lexicalControlRef])
   const queryClient = useQueryClient()
   const pickerSource = usePickerSource()
-  const pickers = useComposerPickers({ source: pickerSource, project, onFileSelect, typedCommandMenus, hiddenCommands, terminalCommands, value, onChange, composerControl, queryClient, slotId, agentName })
+  const pickers = useComposerPickers({ source: pickerSource, project, onFileSelect, typedCommandMenus, hiddenCommands, terminalCommands, value, onChange, composerControl, placeCaret, queryClient, slotId, agentName })
   const { anyPickerOpenRef, closePickers, openPickersForText, prefetchSkills } = pickers
-  const { publishLexicalSelection, recordCaret, holdCaret, showDictation, cancelVoiceDrain } = useDictationControls({
-    composerControl, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel,
-    voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing, onVoiceCancel, onVoiceToggle,
+  const { publishLexicalSelection, recordCaret, holdCaret, showDictation, cancelVoiceDrain, compositionRootRef } = useDictationControls({
+    composerControl, placeCaret, value, autoFocusKey, anyPickerOpenRef, voiceCaretRef, voicePendingCaretRef, voiceDictationPanel,
+    voiceRecording, voiceDrainCancellable, voiceError, voiceSampleRef, voiceTranscribing,
+    onVoiceCancel, onVoiceToggle, onVoiceCompositionCheck, onVoiceUserInput, onVoiceValue, onVoiceComposing,
   })
-  const wrapperRef = useRef<HTMLDivElement>(null)
+  const wrapperRef = useRef<HTMLDivElement | null>(null)
+  // The wrapper unmounts with the collapsed or ghosted composer, so the
+  // composition tracker follows the element rather than reading the ref once.
+  const setWrapperRef = useCallback((el: HTMLDivElement | null) => {
+    wrapperRef.current = el
+    compositionRootRef(el)
+  }, [compositionRootRef])
   const { inputAreaRef, keyboardLift } = useInputAreaKeyboardLift()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const fileInputId = useId()
   const listIndentHintId = useId()
   const draftHasListLine = useMemo(() => hasListLine(value), [value])
-  // True while the textarea or the hint's own Dismiss button has focus, so a
-  // Tab from the textarea lands on Dismiss instead of unmounting it mid-move.
-  const [textareaFocused, setTextareaFocused] = useState(false)
-  const listHintDismissRef = useRef<HTMLButtonElement>(null)
-  // Dismiss hides the visible line only; screen readers still get the hint
-  // through aria-describedby. Nothing is written until the user clicks, and the
-  // click goes through savePrefExplicitly so lib/uiPrefs.ts treats it as the
-  // user's choice: a host backup never overwrites it with another origin's value.
-  // Re-read the durable choice on focus so sibling composers pick it up.
-  const [listHintDismissed, setListHintDismissed] = useState(() => safeGetItem(LIST_HINT_DISMISSED_KEY) === '1')
-  const [listHintSaveError, setListHintSaveError] = useState<string | null>(null)
   const { shelfRef, shelfHeight, shelfCompact, shelfTiny } = useShelfMeasure()
   // Tooltip for the project chip. The chip itself shows the basename (plus the
   // branch when known); the tooltip carries the full path so nothing that was
@@ -519,9 +509,9 @@ function ChatInput({
   // default would move focus back to the chip and typing would go nowhere. A
   // first open or Browse focuses later, so the guard cancels nothing there.
   const bindProjectPress = usePressActivation()
-  const plus = usePlusMenu({ pickers, value, onChange, composerControl, fileInputRef, isTouchInput: () => touchInput })
+  const plus = usePlusMenu({ pickers, value, onChange, composerControl, placeCaret, fileInputRef, isTouchInput: () => touchInput })
   const { setPlusOpen, sketchOpen, setSketchOpen } = plus
-  const appActions = useComposerActionMenu({ items: terminal.active ? undefined : composerActions, value, onChange, pasteBlocks, composerControl, scopeKey: slotId, locked: typingLocked, plusBtnRef: plus.plusBtnRef, composerBoxRef: composerAnchorRef, closeMenu: () => setPlusOpen(false) })
+  const appActions = useComposerActionMenu({ items: terminal.active ? undefined : composerActions, value, onChange, pasteBlocks, composerControl, placeCaret, scopeKey: slotId, locked: typingLocked, plusBtnRef: plus.plusBtnRef, composerBoxRef: composerAnchorRef, closeMenu: () => setPlusOpen(false) })
   // The More menu's Sketch item opens a dialog. The dialog hands focus to the
   // composer itself on close (`returnFocusRef`), so only the menu half of the
   // hand-off is used here: defer the open, and skip the trigger restore.
@@ -696,11 +686,12 @@ function ChatInput({
     attachListContinuation(textarea)
   }, [setTextareaRef, attachListContinuation])
   const { optimizeError, setOptimizeError, optimizePending, optimizing, optimizePrompt, cancelOptimize, optimizeBusy, sayBusy } = usePromptOptimizer({
-    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, inputRef,
+    slotId, chatStore, valueRef, pasteBlocks, onChange, onOptimizeResult, lexicalComposer, lexicalLoadFailed, composerControl, placeCaret, inputRef,
     valueFromUserRef, optimizingRef, appendUndoBoundary: appendBoundary, terminalCommands, optimizerMentionGuard,
     composerDisabled: disabled || typingLocked,
   })
   useEffect(() => { onOptimizingChange?.(optimizing) }, [optimizing, onOptimizingChange])
+  useComposerEditableLog({ disabled, optimizing, typingLocked, voiceRecording, voiceTranscribing })
   // A locked composer (a memory-mode switch is moving its draft) must not
   // start an optimize: the rewrite would land in the slot being deleted.
   // Every optimize entry, Send included, goes through here.
@@ -715,8 +706,8 @@ function ChatInput({
     // A typing lock keeps another collaborator's draft read-only until the
     // lease ends, so the stash must neither clear nor replace it.
     inert: disabled || optimizing || voiceRecording || voiceTranscribing || typingLocked,
-    attachmentCount: pendingFiles.length + pendingSessions.length
-      + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    attachmentCount: pendingSessions.length + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    pendingFiles, onPendingFilesChange: onPendingFilesChangeProp ?? mention?.onPendingFilesChange,
     rowsInOverflow: stashRowsInOverflow, menuGlyph: stashMenuGlyph, trackSendRef: promptStashTrackSendRef,
   })
   // A file-tree row dropped here goes to the host's "Add to chat" handler;
@@ -735,10 +726,16 @@ function ChatInput({
     onDragLeave,
     onDrop: typingLocked ? undefined : onDrop,
   })
+  // A host with no upload route (the crew window, whose upload would land on
+  // this machine and not the crew's) still answers a pasted file: it says the
+  // file was not attached, for the session it was pasted into.
+  const [pasteRefusedSlot, setPasteRefusedSlot] = useState<string | null | undefined>(undefined)
+  const refusePastedFiles = useCallback(() => setPasteRefusedSlot(slotId), [slotId])
+  const pastedFilesTo = onUploadFiles ?? refusePastedFiles
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -746,21 +743,23 @@ function ChatInput({
     () => (promptOptimizer ? () => { if (connected) optimizeUnlessLocked() } : undefined),
     [promptOptimizer, connected, optimizeUnlessLocked],
   )
-  // Escape stops the running turn when the prompt box is focused (issue #22315),
-  // yielding to a picker, dictation, an approval, a dialog, IME composition or
-  // an Escape that stopped voice read-back. Wired into BOTH editors: the textarea's keydown and the rich-text editor's
-  // Escape command, so the binding holds with "Style Markdown While Typing" on.
-  const { stopTurnOnEscape, escapeArmed } = useComposerStopKey({
-    slotKey: slotId, isRunning, stopState, onStop, anyPickerOpenRef, voiceRecording, voiceDrainCancellable, hasApproval, approvalNudgeActive,
-    optimizingRef, onCancelOptimize: cancelOptimize,
+  // A bare Escape in the prompt box cancels an in-flight optimize, yielding to
+  // a picker, dictation, an approval, a dialog, IME composition or an Escape
+  // that stopped voice read-back. Wired into BOTH editors: the textarea's
+  // keydown and the rich-text editor's Escape command. Escape never stops a
+  // running turn; the Stop button does.
+  const composerEscape = useComposerOptimizeEscape({
+    anyPickerOpenRef, voiceRecording, voiceDrainCancellable, hasApproval, approvalNudgeActive,
+    optimizingRef, onCancelOptimize: cancelOptimize, onCloseSidePanel,
   })
-  // While an optimize runs the rich-text editor is not editable, so Lexical
-  // drops key events and its Escape command never fires (issue #22470). This
-  // composer then answers Escape through the shared Escape stack, on the same
-  // gate, where it can only cancel the optimize. It owns a press aimed inside
-  // it, or at the page body (where focus lands once the locked editor drops
-  // it) while it was the last composer to hold focus. The textarea keeps its
-  // own keydown path, so a press aimed at it is passed on.
+  // While an optimize runs or a typing lock holds it, the rich-text editor is
+  // not editable, so Lexical drops key events and its Escape command never
+  // fires (issue #22470). This composer then answers Escape through the shared
+  // Escape stack, on the same gate; a typing lock arms it only while there is a
+  // side panel to close. It owns a press aimed inside it (under the lock alone,
+  // inside its editor, not Take over or Stop), or at the page body (where focus
+  // lands once the locked editor drops it) while it last held focus. The
+  // textarea keeps its own keydown path, so a press aimed at it is passed on.
   const ownsFocusRef = useRef(false)
   useEffect(() => {
     ownsFocusRef.current = !!wrapperRef.current?.contains(document.activeElement)
@@ -768,23 +767,24 @@ function ChatInput({
     document.addEventListener('focusin', onFocusIn)
     return () => document.removeEventListener('focusin', onFocusIn)
   }, [])
-  useEscapeLayer(optimizing, e => {
-    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !optimizingRef.current) return 'pass'
+  const lockedRich = lexicalComposer && !lexicalLoadFailed && typingLocked
+  const lockedRichClosesPanel = lockedRich && !!onCloseSidePanel
+  useEscapeLayer(optimizing || lockedRichClosesPanel, e => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !(optimizingRef.current || lockedRichClosesPanel)) return 'pass'
     const target = e.target as Element | null
-    const inside = !!target && !!wrapperRef.current?.contains(target)
+    const own = optimizingRef.current ? target : target?.closest?.('[data-lexical-composer]') ?? null
+    const inside = !!own && !!wrapperRef.current?.contains(own)
     if (!inside && !(target === document.body && ownsFocusRef.current)) return 'pass'
     if (target?.tagName === 'TEXTAREA') return 'pass'
-    return stopTurnOnEscape(e, { native: e, composing: e.isComposing || e.keyCode === 229 }) ? 'take' : 'yield'
+    return composerEscape(e, { native: e, composing: e.isComposing || e.keyCode === 229 }) ? 'take' : 'yield'
   }, ESCAPE_PRIORITY.composer)
-  // A rich editor that is not editable drops every key, so Escape stops nothing there.
-  const richDropsKeys = lexicalComposer && !lexicalLoadFailed && (typingLocked || disabled)
   const lockedKeyDown = useTypingLockKeys({
-    lockedRich: typingLocked && lexicalComposer && !lexicalLoadFailed,
-    isRunning, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef, stopTurnOnEscape, ime,
+    lockedRich, isRunning,
+    sendOnEnter, connected, fireComposer: sendOrOptimize, wrapperRef, ownsFocusRef, optimizingRef, escapeKey: composerEscape, ime,
   })
   const handleKeyDown = useComposerKeyDown({
     rawPasteRef, handleUndoKey, endUndoBurst, handleTokenKey, onMentionKey, promptOptimizer: promptOptimizer && !terminal.active, connected, optimizePrompt: optimizeUnlessLocked, sendOnEnter, onChange, onPasteBlocksChange, valueFromUserRef, optimizingRef,
-    fireComposer: sendOrOptimize, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, stopTurnOnEscape,
+    fireComposer: sendOrOptimize, ime, sentMessages, onEditLastRequest, anyPickerOpenRef, promptHistory, valueRef, inputRef, pasteBlocksRef, escapeKey: composerEscape,
   })
   const { handleTextareaChange, handleLexicalChange, beforeInputRef } = useEditorInput({ onChange, valueFromUserRef, openPickersForText, recordCaret, lexicalControlRef, voiceCaretRef, mentionEditRange, inputRef })
   // Compose the textarea ref: the existing wiring (autosize + list continuation)
@@ -800,8 +800,9 @@ function ChatInput({
   // lives inside the text area, so it must not join `stripsMounted`, whose
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
-  const { fileStripRef, sessionStripRef, stripH } = useStripHeights({
-    pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, setManualHeight, dragMinHRef,
+  const uploadsRunning = useComposerUploadsRunning(uploadSlot)
+  const { terminalHeaderRef, fileStripRef, sessionStripRef, stripH } = useStripHeights({
+    terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
   /** True when the composer holds something a send would carry.
    *
@@ -822,8 +823,8 @@ function ChatInput({
     setHoldTarget, touchPtt, voiceHoldMode, micIsModeSwitch, voiceSettling, textareaParked, toggleVoiceMode, micLabel, micKeyShortcuts, holdBarLabel,
     voiceModePlaceholder, sendZone, setPointerHoldTarget,
   } = useHoldToTalk({
-    onVoiceStart, onVoiceStop, onVoiceCancel, voiceCaptureActive, voiceRecording, voiceTranscribeActive, voiceTranscribing, voiceDownload, voiceSubmitOnRelease, voiceSlideToSend, voicePttBinding,
-    voiceBusyElsewhere, voiceBusyElsewhereSession, composerHasDraft, disabled, typingLocked, optimizing, placeholder, showDictation, holdCaret, voiceSendSteers: steerActive && !steerAuto && !terminal.active,
+    onVoiceStart, onVoiceStop, onVoiceCancel, voiceCaptureActive, voiceRecording, voiceTranscribeActive, voiceTranscribing, voiceDownload, voiceSubmitOnRelease, voiceEditedDuringCapture, voiceSlideToSend, voicePttBinding,
+    voiceBusyElsewhere, voiceBusyElsewhereSession, composerHasDraft, disabled, typingLocked, optimizing, placeholder, holdCaret, voiceSendSteers: steerActive && !steerAuto && !terminal.active,
   })
   // The name in the status row is the way there: one click switches to the
   // chat that holds the mic, where the user can end the capture.
@@ -886,22 +887,14 @@ function ChatInput({
   // Recording strip (drawn while recording whenever the dictation panel is
   // not), its idle states (an error, a model download, a cancellable drain,
   // the mic-held-elsewhere and dictation-landed notices), and the prompt
-  // stash's status line (a notice, an error or a stashed count). On the single
-  // row each would be one more flex item beside the text and squeeze it.
-  const inBoxStatusStrip = (holdSend && (composerHasDraft || hasSessionRefs)) || voiceRecording ||
+  // stash's status line (a notice, an error or a stashed count), and the
+  // running uploads' chips (UploadingStrip), drawn even with an empty draft.
+  // On the single row each would be one more flex item beside the text and squeeze it.
+  const inBoxStatusStrip = (holdSend && (composerHasDraft || hasSessionRefs)) || uploadsRunning || voiceRecording ||
     !!voiceError || !!voiceDownload || voiceDrainCancellable || micHeldElsewhere || voiceHeldLanded ||
     (promptStashEnabled && (!!promptStash.error || !!promptStash.notice || promptStash.count > 0))
   const inlineToolbar = inlineToolbarWhileFits && textFitsOneRow && !pendingFiles.length && !pendingDirs.length && !hasQuote && !hasSessionRefs && !inBoxStatusStrip && manualHeight === null &&
     !terminal.active && !voiceHoldMode && !showDictation && !lexicalLoadFailed
-  // The list-indent hint shows under the text while the textarea has focus.
-  // On the one-row shape it stays screen-reader only: a visible row would sit
-  // beside the text and squeeze it, and reshaping the box on every focus and
-  // blur moves the toolbar under the pointer. Focus never changes the shape.
-  const listHintVisible = draftHasListLine && textareaFocused && !listHintDismissed && !(lexicalComposer && !lexicalLoadFailed) && !inlineToolbar
-  const listHintShown = listHintVisible && !(showDictation || voiceHoldMode)
-  useEffect(() => {
-    if (!listHintShown) setListHintSaveError(null)
-  }, [listHintShown])
   inlineRef.current = inlineToolbar
   const reduceMotion = useReducedMotion()
   // The box's height (`inlineToolbarWhileFits` only), measured off the inner
@@ -960,51 +953,44 @@ function ChatInput({
   // including a caller's own `placeholder`, which `resolvedPlaceholder` carries.
   const placeholderIsHint = !placeholder && activePlaceholder === resolvedPlaceholder
   const { handleInput } = useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted: !showGhost && !composerCollapsed })
-  // The send slot's busy branch: a turn runs (or a stop is under way) and there
-  // is a stop or steer path. Read by the cluster below and by the "+" menu row.
-  const compactingSlot = busyMode !== 'responsive' && compacting && !isRunning && !composerHasDraft && (!stopState || stopState === 'idle')
-  const busySendSlot = busyMode !== 'responsive' && (isRunning || stopState === 'soft_pending' || stopState === 'killing') && !!(onStop || (!terminal.active && canSteer && onSteer))
-  const optimizeOffered = promptOptimizer && !terminal.active
+  // The send slot's branch and its stop control, read by the cluster below and
+  // by the stop key, so the key presses only the Stop on screen.
+  const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
+  const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
+  // Not under a typing lock: the draft is another person's until it ends.
+  const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled
-  // "Optimize prompt" rewrites the draft in place and never sends, so it is
-  // still offered while a turn runs: that is when the next steer or queued
-  // prompt is written (issue #23572). Mid-turn it is a row in the "+" menu,
-  // not a button: the busy send cluster already holds its cap of controls
-  // (max-two-buttons-per-row), and Optimize would be one more beside them.
-  const busyOptimizeOffered = optimizeOffered && busySendSlot && !compactingSlot
+  // "Optimize prompt" is a menu row, idle or mid-turn, in ONE place (#41795):
+  // the "+" menu where "+" is a menu, else the ⋯ overflow -- the same rule
+  // the stash rows follow, so a touch host keeps it one tap from the row. It
+  // rewrites the draft and never sends, so it is offered while a turn runs
+  // too (#23572). Progress shows on the composer's own optimize overlay.
+  const optimizeInOverflow = optimizeOffered && stashRowsInOverflow
+  // A single mutation backs this instance, so only one optimize runs at a
+  // time: `optimizeBlocked` reads the RAW pending flag, and the label says a
+  // different chat holds it.
   const optimizeRowLabel = optimizePending && !optimizing
     ? i18nT('components.chatInput.optimize_prompt_busy_optimizing_another_chat')
     : i18nT('components.chatInput.optimize_prompt')
-  const busyOptimizeRow = busyOptimizeOffered ? (
+  const optimizeRowTitle = !connected
+    ? offlineProps(connected, i18nT('utils.offline.optimize')).title
+    : optimizePending && !optimizing
+      ? i18nT('components.chatInput.optimizing_another_chat_please_wait')
+      : touchInput ? undefined : i18nT('components.chatInput.optimize_prompt_2', { shortcut: platformShortcut('Cmd+Shift+Enter') })
+  const plusOptimizeRow = optimizeOffered && !optimizeInOverflow ? (
     <button
       type="button"
-      onClick={() => { plus.setPlusOpen(false); optimizeUnlessLocked() }}
+      // Focus goes back to "+" first: the menu is portalled outside the
+      // composer, and Escape cancels an optimize only while the composer
+      // owns focus.
+      onClick={() => { plus.plusBtnRef.current?.focus(); plus.setPlusOpen(false); optimizeUnlessLocked() }}
       disabled={optimizeBlocked}
-      title={i18nT('components.chatInput.optimize_prompt_2', { shortcut: platformShortcut('Cmd+Shift+Enter') })}
+      title={optimizeRowTitle}
       data-testid="composer-menu-optimize"
       className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
     >
       <Sparkles size={14} className="w-4 shrink-0 text-muted lucide-inline" />
       <div className="min-w-0 text-[12px] font-medium text-text">{optimizeRowLabel}</div>
-    </button>
-  ) : null
-  const optimizeButton = optimizeOffered ? (
-    <button
-      className={`w-8 h-8 rounded-lg border-none flex items-center justify-center cursor-pointer transition-all disabled:cursor-not-allowed ${optimizing ? 'bg-accent/20 text-accent animate-pulse' : 'bg-transparent text-muted hover:text-accent hover:bg-accent/10 disabled:opacity-40 disabled:hover:text-muted disabled:hover:bg-transparent'}`}
-      onClick={(e) => { e.stopPropagation(); e.preventDefault(); optimizeUnlessLocked() }}
-      // A single mutation backs this instance, so only one optimize can
-      // run at a time. Disable on the RAW pending flag (not the
-      // slot-scoped `optimizing`) so the button also reads as busy on a
-      // *different* session while the originating session's optimize is
-      // still in flight — matching the re-entrancy guard in
-      // optimizePrompt(). optimizing ⊂ optimizePending, so this stays
-      // disabled on the originating session too.
-      disabled={optimizeBlocked}
-      aria-label={optimizePending && !optimizing ? i18nT('components.chatInput.optimize_prompt_busy_optimizing_another_chat') : i18nT('components.chatInput.optimize_prompt')}
-      title={optimizePending && !optimizing ? i18nT('components.chatInput.optimizing_another_chat_please_wait') : i18nT('components.chatInput.optimize_prompt_2', { shortcut: platformShortcut('Cmd+Shift+Enter') })}
-      {...offlineProps(connected, i18nT('utils.offline.optimize'), i18nT('components.chatInput.optimize_prompt'))}
-    >
-      {optimizing ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
     </button>
   ) : null
 
@@ -1039,37 +1025,11 @@ function ChatInput({
           <ErrorNotice message={i18nT('components.chatInput.terminal_failed')} variant="inline" onDismiss={terminal.dismissFailure} />
         </Glass>
       )}
-      {terminal.active && (
-        <div className="flex flex-col gap-1.5" role="group" aria-label={i18nT('components.chatInput.terminal_review')}>
-          <div className="text-sm text-muted flex items-center gap-1.5" role="status">
-            <Terminal className="lucide-inline shrink-0" />
-            {/* The folder name, as on the project chip; the review dialog shows the full path. */}
-            <span className="min-w-0 [overflow-wrap:anywhere]" title={terminalValidation ? undefined : project || undefined}>
-              {terminalValidation || (project && onProjectClick && !shelfCompact
-                ? i18nT('components.chatInput.terminal_panel')
-                : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
-            </span>
-          </div>
-          {!showGhost && !composerCollapsed && (
-            <Btn
-              primary
-              className="self-end max-w-full"
-              onClick={fireComposer}
-              disabled={!!terminal.blocked || terminal.pending || disabled || optimizing || voiceTranscribing || !connected}
-              title={i18nT(terminal.failure === 'limit'
-                ? 'components.chatInput.terminal_review_at_capacity'
-                : 'components.chatInput.terminal_review')}
-            >
-              {terminal.pending ? <Loader2 className="lucide-inline shrink-0 animate-spin" /> : <Terminal className="lucide-inline shrink-0" />}
-              <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">{i18nT('components.chatInput.terminal_run_review')}</span>
-            </Btn>
-          )}
-        </div>
-      )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && followUpOptions && followUpOptions.length > 0 && onFollowUpSelect && (
-          <FollowUpBar options={followUpOptions} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError} />
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+          <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
+            actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1156,7 +1116,10 @@ function ChatInput({
             exit={{ opacity: 0, y: 8 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300, mass: 0.8 }}
           >
-          <div className={`bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
+          {/* The mirror and warning scroll so the buttons fit in a short pane.
+              shortcut: a sub-agent's task line gives way with them and is cut, not
+              scrolled; make it scroll if a cut line is ever reported. */}
+          <div data-testid="approval-card" {...{ [DOCK_CARD_ATTR]: '' }} className={`group/card bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] ${showGhost ? 'rounded-2xl' : 'rounded-t-2xl border-b border-[color:var(--glass-edge)]'} ${approvalDenyRule ? `flex flex-col ${DOCK_CARD_MAX_H}` : ''} transition-[border-radius,border-color,border-width] duration-300 ease-[cubic-bezier(0.4,0,0.2,1)]`}>
               <AnimatePresence initial={false}>
                   {showGhost && (
                       <motion.div
@@ -1166,12 +1129,14 @@ function ChatInput({
                           exit={{ height: 0, opacity: 0, y: -6 }}
                           transition={{ type: 'spring', damping: 24, stiffness: 280, mass: 0.7 }}
                           style={{ overflow: 'hidden' }}
+                          className="relative flex flex-col min-h-0 shrink-[999]"
                       >
-                          <div className="px-3.5 pt-2.5 pb-1">
+                          <GhostScrollBox className="peer px-3.5 pt-2.5 pb-1" data-testid="approval-ghost-scroll">
                               <div className="inline-flex items-start gap-1 text-[13px] font-mono px-2 py-0.5">
                                   <Lock size={12} className="text-warn shrink-0" style={{ marginTop: '3px' }} />
                                   <span className="text-muted break-words min-w-0 line-clamp-2">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} />
                               </div>
+                              <AskedBySubagent name={approvalAskedBySubagent} />
                               <ToolDetails
                                   purpose={approvalPurpose}
                                   pillLabel={approvalLabel}
@@ -1186,18 +1151,20 @@ function ChatInput({
                                   barColor="color-mix(in srgb, var(--warn) 70%, transparent)"
                                   layoutId={`ghost-tool-detail-${approvalToolCallId || approvalId}`}
                                   compact
+                                  payloadTabStop={!!approvalDenyRule}
                               />
-                          </div>
-                          <div className="mx-3.5 h-px bg-[color-mix(in_srgb,var(--warn)_25%,transparent)]" />
+                          </GhostScrollBox>
+                          <div className="mx-3.5 h-px shrink-0 bg-[color-mix(in_srgb,var(--warn)_25%,transparent)] peer-[.hidden]:hidden" />
                       </motion.div>
                   )}
               </AnimatePresence>
-              <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap">
-                  {!showGhost && <>
+              <ApprovalSubagentTask task={approvalSubagentTask} />
+              <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap shrink-0" data-testid="approval-actions-row">
+                  {(!showGhost || approvalDenyRule) && <div className={showGhost ? 'hidden group-has-[[data-cut]]/card:contents' : 'contents'}>
                       <Lock size={12} className="text-warn shrink-0" />
-                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-0">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} />
-                  </>}
-                  {showGhost && <div className="flex-1 min-w-0" />}
+                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-[10rem]">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
+                  </div>}
+                  {showGhost && <div className="flex-1 min-w-0 group-has-[[data-cut]]/card:hidden" />}
                   {showGhost && approvalToolCallId && (
                       <button
                           type="button"
@@ -1239,8 +1206,12 @@ function ChatInput({
         )}
       </AnimatePresence>
 
+      {/* Each notice row is a thick pane of its own: the composer's pane they
+          sit in is the thin step, so a bare or tinted row let the transcript
+          show through. The 6px margin keeps each pane's 8px corner inside the
+          composer's rounded one, in both its shapes (16px and 23px). */}
       {optimizeError && (
-        <div className="px-4 mb-1">
+        <Glass variant="chip" thickness="thick" radius={8} className="m-1.5 flex px-3 py-1.5">
           {/* No hand-off: the composer draft below (the prompt that was restored) is unsaved. */}
           <ErrorNotice
             variant="inline"
@@ -1248,55 +1219,66 @@ function ChatInput({
             message={optimizeError}
             onDismiss={() => setOptimizeError('')}
           />
-        </div>
+        </Glass>
+      )}
+      {!onUploadFiles && pasteRefusedSlot === slotId && (
+        <Glass variant="chip" thickness="thick" radius={8} className="m-1.5">
+          <StatusNotice
+            testId="paste-files-refused"
+            message={i18nT(sessionOnPeer ? 'components.chatInput.paste_files_refused_on_crew' : 'components.chatInput.paste_files_refused')}
+            onDismiss={() => setPasteRefusedSlot(undefined)}
+          />
+        </Glass>
       )}
       {optimizeBusy && (
-        <div role="status" data-testid="optimize-busy" className="px-4 mb-1 text-muted text-[13px]">{optimizeBusy}</div>
+        <Glass variant="chip" thickness="thick" radius={8} role="status" data-testid="optimize-busy" className="m-1.5 px-4 py-2 text-muted text-[13px]">{optimizeBusy}</Glass>
       )}
       {typeof approvalNotice === 'string' && approvalNotice && approvalNoticeKind === 'error' && (
-        <div className="px-4 mb-1">
+        <Glass variant="chip" thickness="thick" radius={8} className="glass-danger m-1.5 px-3 pb-2.5">
           {/* No hand-off: the composer draft below is unsaved. */}
           <ErrorNotice
+            nested
             testId="approval-decision-error"
             message={approvalNotice}
             onDismiss={() => setApprovalNotice(null)}
           />
-        </div>
+        </Glass>
       )}
       {approvalNotice && (approvalNoticeKind === 'status' || approvalNoticeKind === 'settled') && (
-        <div
+        <Glass variant="chip" thickness="thick" radius={8}
           role="status"
-          className="flex items-center gap-2 px-4 py-2 mb-1 bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] rounded-lg"
+          className="glass-warn flex items-center gap-2 px-4 py-2 m-1.5"
         >
           {approvalNoticeKind === 'settled' ? <CheckCircle size={12} className="text-ok shrink-0" /> : <Lock size={12} className="text-warn shrink-0" />}
           <span className="text-muted text-[13px]">{approvalNotice}</span>
-        </div>
+        </Glass>
       )}
       {spawnApprovals.spawnLivenessError && (
-        <div className="px-4 mb-1">
+        <Glass variant="chip" thickness="thick" radius={8} className="glass-danger m-1.5 px-3 pb-2.5">
           {/* No hand-off: the composer draft below is unsaved. Under the
               refusal, never over it: a failed liveness read after a gone
               verdict is a second fact, not a replacement for the first. */}
           <ErrorNotice
+            nested
             testId="spawn-liveness-error"
             message={spawnApprovals.spawnLivenessError}
             onDismiss={spawnApprovals.dismissSpawnLivenessError}
           />
-        </div>
+        </Glass>
       )}
       {approvalNotice && approvalNoticeKind === 'granted' && (
-        // A grant that landed, not a block: its own clock icon and ok tint,
-        // so the confirmation never wears the warning lock above.
-        <div role="status" className="flex items-center gap-2 px-4 py-2 mb-1 bg-ok-subtle rounded-lg">
+        // A grant that landed, not a block: its own clock icon, so the
+        // confirmation never wears the warning lock or tint above.
+        <Glass variant="chip" thickness="thick" radius={8} role="status" className="flex items-center gap-2 px-4 py-2 m-1.5">
           <Clock size={12} className="text-ok shrink-0" />
           <span className="text-muted text-[13px]">{approvalNotice}</span>
-        </div>
+        </Glass>
       )}
 
       {!showGhost && prefillHint && (
-        <div className="flex items-center gap-2 px-4 py-2 mb-1 bg-accent/10 rounded-lg">
+        <Glass variant="chip" thickness="thick" radius={8} className="glass-accent flex items-center gap-2 px-4 py-2 m-1.5">
           <span className="text-accent text-[13px]"><ClipboardList className="lucide-inline" /> {i18nT('components.chatInput.plan_pre_filled_add_context_then_send')}</span>
-        </div>
+        </Glass>
       )}
 
       <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
@@ -1352,7 +1334,7 @@ function ChatInput({
       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions */}
       <div
         data-testid="input-wrapper"
-        ref={wrapperRef}
+        ref={setWrapperRef}
         className={/* With the textarea, a manual height never goes below what its rows need (min-h-min). The text column carries the 44px of the textarea itself, because its 0% flex basis adds nothing to min-content. So a row shown in the box, like the list-indent hint, grows it instead of being painted over by the text. The rich-text editor keeps min-h-0: its draft would count toward min-content and grow the box. */ `@container/composer ${hasApproval ? 'rounded-b-2xl rounded-t-none' : inlineToolbar ? 'rounded-[23px]' : 'rounded-2xl'} relative transition-[color,background-color,border-color,border-radius] overflow-hidden ${inlineToolbarWhileFits ? 'shrink-0 ' : ''}${manualHeight !== null ? `flex flex-col ${lexicalComposer && !lexicalLoadFailed ? 'min-h-0' : 'min-h-min'}` : inlineToolbar ? 'flex items-center' : ''} ${(memoryMode === 'incognito' || memoryMode === 'temporary') ? 'border-2' : 'border'} bg-transparent ${memoryMode === 'temporary' ? 'border-aim' : memoryMode === 'incognito' ? 'border-warn' : 'border-transparent'}`}
 
         data-inline-toolbar={inlineToolbar ? 'true' : undefined}
@@ -1382,8 +1364,54 @@ function ChatInput({
             {i18nT('components.chatInput.tree_drop_folder_refused')}
           </div>
         )}
+        {/* Grows the composer open when a leading ! turns terminal mode on, and
+            folds it shut when the ! is removed. Padding sits on the inner row so
+            the height animation can reach 0. */}
+        <AnimatePresence initial={false}>
+        {terminal.active && (
+          <motion.div
+            key="terminal-header"
+            // Measured like the strips below it, so a manually sized composer
+            // grows by the header instead of squeezing the editor under it.
+            ref={terminalHeaderRef}
+            // Height only: the row's text stays readable while it opens.
+            initial={reduceMotion ? false : { height: 0 }}
+            animate={{ height: 'auto' }}
+            exit={reduceMotion ? { height: 0, transition: { duration: 0 } } : { height: 0 }}
+            transition={{ type: 'spring', damping: 26, stiffness: 280, mass: 0.7 }}
+            style={{ overflow: 'hidden' }}
+          >
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 pt-2 pb-1" role="group" aria-label={i18nT('components.chatInput.terminal_review')} data-testid="composer-terminal-header">
+            <div className="text-sm text-muted flex min-w-0 items-center gap-1.5" role="status">
+              <Terminal className="lucide-inline shrink-0" />
+              {/* The folder name, as on the project chip; the review dialog shows the full path. */}
+              <span className="min-w-0 [overflow-wrap:anywhere]" title={terminalValidation ? undefined : project || undefined}>
+                {terminalValidation || (project && onProjectClick && !shelfCompact
+                  ? i18nT('components.chatInput.terminal_panel')
+                  : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
+              </span>
+            </div>
+            <Btn
+              primary
+              className="ml-auto max-w-full"
+              onClick={fireComposer}
+              disabled={!!terminal.blocked || terminal.pending || disabled || optimizing || voiceTranscribing || !connected}
+              title={i18nT(terminal.failure === 'limit'
+                ? 'components.chatInput.terminal_review_at_capacity'
+                : 'components.chatInput.terminal_review')}
+            >
+              {terminal.pending ? <Loader2 className="lucide-inline shrink-0 animate-spin" /> : <Terminal className="lucide-inline shrink-0" />}
+              <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">{i18nT('components.chatInput.terminal_run_review')}</span>
+            </Btn>
+          </div>
+          </motion.div>
+        )}
+        </AnimatePresence>
         <SessionRefStrip refs={pendingSessions} onRemove={onRemoveSessionRef} rootRef={sessionStripRef} />
-        <FilePreviewStrip files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef} />
+        <FilePreviewStrip
+          files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef}
+          trailing={uploadsRunning && <UploadingStrip slot={uploadSlot} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />}
+        />
 
         {/* Why Send is dimmed, in words, while a draft waits on an attachment.
             The Send tooltip alone reaches no touch, keyboard or screen-reader
@@ -1416,10 +1444,10 @@ function ChatInput({
         </div>
 
         <VoiceCaptureStatus
-          voiceHoldMode={voiceHoldMode} touchPtt={touchPtt} draftZone={voiceSubmitOnRelease} sendZone={sendZone} sendSteers={steerActive && !steerAuto && !terminal.active} showDictation={showDictation} value={value} voicePartial={voicePartial}
+          voiceHoldMode={voiceHoldMode} touchPtt={touchPtt} draftZone={voiceSubmitOnRelease} editedDuringCapture={voiceEditedDuringCapture} sendZone={sendZone} sendSteers={steerActive && !steerAuto && !terminal.active} showDictation={showDictation} value={value}
           voiceDeviceLabel={voiceDeviceLabel} voiceDeviceId={voiceDeviceId} onSelectVoiceDevice={onSelectVoiceDevice} voiceDeviceSwitchIsLive={voiceDeviceSwitchIsLive}
-          voiceStreaming={voiceStreaming} voiceDownload={voiceDownload} voiceRecording={voiceRecording} voiceLevel={voiceLevel} voiceError={voiceError} voiceKeptRecording={voiceKeptRecording}
-          onClearVoiceError={onClearVoiceError} voiceDrainCancellable={voiceDrainCancellable} cancelVoiceDrain={cancelVoiceDrain} onVoiceToggle={onVoiceToggle}
+          voiceIsStreaming={voiceTransport === 'stream'} voiceDownload={voiceDownload} voiceRecording={voiceRecording} voiceLevel={voiceLevel} voiceError={voiceError} voiceKeptRecording={voiceKeptRecording}
+          onClearVoiceError={onClearVoiceError} voiceDrainCancellable={voiceDrainCancellable} cancelVoiceDrain={cancelVoiceDrain} voiceTranscriptStarted={voiceTranscriptStarted} onVoiceToggle={onVoiceToggle}
           micHeldElsewhere={micHeldElsewhere} micHeldElsewhereLabel={micHeldElsewhereLabel} micHeldElsewhereAction={micHeldElsewhereAction} voiceHeldLanded={voiceHeldLanded} voiceMuted={voiceMuted} onVoiceToggleMute={onVoiceToggleMute}
         />
 
@@ -1462,11 +1490,11 @@ function ChatInput({
           onKeyDown={promptStashEnabled ? promptStash.onKeyDown : undefined}
           layout={inlineToolbarWhileFits && !reduceMotion && manualHeight === null ? 'position' : false}
           transition={shapeAnimating ? COMPOSER_ROW_SPRING : { duration: 0 }}
-          className={`relative ${showDictation || voiceHoldMode ? 'sr-only' : ''} ${manualHeight !== null ? `flex-1 ${lexicalComposer && !lexicalLoadFailed ? 'min-h-0' : 'min-h-[44px]'} flex flex-col` : inlineToolbar ? `flex-1 min-w-0 -ml-2.5 ${ONE_ROW_TEXT_PAD}` : ''}`}
+          className={/* Typing-locked, the column wears the disabled look of the app's other inert inputs (hover fill, editor at 40%, not-allowed cursor) so it cannot pass for a box that takes typing. Only the editor dims: a staged quote here and the row below keep working, and keep their look. */ `relative ${typingLocked ? 'bg-bg-hover cursor-not-allowed [&_[data-composer-input]]:opacity-40 [&_[data-composer-input]]:cursor-not-allowed' : ''} ${voiceHoldMode ? 'sr-only' : ''} ${manualHeight !== null ? `flex-1 ${lexicalComposer && !lexicalLoadFailed ? 'min-h-0' : 'min-h-[44px]'} flex flex-col` : inlineToolbar ? `flex-1 min-w-0 -ml-2.5 ${ONE_ROW_TEXT_PAD}` : ''}`}
           // Composing in either editor (textarea or rich text) re-arms a reclaimed session's
           // resume prefetch (the sender throttles); ⌘⇧U / Ctrl+Shift+U in either opens Upload file.
           onFocusCapture={() => emitComposeIntent(slotId)}
-          onKeyDownCapture={e => { emitComposeIntent(slotId); followUpGhost.onKeyDownCapture(e); if (onUploadFiles && !uploading && !typingLocked && isUploadFileChord(e, ime)) { e.preventDefault(); openPicker(false) } }}
+          onKeyDownCapture={e => { emitComposeIntent(slotId); followUpGhost.onKeyDownCapture(e); if (onUploadFiles && !typingLocked && isUploadFileChord(e, ime)) { e.preventDefault(); openPicker(false) } }}
         >
         {/* The one-row fit probe: the textarea's type and horizontal padding,
             no vertical padding, wrapping as the textarea wraps, measured at the
@@ -1474,9 +1502,11 @@ function ChatInput({
             `data-composer-typo` gives it every rule the textarea's hook gets, so
             the probe wraps exactly where the textarea does; otherwise the
             textarea could wrap first and the pill grow tall before the box
-            changed shape. */}
+            changed shape. `h-0` keeps a long draft from growing the box's
+            scroll area (a caret reveal would scroll it); `scrollHeight` still
+            reads the wrapped height. */}
         {inlineToolbarWhileFits && (
-          <div ref={oneRowProbeRef} aria-hidden="true" data-composer-typo="" data-testid="composer-one-row-probe" className="absolute left-0 top-0 invisible pointer-events-none whitespace-pre-wrap break-words px-4 mc-message-font-text font-body leading-normal [scrollbar-gutter:stable] overflow-y-auto" />
+          <div ref={oneRowProbeRef} aria-hidden="true" data-composer-typo="" data-testid="composer-one-row-probe" className="absolute left-0 top-0 h-0 invisible pointer-events-none whitespace-pre-wrap break-words px-4 mc-message-font-text font-body leading-normal [scrollbar-gutter:stable] overflow-y-auto" />
         )}
         {/* The staged quote sits inside the text area, above the caret: the
             quoted message is the first thing the reply says, so it is drawn
@@ -1501,9 +1531,10 @@ function ChatInput({
                 onChange={handleLexicalChange}
                 onBlocksChange={onPasteBlocksChange}
                 showFullPastes={showFullPastes}
+                fencePastedCode={fencePastedCode}
                 onSend={sendOrOptimize}
                 onOptimizeChord={lexicalOptimizeChord}
-                onUploadFiles={onUploadFiles}
+                onUploadFiles={pastedFilesTo}
                 controlRef={lexicalControlRef}
                 onReady={markLexicalReady}
                 onSelectionChange={publishLexicalSelection}
@@ -1520,7 +1551,7 @@ function ChatInput({
                 spellCheck={spellCheck}
                 inlineMarkdown={inlineMarkdown}
                 onMentionKey={onMentionKey}
-                onEscapeStop={stopTurnOnEscape}
+                onEscapeKey={composerEscape}
                 className={manualHeight !== null ? 'flex-1 min-h-0' : ''}
                 maxHeight={manualHeight !== null ? null : prefillHint ? INPUT_PREFILL_MAX_H : INPUT_DEFAULT_MAX_H}
               />
@@ -1569,18 +1600,14 @@ function ChatInput({
           onChange={handleTextareaChange}
           // Locked, no key reaches the composer's own handlers (send, history
           // recall, list continuation): the box only reads, selects and copies.
-          // A running turn keeps its two keys, Escape to stop and the send key
-          // to steer, as the busy buttons do.
+          // A bare Escape still reaches the composer's Escape gate (it never
+          // stops a turn), and a running turn keeps the send key to steer.
           onKeyDown={e => { if (typingLocked) { lockedKeyDown(e); return } noteKeyDown(e); listContinuation.onKeyDown(e); handleKeyDown(e) }}
           {...ime.bindComposition<HTMLTextAreaElement>({
             // The paste-hover preview dismisses on blur; the guard's latch reset rides
             // in the binding itself, so these handlers only carry what is local here.
-            onFocus: () => {
-              setTextareaFocused(true)
-              if (!listHintDismissed && safeGetItem(LIST_HINT_DISMISSED_KEY) === '1') setListHintDismissed(true)
-              prefetchSkills()
-            },
-            onBlur: e => { if (!listHintDismissRef.current || e.relatedTarget !== listHintDismissRef.current) setTextareaFocused(false); if (hoverRef.current) hoverRef.current.handleMouseLeave() },
+            onFocus: () => { prefetchSkills() },
+            onBlur: () => { if (hoverRef.current) hoverRef.current.handleMouseLeave() },
           })}
           onPaste={disabled || typingLocked ? e => e.preventDefault() : handlePaste}
           onCopy={handleCopy}
@@ -1596,40 +1623,12 @@ function ChatInput({
         {pasteBlocks.length > 0 && <PasteHoverLayer ref={hoverRef} value={value} blocks={pasteBlocks} mirrorRef={mirrorRef} onActivePanelChange={setPastePreviewPanelId} />}
         </>)}
         </motion.div>
-        {/* The Tab rule and its way out. Screen readers get it through the
-            textarea's aria-describedby; sighted keyboard users see the same
-            line while the textarea has focus, except on the one-row shape. */}
+        {/* The Tab rule and its way out, for screen readers only, through the
+            textarea's aria-describedby. Nothing shows on screen. */}
         {draftHasListLine && !(lexicalComposer && !lexicalLoadFailed) && (
-          <div className={listHintShown ? 'flex flex-wrap items-baseline gap-x-2 px-4 pt-1 text-[12px] text-muted' : 'sr-only'}>
-            <p id={listIndentHintId} data-testid="list-indent-hint" className={listHintShown ? 'min-w-0' : 'sr-only'}>
-              {i18nT('components.chatInput.list_indent_hint')}
-            </p>
-            {listHintShown && (
-              <button
-                ref={listHintDismissRef}
-                type="button"
-                data-testid="list-indent-hint-dismiss"
-                className="shrink-0 underline underline-offset-2 hover:text-text focus-visible:text-text"
-                // Keep the textarea focused on a pointer press; its blur would
-                // hide this button before the click lands.
-                onMouseDown={e => e.preventDefault()}
-                onBlur={e => { if (e.relatedTarget !== inputRef.current) setTextareaFocused(false) }}
-                onClick={() => {
-                  if (!savePrefExplicitly(LIST_HINT_DISMISSED_KEY, '1')) {
-                    setListHintSaveError(i18nT('components.shortcutsModal.save_refused'))
-                    return
-                  }
-                  setListHintSaveError(null)
-                  setListHintDismissed(true)
-                  inputRef.current?.focus()
-                }}
-              >
-                {i18nT('app.dismiss')}
-              </button>
-            )}
-            {/* No agent hand-off: navigation could discard the unsent composer draft. */}
-            <ErrorNotice variant="inline" message={listHintSaveError} testId="list-indent-hint-save-error" className="basis-full" />
-          </div>
+          <p id={listIndentHintId} data-testid="list-indent-hint" className="sr-only">
+            {i18nT('components.chatInput.list_indent_keys')} {i18nT('components.chatInput.list_indent_hint')}
+          </p>
         )}
 
         {voiceHoldMode && (
@@ -1638,7 +1637,7 @@ function ChatInput({
 
         <PromptLengthNotice value={value} blocks={pasteBlocks} contextWindowTokens={contextWindowTokens} confirmPending={overLimitPending} />
 
-        {promptStashEnabled && <PromptStashStatusRegion stash={promptStash} chordLabel={promptStashChord} touch={isTouchDevice()} menuGlyph={stashMenuGlyph} />}
+        {promptStashEnabled && <PromptStashStatusRegion stash={promptStash} chordLabel={promptStashChord} touch={isTouchDevice()} menuGlyph={stashMenuGlyph} onFocusInput={() => composerControl()?.focus()} />}
 
         {/* Bottom icon row. Inline (`inlineToolbar`), the row itself is
             `contents`: its two clusters become flex items of the box, ordered
@@ -1651,7 +1650,7 @@ function ChatInput({
         <div data-testid="composer-bottom-row" className={inlineToolbar ? 'contents' : `flex items-center justify-between px-2.5 pb-2 pt-0.5${terminal.active ? ' flex-wrap gap-y-1' : ''}`}>
           {typingLock && <TypingLockBanner lock={typingLock} />}
           <div ref={leftClusterRef} className={`flex items-center gap-0.5 min-w-0${inlineToolbar ? ' order-first pl-1.5 shrink-0 relative z-[1]' : ''}${typingLocked ? ' hidden' : ''}`}>
-            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} uploading={uploading} onCancelUpload={onCancelUpload} uploadCount={uploadCount} uploadSlot={uploadSlot} directFilePicker={directFilePicker} fileInputId={fileInputId} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={busyOptimizeRow} appActionRows={appActions.rows}
+            <AttachMenu plus={plus} onUploadFiles={onUploadFiles} directFilePicker={directFilePicker} fileInputId={fileInputId} openPicker={openPicker} isMac={isMac} touchInput={touchInput} onScreenshot={onScreenshot} collapseMenuRow={collapseMenuRow} typedCommandMenus={typedCommandMenus && !terminal.active} onFileSelect={terminal.active ? undefined : onFileSelect} optimizeRow={plusOptimizeRow} appActionRows={appActions.rows}
               stashMenuRows={stashTouchHost && !stashInOverflow ? (
                 /* Prompt stash actions live in this menu, not the bottom action row:
                    that row already holds its buttons (max-two-buttons-per-row). */
@@ -1664,13 +1663,14 @@ function ChatInput({
                 them, including a host with no `onUploadFiles`: without it the
                 discard row, the only way out of a full stash, would be
                 unreachable. A touch host with a "+" menu keeps them there and
-                gains no control. */}
-            {((directFilePicker && collapsible) || stashInOverflow) && (
+                gains no control. Optimize joins it on the same hosts; there it
+                takes the place of the send-cluster button it replaced. */}
+            {((directFilePicker && collapsible) || stashInOverflow || optimizeInOverflow) && (
               <ComposerMoreMenu
                 directFilePicker={directFilePicker && collapsible} stashInOverflow={stashInOverflow} hasUpload={!!onUploadFiles} uploading={uploading}
                 moreMenuLayer={moreMenuLayer} setSketchOpen={setSketchOpen} collapseMenuRow={collapseMenuRow}
-                busyOptimizeOffered={busyOptimizeOffered} optimizeBlocked={optimizeBlocked} optimizeUnlessLocked={optimizeUnlessLocked}
-                optimizeRowLabel={optimizeRowLabel} promptStash={promptStash} promptStashChord={promptStashChord} touch={isTouchDevice()}
+                optimizeOffered={optimizeInOverflow} optimizeBlocked={optimizeBlocked} optimizeUnlessLocked={optimizeUnlessLocked}
+                optimizeRowLabel={optimizeRowLabel} optimizeRowTitle={optimizeRowTitle} promptStash={promptStash} promptStashChord={promptStashChord} touch={isTouchDevice()}
                 appActionItems={<ComposerActionMenuItems items={appActions.items} onPick={(item) => moreMenuLayer.openLayer(() => appActions.start(item))} />}
               />
             )}
@@ -1680,7 +1680,7 @@ function ChatInput({
                 also owns the flex sizing so the scroller keeps filling the
                 row. */}
             <div className="relative min-w-0 flex-1">
-              <div ref={attachControlRow} data-testid="composer-control-row" data-fade-left={controlRowEdges.left ? 'true' : undefined} data-fade-right={controlRowEdges.right ? 'true' : undefined} className="edge-fade-x flex items-center gap-0.5 overflow-x-auto">
+              <div ref={attachControlRow} data-testid="composer-control-row" data-fade-left={controlRowEdges.left ? 'true' : undefined} data-fade-right={controlRowEdges.right ? 'true' : undefined} className="edge-fade-x flex items-center gap-0.5 overflow-x-auto py-1 -my-1 [&_:focus-visible]:outline-offset-[-2px]">
 
               {onAutomationClick && (
                 <SessionAutomationPopover
@@ -1720,7 +1720,7 @@ function ChatInput({
             {/* The busy branch is reachable with EITHER a stop affordance or a
                 steer path: a host without onStop still needs the split
                 steer/queue button while a turn runs. */}
-            {busyMode !== 'responsive' && compacting && !isRunning && !composerHasDraft && (!stopState || stopState === 'idle') ? (
+            {sendSlot.slot === 'compacting' ? (
               // An automatic compaction holds the session. It is NOT a turn
               // (`isRunning` is false), so without this branch the composer
               // read idle and the only affordance was Send. Yields to a LIVE
@@ -1731,22 +1731,20 @@ function ChatInput({
               // the idle Send queues the message behind the compaction, so a
               // user with something to say is never left without a send.
               <CompactingIndicator />
-            ) : busySendSlot ? (<>
-              {/* No Optimize button here: this row is at its button cap, so
-                  mid-turn Optimize is a row in the "+" menu (`busyOptimizeRow`).
+            ) : sendSlot.slot === 'busy' ? (<>
+              {/* Optimize is a menu row (`plusOptimizeRow`), never a button here.
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={composerHasDraft && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} escapeStops={!richDropsKeys} />
-            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft) || stopState === 'soft_pending' || stopState === 'killing') ? (
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+            </>) : sendSlot.slot === 'responsive' ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
               // returns -- never the steer/queue split -- and the gateway
               // decides how that send reaches the running turn.
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={false} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} escapeStops={!richDropsKeys} />
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
             ) : !terminal.active && !typingLocked && (<>
-              {optimizeButton}
               {/* 'primary' is a stable theming hook (button.primary) — see website/docs/theming-contract.md */}
               {/*
                 Sixth state of this button. The first five are send / stop /
@@ -1799,7 +1797,6 @@ function ChatInput({
               </button>
               )}
             </>)}
-            {escapeArmed && <span role="status" className="text-[13px] leading-4 text-muted min-w-0 break-words" data-testid="escape-stop-armed-hint">{i18nT('components.chatInput.esc_again_to_stop')}</span>}
           </div>
         </div>
 
@@ -1848,24 +1845,24 @@ function ChatInput({
           {/* App-contributed session controls live in their OWN group, not
               beside the agent/project chips. `max-two-buttons-per-row`
               (AUTOSDE.yaml, blocking) caps a horizontal group at 2 action
-              controls and forbids an already-exempt 3+ group from growing —
-              and the chip group next door already carries 5 on main. Its own
-              separated region is the rule's stated exemption ("the cap is
-              per visual group, not per component"), and keeps the per-app
-              status tint that one collapsed kebab would hide. Bounded at 2
-              by MAX_INLINE_SESSION_CONTROLS so this group sits AT the cap. */}
+              controls; a separated region is the rule's stated exemption
+              ("the cap is per visual group, not per component"), the same
+              way the project pill below stands apart from the agent chip,
+              and keeps the per-app status tint that one collapsed kebab
+              would hide. Bounded at 2 by MAX_INLINE_SESSION_CONTROLS so this
+              group sits AT the cap. */}
           {!!sessionControls?.length && (
             <SessionControlChips sessionControls={sessionControls} shelfCompact={shelfCompact} onSessionControlClick={onSessionControlClick} />
           )}
           {/* Floor: the chips' content once every label has truncated to nothing.
-              Compact: 2 x (px-2.5 + 13px icon) + gap-2 = 74, + the pill's gap-1.5
-              before the AWS segment = 80 -> min-w-21. Wide, each chip also keeps
-              its gap-1.5 beside the empty label: 86, + the branch separator
-              (gap-1.5 + '·' + gap-1.5) = 102, + the AWS segment's gap-1.5 = 108
-              -> min-w-28. The AWS segment clips itself past that. Past the floor
-              the right group gives way, its model name truncating, so it never
-              covers the chips. */}
-          <div className={`flex items-center gap-2 flex-1 ${shelfCompact ? 'min-w-21' : 'min-w-28'}`}>
+              Compact: 2 x (px-2.5 + 13px icon) + gap-2 = 74, + the pill's divider
+              (border-l + pl-2) = 83, + its gap-1.5 before the AWS segment = 89
+              -> min-w-23. Wide, each chip also keeps its gap-1.5 beside the empty
+              label: 95, + the branch separator (gap-1.5 + '·' + gap-1.5) = 111,
+              + the AWS segment's gap-1.5 = 117 -> min-w-30. The AWS segment clips
+              itself past that. Past the floor the right group gives way, its
+              model name truncating, so it never covers the chips. */}
+          <div className={`flex items-center gap-2 flex-1 ${shelfCompact ? 'min-w-23' : 'min-w-30'}`}>
           {agentBadge}
           {onAgentClick && agentName && (
             <AgentChip agentName={agentName} agentLabel={agentLabel} agentIsInheritedDefault={agentIsInheritedDefault} agentMemory={agentMemory} agentSource={agentSource} isRunning={isRunning} shelfCompact={shelfCompact} onAgentClick={onAgentClick} />
@@ -1880,12 +1877,12 @@ function ChatInput({
             </span>
           )}
           {onProjectClick && !remoteEnvironment && (
-          /* Two sibling buttons inside one visual pill, NOT a nested button:
-             the folder segment opens the project picker and the branch segment
-             copies. A <button> inside a <button> is invalid HTML and browsers
-             collapse it, so the pill is a plain container and each segment owns
-             its own click target and hover state. */
-          <div className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted">
+          /* Two sibling buttons in one visual pill, NOT a nested button (invalid
+             HTML, which browsers collapse): the folder opens the project picker
+             and the branch copies, each with its own click target and hover
+             state. The divider makes the pill its own group, as SessionControlChips
+             is, so it and the agent chip each stay within `max-two-buttons-per-row`. */
+          <div className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted pl-2 border-l border-border first:pl-0 first:border-l-0">
           <button
             className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted hover:text-text px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
             {...bindProjectPress<HTMLButtonElement>(el => onProjectClick(el.getBoundingClientRect(), el), { keepFocusOffTrigger: true })}
@@ -1935,7 +1932,10 @@ function ChatInput({
                   does not supply it). */}
               <CopyBranchButton
                 branch={projectBranch}
-                label={projectDetached ? 'commit' : 'branch name'}
+                label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
+                icon={projectDetached
+                  ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
+                  : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}
                 className="max-w-[220px] font-mono opacity-70 hover:opacity-100 hover:text-text"
               />
             </>
@@ -1951,7 +1951,7 @@ function ChatInput({
             <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
           )}
           {onModelClick && modelName && (
-            <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
+            <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} modelIsAgentSet={modelIsAgentSet} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
           )}
           </div>
         </div>

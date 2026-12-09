@@ -1,5 +1,5 @@
 import type React from 'react'
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
@@ -502,6 +502,14 @@ describe('WebPreviewPanel', () => {
     await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
     expect(screen.getByTestId('web-preview-no-origins')).toBeInTheDocument()
     expect(screen.queryByTestId('web-preview-origin-picks')).toBeNull()
+  })
+
+  it('offers only the listed loopback origins as picks, never a listed dev name it would refuse', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173', 'myapp.test:80'] } })
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const picks = await screen.findByTestId('web-preview-origin-picks')
+    expect(picks.textContent).toContain('localhost:5173')
+    expect(picks.textContent).not.toContain('myapp.test')
   })
 
   it('a failed origins read says it failed, not that none are configured', async () => {
@@ -1416,7 +1424,9 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
       ? { ok: false, code: 'timeout', error: 'annotate stop timed out after 8000ms' }
       : impl(p, op, args))
     const seen: Event[] = []
-    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e))
+    const listening = new AbortController()
+    onTestFinished(() => listening.abort())
+    window.addEventListener('kirocrew-web-preview-annotate', e => seen.push(e), { signal: listening.signal })
     fireEvent.click(screen.getByTestId('browser-annotations-send'))
     await waitFor(() => expect(seen).toHaveLength(1))
     await waitFor(() => expect(screen.getByText('annotate stop timed out after 8000ms')).toBeInTheDocument())
@@ -1469,7 +1479,7 @@ describe('WebPreviewPanel — native browser transport (desktop app)', () => {
     await screen.findByTestId('browser-annotations')
     await pickAndNote(state, 'too far right')
     fireEvent.click(screen.getByTestId('browser-annotations-send'))
-    expect(await screen.findByTestId('browser-annotations-added')).toHaveTextContent(/nothing is sent until you send the message/)
+    expect(await screen.findByTestId('browser-annotations-added')).toHaveTextContent('Added to the message box')
   })
 })
 

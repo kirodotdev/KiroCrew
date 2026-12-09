@@ -395,8 +395,23 @@ def wake_world(monkeypatch):
     monkeypatch.setattr(bot_grants, "app_bot_scopes", lambda _a: frozenset({"wake"}))
     monkeypatch.setattr(bot_grants, "app_granted_bots", lambda _a: (SLUG,))
 
-    def _dispatch(_state, _slot, prompt, *, human_seen, actor="gateway"):
-        dispatched.append({"prompt": prompt, "actor": actor, "human_seen": human_seen})
+    def _dispatch(
+        _state,
+        _slot,
+        prompt,
+        *,
+        human_seen,
+        actor="gateway",
+        sound_automation=None,
+    ):
+        dispatched.append(
+            {
+                "prompt": prompt,
+                "actor": actor,
+                "human_seen": human_seen,
+                "sound_automation": sound_automation,
+            }
+        )
         return True
 
     monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", _dispatch)
@@ -453,14 +468,28 @@ async def test_a_busy_bot_gets_its_wakes_in_one_turn_at_its_next_turn_end(wake_w
 
 
 @pytest.mark.asyncio
+async def test_an_idle_bot_a_person_stopped_answers_queued_and_starts_nothing(wake_world):
+    state, slot, dispatched, _clock = wake_world
+    mate_thread_wakes.hold_after_stop(state, slot)
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
+    await _flushed(state, slot, "the flush to find the thread held")
+    assert dispatched == []
+    assert mate_thread_wakes.app_wakes(state) == {slot.key: {APP: ["a"]}}
+
+
+@pytest.mark.parametrize("how", ["closing", "stopped"])
+@pytest.mark.asyncio
 async def test_a_thread_that_starts_closing_during_the_grant_check_gets_no_wake(
-    wake_world, monkeypatch
+    wake_world, monkeypatch, how
 ):
     state, slot, dispatched, _clock = wake_world
     real_check = app_bot_wake.still_granted
 
     def _check_while_the_owner_closes(slug, wakes):
-        slot.is_closing = True
+        if how == "closing":
+            slot.is_closing = True
+        else:
+            mate_thread_wakes.hold_after_stop(state, slot)
         return real_check(slug, wakes)
 
     monkeypatch.setattr(app_bot_wake, "still_granted", _check_while_the_owner_closes)
@@ -528,10 +557,13 @@ async def test_a_waiting_worker_report_goes_before_the_app_wakes(wake_world):
     await _flushed(state, slot, "the turn-end flush")
     # The report's turn runs first, as the gateway; the refs stay held.
     assert [d["actor"] for d in dispatched] == ["gateway"]
+    assert dispatched[0]["sound_automation"] is True
     assert mate_thread_wakes.app_wakes(state) == {slot.key: {APP: ["a"]}}
     mate_thread_wakes.note_turn_end(state, slot, "read the report")
     await _flushed(state, slot, "the flush after the report's turn")
     assert [d["actor"] for d in dispatched] == ["gateway", "app"]
+    # The worker report and the app's Bot wake are both known automation.
+    assert [d["sound_automation"] for d in dispatched] == [True, True]
     assert dispatched[1]["prompt"] == app_bot_wake.wake_prompt({APP: ["a"]})
 
 
@@ -845,3 +877,24 @@ def test_an_update_that_adds_a_bot_scope_waits_for_the_owner():
         new_permissions=grant_source(SimpleNamespace(permissions=new, contributes=None)),
     )
     assert approved["bots"] == ["read"]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_into_a_paused_bot_is_queued_and_waits_for_resume(
+    wake_world, monkeypatch, tmp_path
+):
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+
+    isolate_pause_store(monkeypatch, tmp_path / "crew-pause.json")
+    state, slot, dispatched, _clock = wake_world
+    slot._created_by = ""
+    crew_pause.pause(slot.key, [], [])
+    assert await app_bot_wake.request_wake(state, APP, SLUG, "a") == app_bot_wake.QUEUED
+    await _flushed(state, slot, "the flush to find the Bot paused")
+    assert dispatched == []
+    crew_pause.resume(slot.key)
+    mate_thread_wakes.schedule_flush(state, slot.key)
+    await _flushed(state, slot, "the flush after Resume")
+    assert [d["prompt"] for d in dispatched] == [app_bot_wake.wake_prompt({APP: ["a"]})]

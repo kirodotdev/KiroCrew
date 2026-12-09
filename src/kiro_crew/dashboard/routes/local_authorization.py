@@ -135,7 +135,7 @@ async def oauth_metadata(request: web.Request) -> web.Response:
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": list(la.SCOPES),
+            "scopes_supported": [*la.SCOPES, *la.ENTITLED_SCOPES],
             "crew_endpoint": base,
             # Where the owner answers a request on this Kiro Crew: the Owner routes.
             "crew_consent_modes": ["owner_api"],
@@ -159,6 +159,18 @@ def _cross_site(request: web.Request) -> bool:
     return not check_origin(request, require=False, fallback_header="Referer")
 
 
+async def _stop_turns_of_ended_grants(request: web.Request) -> None:
+    """Stop the turns a grant that just ended is running. Never changes the answer:
+    the grant has ended whatever happens here, and a stop that raises is logged."""
+    # Imported here: the cancel module imports the Owner routes, which import this one's store.
+    from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_ended_grants
+
+    try:
+        await stop_turns_of_ended_grants(request)
+    except Exception:  # noqa: BLE001 - the grant's ending has been written and audited
+        logger.warning("could not stop the turns of an ended local grant", exc_info=True)
+
+
 async def oauth_authorize(request: web.Request) -> web.Response:
     """GET /oauth/authorize: record a grant request, or ask again about one."""
     if (refused := await _refused(request)) is not None:
@@ -166,7 +178,7 @@ async def oauth_authorize(request: web.Request) -> web.Response:
     if _cross_site(request):
         await _audit("local_auth.request", "denied", "cross-site")
         return _error("invalid_request", "open this address from the app, not from a page", 403)
-    result = await _run("authorize", dict(request.query))
+    result = await _run("authorize", dict(request.query), request.query.getall("bots", []))
     if isinstance(result, web.Response):
         return result
     kind, value = result
@@ -218,6 +230,8 @@ async def oauth_token(request: web.Request) -> web.Response:
         return _error("unsupported_grant_type", "authorization_code or refresh_token")
     if isinstance(result, web.Response):
         await _audit("local_auth.token", "denied", f"grant_type={grant_type}")
+        # A code or a rotated-out refresh token that came back revoked its grant.
+        await _stop_turns_of_ended_grants(request)
         return result
     await _audit("local_auth.token", "success", f"grant={result['grant_id']}")
     return web.json_response(result, headers=_NO_STORE)
@@ -237,6 +251,8 @@ async def oauth_revoke(request: web.Request) -> web.Response:
     if isinstance(result, web.Response):
         return result
     await _audit("local_auth.revoke", "success" if result else "no_grant", "token")
+    if result:
+        await _stop_turns_of_ended_grants(request)
     return web.Response(status=200, headers=_NO_STORE)
 
 

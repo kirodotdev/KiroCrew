@@ -21,7 +21,8 @@ the crew log already writes:
 * ``message/received`` (the first from the user is the task) and ``message/sent`` (the
   last line of the newest is what it last said);
 * ``work/recorded`` with ``actor: worker``: its own report, when it filed one;
-* ``session/closed`` and ``session/released``: it stopped, or its creator let it go;
+* ``session/closed`` and ``session/released``: it stopped, or its creator let it go (a
+  ``reset`` close between turns is a process recycle the session outlives, not a stop);
 * ``session/adopted`` naming another parent: another session took it over, so it reads
   ``released`` too.
 
@@ -324,6 +325,17 @@ def _worker_step(state: dict[str, Any], entry: Entry) -> None:
         # Not this worker's unit, or let go: what the slot does next is not the work
         # its creator gave it.
         return
+    if (
+        entry.type == "session/closed"
+        and _as_str(data.get("reason")) == "reset"
+        and state.get("turn_state") != STATE_RUNNING
+    ):
+        # ``SessionManager.reset`` between turns (``END_REASON_RESET``) recycles the
+        # process while the session goes on -- the idle sweep, a provider reload, a
+        # model switch: the worker did not stop, its tab is open and its next turn
+        # runs it again, so the row stays where its turns and reports put it, and the
+        # recycle is not activity of the worker's own.
+        return
     row["last_ms"] = max(_as_int(row["last_ms"]), entry.time)
     if entry.type == "turn/started":
         row["state"] = state["turn_state"] = STATE_RUNNING
@@ -491,11 +503,18 @@ def _workers_rows(state: Mapping[str, Any]) -> int:
     return _rows_in(state.get("rows")) + _rows_in(state.get("dropped"))
 
 
-def workers_units(slot: str) -> "tuple[str, ...]":
-    """The units the ``workers`` fold reads for *slot*: the crewmate's own, and no worker's."""
-    from kiro_crew.crew_log.store_units import session_units_for_slot
+def workers_units(slot: str, ordered: "Sequence[str]") -> "tuple[str, ...]":
+    """The units the ``workers`` fold reads for *slot*: the crewmate's own, and no worker's.
 
-    return tuple(session_units_for_slot(slot))
+    *ordered* is the crewmate's units in ``previous_sid`` succession order, which the
+    reader passes as it does for :func:`worker_units`, not the header clock's: the slot
+    carry folds this same list, and a backward clock step that listed a carrying unit
+    before the one it carries would fold that one's creates again after the carry. A
+    replay finds most rows already held, but a create whose let-go was forgotten past
+    :func:`_drop`'s bound is counted in ``omitted`` a second time. Every unit of *slot*
+    is read, since each create lands in the unit the crewmate was writing.
+    """
+    return tuple(ordered)
 
 
 def workers_children(slot: str) -> "tuple[str, ...]":

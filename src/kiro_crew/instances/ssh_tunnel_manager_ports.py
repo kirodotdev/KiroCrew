@@ -360,7 +360,7 @@ async def _forwarder_identity_hints(
     """
     forwarder_pid = tunnel.pid or _NO_FORWARDER_PID
     # The port the forwarder actually bound, which for a rebuild can differ
-    # from the one connect() first allocated (see _recover).
+    # from the one connect() first allocated (see _recover_tiers).
     local_port = tunnel.status.local_port
     forwarder_start = ""
     forwarder_sig = ""

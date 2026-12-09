@@ -140,8 +140,9 @@ def normalize_agent_model(model: object) -> str:
 # model). An operator who deliberately wants a cheaper model for background /
 # sub-agent work pins it here without changing the interactive chat default.
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
-# ``agent.subagent_light_tier`` is on.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light")
+# ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
+# on; unset, it follows the background role.
+ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place
@@ -186,6 +187,39 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
             out[role] = val.strip()
     return out
+
+
+# agent.optimizer_instructions: the longest rewrite instructions the optimizer accepts,
+# about twice its built-in text, so a hand-edited file cannot crowd the draft out of the
+# lite model's context.
+OPTIMIZER_INSTRUCTIONS_MAX_CHARS = 4_000
+
+OPTIMIZER_INSTRUCTIONS_HELP = (
+    "The rewrite rules and examples Optimize prompt follows; blank uses the built-in "
+    f"ones. At most {OPTIMIZER_INSTRUCTIONS_MAX_CHARS} characters; a longer one is ignored."
+)
+
+
+def coerce_optimizer_instructions(raw: object) -> str:
+    """Normalize ``agent.optimizer_instructions`` as the config loads it.
+
+    ``""`` means the built-in instructions. Text is kept trimmed, the rule the
+    Settings editor saves by. A non-string or blank value reads as ``""``, and so
+    does a text over :data:`OPTIMIZER_INSTRUCTIONS_MAX_CHARS`, with a
+    warning: half of the user's instructions would rewrite drafts in ways neither
+    version intends.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    if len(raw) > OPTIMIZER_INSTRUCTIONS_MAX_CHARS:
+        logger.warning(
+            "agent.optimizer_instructions: ignoring %d characters, the limit is %d; "
+            "Optimize prompt uses its built-in instructions",
+            len(raw),
+            OPTIMIZER_INSTRUCTIONS_MAX_CHARS,
+        )
+        return ""
+    return raw.strip()
 
 
 # agent.model_context_tokens: the context window an operator says an exact model id is
@@ -880,7 +914,7 @@ def validate_acp_failover(value: object) -> dict:
     The write path's refusal (``kirocrew config set``): stricter than the load
     path, because the write is the last point where the mistake is still
     attributable to the command that made it. Refuses a bad shape, a repeated
-    name, a trigger this phase does not consume, and a chain name that is not
+    name, a trigger no caller consumes, and a chain name that is not
     selectable now.
     """
     from kiro_crew.acp_failover import AcpFailoverConfig

@@ -34,6 +34,7 @@ vi.mock('../store/chatSlice', async (orig) => {
 })
 
 import { openPanelView } from '../hooks/usePanelTabs'
+import { sharedCrewKeys } from '../hooks/sharedCrew/sharedCrewSocket'
 import { i18nT } from '../i18n/t'
 import { isSupersededPagingRejection, openActivityPanel } from '../store/chatSlice'
 import type { ChatMessage } from '../types'
@@ -67,7 +68,7 @@ function props(over: Partial<Props> = {}): Props {
     messagesRef: { current: messages }, slotRunning: false, splitMode: false, crewWindow: null, slotHasMore: false, slotOldestIndex: 0,
     cursorIsForActiveSlot: true, loadingOlder: false, activeViewIsBoundedPage: false, isWelcomeState: false, activeSlotRemoteBound: false,
     scrollerRef: { current: null }, search: { isOpen: false } as never, navToDisplayIndex: vi.fn(), navToMessage: vi.fn(() => true), pinnedJumpChrome: () => 0,
-    scrollToPinnedPrompt: vi.fn(), markStep: vi.fn(), markJump: vi.fn(), splitFeatureEnabled: false, regenerating: false, setEditLast: vi.fn(),
+    scrollToPinnedPrompt: vi.fn(), rowOfMessage: vi.fn(() => -1), markStep: vi.fn(), markJump: vi.fn(), splitFeatureEnabled: false, regenerating: false, setEditLast: vi.fn(),
     editSeqRef: { current: 0 }, renderedDisplayItems: rows(messages), renderedTranscript: { messages, displayItems: rows(messages) },
     rowsTrailList: false, insertIntoComposer: vi.fn(),
     ...over,
@@ -117,6 +118,72 @@ describe('jumping to a loaded message', () => {
     expect(p.navToMessage).not.toHaveBeenCalled()
     act(() => { result.current.handleJumpToQuote({ role: 'assistant', content: 'x', ts: 't2', mid: 'm2' } as never) })
     expect(p.navToMessage).toHaveBeenCalledWith(p.messages[1], expect.anything())
+  })
+})
+
+describe('jumping from a selection quote in a sent message', () => {
+  const quoted = '> Run the CLI'
+  const line = (role: string, ts: string, content: string) =>
+    ({ role, content, ts, cls: '', meta: { mid: `m-${ts}` } }) as unknown as ChatMessage
+  const transcript = [
+    line('assistant', 't1', 'Run the CLI first.'),
+    line('assistant', 't2', 'Nothing to see'),
+    line('user', 't3', `${quoted}\n\nwhy?`),
+    line('assistant', 't4', 'Run the CLI, as you quoted'),
+  ]
+
+  it('lands on the earlier reply holding the words with the flash, and names the words to mark', () => {
+    const p = props({ messages: transcript })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    const jump = result.current.quoteJumpFor(quoted, 't3')
+    expect(jump).not.toBeNull()
+    act(() => { jump?.() })
+    expect(p.navToMessage).toHaveBeenCalledWith(transcript[0], { behavior: 'smooth', align: 'center' })
+    expect(p.markJump).toHaveBeenLastCalledWith('t1', false, 'm-t1')
+    expect(result.current.quoteMark).toEqual({ ts: 't1', mid: 'm-t1', quoted })
+  })
+
+  it('drops the marked words when another jump lands', () => {
+    const p = props({ messages: transcript })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    act(() => { result.current.quoteJumpFor(quoted, 't3')?.() })
+    act(() => { result.current.handleJumpToPin('t1', 'm-t1') })
+    expect(result.current.quoteMark).toBeNull()
+  })
+
+  it('replaces a pending jump when it lands at once: the page that arrives later neither moves the reader nor fills the composer', async () => {
+    const dispatch = pagingDispatch(async () => ({}))
+    const insertIntoComposer = vi.fn()
+    const navToMessage = vi.fn(() => true)
+    const base = { messages: transcript, slotHasMore: true, slotOldestIndex: 40, dispatch: dispatch as never, insertIntoComposer, navToMessage }
+    const { result, rerender } = renderHook((over: Partial<Props>) => useTranscriptPins(props({ ...base, ...over })), {
+      initialProps: {} as Partial<Props>, wrapper: withQueryClient(),
+    })
+    act(() => { result.current.handlePutPinInComposer('old', 'm-old') })
+    await waitFor(() => expect(dispatch.mock.calls.some(([a]) => typeof a === 'function')).toBe(true))
+    act(() => { result.current.quoteJumpFor(quoted, 't3')?.() })
+    expect(navToMessage).toHaveBeenLastCalledWith(transcript[0], expect.anything())
+    rerender({ messages: [line('user', 'old', 'an old prompt'), ...transcript] })
+    expect(navToMessage).toHaveBeenLastCalledWith(transcript[0], expect.anything())
+    expect(insertIntoComposer).not.toHaveBeenCalled()
+  })
+
+  it('offers no jump when only a later reply, or no reply, holds the words', () => {
+    const p = props({ messages: transcript })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    expect(result.current.quoteJumpFor('> as you quoted', 't3')).toBeNull()
+    expect(result.current.quoteJumpFor(quoted, 'not-loaded')).toBeNull()
+  })
+
+  it('reports the quote as unavailable when its reply left the transcript after the jump was offered', () => {
+    const p = props({ messages: transcript })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    const jump = result.current.quoteJumpFor(quoted, 't3')
+    p.messagesRef.current = transcript.slice(1)
+    act(() => { jump?.() })
+    expect(p.navToMessage).not.toHaveBeenCalled()
+    expect(result.current.pinStatus).toBe(i18nT('pages.chat.quoteCard.message_unavailable'))
+    expect(result.current.quoteMark).toBeNull()
   })
 })
 
@@ -332,6 +399,19 @@ describe('the Cmd/Ctrl+Up edit request', () => {
     expect(p.setEditLast).not.toHaveBeenCalled()
   })
 
+  it('skips a newer row another person wrote and opens the viewer own newest row', () => {
+    const by = (ts: string, id: string) =>
+      ({ role: 'user', content: `user ${ts}`, ts, cls: '', meta: { author: { id, kind: 'human' } } }) as unknown as ChatMessage
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    client.setQueryData(sharedCrewKeys.mode, { viewer_ids: ['p_me'], edit_rule: { preview: true, is_owner: false, relay_teammate: false } })
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    const p = props({ messages: [by('u1', 'p_me'), msg('assistant', 'a1'), by('u2', 'p_other'), msg('assistant', 'a2')] })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper })
+    act(() => { result.current.handleEditLastRequest() })
+    expect(p.navToMessage).toHaveBeenCalledWith(p.messages[0], { behavior: 'auto', align: 'center' })
+    expect(p.setEditLast).toHaveBeenCalledWith({ seq: 1, ts: 'u1', index: 0 })
+  })
+
   it('opens no editor while the newest user message has no row on screen', () => {
     const p = props({
       messages: [msg('user', 'u1'), msg('assistant', 'a1'), msg('user', 'u2'), msg('assistant', 'a2')],
@@ -375,6 +455,20 @@ describe('pinning', () => {
     const { result } = renderHook(() => useTranscriptPins(props()), { wrapper: withQueryClient() })
     act(() => { result.current.handleUnpinById('p9') })
     expect(pins.unpinById).toHaveBeenCalledWith('p9')
+  })
+
+  it('opens the Pins tab from a pinned mark, on a phone and over a search too, and not without a chat', () => {
+    const mobile = props({ isMobile: true, search: { isOpen: true } as never })
+    const { result } = renderHook(() => useTranscriptPins(mobile), { wrapper: withQueryClient() })
+    act(() => { result.current.handleShowPins() })
+    expect(openPanelView).toHaveBeenCalledWith('slot-a', 'pins')
+    expect(mobile.dispatch).toHaveBeenCalledWith(openActivityPanel())
+    vi.mocked(openPanelView).mockClear()
+    const none = props({ activeSlot: null })
+    const r2 = renderHook(() => useTranscriptPins(none), { wrapper: withQueryClient() }).result
+    act(() => { r2.current.handleShowPins() })
+    expect(openPanelView).not.toHaveBeenCalled()
+    expect(none.dispatch).not.toHaveBeenCalledWith(openActivityPanel())
   })
 
   it('splits refused requests (errors) from answers (status), and lets only the answer time out', () => {

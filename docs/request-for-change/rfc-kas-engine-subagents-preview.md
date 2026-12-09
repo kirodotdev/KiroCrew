@@ -14,14 +14,17 @@ superseded-by: []
 
 # RFC: KAS engine sub-agents behind a default-off Feature Preview
 
-- Status: draft. Nothing on main follows it. Acceptance requested from a
-  maintainer. A maintainer records acceptance on this Status line, in the
-  `status` field and in the index row.
-- Implementation: draft
-  [#39781](https://github.com/kirodotdev/KiroCrew/pull/39781), which stays a
-  draft until this design is reviewed. It was read at its pushed head
-  `969c78233a` (two commits, `47b9f42e42` then `969c78233a`). Main was read
-  at `47edb00308`.
+- Status: draft. Acceptance requested from a maintainer. A maintainer records
+  acceptance on this Status line, in the `status` field and in the index row.
+- Implementation:
+  [#39781](https://github.com/kirodotdev/KiroCrew/pull/39781) merged on
+  2026-11-24 (`3dd52e1d7b`). Main now has the `kas_subagents` Feature Preview
+  (`dashboard.feature_previews`, read by
+  `acp/kas_engine_subagents.kas_subagents_preview_on`) and the
+  `kirocrew-helper` agent (`acp/kas_engine_subagent_target.KAS_HELPER_AGENT`).
+  This document was not re-audited against that merge: the marks below
+  describe the draft as it was read at its pushed head `969c78233a` (two
+  commits, `47b9f42e42` then `969c78233a`), with main read at `47edb00308`.
 - Three marks say where each statement was checked. **main**: on main at
   `47edb00308`. **head**: on #39781's pushed head `969c78233a`. **next**:
   decided, not on the pushed head, lands with the next update to #39781. A
@@ -60,7 +63,8 @@ Verified on **main**:
    `src/kiro_crew/acp/kas_subagent_targets.py`), for at most
    `MAX_SUBAGENT_TARGETS = 8` pattern matches; with no such list the engine's
    own roster answers. A target whose limits only Kiro Crew's gate applies is
-   not registered (`_GATE_ONLY`, same file).
+   not registered (`_GATE_ONLY`, same file), nor is one with a `preToolUse` hook
+   the session's agent does not carry as the same entry (`kas_target_hooks.py`).
 4. The default agent does not mount that tool: the `tools` list of the
    shipped template (`src/kiro_crew/config/defaults.json`) names neither it
    nor a pattern that covers it. There is no `agent.subagents` key, no
@@ -190,7 +194,7 @@ as a move, and which name a tool call keeps for its hooks). Its body lists them.
 | The person's own agents, user-level and project-level, first 8 in name order | Run | **next** |
 | A person's agent file named `kirocrew-helper` | Never takes the helper's place; that chat keeps Kiro Crew's own sub-agents | **head**: `_HELPER_TAKEN` in `kas_engine_subagents.py` |
 | Kiro Crew's own agents | Refused by name, always | **head**: `deny_own_agents` |
-| An own agent with its own `preToolUse` hooks, a shell or file-write allowlist, or URL-scoped limits | Kept out and refused by name; `spawn_run` runs it with its limits | **head** for hooks, allowlists and blocked web addresses KAS cannot carry as a host deny (`_gate_only_limits` and `_GATE_ONLY` in `kas_subagent_targets.py`, `gate_refused_blocked` in `kas_spec_denies.py`); **next** for the other URL-scoped limits and the by-name refusal |
+| An own agent with its own `preToolUse` hooks (unless the starting agent's file carries each as the same entry, `kas_target_hooks.py`), a shell or file-write allowlist, or URL-scoped limits | Kept out and refused by name; `spawn_run` runs it with its limits | **head** for hooks, allowlists and blocked web addresses KAS cannot carry as a host deny (`_gate_only_limits` and `_GATE_ONLY` in `kas_subagent_targets.py`, `gate_refused_blocked` in `kas_spec_denies.py`); **next** for the other URL-scoped limits and the by-name refusal |
 | An own agent past the eighth | Refused; `spawn_run` runs it | **next** |
 
 The engine's own tool text lists every agent the engine finds, the refused
@@ -235,8 +239,13 @@ A `spawn_run` child on another agent, on KAS (**next**, all of it):
 
 ### 6. What the page shows (**next**)
 
-- A closed "Sub-agents in this turn" line under the reply, kept after a
-  reload: each child's agent, task, how it ended and its tool call titles.
+- The card a `spawn_run` wave's completion is drawn as, for the turn's engine
+  children: live at the foot of the chat while the turn runs, then under the
+  reply, kept after a reload. It says how many finished, the success and failure
+  counts, the batch's duration on Kiro Crew's clock and the turn's credits,
+  labelled as the whole turn's; Show details lists each child's agent, task, how
+  it ended, how long it ran and its tool call titles. KAS reports no credits,
+  model or time for one child, so the card shows none per child.
 - On an approval card for a child's call: which sub-agent asks, and the task
   that dispatch was given.
 - One row per running child in the bar above the composer.
@@ -272,7 +281,7 @@ Kiro Crew refuse or ask more than kiro-cli v3, never less.
 |---|---|---|---|---|
 | D1 | Kiro Crew's own agents named as a sub-agent | Has no such agents | Refused by name (**head**) | They are built around Kiro Crew's own tools, which a child of these chats does not hold (D2) |
 | D2 | Kiro Crew's own tools in a child of the default agent's chat | Has no such tools | None (**head** for the helper, **next** for own agents) | Each Kiro Crew server is launched with the parent session's identity, so nothing could refuse a session-bound tool for the child alone (**head**: module docstring of `kas_engine_subagent_target.py`) |
-| D3 | An own agent with `preToolUse` hooks, a shell or file-write allowlist, or URL-scoped limits | Has no such rule | Kept out, refused by name (**head**, **next**; §4) | Kiro Crew applies those limits at its own gate, only to the agent a session runs. A child's request would reach the gate without them |
+| D3 | An own agent with `preToolUse` hooks, a shell or file-write allowlist, or URL-scoped limits | Has no such rule | Kept out, refused by name (**head**, **next**; §4) | Kiro Crew applies those limits at its own gate, only to the agent a session runs. A child's request would reach the gate without them. A `preToolUse` hook the starting agent's file carries as the same entry is fired on the child's request too, so it keeps no agent out |
 | D4 | More than 8 own agents | Lists every agent it finds | First 8 in name order; the rest are refused (**next**) | Each registered agent is a whole projection at session start (**main**: the comment on `MAX_SUBAGENT_TARGETS`) |
 | D5 | An own agent's MCP server, inside the turn | The starting chat's grant applies | The grant applies only when both files set the server up the same way; any other server's tool is asked for (**next**) | A server of the same name that launches something else is another server |
 | D6 | The founding chat's grants on a `spawn_run` child (R7) | The founding session's grants apply | They apply with three holds: a grant of commands or paths only in the founding chat's own directory; a founding agent with its own `preToolUse` hook hands grants only to a child whose spec carries the same hook; a server's `autoApprove` verbs need the same server on both sides (**next**) | Each keeps a child from running unasked what its founding chat is asked about or refused |

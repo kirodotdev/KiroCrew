@@ -989,7 +989,7 @@ class TestRunChatAutoApproveRungs:
         client.approve_tool.side_effect = transport.approve_tool
         monkeypatch.setattr(permission_floor, "refusal_for", lambda _event: None)
 
-        async def _expire_while_checking(_command):
+        async def _expire_while_checking(_command, **_):
             # The executor hop lasts past the deadline (a slow pool, a host
             # suspended mid-call): the grant is live when matched, gone after.
             slot._trusted_pattern_deadlines["ls*"] = GrantDeadline(wall=0.0, mono=0.0)

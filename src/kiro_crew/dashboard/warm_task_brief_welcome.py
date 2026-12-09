@@ -73,6 +73,13 @@ _ROWS = {
     "|начато, отчёта нет|слит|закрыт|черновик|открыт|конфликты|упало проверок: {n}"
     "|идёт проверок: {n}|проверки прошли|проверки прочитаны не все|просят правки|одобрен"
     "|ждёт ревью|не прочитано с {at}|не прочитано|ответил на уточнение|GitHub {at}|Нажмите вариант ниже, чтобы ответить.|См. вопрос в этом чате.|основной чат разбирается",
+    "uk": "Мета|Потрібно від вас|Зараз від вас нічого не потрібно.|Чому|Порада"
+    "|Див. запитання о {at}.|Чому потрібне ваше рішення та до чого веде кожен варіант,"
+    " ще не записано.|Варіанти — у кнопках нижче.|Виконується зараз|Далі|план|перевірено о {at}"
+    "|картка запитання|картка зміни|чекає на вас|у роботі|застрягло|є запитання|здано"
+    "|розпочато, звіту ще немає|злито|закрито|чернетка|відкрито|конфлікти|перевірки не пройшли: {n}"
+    "|перевірки тривають: {n}|перевірки пройшли|не всі перевірки прочитано|запитано зміни|схвалено"
+    "|чекає на перегляд|не прочитано з {at}|не прочитано|надано відповідь на уточнення|GitHub {at}|Натисніть варіант нижче, щоб відповісти.|Див. запитання в цьому чаті.|основний чат цим займається",
     "hi": "लक्ष्य|आपसे चाहिए|अभी आपको कुछ नहीं करना है।|क्यों|सुझाव"
     "|{at} का सवाल देखें।|आपकी ज़रूरत क्यों है और हर विकल्प से क्या होगा, अभी लिखा नहीं गया।"
     "|विकल्प नीचे के बटनों में हैं।|अभी चल रहा है|आगे|योजना|{at} पर जाँचा|सवाल कार्ड|बदलाव कार्ड"
@@ -187,7 +194,7 @@ def _ask_lines(
 ) -> list[str]:
     """The record's why, each option with what it leads to, and the pick, indented
     under its item; with nothing past its ``what``, one line pointing at the
-    question from *since* (the item's report time, HH:MM)."""
+    question from *since* (when the record was written, HH:MM)."""
     pointer = words["see_question"].format(at=since) if since else words["see_chat"]
     if not isinstance(record, Mapping):
         return [f"  - {pointer}"]
@@ -258,7 +265,9 @@ def render(
             title = clean((record or {}).get("what"), _MAX_TITLE) or title
             state = _join([words["waiting"], pr, checked], language)
             needs.append(f"- {title}{left}{state}{right}")
-            since = clock(inputs.parse_epoch(item.get("last_report_at")))
+            # The question's own time: the record's stamp, not the worker's last
+            # report, which can be an earlier progress note.
+            since = clock(inputs.parse_epoch((record or {}).get("written_at")))
             needs.extend(_ask_lines(record, words, clean, colon, since))
             if record:
                 # Cleaned like the reply's labels below, so the two compare alike.

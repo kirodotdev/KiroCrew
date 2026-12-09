@@ -101,9 +101,41 @@ def _is_data_home(raw: str) -> bool:
 
     home = os.path.realpath(config_dir())
     try:
+        expanded = os.path.expanduser(raw)
+        if os.name == "nt":
+            from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
+            from kiro_crew.security.paths_resolver import _fold_windows_alias
+
+            # Resolving a share connects to the host it names, so a UNC-shaped folder (a
+            # share, or a device name, some of which reach one) outside the folders this
+            # install trusts is not judged here, like a share that does not answer
+            # (below). The data home's own share is resolved: the data home is read from
+            # that host anyway, and a roaming one has other spellings ("crew."). A device
+            # spelling of a drive path ("\\.\C:\x") is a local folder: it is judged and
+            # resolved in its plain spelling ("C:\x"). Only the prefix is dropped; the rest
+            # (a stream suffix too) is resolved as written.
+            plain = _fold_windows_alias(expanded[:7])  # "\\.\C:\" -> "C:\"
+            if is_unc_shape(expanded) and expanded[2:3] == "." and not is_unc_shape(plain):
+                expanded = plain + expanded[7:]
+            own_share = os.path.normcase(PureWindowsPath(home).drive)
+            drive = os.path.normcase(PureWindowsPath(os.path.normpath(expanded)).drive)
+            on_own_share = is_unc_shape(own_share) and drive == own_share
+            # A folder with no drive ("\??\x") is joined onto the data home's own drive.
+            if (
+                drive
+                and is_unc_shape(expanded)
+                and not (unc_probe_allowed(expanded) or on_own_share)
+            ):
+                return False
         # An absolute folder wins the join, so this is also the absolute case.
-        folder = os.path.realpath(os.path.join(home, os.path.expanduser(raw)))
+        folder = os.path.realpath(os.path.join(home, expanded))
     except ValueError:  # an embedded NUL: not resolvable, so not the data home
+        return False
+    except OSError:
+        # Windows resolves by opening the path, so a folder on a share that does not
+        # answer raises (WinError 64). It is not judged here: the runtime resolves it
+        # again at use (`usable_workspace_dir_from_entry`) and does not use a folder it
+        # cannot judge, so keeping the archive's config grants nothing.
         return False
     return os.path.normcase(folder) == os.path.normcase(home)
 

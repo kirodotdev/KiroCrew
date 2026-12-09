@@ -205,9 +205,7 @@ async def _drive_both_step_paths(tag: str, opts: dict, *, app: str = "") -> list
     return cold.created + pooled.created
 
 
-# --------------------------------------------------------------------------- #
 # 1-4: positive controls — an allowed step still spawns, unchanged.
-# --------------------------------------------------------------------------- #
 
 
 async def test_control_a_permitted_step_spawns_with_unchanged_kwargs(monkeypatch) -> None:
@@ -282,9 +280,7 @@ async def test_control_the_warm_pool_still_reuses_one_worker_per_identity(
     assert sessions.created[0]["cwd"] == os.path.realpath(str(work_dir)), sessions.created
 
 
-# --------------------------------------------------------------------------- #
 # 5-7: the refusals (F34 governance ceiling + agent scope, F35 cwd allowlist).
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_denied_spawn_ceiling_refuses_both_workflow_paths(monkeypatch) -> None:
@@ -321,6 +317,96 @@ async def test_the_agent_scope_refuses_only_the_agent_outside_it(monkeypatch) ->
     permitted = await _drive_both_step_paths("scoped-in", {"agent": OTHER_AGENT})
     assert len(permitted) == 2, permitted
     assert [row["agent"] for row in permitted] == [OTHER_AGENT, OTHER_AGENT], permitted
+
+
+async def test_the_agent_scope_binds_a_step_that_names_no_agent(monkeypatch) -> None:
+    """A step with no ``agent`` (and no run default) is vetted as the agent it runs.
+
+    ``get_or_create(agent=None)`` cold-starts the literal ``kirocrew``, so an
+    ``agents`` scope that leaves ``kirocrew`` out must refuse the step. Asking the
+    scope about ``""`` instead skipped it, and the step ran the full default agent.
+    """
+    _deny_one_agent(monkeypatch, "kirocrew")
+
+    refused = await _drive_both_step_paths("unnamed-scoped-out", {})
+    assert not refused, (
+        "a step that names no agent allocated a child session although the "
+        f"agents scope excludes the agent it starts as: {refused!r}"
+    )
+
+    sessions = _RecordingSessions("unnamed-raise")
+    fn = build_agent_fn(sessions, run_id="wf-unnamed-raise", session_key=PARENT_SESSION_KEY)
+    with pytest.raises(WorkflowSpawnRefused) as caught:
+        await fn("do work", {})
+    assert "'kirocrew'" in str(caught.value), caught.value
+
+    # Control: the same scope still admits a step that names a permitted agent.
+    permitted = await _drive_both_step_paths("unnamed-control", {"agent": OTHER_AGENT})
+    assert len(permitted) == 2, permitted
+
+
+async def test_an_unnamed_step_is_also_vetted_as_the_warm_pool_s_agent(monkeypatch) -> None:
+    """A warm-pool process runs the pool's agent, so that name is vetted while one can serve."""
+    _deny_one_agent(monkeypatch, "pool-agent")
+    sessions = _RecordingSessions("unnamed-pool")
+    sessions._pool_agent = "pool-agent"
+    sessions._pool_size = 1
+    fn = build_agent_fn(sessions, run_id="wf-unnamed-pool", session_key=PARENT_SESSION_KEY)
+
+    with pytest.raises(WorkflowSpawnRefused):
+        await fn("do work", {})
+    assert not sessions.created, sessions.created
+
+    # Control: with no warm pool the step can only cold-start as ``kirocrew``, so
+    # the pool's agent is not asked about and the step spawns.
+    sessions._pool_size = 0
+    assert await fn("do work", {})
+    assert len(sessions.created) == 1, sessions.created
+
+    # Control: a ``backend=`` step always cold-starts (``bypass_backend_override``),
+    # so it is not vetted as the pool's agent even while the pool is sized.
+    sessions._pool_size = 1
+    assert await fn("do work", {"backend": "kiro"})
+    assert len(sessions.created) == 2, sessions.created
+
+
+async def test_the_pooled_leg_never_claims_the_warm_pool_so_it_is_not_vetted_as_its_agent(
+    monkeypatch,
+) -> None:
+    """A ``wf-pool:`` worker cold-starts as ``kirocrew``; the scope admits it.
+
+    The scope leaves the warm pool's agent out and keeps ``kirocrew`` in. The
+    pooled leg's session key is stateless, so it never claims a warm process and
+    the step runs, while the legs that can claim one (a named ``session=`` and the
+    identity overflow) are still refused for the pool's agent.
+    """
+    _deny_one_agent(monkeypatch, "pool-agent")
+    sessions = _RecordingSessions("pooled-unclaimable")
+    sessions._pool_agent = "pool-agent"
+    sessions._pool_size = 1
+    agent_fn, pool = build_pooled_agent_fn(
+        sessions, run_id="wf-pooled-unclaimable", session_key=PARENT_SESSION_KEY, max_identities=1
+    )
+    try:
+        assert await agent_fn("do work", {})
+        assert len(sessions.created) == 1, sessions.created
+        assert str(sessions.created[0]["key"]).startswith("wf-pool:"), sessions.created
+
+        with pytest.raises(WorkflowSpawnRefused):
+            await agent_fn("do work", {"session": "chain"})
+        # ``memory=True`` runs unpooled on a ``wf-unpooled:`` key, which can claim one.
+        with pytest.raises(WorkflowSpawnRefused):
+            await agent_fn("do work", {"memory": True})
+        # A ``backend=`` step cold-starts whatever the key, so the scope admits it.
+        assert await agent_fn("do work", {"backend": "kiro"})
+        assert len(sessions.created) == 2, sessions.created
+        # The first new identity takes the one sub-pool; the next one overflows.
+        assert await agent_fn("do work", {"model": "m1"})
+        with pytest.raises(WorkflowSpawnRefused):
+            await agent_fn("do work", {"model": "m2"})
+    finally:
+        await pool.shutdown()
+    assert len(sessions.created) == 3, sessions.created
 
 
 async def test_an_app_bound_profile_refuses_the_app_s_own_workflow_spawn(monkeypatch) -> None:
@@ -430,9 +516,7 @@ async def test_an_empty_allowlist_disables_cwd_overrides(monkeypatch, tmp_path) 
     assert len(still_works) == 2, still_works
 
 
-# --------------------------------------------------------------------------- #
 # 8: the refusal is terminal, never a retryable dependency.
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_spawn_refusal_is_not_a_retryable_dependency() -> None:

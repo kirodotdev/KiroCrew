@@ -157,6 +157,8 @@ _USER_AGENT = "AmazonQ-For-CLI/1.24.0 ua/2.0 os/linux lang/rust KiroCrew"
 # picks its authenticator from it and refuses such a token without it, as
 # ``auth/login/control_plane.cps_headers`` and kiro-cli both send it.
 TOKEN_TYPE_EXTERNAL_IDP = "EXTERNAL_IDP"
+#: The ``TokenType`` for a ``KIRO_API_KEY`` (``kiro_usage_api_key``), as kiro-cli sends it.
+TOKEN_TYPE_API_KEY = "API_KEY"
 _TIMEOUT_SECS = 15
 # Aggregate wall-clock budget across ALL candidate tokens. Each token can cost
 # several 15s requests (paged ListAvailableProfiles + GetUsageLimits), so without
@@ -270,9 +272,13 @@ _SQLITE_TOKEN_KEYS = AUTH_TOKEN_KEYS
 _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 
 # Range guard: reject absurd numbers so a corrupt/hostile response can't render
-# as a wild figure. Real plans are in the thousands; a million-credit ceiling is
-# comfortably above any real plan while still catching garbage.
-_MAX_CREDITS = 1_000_000.0
+# as a wild figure. An individual plan is in the thousands, but a shared credit
+# pool (500 credits per seat a month) can give one user a limit, or a month's
+# use, past a million. A billion credits is far above any one account, keeps
+# every figure it accepts below 2**53 (so a whole figure stays exact in the
+# browser), and still rejects an int32-max "unlimited" placeholder
+# (2,147,483,647). The overage rate, overage charges and bonus grants share it.
+_MAX_CREDITS = 1_000_000_000.0
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
 #: Longest ``days_left`` a nested grant reports, matching the text parser's bound.
@@ -1273,6 +1279,9 @@ def _get_usage(
         "origin": "AI_EDITOR",
         "profileArn": arn or _BUILDER_ID_PROFILE_ARN,
     }
+    if token_type == TOKEN_TYPE_API_KEY:
+        # The service finds a key's own profile: kiro-cli names none, under its own origin.
+        payload = {"origin": "KIRO_CLI"}
     if want_email:
         payload["isEmailRequired"] = True
     try:
@@ -1304,8 +1313,9 @@ def _get_usage(
         )
         return _Attempt(UsageResult(None, AUTH_OTHER, plan_without_limit=without_limit))
     # WHO the plan belongs to: the profile display name the ARN probe cached.
-    # Absent for individual Builder ID accounts, which have no profile.
-    account = _account_name(token, name_anchor)
+    # Absent for individual Builder ID accounts, which have no profile, and for
+    # a key, which is never probed (so no digest of it is made for the lookup).
+    account = None if token_type == TOKEN_TYPE_API_KEY else _account_name(token, name_anchor)
     if account:
         mapped["account"] = account
     if want_email:

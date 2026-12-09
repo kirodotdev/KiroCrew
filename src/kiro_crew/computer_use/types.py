@@ -339,6 +339,14 @@ GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 # this reason). See ``enable_state`` for the full rationale.
 STATE_FILE_NAME = "computer_use.json"
 STATE_KEY_ENABLED = "enabled"
+#: Which desktop driver runs: ``auto`` (the per-platform default), ``native``
+#: (Kiro Crew's own macOS/Windows driver) or ``upstream`` (the pinned open-source
+#: driver). Owner-only, like the enable.
+STATE_KEY_DRIVER = "driver"
+DRIVER_AUTO = "auto"
+DRIVER_NATIVE = "native"
+DRIVER_UPSTREAM = "upstream"
+DRIVER_CHOICES: tuple[str, ...] = (DRIVER_AUTO, DRIVER_NATIVE, DRIVER_UPSTREAM)
 STATE_KEY_ALLOWED_APPS = "allowed_apps"
 STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 
@@ -460,6 +468,18 @@ AX_PRESS_LADDER: tuple[str, ...] = (AX_PRESS_ACTION, AX_CONFIRM_ACTION, AX_OPEN_
 #: it. Never fall back to ``AXPress`` for it — that would silently turn "open the
 #: context menu" into "activate the control", which is the wrong action entirely.
 AX_MENU_LADDER: tuple[str, ...] = (AX_SHOW_MENU_ACTION,)
+AX_PICK_ACTION = "AXPick"
+AX_INCREMENT_ACTION = "AXIncrement"
+AX_DECREMENT_ACTION = "AXDecrement"
+#: The actions that OPERATE a control, which is what its ``AXEnabled`` governs. A
+#: disabled control ignores them while AX still answers success (seen on a real Mac
+#: for ``AXPress`` on AppKit and WebKit buttons and ``AXIncrement`` on an AppKit
+#: slider), so the macOS driver refuses them on a live ``false``. Every other action
+#: goes ahead: a disabled WebKit button still scrolls into view on
+#: ``AXScrollToVisible``, and ``AXShowMenu`` is a different gesture from a press.
+AX_ENABLED_GOVERNED_ACTIONS: frozenset[str] = frozenset(
+    {*AX_PRESS_LADDER, AX_PICK_ACTION, AX_INCREMENT_ACTION, AX_DECREMENT_ACTION}
+)
 AX_PARENT = "AXParent"
 #: How many ancestors the click ladder walks up looking for a pressable container.
 #: Web content routinely renders a clickable row as a plain unactionable text node
@@ -565,6 +585,38 @@ TRUNCATED_WINDOW_NOTE = (
     "cannot be confirmed free of a secure (password) field. Re-run with a higher "
     "max_tree_nodes / max_tree_depth to capture it."
 )
+#: Why a capture that RAN attached nothing: the closed set of codes a backend or
+#: the spool stamps on ``Snapshot.image_omitted``. Codes, not prose, so the data
+#: model never carries model-facing text: ``render`` maps a code to its note from
+#: ``IMAGE_OMITTED_NOTES`` after the redaction pass, where every appended line
+#: must be package-owned. The two notes above are refusals decided before any
+#: capture; these are what happened when one was attempted. On Windows a
+#: swapchain window (WindowsTerminal measured) hands ``PrintWindow`` a uniform
+#: frame the blank gate drops and a minimized window has no pixels; on every
+#: platform a native call, the encoder or the spool can fail.
+OMITTED_BLANK_FRAME = "blank_frame"
+OMITTED_MINIMIZED = "minimized"
+OMITTED_CAPTURE_FAILED = "capture_failed"
+#: Each note says the tree is complete, which holds by construction: a truncated
+#: walk renders ``TRUNCATED_WINDOW_NOTE`` instead. The blank-frame note states
+#: only what the gate measured (a frame with no distinct pixels): the same frame
+#: comes from a swapchain surface, an empty window or a minimized one whose probe
+#: failed, so a cause would be a guess. None carries a path or pixel data, so the
+#: model has nothing to open and no reason to retry.
+BLANK_FRAME_NOTE = (
+    "Screenshot unavailable: the capture produced a blank frame (this window drew "
+    "no distinct pixels); the tree above is complete."
+)
+MINIMIZED_WINDOW_NOTE = (
+    "Screenshot unavailable: this window is minimized, so it has no pixels to "
+    "capture; the tree above is complete."
+)
+CAPTURE_FAILED_NOTE = "Screenshot capture failed; the tree above is complete."
+IMAGE_OMITTED_NOTES: dict[str, str] = {
+    OMITTED_BLANK_FRAME: BLANK_FRAME_NOTE,
+    OMITTED_MINIMIZED: MINIMIZED_WINDOW_NOTE,
+    OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
+}
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was
 #: open while they were looking at a browser on the Kiro Crew dashboard. No hidden
@@ -686,6 +738,31 @@ ERR_UNKNOWN_DRAG_PATH = "unknown drag path '{path}'. Supported: {supported}"
 #: omits it entirely: annotating "via 2 straight points" on every slider sweep would
 #: describe the historical gesture as if it were a new one.
 DRAG_SHAPE_NOTE = " via {count} {path} points"
+#: Added by ``service`` to an ok result whose request moved the real pointer, and to a
+#: refusal whose driver set ``DriverResult.moved_pointer``. Nothing puts the pointer
+#: back, and the click or the drop may have brought the window under it forward, so
+#: the model has to tell the user. Drivers never write this themselves.
+NOTE_POINTER_MOVED = (
+    "the real pointer moved and stays where the action left it, and the window under "
+    "it may now be in front with keyboard focus"
+)
+#: Added by ``service`` to a result whose driver set ``DriverResult.took_focus``, a
+#: refusal included. Nothing gives the focus back, so the user's own typing lands in
+#: the target app until they click elsewhere. It names the app, never the element: a
+#: key such as Tab, Return or Escape moves focus on by itself.
+NOTE_FOCUS_TAKEN = (
+    "the user's keyboard focus was moved into this app and stays there, so their next "
+    "keystrokes go to it"
+)
+#: Added by ``service`` when ``DriverResult.took_focus`` is ``None``: a focus write
+#: landed, but the driver could not read whether it moved the user's own focus (a
+#: macOS app whose active state is unreadable, a Windows element that does not hold
+#: the focus it accepted). Said rather than dropped, because a silent reply is the
+#: one that misleads the user. It gives no reason, since the reason differs per driver.
+NOTE_FOCUS_MAY_HAVE_MOVED = (
+    "the user's keyboard focus may have been moved into this app, and if so it stays "
+    "there and their next keystrokes go to it"
+)
 # ``app_post`` / ``global`` need a point. ``auto`` resolving to ``app_post``
 # already has one by construction (that branch is only taken when x/y were
 # given), so this only fires for an explicitly-named method.
@@ -914,6 +991,19 @@ class ComputerUseUnsupported(ComputerUseError):
     """The current platform (or process) cannot drive computer use at all."""
 
 
+class PartialPointerGesture(ComputerUseUnsupported):
+    """A real-pointer gesture the system accepted only part of.
+
+    ``pointer_moved`` says whether the part that did land moved the operator's real
+    pointer. The driver reports it as ``DriverResult.moved_pointer``, so the refusal
+    still tells the model the pointer stays where that part left it.
+    """
+
+    def __init__(self, message: str, *, pointer_moved: bool) -> None:
+        super().__init__(message)
+        self.pointer_moved = pointer_moved
+
+
 class ComputerUseDenied(ComputerUseError):
     """A policy, governance ceiling, or the primary enable refused the call."""
 
@@ -1140,6 +1230,14 @@ class Snapshot:
     image_path: str = ""
     image_width: int = 0
     image_height: int = 0
+    #: Why a REQUESTED capture attached no image: an ``OMITTED_*`` code stamped by
+    #: the backend's capture step or the service spool, or ``""`` when an image is
+    #: present or no capture ran. A code, never the note itself, so nothing a
+    #: backend writes here reaches the model verbatim: ``render._render_image_note``
+    #: maps it through ``IMAGE_OMITTED_NOTES`` after the secure and truncated
+    #: refusals, which keep precedence, and only when ``walk_budget`` says an image
+    #: was wanted.
+    image_omitted: str = ""
     #: The target window's screen rect ``(x, y, width, height)``, top-left origin —
     #: the origin every :attr:`ElementRec.frame` is expressed relative to. ``None``
     #: when the window list carried no usable bounds, in which case element frames
@@ -1181,6 +1279,21 @@ class DriverResult:
     the MCP stdio loop. ``text`` is already-final prose: on ``ok=False`` it is
     the refusal/error reason WITHOUT the ``Error: `` prefix (the dispatch layer
     adds it once, so the prefix can never be doubled or forgotten).
+
+    ``took_focus`` is True when a keyboard verb moved the operator's own keyboard
+    focus to the addressed element, on a refusal that came after the focus write as
+    well as on a success. ``None`` means the focus write landed but the driver could
+    not read whether it moved the operator's own focus (a macOS app whose frontmost
+    state is unreadable, or a Windows element that accepted ``SetFocus`` and does not
+    hold the focus afterwards), which is said as a possible take rather than dropped.
+
+    ``moved_pointer`` is True on a REFUSED pointer gesture whose delivered part still
+    moved the real pointer (a ``SendInput`` batch cut after its aiming move, or a
+    travel point or release refused after one). An ok result needs no flag: the
+    service reads a pointer move from the request.
+
+    The driver only reports both: ``service`` adds the one sentence for each, so
+    ``text`` never says either itself.
     """
 
     ok: bool
@@ -1188,6 +1301,8 @@ class DriverResult:
     apps: tuple[AppRef, ...] = ()
     app: AppRef | None = None
     snapshot: Snapshot | None = None
+    took_focus: "bool | None" = False
+    moved_pointer: bool = False
 
 
 @dataclass(frozen=True)
@@ -1222,10 +1337,15 @@ class PolicyConfig:
     denied). ``extra_denied_apps`` can only ADD to the built-in denylist —
     there is deliberately no mechanism to remove a built-in entry, so the
     floor in ``policy.py`` cannot be edited away from the dashboard.
+
+    ``bot_name`` is the one field that does not come from the keystone: it is
+    ``dashboard.bot_name`` from ``config.json``, the name the dashboard puts in its
+    browser tab title. It can only ADD the self-dashboard refusal, never remove one.
     """
 
     allowed_apps: tuple[str, ...] = ()
     extra_denied_apps: tuple[str, ...] = ()
+    bot_name: str = ""
 
     @classmethod
     def from_state(cls, state: Mapping[str, Any]) -> "PolicyConfig":
@@ -1265,12 +1385,19 @@ class ClickRequest:
 
     ``point`` is in TOP-LEFT screen coordinates, the convention the whole package
     uses. The bottom-left flip AppKit needs happens only in ``overlay_proc``.
+
+    ``requested_method`` is the ``click_method`` the CALLER passed (``auto`` when it
+    was omitted), kept only so a refusal can name the method the model chose rather
+    than the one it was resolved to (the Windows driver refuses ``auto`` + coordinates
+    in its own words). ``method`` stays what every gate, audit and delivery reads.
+    Empty for a hand-built request.
     """
 
     method: str = CLICK_METHOD_ACCESSIBILITY
     point: "tuple[float, float] | None" = None
     button: str = DEFAULT_MOUSE_BUTTON
     count: int = DEFAULT_CLICK_COUNT
+    requested_method: str = ""
 
     @property
     def moves_pointer(self) -> bool:

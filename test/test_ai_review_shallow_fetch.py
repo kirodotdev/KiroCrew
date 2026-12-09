@@ -6,18 +6,20 @@ that one commit at depth 1, and diff the two-dot `<merge-base>..<tip>`. A
 two-dot diff compares two trees, so it needs no history.
 
 The invariant is that every lane hands its reviewer the SAME diff and the same
-changed-file lists a three-dot `base...tip` range gives on a full clone. These
-cases prove it by running each lane's REAL
-merge-base step (and the fork lanes' real fetch step) against a local origin,
-in a clone as shallow as the runner's, and comparing every diff spelling the
-lanes use with the three-dot range on a full clone. The `gh` the steps call is
-a stub answering the compare API from `git merge-base` on the origin, which is
-what GitHub computes.
+changed-file lists a three-dot `base...tip` range gives on a full clone, where
+a same-repo lane's base is its merge commit's first parent (the base it was
+built on), not an older `base.sha` the event carries. These cases prove it by
+running each lane's REAL merge-base step (and the fork lanes' real fetch step)
+against a local origin, in a clone as shallow as the runner's, and comparing
+every diff spelling the lanes use with the three-dot range on a full clone. The
+`gh` the steps call is a stub answering the compare API from `git merge-base` on
+the origin, which is what GitHub computes.
 """
 
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -27,6 +29,8 @@ from pathlib import Path
 import pytest
 import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -46,8 +50,9 @@ FORK_LANES = (
     "fork-first-principles-review.yml",
 )
 #: The step outputs each same-repo lane needs, and which three-dot range each
-#: one replaces: `pr` = base.sha...head.sha, `tree` = base.sha...<checkout>,
-#: `patch_base` = <merge ref first parent>...<checkout>.
+#: one replaces: `pr` = <base>...head.sha, `tree` = <base>...<checkout>,
+#: `patch_base` = <merge ref first parent>...<checkout>. <base> is the merge
+#: ref's first parent, or base.sha where the checkout is not a merge commit.
 LANE_OUTPUTS = {
     "claude-review.yml": {"pr"},
     "codex-review.yml": {"tree"},
@@ -123,6 +128,7 @@ class _Origin:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         return out.stdout.strip()
 
@@ -181,6 +187,14 @@ def _scenarios(tmp: Path) -> tuple[_Origin, list[dict]]:
     out.append(
         {"name": "base-moved-stale-base-sha", "base": fork_point, "head": behind, "base_tip": moved}
     )
+    # The branch rebased onto the moved main while the event still carries
+    # the old base.sha: the merge-base with that stale commit is the commit
+    # itself, and a diff from there reads main's commits as the PR's own.
+    o.git("checkout", "-q", "-b", "rebased", moved)
+    rebased = o.commit({"src/rebased.py": "r = 1\n"})
+    out.append(
+        {"name": "rebased-past-stale-base", "base": fork_point, "head": rebased, "base_tip": moved}
+    )
 
     # 4. A PR that merged main into itself mid-review.
     o.git("checkout", "-q", "-b", "merged-main", fork_point)
@@ -210,7 +224,7 @@ def _scenarios(tmp: Path) -> tuple[_Origin, list[dict]]:
             # Only the pull refs keep the fork head reachable.
             o.git("checkout", "-q", "main")
     o.git("checkout", "-q", "main")
-    for branch in ("normal", "multi", "behind", "merged-main"):
+    for branch in ("normal", "multi", "behind", "rebased", "merged-main"):
         o.git("branch", "-q", "-D", branch)
     return o, out
 
@@ -307,10 +321,13 @@ def test_same_repo_lane_sees_the_full_clone_diff(world, lane: str) -> None:
         work = _clone(o, f"{lane}-{case['name']}", case["merge"], depth=2)
         got = _run_step(o, lane, step, work, {"BASE_SHA": case["base"], "HEAD_SHA": case["head"]})
         assert set(got) == LANE_OUTPUTS[lane], (lane, got)
-        # Each output replaces one three-dot range the lane spelled before.
+        # Each output replaces one three-dot range the lane spelled before,
+        # taken from the base the merge commit was built on, not from an
+        # older base.sha the event can carry.
+        base = case["base"] if case.get("no_merge") else case["base_tip"]
         old_ranges = {
-            "pr": f"{case['base']}...{case['head']}",
-            "tree": f"{case['base']}...{case['merge']}",
+            "pr": f"{base}...{case['head']}",
+            "tree": f"{base}...{case['merge']}",
             "patch_base": (
                 f"{case['base_tip']}...{case['merge']}"
                 if not case.get("no_merge")
@@ -414,7 +431,7 @@ def test_the_gpt_reviewer_is_told_the_two_dot_range(world) -> None:
         f = o.tmp / "codex-prompt.md"
         f.write_text(text + "\n", encoding="utf-8")
         res = subprocess.run(
-            ["bash", "-c", sed.replace("/tmp/codex-prompt.md", str(f))],
+            ["bash", "-c", sed.replace("/tmp/codex-prompt.md", shlex.quote(str(f)))],
             env={**os.environ, "MERGE_BASE": "m" * 40, "BASE_SHA": "b" * 40, "HEAD": "h" * 40},
             check=True,
             capture_output=True,

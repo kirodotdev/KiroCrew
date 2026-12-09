@@ -175,7 +175,7 @@ class TestSessionsSummarizeHandler:
         sig = log.session_mtime("alpha")
         assert sig is not None
         log.set_cached_summary("alpha", "Private cached summary", sig)
-        log.update_metadata("alpha", {"memory_mode": "incognito"})
+        await asyncio.to_thread(log.update_metadata, "alpha", {"memory_mode": "incognito"})
         created: list = []
 
         async with TestClient(TestServer(_make_app(log, "unused", created))) as c:
@@ -232,6 +232,23 @@ class TestSessionsSummarizeHandler:
         )
 
     @pytest.mark.asyncio
+    async def test_the_call_is_stamped_as_a_session_summary(self, tmp_path, monkeypatch):
+        """The call's spend row reads ``bg:session_summary``, the Spend tab's
+        summaries kind, not the default stamp every unlabelled helper shares."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "help me tune the redis timeout")
+        state = _make_app(log, "unused", [])["state"]
+        seen: dict = {}
+
+        async def _reply(*_args, **kwargs):
+            seen.update(kwargs)
+            return "Tuning redis timeout"
+
+        monkeypatch.setattr(sessions_handlers, "run_bg_oneliner", _reply)
+        assert await sessions_handlers._summarize_one(state, "alpha") == "Tuning redis timeout"
+        assert seen["sel_source"] == "session_summary"
+
+    @pytest.mark.asyncio
     async def test_a_busy_publish_uses_the_busy_arm_and_fails_closed(self, tmp_path, monkeypatch):
         """Busy and Withheld use distinct arms but both fail closed."""
 
@@ -274,6 +291,36 @@ class TestSessionsSummarizeHandler:
             "Discarding summary for alpha: the transcript became restricted during "
             "summarisation" in caplog.text
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("recreate", [False, True], ids=["deleted", "deleted-then-recreated"])
+    async def test_delete_during_model_call_leaves_no_summary(
+        self, tmp_path, monkeypatch, recreate
+    ):
+        """A chat deleted while its summary is generated gets no sidecar back.
+
+        A plain delete also yields "" so the caller falls back to the title, and a
+        same-key chat started in that window gets no sidecar describing the deleted
+        one. Mutation: publish without re-reading the signature in the hold -- red
+        on the sidecar assertion in both cases."""
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("alpha", "user", "help me tune the redis timeout")
+        sig = log.session_mtime("alpha")
+        assert sig is not None
+        state = _make_app(log, "unused", [])["state"]
+
+        async def delete_then_reply(*_args, **_kwargs):
+            assert await asyncio.to_thread(log.delete_session, "alpha")
+            if recreate:
+                await asyncio.to_thread(log.append, "alpha", "user", "an unrelated new chat")
+                await asyncio.to_thread(move_transcript_past, log, "alpha", sig)
+            return "Tuning redis timeout"
+
+        monkeypatch.setattr(sessions_handlers, "run_bg_oneliner", delete_then_reply)
+        result = await sessions_handlers._summarize_one(state, "alpha")
+        assert not log._summary_cache_path("alpha").exists()
+        if not recreate:
+            assert result == ""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

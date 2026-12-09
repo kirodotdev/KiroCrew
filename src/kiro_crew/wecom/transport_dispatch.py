@@ -47,9 +47,11 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
+    TOOLLESS_TURN_AGENT,
     ChannelTurn,
     admit_inbound_callback,
     build_directive_consumer,
@@ -59,6 +61,7 @@ from kiro_crew.messaging.dispatch import (
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import (
+    DM_SCOPE_PER_CHANNEL_PEER,
     DM_SCOPE_UNIFIED,
     UNBIND_REASON_ORIGIN_REBIND,
     ChannelLink,
@@ -102,6 +105,8 @@ _STOP_FAILED_TEXT = (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
     from kiro_crew.history import ConversationLog
@@ -284,7 +289,7 @@ class WeComDispatcher:
             text = payload
             inbound.text = payload
 
-        prompt_text, media_temp_paths = await self._ingest_media(inbound, text, userid)
+        prompt_text, media_temp_paths, images = await self._ingest_media(inbound, text, userid)
         if prompt_text is None:
             return
         text = prompt_text
@@ -303,6 +308,15 @@ class WeComDispatcher:
         # session loads kirocrew-core (spawn_run) instead of kiro-cli's bare
         # built-in default. Mirrors slack/telegram transport_dispatch.
         agent = self._resolve_agent(userid)
+        # A sender admitted only by allow_all_users may CHAT, not act: the guest
+        # posture the shared dispatcher gives an untrusted sender (Audience.GUEST).
+        # The configured mode would let `auto` approve their tool calls, YOLO would
+        # too, and the owner's memory would reach their prompt.
+        guest = self._is_guest(userid)
+        # The guest's turn runs on the tool-less agent, so its transcript and the
+        # slot surfaced from it must name that agent, not the operator's.
+        if guest:
+            agent = TOOLLESS_TURN_AGENT
 
         # The turn skeleton (acquire -> identity -> context -> TurnDriver ->
         # guarded post-turn -> finally close/release) lives once in
@@ -350,6 +364,8 @@ class WeComDispatcher:
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="wecom",
+                    # The token ``/stop`` names this sender by.
+                    owner=owner_token("wecom", (userid,)),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -363,13 +379,15 @@ class WeComDispatcher:
                     agent=agent,
                     user_text=text,
                     renderer=renderer,
-                    approval_mode=self.approval_mode,
+                    approval_mode=APPROVAL_INTERACTIVE if guest else self.approval_mode,
                     decider=None,  # WeCom can't render approve/deny buttons
                     # With no widget, INTERACTIVE is deny-by-default here, so the
                     # global grant is the channel's only way to let a tool through.
                     # Passed as a predicate, not a bool: a grant that lapses
                     # mid-turn must stop auto-approving the rest of that turn.
-                    auto_approve_session=lambda: safety_override().is_active(),
+                    auto_approve_session=None if guest else lambda: safety_override().is_active(),
+                    minimal_context=guest,
+                    deny_all_tools=guest,
                     # Uploads are confined to the provider's OWN resolved cwd, read
                     # once the session exists (the first turn of a generation has
                     # none before this), plus its `$KIROCREW_SCRATCH`, where the
@@ -379,7 +397,7 @@ class WeComDispatcher:
                         scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
                     ),
                     persist=lambda user_text, reply, is_new: self._persist_turn(
-                        session_key, user_text, reply, is_new, agent
+                        session_key, user_text, reply, is_new, agent, images
                     ),
                     notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
                     audit_caller=f"wecom:{userid}",
@@ -390,6 +408,7 @@ class WeComDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._conv.record_turn_end(userid, time.time())
             if media_temp_paths:
                 # The ingest pipeline hands ownership of the DECRYPTED temp
                 # files to us. In a finally because a cancelled turn (gateway
@@ -499,24 +518,40 @@ class WeComDispatcher:
             persisted_probe=_probe_persisted_session,
         )
 
+    def _is_guest(self, userid: str) -> bool:
+        return self.transport is not None and self.transport.is_guest(userid)
+
     def _session_key(self, userid: str) -> str:
+        # A guest's bucket is per-peer and under the tool-less agent, as on
+        # WhatsApp: never the operator's unified bucket (its history), and never a
+        # key bound to a tooled session (`get_or_create` keeps a session's agent).
         gen = self._conv.current_gen(userid)
+        guest = self._is_guest(userid)
         return build_dm_session_key(
             "wecom",
-            self._resolve_agent(userid),
+            TOOLLESS_TURN_AGENT if guest else self._resolve_agent(userid),
             userid,
             gen=gen,
-            dm_scope=str(self.cfg.messaging.dm_scope),
+            dm_scope=DM_SCOPE_PER_CHANNEL_PEER if guest else str(self.cfg.messaging.dm_scope),
         )
 
     def _seed_gen(self, userid: str) -> int:
-        return seed_generation(
+        # Both buckets share this peer's generation counter, so seed from the max.
+        operator_gen = seed_generation(
             self.sessions,
             channel="wecom",
             agent=self._resolve_agent(userid),
             user_id=userid,
             dm_scope=str(self.cfg.messaging.dm_scope),
         )
+        guest_gen = seed_generation(
+            self.sessions,
+            channel="wecom",
+            agent=TOOLLESS_TURN_AGENT,
+            user_id=userid,
+            dm_scope=DM_SCOPE_PER_CHANNEL_PEER,
+        )
+        return max(operator_gen, guest_gen)
 
     def _persist_turn(
         self,
@@ -525,11 +560,18 @@ class WeComDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
@@ -587,7 +629,7 @@ class WeComDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(userid)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -608,12 +650,13 @@ class WeComDispatcher:
 
     async def _ingest_media(
         self, inbound: "WeComInbound", text: str, userid: str
-    ) -> tuple[str | None, list[str]]:
+    ) -> tuple[str | None, list[str], list[str]]:
         """Download, decrypt and inline any inbound media.
 
-        Returns ``(prompt_text, temp_paths)``; ``None`` text means the message was
-        handled without running a turn. ``inbound.attachments`` is cleared either
-        way, so a refused item can never be ingested twice on re-entry.
+        Returns ``(prompt_text, temp_paths, image_paths)``; ``None`` text means the
+        message was handled without running a turn. ``inbound.attachments`` is
+        cleared either way, so a refused item can never be ingested twice on
+        re-entry. *image_paths* are the pictures among *temp_paths*.
 
         The busy check is made AFTER the download as well as before, because a
         decrypt+download takes real time and a turn can start while it is in
@@ -622,12 +665,12 @@ class WeComDispatcher:
         """
         pairs = list(inbound.attachments or [])
         if not pairs:
-            return text, []
+            return text, [], []
         assert self.client is not None
         if self.sessions.is_busy(self._session_key(userid)):
             inbound.attachments = []
             await self.client.say(inbound, "⏳ 正在处理上一条消息，请稍后重新发送附件。")
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
         try:
             result = await process_wecom_attachments(pairs, proxy=self.client.proxy)
         except Exception:
@@ -637,17 +680,17 @@ class WeComDispatcher:
             logger.exception("WeCom: attachment ingestion failed for %s", userid)
             inbound.attachments = []
             note = "[附件无法读取]"
-            return (f"{text}\n\n{note}" if text else note), []
+            return (f"{text}\n\n{note}" if text else note), [], []
         inbound.attachments = []
         temp_paths = list(result.temp_paths)
         if self.sessions.is_busy(self._session_key(userid)):
             if temp_paths:
                 await asyncio.to_thread(cleanup_attachments, temp_paths)
             await self.client.say(inbound, "⏳ 正在处理上一条消息，请稍后重新发送附件。")
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
         for rejection in result.rejections:
             logger.info("WeCom: attachment refused for %s: %s", userid, rejection)
-        return append_attachment_context(text, result), temp_paths
+        return append_attachment_context(text, result), temp_paths, list(result.image_paths)
 
     # ── Dashboard mirror ───────────────────────────────────────────────────
 
@@ -762,6 +805,7 @@ class WeComDispatcher:
         """
         assert self.client is not None
         session_key = self._session_key(inbound.userid)
+        owner = owner_token("wecom", (inbound.userid,))
         # Before the Stop record: a Stop the session's own automatic compaction
         # declines ends nothing and must record nothing.
         if compaction_in_flight(self.sessions, session_key):
@@ -780,7 +824,7 @@ class WeComDispatcher:
                     lambda: client.say(inbound, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Through the queue-keeping helper: this channel queues nothing
                 # itself, but under a unified ``dm_scope`` the key is shared
@@ -790,7 +834,7 @@ class WeComDispatcher:
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("wecom", (inbound.userid,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning("wecom /stop: force stop failed for %s", session_key, exc_info=True)
@@ -800,7 +844,7 @@ class WeComDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         if not self.sessions.is_busy(session_key):
             await self.client.say(inbound, "ℹ️ 当前没有正在生成的回复。")
             return
@@ -853,7 +897,7 @@ class WeComDispatcher:
                     compact_unsupported_reply_zh(unsupported),
                 )
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

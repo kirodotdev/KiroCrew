@@ -10,18 +10,80 @@ about it, plus the one filesystem check every component tree root goes through,
 
 from __future__ import annotations
 
+import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 from kiro_crew import platform_compat
+from kiro_crew.cron_service.store import _CRONS_FILE as CRONS_HOME_FILE
 from kiro_crew.memory_stores import (
     MEMORY_STORES_DIR_NAME,
     is_host_local_store_state,
     named_store_product_file,
 )
+
+#: The cron store's name inside a bundle or export archive. It is the file's name from
+#: before the store got its own directory, and stays the archive's name so a bundle
+#: reads the same on every build; the data home holds it at :data:`CRONS_HOME_FILE`.
+CRONS_ARCHIVE_FILE = "crons.json"
+
+
+def archive_member_path(rel: str) -> str:
+    """The data-home-relative *rel* as an archive holds it.
+
+    Only the cron store differs: the data home keeps it at :data:`CRONS_HOME_FILE`
+    (or the directory above it) and every bundle names it :data:`CRONS_ARCHIVE_FILE`.
+    """
+    posix = PurePosixPath(rel)
+    if posix in (PurePosixPath(CRONS_HOME_FILE), PurePosixPath(CRONS_HOME_FILE).parent):
+        return CRONS_ARCHIVE_FILE
+    return rel
+
+
+def name_crons_for_archive(stage: Path) -> None:
+    """The inverse of :func:`adopt_archive_crons_name`, for a tree about to be archived."""
+    staged = stage / CRONS_HOME_FILE
+    if os.path.lexists(staged):
+        from kiro_crew.atomic_write import replace_with_retry
+
+        replace_with_retry(staged, stage / CRONS_ARCHIVE_FILE)
+        staged.parent.rmdir()
+
+
+class ArchiveCronsUnplaceable(ValueError):
+    """An unpacked bundle's ``crons.json`` could not be moved to :data:`CRONS_HOME_FILE`."""
+
+
+def adopt_archive_crons_name(snap: Path) -> None:
+    """Move an unpacked bundle's ``crons.json`` to :data:`CRONS_HOME_FILE`.
+
+    Restore and import address every component file by its data-home path, so the
+    unpacked tree is renamed once, right after unpacking, before anything live changes.
+    Raises :class:`ArchiveCronsUnplaceable` when the rename fails (for example a bundle
+    whose ``cron-store`` is a file): reading such a bundle as carrying no jobs would
+    report a restore that dropped them as a success.
+    """
+    old, new = snap / CRONS_ARCHIVE_FILE, snap / CRONS_HOME_FILE
+    if not os.path.lexists(old) or os.path.lexists(new):
+        return
+    try:
+        new.parent.mkdir(exist_ok=True)
+        from kiro_crew.atomic_write import replace_with_retry
+
+        replace_with_retry(old, new)
+    except OSError as exc:
+        raise ArchiveCronsUnplaceable(
+            f"this bundle's {CRONS_ARCHIVE_FILE} could not be placed at {CRONS_HOME_FILE} "
+            f"({exc.strerror or exc}), so its scheduled jobs would not be restored. "
+            "Nothing was changed."
+        ) from exc
+
 
 # Files that must always have 0o600 permissions in snapshots and on restore.
 SECURITY_SENSITIVE_FILES: frozenset = frozenset({"sel_hmac.key", "telemetry_salt"})
@@ -196,21 +258,24 @@ COMPONENTS: dict[str, ComponentSpec] = {
         # (cron_service/model.py), so a job passing an API token carries it in crons.json.
         policy=SecretPolicy.UNRESOLVED,
         help="crons.json (scheduled jobs)",
-        files=("crons.json",),
+        files=(CRONS_HOME_FILE,),
     ),
     # Every file a dashboard Settings choice is persisted in rides here, not only
     # config.json: `config.local.json` is the overlay `config set --local` and
     # `save()` keep overlay-owned values in (so they exist NOWHERE else),
     # `ui-prefs.json` is the host backup of the browser-held Settings
-    # (`ui_prefs.py`), and `notification_settings.json` holds the Settings >
-    # Notifications mutes and priorities (`notifications/settings.py`). A bundle
-    # without them restores an install whose settings read as reset.
+    # (`ui_prefs.py`), `notification_settings.json` holds the Settings >
+    # Notifications mutes and priorities (`notifications/settings.py`), and `mcp.json`
+    # holds the servers added on the MCP Servers page
+    # (`dashboard/handlers/mcp_config_files.py`). A bundle without them restores an
+    # install whose settings read as reset.
     "config": ComponentSpec(
         policy=SecretPolicy.UNRESOLVED,
         help=(
             "config.json, config.local.json, session_map.json, hooks.json, "
             "ui-prefs.json (dashboard browser settings), notification_settings.json "
-            "(notification mutes and priorities), project_dir, workspace_dir"
+            "(notification mutes and priorities), mcp.json (servers added on the MCP "
+            "Servers page), project_dir, workspace_dir"
         ),
         files=(
             "config.json",
@@ -219,6 +284,7 @@ COMPONENTS: dict[str, ComponentSpec] = {
             "hooks.json",
             "ui-prefs.json",
             "notification_settings.json",
+            "mcp.json",
             "project_dir",
             "workspace_dir",
         ),
@@ -252,6 +318,19 @@ COMPONENTS: dict[str, ComponentSpec] = {
         policy=SecretPolicy.UNRESOLVED,
         help="notifications.jsonl (notification history)",
         files=("notifications.jsonl",),
+    ),
+    # The sidebar's own stores: folders (`dashboard/folder_repository.py`), the tag
+    # vocabulary and tag boards (`state_parts/sidebar_stores.py`) and the recent project
+    # list (`chat_api/project_lists.py`). Without the vocabulary, a restored host checks
+    # every chat's tags against its default list. `tags_revision_epoch` is this
+    # process's own counter and stays behind.
+    "dashboard": ComponentSpec(
+        policy=SecretPolicy.UNRESOLVED,
+        help=(
+            "folders.json (sidebar folders), tags.json (the tag list), tag_boards.json, "
+            "recent_projects.json"
+        ),
+        files=("folders.json", "tags.json", "tag_boards.json", "recent_projects.json"),
     ),
     "security": ComponentSpec(
         policy=SecretPolicy.UNRESOLVED,
@@ -295,7 +374,79 @@ COMPONENTS: dict[str, ComponentSpec] = {
         help="members/ directory (each Bot's briefing and Dashboard tab)",
         trees=("members",),
     ),
+    # Named workspace folders. Their trees are not static: staging reads them from the
+    # `workspaces` entries in config.json and restore from the bundle's own top-level
+    # `workspace-<name>/` directories, both through :func:`component_trees`. Opt-in
+    # (`_OPT_IN_COMPONENTS`): one folder can be gigabytes, and a nightly backup that took
+    # them by default could cross the archive bound it is under today.
+    "named-workspaces": ComponentSpec(
+        # UNRESOLVED: a working folder holds whatever a Bot or the operator put there.
+        policy=SecretPolicy.UNRESOLVED,
+        help=(
+            "named workspace folders placed at workspace-<name>/ in the data home "
+            "(opt-in: only staged when --components names it)"
+        ),
+    ),
 }
+
+#: The component whose trees come from config.json at staging and from the bundle at restore.
+NAMED_WORKSPACES = "named-workspaces"
+
+#: Components a snapshot stages only when ``--components`` names them.
+_OPT_IN_COMPONENTS: tuple[str, ...] = (NAMED_WORKSPACES,)
+
+#: Every named workspace folder this component carries is a direct child of the data home
+#: whose name starts with this. No folder the product owns there does, so a bundle's tree of
+#: that shape can never replace one of them (`members/`, `crew-log/`, `apps/`).
+_NAMED_WORKSPACE_PREFIX = "workspace-"
+
+
+def is_named_workspace_tree(name: str) -> bool:
+    """Is *name* a top-level folder name the ``named-workspaces`` component may carry?
+
+    One path component named ``workspace-<rest>``: no separator, NUL, line break or colon
+    (a Windows drive prefix or an NTFS stream), and a ``<rest>`` that is not only dots and
+    spaces, which Windows trims away.
+    """
+    return (
+        name.startswith(_NAMED_WORKSPACE_PREFIX)
+        and bool(name[len(_NAMED_WORKSPACE_PREFIX) :].strip(". "))
+        and not any(c in name for c in "/\\:\x00\n\r")
+    )
+
+
+#: The ``named-workspaces`` trees the current snapshot or restore works on. Set by the
+#: command for one run (:func:`named_workspace_scope`); empty everywhere else, so a caller
+#: that never sets it (the dashboard import, a pre-v3 bundle) restores none.
+_NAMED_WORKSPACE_TREES: ContextVar[tuple[str, ...]] = ContextVar(
+    "named_workspace_trees", default=()
+)
+
+
+def component_trees(name: str) -> tuple[str, ...]:
+    """The trees component *name* carries in the current run."""
+    if name == NAMED_WORKSPACES:
+        return _NAMED_WORKSPACE_TREES.get()
+    return COMPONENTS[name].trees
+
+
+@contextmanager
+def named_workspace_scope(trees: tuple[str, ...] = ()) -> Iterator[None]:
+    """Hold *trees* as this run's ``named-workspaces`` trees, and clear them on exit.
+
+    :func:`set_named_workspace_trees` inside the block replaces the value; the exit still
+    restores what was there before the block.
+    """
+    token = _NAMED_WORKSPACE_TREES.set(tuple(trees))
+    try:
+        yield
+    finally:
+        _NAMED_WORKSPACE_TREES.reset(token)
+
+
+def set_named_workspace_trees(trees: tuple[str, ...]) -> None:
+    """Replace this run's ``named-workspaces`` trees (inside :func:`named_workspace_scope`)."""
+    _NAMED_WORKSPACE_TREES.set(tuple(sorted(t for t in trees if is_named_workspace_tree(t))))
 
 
 class ComponentRefused(Exception):
@@ -305,7 +456,8 @@ class ComponentRefused(Exception):
 def resolve_components(requested: list[str] | None, purpose: Purpose) -> list[str]:
     """Return the component names to stage, or raise :class:`ComponentRefused`.
 
-    ``None`` means every component. The two refusals are the seam's whole point:
+    ``None`` means every component except the opt-in ones (`_OPT_IN_COMPONENTS`), which
+    ride only when named. The two refusals are the seam's whole point:
     an unknown name never silently stages nothing, and an ``UNRESOLVED`` component
     never rides a ``SHARE`` bundle just because nobody wrote the policy down.
 
@@ -315,7 +467,11 @@ def resolve_components(requested: list[str] | None, purpose: Purpose) -> list[st
     than a snapshot. A repeated name is a typo, not a request to stage anything twice, so
     the honest reading is to collapse it rather than to refuse the run.
     """
-    names = list(COMPONENTS) if requested is None else list(dict.fromkeys(requested))
+    names = (
+        [c for c in COMPONENTS if c not in _OPT_IN_COMPONENTS]
+        if requested is None
+        else list(dict.fromkeys(requested))
+    )
     unknown = [c for c in names if c not in COMPONENTS]
     if unknown:
         raise ComponentRefused(
@@ -371,9 +527,11 @@ _DERIVED_INDEXES: frozenset[str] = frozenset({"memory_index.db"})
 # Listed rather than derived, because "ends in .json" is not the property that matters:
 # what matters is that a consumer treats an unreadable file as empty instead of as an
 # error. A component file added here is validated before it can be installed.
+# `mcp.json` is not listed: it is hand-edited and its reader accepts comments
+# (`user_json.load_mcp_servers`), which this strict JSON check would refuse.
 COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
     {
-        "crons.json",
+        CRONS_HOME_FILE,
         "config.json",
         "config.local.json",
         "session_map.json",
@@ -383,12 +541,22 @@ COMPONENT_JSON_OBJECTS: frozenset[str] = frozenset(
     }
 )
 
+#: Component files whose readers expect a JSON LIST, held at restore to that root shape
+#: with the reader's own parser: `user_json.loads_user_json` (drops a leading BOM), or
+#: plain `json.loads` for those in `_STRICT_JSON_LISTS`.
+COMPONENT_JSON_LISTS: frozenset[str] = frozenset(
+    {"folders.json", "tags.json", "tag_boards.json", "recent_projects.json"}
+)
+#: `chat_api/project_lists._load_recent_projects` reads a BOM-prefixed file as empty.
+_STRICT_JSON_LISTS: frozenset[str] = frozenset({"recent_projects.json"})
+
 #: Those files whose stores read them through a helper that drops one leading UTF-8
-#: byte-order mark (`read_config_text`, `loads_user_json`, the hook store's `json.loads` of
-#: the raw bytes), so a restore accepts the mark there too. `crons.json` and `ui-prefs.json`
-#: keep it refused: their file readers read such a file as empty.
+#: byte-order mark (`read_config_text`, `loads_user_json`), so a restore accepts the mark
+#: there too. `crons.json` and `ui-prefs.json` keep it refused: their file readers read such
+#: a file as empty. `hooks.json` is not listed: the restore parses it from its bytes, as the
+#: hook store does.
 _BOM_TOLERANT_JSON_OBJECTS: frozenset[str] = frozenset(
-    {"config.json", "config.local.json", "hooks.json", "notification_settings.json"}
+    {"config.json", "config.local.json", "notification_settings.json"}
 )
 
 
@@ -420,6 +588,7 @@ _CONFIG_SETTINGS_DOCUMENTS: frozenset[str] = frozenset(
         "hooks.json",
         "ui-prefs.json",
         "notification_settings.json",
+        "mcp.json",
     }
 )
 
@@ -473,6 +642,7 @@ _CORE_FILE_COMPONENTS: tuple[str, ...] = (
     "crons",
     "config",
     "notifications",
+    "dashboard",
     "security",
 )
 
@@ -487,6 +657,7 @@ _WHOLE_TREE_COMPONENTS: tuple[str, ...] = (
     "artifacts",
     "uploads",
     "members",
+    NAMED_WORKSPACES,
 )
 
 
@@ -565,8 +736,14 @@ def _mc_dir() -> Path:
     # module — not an undocumented KIROCREW_DIR, which would make snapshots
     # silently target the real home even when state was relocated.
     from kiro_crew.config.loader import config_dir
+    from kiro_crew.cron_service.store_location import LEGACY_CRONS_FILE, migrate_legacy_store
 
-    return config_dir()
+    home = config_dir()
+    # Every snapshot, restore, import and export reads the live cron store at its
+    # current path, so a home the gateway has not started on since the move is moved now.
+    if os.path.lexists(home / LEGACY_CRONS_FILE):
+        migrate_legacy_store(home)
+    return home
 
 
 def safe_tree_root(root: Path, *, what: str, home: Path | None = None) -> Path | None:

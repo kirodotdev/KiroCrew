@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.dashboard.handlers.cron_shared import (
     _app_caller,
     _audit_app_cron,
+    _cron_unreadable_response,
     _invalid_path_id_response,
     _redacted_grant_map,
     _refuse_foreign_app_job,
@@ -92,6 +93,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # module import order entirely.
     from kiro_crew.apps.cron_sdk import app_owner_name
     from kiro_crew.cron import (  # noqa: F811
+        CronStoreUnreadable,
         _job_tz,
         compute_next_run_ts,
         default_timezone_name,
@@ -101,7 +103,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
         job_zone_name,
     )
     from kiro_crew.cron_service.model import parked_by_its_run
-    from kiro_crew.cron_service.schedule import backoff_delaying_next_run
+    from kiro_crew.cron_service.schedule import backoff_delaying_next_run, never_fires
     from kiro_crew.dashboard.chat_utils_display import _redact_for_display
     from kiro_crew.host_timezone import published_host_timezone
     from kiro_crew.security.redaction_switch import always_scan, credential_pass_bypassed
@@ -128,6 +130,13 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # loop with the store read/hash. The hot per-connection status push and the
     # other mutation handlers keep using the cache-only list_jobs().
     jobs = await state.crons.list_jobs_async(include_disabled=True)
+    # An unreadable store loads as an empty list; answer the write routes'
+    # refusal so the page says so instead of showing no jobs. A missing
+    # file is not unreadable and still lists as empty.
+    try:
+        state.crons.raise_if_store_unreadable()
+    except CronStoreUnreadable as exc:
+        return _cron_unreadable_response(exc)
     # An app token reaches this list route, but like every per-job cron route
     # it sees only the jobs it created, judged by the same host-written
     # ``created_by`` ``app:<name>`` stamp ``_refuse_foreign_app_job`` reads.
@@ -149,8 +158,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     elif app:
         jobs = [j for j in jobs if app_owner_name(j.created_by) == app]
         _audit_app_cron(app, "crons.list", "allowed", f"jobs={len(jobs)}")
-    # A crewmate's goal check-ins are controlled only by its Goals tab switches,
-    # so neither the Schedule page nor a crewmate's Schedules tab lists them;
+    # A crewmate's goal check-ins are controlled only by its Proactive switches,
+    # so neither the Schedule page nor a crewmate's schedule list lists them;
     # the store still runs them. The stale-wake job is controlled only by its
     # Feature preview switch, so it is left out too. Only those: every other
     # managed job stays.
@@ -184,14 +193,16 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # row (each free-text field through both redaction passes) and encoding the
     # body took hundreds of milliseconds on the loop for a few hundred jobs with
     # long results, and the Schedule page reads this list often.
-    live = {
-        j.id: (
+    live = {}
+    for j in jobs:
+        running = state.crons.is_running(j.id)
+        live[j.id] = (
             state.has_slot(f"cron-{j.id}"),
-            state.crons.is_running(j.id),
+            running,
             state.crons.running_since(j.id),
+            # Only a claimed run can be waiting out its jitter.
+            state.crons.run_waiting_until(j.id) if running else None,
         )
-        for j in jobs
-    }
     # Copies, taken on the loop: a run or a mutator may write a job's fields
     # (or fill one of its lists and dicts) while the worker reads them.
     jobs = [_job_snapshot(j) for j in jobs]
@@ -265,6 +276,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # persistent session on a job the user set to ephemeral.
                 "persistent_session": j.persistent_session,
                 "new_chat_per_run": j.new_chat_per_run,
+                # Same reason: the edit form's switch would read "resume" and a
+                # save would turn a "fresh" job back.
+                "on_tab_close": j.on_tab_close,
                 # The edit form's auto-pause field reads it so a save shows the
                 # job's real limit; 0 means the job never auto-pauses.
                 "auto_pause_after_failures": j.auto_pause_after_failures,
@@ -291,6 +305,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "has_result": bool(j.last_result),
                 "has_slot": live[j.id][0],
                 "next_run_ts": compute_next_run_ts(j, now=now),
+                # A cron expression that matches no calendar date (`0 0 31 2 *`):
+                # saved as given, so the page says the job never runs.
+                "never_runs": never_fires(j.schedule),
                 # Why `next_run_ts` may sit later than the schedule says: a job
                 # that keeps failing with auto-pause off (or a raised limit) backs
                 # off, and compute_next_run_ts already returns the shifted time.
@@ -330,6 +347,9 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 "last_error": _result_text(j.last_error or "") or None,
                 "is_running": live[j.id][1],
                 "running_since": live[j.id][2],
+                # Epoch time a claimed run starts executing, while it waits out
+                # its jitter: `is_running` is true and nothing has run yet.
+                "waiting_until": live[j.id][3],
             }
             for j in jobs
         ]
@@ -368,6 +388,13 @@ def _get_cron_folders_lock() -> LoopBoundLock:
 async def api_cron_folders(request: web.Request) -> web.Response:
     """GET /api/cron-folders — list all cron folders."""
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_cron_folders_authoritative", True):
+        # A failed boot load left the list empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the list stands.
+        async with _get_cron_folders_lock():
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_cron_folders_if_unknown)
     # Serialize a shallow snapshot, not the live list: rename_cron_folder
     # mutates a folder dict's "name" in place, so encoding state._cron_folders
     # by reference could interleave with a concurrent rename and surface a torn
@@ -524,5 +551,6 @@ async def api_cron_folders_delete(request: web.Request) -> web.Response:
 
 
 # Every api_* handler in this module is an owner surface, so a private member's
-# internal call is refused before it runs.
-guard_owner_surface_routes(globals(), member_scoped=frozenset())
+# internal call is refused before it runs, and so is a dashboard session that is
+# neither the owner nor a teammate; an app token keeps its own job confinement.
+guard_owner_surface_routes(globals(), member_scoped=frozenset(), dashboard_owner_only=True)

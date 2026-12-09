@@ -103,6 +103,8 @@ class TestStreamProgress:
         assert slept == [wizard._PROGRESS_POLL_SECS] * 2
 
     def test_a_quiet_stretch_prints_the_elapsed_time(self, monkeypatch, capsys, slept):
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
         monkeypatch.setattr(ec2, "list_stack_events", lambda *_a: [])
         monkeypatch.setattr(wizard, "_now", mock.Mock(side_effect=[100, 110, 131, 140]))
         wizard._stream_progress(
@@ -124,19 +126,23 @@ class TestStreamProgress:
             "=== KiroCrew bootstrap starting Fri Nov 13 12:00:00 UTC 2026 ===",  # brand-ok
             "--- installing Node.js ---",
             "--- fetching + installing KiroCrew ---",  # brand-ok
+            # install.sh's step header, so the long install phase shows its sub-step.
+            "  [3/5] Build",
             "BOOTSTRAP FAILED: install.sh failed",
         ]
         noise = [
+            "  [1/5]Dependencies",
+            "  → Building frontend (website/)…",
             ".dist.next-29160-922f8f64/assets/heic-to-B9edJ3jv.js  3,150.90 kB │ gzip: 791.62 kB",
             "  git switch -",
             "Updating files:   6% (1616/26049)",
             "npm warn deprecated inflight@1.0.6: This module is not supported",
         ]
         # The second poll's markers sit under more than six raw lines, as on a real build.
-        polls = [[markers[0], noise[2], markers[1]], noise * 3 + [markers[2]] + noise * 3]
+        polls = [[markers[0], noise[2], markers[1]], noise * 3 + markers[2:4] + noise * 3]
         # install.sh's spinner rewrites one line with bare \r frames; a phase line can follow it.
         spinner = "\r  ⠋ Installing npm packages & building React app…\r"
-        polls[1].insert(len(noise), spinner + markers[3])
+        polls[1].insert(len(noise), spinner + markers[4])
 
         def run_on_this_host(instance_id, command, profile, region, **kwargs):
             with setup_log.open("a", encoding="utf-8") as fh:
@@ -160,7 +166,7 @@ class TestStreamProgress:
 
         out = capsys.readouterr().out
         box_lines = [ln.strip() for ln in out.splitlines() if "[box]" in ln]
-        assert sorted(box_lines) == sorted(f"[box] {m}" for m in markers)
+        assert sorted(box_lines) == sorted(f"[box] {m.strip()}" for m in markers)
         for raw in noise + [spinner]:
             assert raw.strip() not in out
         assert out.count("full log: /var/log/kirocrew-setup.log on the instance") == 1
@@ -210,12 +216,20 @@ class TestVerifyOperational:
     def _signed_out(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(login, "is_logged_in", lambda *_a, **_k: False)
         _floor_monkeypatch.setattr(login, "remote_identity_state", lambda *_a, **_k: "absent")
+        # A Windows capture gets ASCII; raising=False lets prove.py run this with ui.py reverted.
+        _floor_monkeypatch.setattr(ui, "_ASCII_ONLY", False, raising=False)
 
     def test_declining_the_sign_in_prompt_leaves_the_box_unsigned(self, monkeypatch):
         start = mock.Mock()
         monkeypatch.setattr(ui, "confirm", lambda *_a, **_k: False)
         monkeypatch.setattr(login, "start_device_login", start)
         assert wizard._verify_operational(*ARGS) == "unsigned"
+        start.assert_not_called()
+
+    def test_relogin_off_reports_unsigned_without_a_new_code(self, monkeypatch):
+        start = mock.Mock()
+        monkeypatch.setattr(login, "start_device_login", start)
+        assert wizard._verify_operational(*ARGS, assume_yes=True, relogin=False) == "unsigned"
         start.assert_not_called()
 
     def test_a_device_login_that_cannot_start_leaves_the_box_unsigned(self, monkeypatch, capsys):
@@ -255,7 +269,8 @@ class TestVerifyOperational:
         assert "Verification code: ABCD-1234" in out
         assert ("Signed in — new chats will work now." in out) is signed
         resume.assert_called_once_with(*ARGS, target=KiroLoginTarget())
-        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget())
+        wait.assert_called_once_with(*ARGS, target=KiroLoginTarget(), on_wait=mock.ANY)
+        wait.call_args.kwargs["on_wait"](90.0)  # the countdown callback runs
         prompt.close.assert_called_once_with()
 
 
@@ -273,7 +288,7 @@ def test_the_bootstrap_log_tail_is_best_effort(monkeypatch, outcome, expected):
     assert wizard._fetch_bootstrap_log(*ARGS) == expected
     args, kwargs = run.call_args
     assert (args[0], args[2:]) == ("i-0abc", ("dev", "us-east-1"))
-    assert "< /var/log/kirocrew-setup.log | grep -aE '^(=== |--- |BOOTSTRAP FAILED)'" in args[1]
+    assert "< /var/log/kirocrew-setup.log | grep -aE '^(=== |--- |BOOTSTRAP FAILED|" in args[1]
     assert kwargs == {"run_as": "root", "total_wait": 30}
 
 

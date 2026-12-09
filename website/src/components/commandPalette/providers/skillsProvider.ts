@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../../api/client'
 import { defaultAgentQuery } from '../../../api/defaultAgentQuery'
 import { i18nT } from '../../../i18n/t'
-import { unwrapSkills, type SkillsPayload } from '../../../lib/skillsPayload'
+import { isListOnlySkill, unwrapSkills, type SkillsPayload } from '../../../lib/skillsPayload'
 import { useAppSelector } from '../../../store'
 import { slotRowByKey } from '../../../store/slotIndex'
 import { fuzzyMatch, makeScoreThenNameComparator } from '../../../utils/fuzzyMatch'
@@ -28,7 +28,7 @@ import type { Result, ResourceProvider } from '../types'
  * ## Security (Input Validation)
  *
  * The provider only ever emits the plain token `$<name>` and routes it through
- * the existing chat-submit path (`setPendingInput` / `createSlot`). Server-side
+ * the existing chat-submit path (`keepInComposer` / `createSlot`). Server-side
  * `SkillsLoader.get_triggered_skills()` / `load_skill()` — guarded by
  * `_safe_name()` (rejects `..` / `\\`) and `validate_file_path()` — does the
  * allowlisted resolution. No filesystem path is built from user input here and
@@ -143,6 +143,7 @@ export function createSkillsProvider(deps: SkillsProviderDeps): ResourceProvider
         // The $-picker asks for consent on this row; the palette cannot, so it
         // does not offer a token that would be sent as literal text.
         if (s.source === 'kiro-workspace' && s.trusted === false) continue
+        if (isListOnlySkill(s)) continue
         if (seen.has(s.name)) continue
         seen.add(s.name)
         const title = s.name

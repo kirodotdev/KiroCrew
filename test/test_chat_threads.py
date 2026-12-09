@@ -13,7 +13,6 @@ import json
 import os
 import pathlib
 import threading
-import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,7 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from redaction_structured_cases import github_classic
 
-from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat
+from kiro_crew import history_projection, name_grant, pinned_fs, platform_compat, session_directive
 from kiro_crew.acp_backends import ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_threads, ws
@@ -397,7 +396,9 @@ async def test_a_chat_replaced_between_lookup_and_write_is_refused(tmp_path, mon
         rows = await real_transcript(state_, slot_)
         assert log.delete_session(key)
         log.append(key, "user", "a new chat under the same key")
-        log.update_metadata(key, {"created_at": "2026-09-22T08:00:00+00:00"})
+        await asyncio.to_thread(
+            log.update_metadata, key, {"created_at": "2026-09-22T08:00:00+00:00"}
+        )
         return rows
 
     monkeypatch.setattr(chat_threads, "_transcript", _replace_then_lookup)
@@ -1473,6 +1474,68 @@ async def test_turn_without_tools_uses_reject_all_and_the_no_tools_boundary(tmp_
 
 
 @pytest.mark.asyncio
+async def test_a_thread_reply_drops_a_quoted_directive_marker_line(tmp_path, monkeypatch):
+    """A REJECT_ALL thread runs the slot's own spec, which can pre-grant a directive
+    tool, so the reply may quote its marker line: protocol, kept out of the reply."""
+    quoted = session_directive.encode("autonudge_stop", {"reason": "done"}, "Stop REQUESTED.")
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    _arm_turn(state, monkeypatch, answer=f"Result:\n{quoted}\nDone.", backend="other-harness")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    await _run_thread_turn(
+        state, slot, mid, "run-1", "hi", _parent(), [], f"{slot.key}:{mid}", _identity(state, slot)
+    )
+    assert _finals(events)[-1]["content"] == "Result:\nStop REQUESTED.\nDone."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["closed", "closed-no-folder", "archived"])
+async def test_a_reply_starting_after_its_bot_workers_close_starts_no_session(
+    tmp_path, monkeypatch, how
+):
+    """Sent while the chat was open, started once it was closed.
+
+    The close's cleanup may have removed the worktree the project names, and
+    settling for the closed slot would make it again with nothing to clean it up:
+    the reply starts no session, ends on one final note, and frees the thread. A
+    worker with no folder of its own loses nothing on a close, and an idle archive
+    removes nothing, so there the reply is answered as usual.
+    """
+    from kiro_crew.dashboard import crewmate_worktree_scope as scope
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    state = _make_state(tmp_path)
+    events = _capture_broadcasts(state)
+    slot, mid = _member_slot(state)
+    slot.agent = MATE_WORKER_AGENT
+    calls = _arm_turn(state, monkeypatch, answer="answered")
+    assert _seed_reply(state, slot, mid, "user", "hi") == "ok"
+    flight = f"{slot.key}:{mid}"
+    chat_threads._in_flight.add(flight)
+    identity = _identity(state, slot)
+    monkeypatch.setattr(scope, "_worker_has_own_folder", lambda *_args: how == "closed")
+    reply = asyncio.create_task(
+        _run_thread_turn(state, slot, mid, "run-1", "hi", _parent(), [], flight, identity)
+    )
+    state._slots.pop(slot.key)  # the close, before the reply's body runs, as close_slot pops it
+    if how == "archived":
+        scope.note_worker_exit(state, slot)
+    else:
+        place = scope.reserve_worker_cleanup(state, slot)
+        scope.release_closed_worker(state, slot, f"dashboard:{slot.key}", place)
+
+    await asyncio.wait_for(reply, 60)
+
+    answers = [f["content"] for f in _finals(events)]
+    if how == "closed":
+        assert calls == [] and answers == [chat_threads._CLOSED_WORKER_FALLBACK]
+    else:
+        assert calls and chat_threads._CLOSED_WORKER_FALLBACK not in answers
+    assert flight not in chat_threads._in_flight
+
+
+@pytest.mark.asyncio
 async def test_a_claude_turn_runs_read_only_on_a_confined_session(tmp_path, monkeypatch):
     """On claude the thread gets the Side Chat's claude shape: the base agent's
     session requested with ``side_read_only``, READ_ONLY, and a boundary that
@@ -1809,8 +1872,14 @@ async def test_a_cancel_landing_on_the_committed_answer_writes_no_interruption_r
 
     def _cancel_then_commit(*args, **kwargs):
         # From the worker thread: cancel the awaiting task, then commit anyway.
-        loop.call_soon_threadsafe(holder["task"].cancel)
-        time.sleep(0.05)
+        cancelled = threading.Event()
+
+        def _cancel() -> None:
+            holder["task"].cancel()
+            cancelled.set()
+
+        loop.call_soon_threadsafe(_cancel)
+        assert cancelled.wait(30), "the loop never ran the cancel"
         return real_append(*args, **kwargs)
 
     monkeypatch.setattr(log, "append_thread_reply", _cancel_then_commit)

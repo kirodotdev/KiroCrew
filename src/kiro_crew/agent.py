@@ -98,6 +98,7 @@ from kiro_crew.agent_parts.shared_home import (
     _PROVENANCE_SPEC_CAP_BYTES,
     _PROVENANCE_TOTAL_BUDGET_BYTES,
     _audit_allowed_shared_write,
+    _damaged_spec_declined_hint,
     _decline_shared_agent_home,
     _declined_home_warned,
     _existing_specs_are_mine,
@@ -176,6 +177,7 @@ from kiro_crew.agent_parts.spec_lookup import (
     _spec_path_is_safe,
     _spec_path_shape_refusal,
     agent_spec_path,
+    is_installed_agents_dir,
     markdown_spec_for_agent,
     session_agent_spec_path,
 )
@@ -183,6 +185,7 @@ from kiro_crew.agent_parts.spec_prompts import (
     _CONDUCTOR_PATROL_REPLY,
     _CONDUCTOR_PROMPT_SECTIONS,
     _CONDUCTOR_SYSTEM_PROMPT,
+    _CONDUCTOR_THREAD_REPLY,
     _CONDUCTOR_WORK_LEDGER_PROTOCOL,
     _DASHBOARD_MANAGER_SYSTEM_PROMPT,
     _DEPENDENT_CALLS_RULE,
@@ -213,6 +216,7 @@ from kiro_crew.agent_parts.spec_rebuild import (
     _install_heartbeat_agent,
     _invalidate_projection_if_answer_moved,
     _lineage_unreadable_refusal,
+    _mcp_sources_read,
     _pending_projection_warned_generation,
     _profile_watch_generation,
     _profile_watch_retry_at,
@@ -220,6 +224,7 @@ from kiro_crew.agent_parts.spec_rebuild import (
     _rebuild_answer_generation,
     _rebuild_incomplete,
     _reproject_holding_the_lock,
+    _set_aside_damaged_main_spec,
     _spec_unresolvable_refusal,
     _stem_claimant_fork,
     _tracks_rebuild_outcome,
@@ -253,6 +258,7 @@ from kiro_crew.agent_parts.spec_unreadable import (
 )
 from kiro_crew.agent_parts.spec_upgrades import (
     _claim_propagated_model,
+    _global_agent_model,
     _hooks_sanitized_mtimes,
     _load_existing_config,
     _read_existing_spec,
@@ -280,6 +286,8 @@ from kiro_crew.config.paths import (
     ambient_agents_dir,
     isolated_agents_dir,
     kiro_agents_dir,
+    kiro_home,
+    project_agents_dir,
     shared_kiro_agents_writable,
 )
 from kiro_crew.env import (
@@ -408,6 +416,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _merge_kiro_hooks,
         _parse_hook_script_headers,
         _resolved_hook_command,
+        _spec_hook_script,
         _validate_hook_command,
         hook_documents_suppressed_commands,
         hook_documents_to_object_form,
@@ -462,6 +471,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _SOURCE_OWNED_MCP_KEYS,
         MCP_PATH_HINT,
         _app_owned_mcp_keys,
+        _app_owned_mcp_server_apps,
         _collect_app_mcp_servers,
         _declares_server,
         _extra_mcp_scope_globals,
@@ -479,7 +489,9 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         mcp_entry_is_muted,
         record_derived,
         recorded_source,
+        seed_edition_servers,
         source_view,
+        user_mcp_files,
         warn_invalid_disabled,
         withheld_servers_now_routed,
         without_marker,
@@ -606,7 +618,20 @@ class SharedAgentHomeRefused(OSError):
     """
 
 
-_KIRO_MCP_JSON = Path.home() / ".kiro" / "settings" / "mcp.json"
+# kiro-cli's own global MCP file, under ``KIRO_HOME`` when that is set, as
+# kiro-cli and the gateway's rewriter read it. An override hook read through
+# :func:`_kiro_mcp_json`, never a path resolved at import time
+# (``test_lazy_data_home_paths``); tests patch the hook.
+_KIRO_MCP_JSON: Path | None = None
+
+
+def _kiro_mcp_json() -> Path:
+    """kiro-cli's global ``settings/mcp.json``: the override hook, else under ``kiro_home()``."""
+    if _KIRO_MCP_JSON is not None:
+        return _KIRO_MCP_JSON
+    return kiro_home() / "settings" / "mcp.json"
+
+
 # Well-known Claude Code global MCP config. The core does not read this at
 # rebuild/discovery/apply time (OSS is Kiro-only); a companion contributes it as
 # a scope via the extra_mcp_scopes() CPP seam. Retained as the canonical path
@@ -994,6 +1019,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_infer_hook_event",
         "_autoimport_kiro_hooks",
         "_merge_kiro_hooks",
+        "_spec_hook_script",
         "_apply_user_kiro_hooks",
         "is_unc_shape",
         "unc_probe_allowed",
@@ -1062,6 +1088,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_extra_mcp_scope_globals",
         "_collect_app_mcp_servers",
         "_app_owned_mcp_keys",
+        "_app_owned_mcp_server_apps",
         "_declares_server",
         "_SOURCE_OWNED_MCP_KEYS",
         "_merge_source_owned",
@@ -1079,7 +1106,9 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "mcp_entry_is_muted",
         "record_derived",
         "recorded_source",
+        "seed_edition_servers",
         "source_view",
+        "user_mcp_files",
         "warn_invalid_disabled",
         "withheld_servers_now_routed",
         "without_marker",
@@ -1392,7 +1421,7 @@ def _refresh_dynamic_fields(
     # Imported lazily: config.loader imports this module, so a top-level import
     # would close the cycle. Warm by the time this runs (importing agent pulls
     # config.loader in), so the lookup costs nothing on the caller's thread.
-    from kiro_crew.config.loader import DEFAULT_MODEL, coerce_config_field, normalize_agent_model
+    from kiro_crew.config.loader import DEFAULT_MODEL
 
     # Default-model tracking: when the model is managed (not an explicit user
     # pick), re-sync it from the shipped defaults.json so a default bump reaches
@@ -1422,11 +1451,11 @@ def _refresh_dynamic_fields(
         shipped_model = (_load_json(_shipped_defaults()) or {}).get("model")
         config["model"] = shipped_model or DEFAULT_MODEL
 
-    # config.json agent.model is the user-facing authority (kirocrew config set
-    # agent.model). An explicit pick (not the "auto" sentinel) is propagated into
-    # the agent file so kiro-cli's --agent startup load matches it; otherwise the
-    # stale agent-file model shadows config.json and session/set_model loses the
-    # startup race. "auto" defers to managed/shipped resolution above.
+    # The global agent.model, config.local.json merged over config.json, is the
+    # user-facing authority. An explicit pick (not the "auto" sentinel) is
+    # propagated into the agent file so kiro-cli's --agent startup load matches it;
+    # otherwise the stale agent-file model shadows it and session/set_model loses
+    # the startup race. "auto" defers to managed/shipped resolution above.
     #
     # Read through normalize_agent_model, the resolver's own chokepoint for
     # hand-edited values: it collapses "auto", surrounding whitespace and any
@@ -1435,7 +1464,7 @@ def _refresh_dynamic_fields(
     # (` auto `, an int) from reaching a spec kiro-cli validates with
     # deny_unknown_fields — a spec it rejects wholesale, silently falling back to
     # the default agent.
-    mc_model = normalize_agent_model(coerce_config_field(mc_cfg, "agent", dict, {}).get("model"))
+    mc_model = _global_agent_model()
     if mc_model and not fork:
         config["model"] = mc_model
 

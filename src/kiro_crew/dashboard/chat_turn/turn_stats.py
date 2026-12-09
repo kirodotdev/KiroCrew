@@ -18,6 +18,7 @@ from kiro_crew.dashboard.cache_rewrite import (
     note_turn_cache,
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.cron_run_ending import record_continue_finished_run
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.llm_helpers import (
@@ -26,6 +27,7 @@ from kiro_crew.llm_helpers import (
     provider_active_model,
     usage_has_billing,
 )
+from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.metrics.events import TURN_TIMEOUT_CAUSE, emit_counter
 from kiro_crew.metrics.harness import HARNESS_UNKNOWN, harness_of
 from kiro_crew.metrics.turns import emit_turn_duration, emit_turn_usage, turn_outcome
@@ -69,10 +71,15 @@ if TYPE_CHECKING:
         _keep_background_open,
         _native_subagent_close_all,
     )
-    from kiro_crew.dashboard.chat_turn.stop_recovery import _stale_replay_vetoed
+    from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
+    from kiro_crew.dashboard.chat_turn.stop_recovery import (
+        _stale_replay_vetoed,
+        _stop_vetoes_stall_recovery,
+    )
     from kiro_crew.dashboard.chat_turn.tool_rows import _MAX_TCID_SOURCES
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed, _wt_collect
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_full_reply_text
 
 
 def _last_reply_row(
@@ -241,6 +248,7 @@ def _attach_turn_stats(
     retries: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
+    first_event_ms: int = 0,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -261,6 +269,9 @@ def _attach_turn_stats(
     is the whole of what can be said truthfully. ``ttft_ms`` is the turn's
     dispatch to first broadcast output latency (``_FirstVisibleClock``; queue
     wait excluded), stored so it is readable without telemetry on.
+    ``first_event_ms`` is the prompt stream's open to its first event of any
+    kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
+    wait before the prompt went out and the wait for the model.
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -287,12 +298,19 @@ def _attach_turn_stats(
         return False
     if ttft_ms > 0:
         stats["ttft_ms"] = int(ttft_ms)
+    if first_event_ms > 0:
+        stats["first_event_ms"] = int(first_event_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
     if row is None:
         return False
     row.setdefault("meta", {})["turn_stats"] = stats
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard.engine_subagent_record import attach_engine_record
+
+    # The turn's engine sub-agents, recorded on the row its footer went on.
+    attach_engine_record(slot, row)
     return True
 
 
@@ -309,6 +327,8 @@ class _FirstVisibleClock:
     redactors can withhold a whole first chunk until a later chunk or a flush,
     so the receipt time would understate what the user waited. ``t0`` None
     (a synthetic or nested prompt) never measures, leaving ``ms`` at 0.
+    The runner starts a second one at the prompt stream's open and stops it at
+    the stream's first event, for ``first_event_ms``.
     ``clock`` must be the same clock ``t0`` was read from.
     """
 
@@ -475,15 +495,14 @@ def _merge_cards_reached_the_model(turn: _ChatTurn) -> bool:
     finally's reset kills a runtime that may still be answering, and the
     reloaded session may lack the prompt. The card is delivered again
     rather than lost. The kept-prompt clause is the Kiro contract, so it
-    counts only on kiro-cli and KAS (which runs the Kiro CLI pick); any other
-    harness consumes a card only on a landed turn, so a wrong guess there
-    repeats the card.
+    counts only where the harness has ``keeps_prompt_on_unlanded_turn``
+    (kiro-cli and KAS); any other harness consumes a card only on a landed
+    turn, so a wrong guess there repeats the card.
     """
-    provider = getattr(turn, "client", None)
-    on_kiro = any(getattr(provider, n, None) is True for n in ("is_kiro_backend", "is_kas_backend"))
+    keeps_prompt = capabilities_of(getattr(turn, "client", None)).keeps_prompt_on_unlanded_turn
     return (
         (turn._turn_lands and not turn._empty_verdict_left_prompt_unanswered)
-        or (on_kiro and _kiro_cli_kept_the_prompt(turn))
+        or (keeps_prompt and _kiro_cli_kept_the_prompt(turn))
     ) and not _native_session_lacks_the_prompt(turn)
 
 
@@ -865,8 +884,8 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # turn that is actually re-driven in place, so a stall takes the
     # terminal stall_exhausted label when its 3-attempt budget is
     # already spent ("Session stuck") OR when it is a NESTED turn
-    # (depth > 0) or a stale replay the person's newer intent vetoes,
-    # which those branches never re-queue — it dies
+    # (depth > 0), a stale replay the person's newer intent vetoes or a
+    # stall the person stopped, which those branches never re-queue — it dies
     # with "please retry", a user-visible fault that must reach
     # fault_rate. Only this surface maintains such a budget; every
     # other surface's outcome comes from its stop reason alone.
@@ -881,7 +900,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
-        _turn_exhausted = _prompt_depth > 0 or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+        _turn_exhausted = (
+            _prompt_depth > 0
+            or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+            or _stop_vetoes_stall_recovery(turn)
+        )
     else:
         _turn_exhausted = False
     # Model + provider for the row AND the metric attributes, resolved
@@ -966,6 +989,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         _crew_model = provider_active_model(client)
     elif _deferred_model_pick:
         _crew_model = _turn_model or provider_active_model(client)
+    elif slot.model_withheld is True:
+        # The session withheld the pin at spawn and runs on the backend default;
+        # the pin is kept only for a re-upgrade (``_settle_session_model``), so
+        # the row bills what served, as the cron path blanks a refused pin.
+        _crew_model = provider_active_model(client)
     else:
         _crew_model = slot.model
     _record_model = engine_attributed_model(_crew_model, client)
@@ -1191,7 +1219,9 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # (which do not receive the event) can tell a turn that really
     # finished from one cut short by a timeout, cancel or stall.
     slot._last_stop_reason = _stop_reason or ""
-    if _stop_reason == STOP_REASON_TOOL_STALL:
+    # A stale-recover end names the stalled call when the stall's cancel went
+    # unanswered; a stale probe's names none and leaves these empty.
+    if _stop_reason in (STOP_REASON_TOOL_STALL, STOP_REASON_STALE_RECOVER):
         _stall_tool_title = event.title
         turn._stall_tool_title = _stall_tool_title
         _stall_command = event.tool_input
@@ -1276,6 +1306,12 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
             # revokes them and the completion is delivered. A recovery this
             # turn re-queues is its own claim, so it never confirms these.
             note_turn_landed(state.sessions, session_key)
+            # The whole reply (_answer_text keeps only the segment after the last
+            # tool call), without control notices or steering acks.
+            _whole_answer = strip_steering_markers(
+                _answer_text_only(_turn_full_reply_text(turn)[0], turn._compaction_notice_chunks)
+            )
+            record_continue_finished_run(state, session_key, slot.messages, _whole_answer)
         # Per-interaction telemetry (PlatformContext seam) — shared helper so
         # the payload shape and model reflection cannot drift across surfaces.
         record_interaction_event(client, session_key, "dashboard")
@@ -1403,7 +1439,9 @@ async def _persist_abnormal_turn_usage(
         if not usage_has_billing(usage):
             return False
         _provider_name = capabilities_of(client).provider_seam
-        _record_model = read_turn_model(client) or slot.model
+        # A pin the session withheld never ran (see ``_on_complete``).
+        _pin = "" if slot.model_withheld is True else slot.model
+        _record_model = read_turn_model(client) or _pin
         _ctx_used, _ctx_window = read_context_tokens(client)
         await persist_token_record_async(
             slot.key,

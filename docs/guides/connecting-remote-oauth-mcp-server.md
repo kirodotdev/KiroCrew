@@ -43,6 +43,11 @@ precedence (highest wins for a same-named server; different names are additive):
 | 2 | workspace `.kiro/settings/mcp.json` | you |
 | 3 (lowest) | global `~/.kiro/settings/mcp.json` | you |
 
+A server in the workspace `.kiro/settings/mcp.json` starts only after you allow
+it in that folder: the chat holds it back and shows an **Allow** card first
+(see [../architecture/mcp.md](../architecture/mcp.md), "A folder's own MCP
+servers wait for the person").
+
 At render time the gateway **merges the Kiro global into the agent file**, so
 the agent file is the superset kiro-cli actually loads — see
 [../architecture/mcp.md](../architecture/mcp.md) ("Config file hierarchy" and
@@ -138,17 +143,18 @@ Once the agent can see the entry, the next session start runs OAuth for it.
 ## Authenticate it
 
 With the server configured and granted, **start a session** — that is the whole
-trigger. kiro-cli connects to the server, is met with a `401`, and runs OAuth
-itself
+trigger. The harness (kiro-cli, or the KAS engine on the default KAS backend)
+connects to the server, is met with a `401`, and runs OAuth itself
 ([../architecture/design-notes/mcp-oauth-ownership.md](../architecture/design-notes/mcp-oauth-ownership.md),
-"Path A"). There is no command to type: kiro-cli owns the OAuth chain end to
+"Path A"). There is no command to type: the harness owns the OAuth chain end to
 end, and Kiro Crew's only view of it is the one-directional `_kiro.dev/*`
 notifications.
 
 **The authorization URL is never printed into the transcript as text**, so a
 session that comes up with no visible mention of the server is not a silent
 failure. kiro-cli hands the URL to Kiro Crew over the ACP notification
-`_kiro.dev/mcp/oauth_request`
+`_kiro.dev/mcp/oauth_request` (KAS sends `_kiro/openExternalUrl`, which Kiro
+Crew maps to the same request)
 ([../reference/kiro-cli/acp.md](../reference/kiro-cli/acp.md), "MCP server
 events"), and Kiro Crew renders it as an **inline banner** in chat — a lock
 icon, `miro requires authentication.`, and an **Authorize** link that opens the
@@ -216,6 +222,18 @@ notice that stays at the top of the chat. A server at the url of a vendor that h
 not admitted Kiro yet (Figma, Canva, Dropbox and Square, which the Connections page
 hides) reads **Sign-in unavailable** on Kiro Agent too, with a line naming the
 vendor, unless its `oauth` block names a `clientId` of your own.
+
+On Kiro Agent, an `oauth` block may also set `mode` (`"browser"`, `"enterprise"`,
+`"auto"` or `"client-credentials"`) and `issuer`, and the engine uses them when
+its version takes them: `enterprise` and `auto` from engine 0.66.109,
+`client-credentials` and `issuer` from 0.66.149. An older engine gets the block
+without them and signs in as before. A `client-credentials` server needs
+`clientId` and `issuer`, and its client secret in `clientSecret`, which reaches an
+engine that takes client secrets. When the engine reports that the server has no
+secret, a chat says so. An `enterprise` or
+`auto` server waits for your organization's sign-in, which a Kiro Crew chat
+cannot start yet; the chat says so, and removing `mode` signs in to the server
+directly.
 
 ## Complete the browser flow and select a team/tenant
 

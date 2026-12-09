@@ -7,12 +7,14 @@ import os
 import sys
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from kiro_crew import home_path_rewrite, portability
 from kiro_crew.config.loader_locations import normalize_workspace_path, workspace_root
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.home_path_rewrite import PathRewrite, map_home_path
 from kiro_crew.portability import apply_import_zip, create_export_zip
 
@@ -494,6 +496,26 @@ def test_staged_read_rejects_nonregular_files(tmp_path, kind):
     assert path.exists()
 
 
+def test_an_unknown_home_here_looks_at_no_path_the_archive_names(tmp_path, monkeypatch):
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    (staged / "MANIFEST.json").write_text(json.dumps({"user": "x"}), encoding="utf-8")
+    (staged / "workspace_dir").write_text("//share-host/share/x/pkg\n", encoding="utf-8")
+    monkeypatch.setattr(portability, "this_home", lambda: None)
+    looked_up = []
+
+    def exists(path):
+        looked_up.append(os.fspath(path))
+        return False
+
+    fake_path = SimpleNamespace(**{**vars(os.path), "exists": exists})
+    fake_os = SimpleNamespace(**{**vars(os), "path": fake_path})
+    monkeypatch.setattr(home_path_rewrite, "os", fake_os)
+
+    assert portability._move_home_paths(staged, {}) == frozenset()
+    assert looked_up == []
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Home relocation is POSIX-only")
 @pytest.mark.parametrize("exists_here", [False, True])
 @pytest.mark.parametrize("named", [False, True])
@@ -558,13 +580,14 @@ def test_import_extraction_is_gateway_private(homes, tmp_path, monkeypatch, mode
 def test_replace_from_private_staging_still_restores_crons(homes, tmp_path, monkeypatch):
     """The sensitive-file strip judges members as before; the private leaf drops none."""
     old_home, _new_home, _ = homes
-    (old_home / ".kiro" / "crew" / "crons.json").write_text(
+    (old_home / ".kiro" / "crew" / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (old_home / ".kiro" / "crew" / _CRONS_FILE).write_text(
         json.dumps({"jobs": []}), encoding="utf-8"
     )
 
     target, _summary = _export_then_import(homes, tmp_path, monkeypatch, "replace")
 
-    assert json.loads((target / "crons.json").read_text(encoding="utf-8")) == {"jobs": []}
+    assert json.loads((target / _CRONS_FILE).read_text(encoding="utf-8")) == {"jobs": []}
 
 
 @pytest.mark.parametrize("name", ["workspace_dir", "project_dir"])

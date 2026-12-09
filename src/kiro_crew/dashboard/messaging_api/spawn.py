@@ -169,55 +169,12 @@ def _backend_name(backend: str) -> str:
 async def _failover_backend(
     raw: str, verdict: str, available: list[str]
 ) -> tuple[str | None, tuple[str, ...]]:
-    """Walk ``agent.acp_failover``'s chain from *raw* to a member that can start.
+    """Walk ``agent.acp_failover``'s chain from *raw* to a member that can start
+    (:func:`kiro_crew.acp_failover_chain.failover_successor`, shared with the
+    run-time hop)."""
+    from kiro_crew.acp_failover_chain import failover_successor
 
-    Returns ``(backend id, ())`` on a hop, else ``(None, tried)`` where *tried* is
-    the chain members the walk tried and found unable to start, in order, so the
-    refusal names only what it checked: empty when the policy did not apply or
-    *raw* is the chain's last member. The walk advances by index, never revisits a member, and stops
-    after ``len(chain)`` hops. Chain names are config spelling, read through
-    ``backend_from_stored`` (``"kiro"`` is Kiro's ``""``). A member outside
-    *available* is never started: *available* is this spawn's fresh,
-    governance-narrowed probe, so a member a ceiling denied since the block was
-    written is not even probed. The config read is ``KiroCrewConfig.load``'s
-    fingerprint-checked cache, not a re-parse of ``config.json``.
-    """
-    from kiro_crew.acp_backends import backend_from_stored
-    from kiro_crew.acp_failover import failover_policy, next_failover_backend
-    from kiro_crew.config import KiroCrewConfig
-
-    policy = failover_policy((await asyncio.to_thread(KiroCrewConfig.load)).agent.acp_failover)
-    if not policy.enabled or raw not in policy.chain or verdict not in policy.triggers:
-        return None, ()
-    current, seen = raw, {raw}
-    tried: list[str] = []
-    for _ in range(len(policy.chain)):
-        nxt = next_failover_backend(
-            current=current, chain=policy.chain, triggers=policy.triggers, verdict=verdict
-        )
-        if nxt is None or nxt in seen:
-            break
-        seen.add(nxt)
-        candidate = backend_from_stored(nxt)
-        if isinstance(candidate, str) and candidate in available:
-            if not _lts_kiro_successor(candidate):
-                return candidate, ()
-        tried.append(nxt)
-        current = nxt
-    return None, tuple(tried)
-
-
-def _lts_kiro_successor(backend: str) -> bool:
-    """Whether *backend* is the Kiro CLI harness offered as an AUTOMATIC successor in an
-    LTS build, which never takes one (RFC D6).
-
-    The Kiro CLI harness is being retired, so an LTS build runs it only as an
-    explicit pick the policy allows, never as a failover target. ``False`` in ``oss``.
-    """
-    from kiro_crew import edition
-    from kiro_crew.acp_backends import ACP_BACKEND_KIRO
-
-    return edition.is_lts() and backend == ACP_BACKEND_KIRO
+    return await failover_successor(raw, verdict, available)
 
 
 def _chain_note(tried: tuple[str, ...]) -> str:
@@ -244,7 +201,7 @@ def _inherited_backend_name(parent_session: object, *, member: bool) -> str:
 
 
 def _kiro_cli_pick(backend: str | None, available: list[str]) -> str | None:
-    """*backend*, moved onto KAS where a Kiro CLI pick runs there (one rule for every
+    """*backend*, moved onto KAS where a Bot's Kiro CLI pin runs there (one rule for every
     requested backend: :func:`~kiro_crew.agent_sdk.backends.requested_kiro_pick`)."""
     from kiro_crew.agent_sdk.backends import requested_kiro_pick
 
@@ -272,7 +229,8 @@ async def _requested_backend(
     an agent's retry picks a backend that works.
     """
     from kiro_crew.acp_backends import POLICY_ID_BY_BACKEND, selectable_backend_values
-    from kiro_crew.agent_sdk.backend_install import MISSING, probe_backend
+    from kiro_crew.acp_failover_chain import can_start
+    from kiro_crew.agent_sdk.backend_install import probe_backend
 
     if raw is None or raw == "":
         return None, None, None
@@ -282,9 +240,7 @@ async def _requested_backend(
     states = await asyncio.to_thread(lambda: {b: probe_backend(b) for b in selectable})
     # Installed after the gateway started (``restart_required``): the gateway
     # still holds the cached absence, so a start now would fail like a missing one.
-    available = [
-        b for b in selectable if states[b].installed != MISSING and not states[b].restart_required
-    ]
+    available = [b for b in selectable if can_start(states[b])]
     names = sorted(POLICY_ID_BY_BACKEND.get(b, b) for b in available)
     backend = by_name.get(raw) if isinstance(raw, str) else None
     backend = _kiro_cli_pick(backend, available)
@@ -348,6 +304,7 @@ async def _requested_backend(
                 "backends": names,
                 # "" when the probe names no installer for this backend.
                 "install_command": state.install_command,
+                "install_instructions": state.install_instructions,
                 "failover_chain": list(tried),
             },
             status=400,
@@ -549,6 +506,57 @@ def _app_token_spawn_refusal(
     return _app_token_parent_refusal(request, parent_session, "spawn.create")
 
 
+def _granted_approval_mode(
+    request: web.Request, state: Any, parent_session: str, asked: str
+) -> str:
+    """The approval mode the run is admitted with: *asked*, or ``""`` when it would
+    approve more than the caller's own session already does.
+
+    ``"auto"`` approves every tool call of the run, so it is kept only where it was
+    already chosen: the owner's own dashboard request, an app token (its run is held
+    to the app's own agents, as for the App Kit SDK), a parent session that is
+    trusted, a scheduled job set to auto (the mode its ``spawn_run`` forwards), or a
+    sub-agent that itself runs auto. The internal secret shows only that the caller
+    runs on this machine, so an internal caller with no session keeps nothing; the
+    manager still applies the global ``agent.approval_mode`` to a run with no parent.
+    The parent named here was matched to the caller's own session by
+    ``internal_memory_scope`` before this runs. ``""`` never approves more than the
+    session, so it is the safe answer when a check cannot be read.
+    """
+    if asked != "auto":
+        return asked
+    if request.get("internal_auth") is not True and (
+        request.get("app") == "" or _app_token_caller(request)
+    ):
+        return asked
+    from kiro_crew.cron import cron_job_id_from_session_key
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+    from kiro_crew.subagent_manager.turn_session import approval_policy_of
+
+    manager = state.subagents
+    try:
+        if parent_session and approval_policy_of(manager, parent_session) == "auto":
+            return asked
+        job_id = cron_job_id_from_session_key(parent_session)
+        get_job = getattr(getattr(state, "crons", None), "get_job", None)
+        job = get_job(job_id) if job_id and callable(get_job) else None
+        if job is not None and effective_job_approval_mode(job.approval_mode) == "auto":
+            return asked
+        if parent_session.startswith("subagent:"):
+            run = manager.get(parent_session.removeprefix("subagent:"))
+            if run is not None and not run.done and run.approval_mode == "auto":
+                return asked
+    except Exception:  # noqa: BLE001 - an unreadable grant keeps the session's own mode
+        pass
+    _record_isolation_denial(
+        "internal",
+        "spawn.approval_mode",
+        f"parent_session={parent_session}" if parent_session else "parent_session=",
+        "approval_mode 'auto' is not granted to this caller; the run keeps its session's mode",
+    )
+    return ""
+
+
 async def api_spawn(request: web.Request) -> web.Response:
     """POST /api/spawn — spawn a subagent.
 
@@ -670,11 +678,12 @@ async def api_spawn(request: web.Request) -> web.Response:
     # (docs/decisions/, "a silent parent's sub-agent completions never ring
     # the bell").
     #
-    # Security: this endpoint requires X-Internal-Secret (internal_paths
-    # in server.py), so only local MCP server processes can call it.
+    # The internal secret admits any local process, so ``auto`` is kept only where
+    # the caller's own session already has it (``_granted_approval_mode``).
     approval_mode = body.get("approval_mode", "")
     if approval_mode not in ("", "auto"):
         return web.json_response({"error": "approval_mode must be '' or 'auto'"}, status=400)
+    approval_mode = _granted_approval_mode(request, state, parent_session, approval_mode)
     silent = body.get("silent", False)
     if not isinstance(silent, bool):
         silent = str(silent).lower() in ("true", "1", "yes")
@@ -744,9 +753,16 @@ async def api_spawn(request: web.Request) -> web.Response:
             )
             dispatched = parent_spawn_policy[0]
             if parent_execution is not None and dispatched != parent_execution.template_id:
+                from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
                 # The child inherits the agent this fire runs, as the record path does;
-                # member, store and mode stay the scheduler's.
-                parent_execution = replace(parent_execution, template_id=dispatched)
+                # member, store and mode stay the scheduler's. A Bot's worker is the
+                # template selection its fire wrote, as a worker its thread opens is.
+                parent_execution = (
+                    parent_execution.with_template(dispatched, dispatched)
+                    if dispatched == MATE_WORKER_AGENT
+                    else replace(parent_execution, template_id=dispatched)
+                )
         if parent_execution is None and parent_session and not agent:
             # A parent with no execution record yet (a channel conversation whose
             # first turn is not saved) hands its child its live selection, as
@@ -810,6 +826,25 @@ async def api_spawn(request: web.Request) -> web.Response:
         if withheld:
             lean_note = f"lean context: withheld {', '.join(withheld)}"
             light_note = "; ".join(part for part in (light_note, lean_note) if part)
+    # ``memory_default`` is sent only by the model's spawn tools, for a call that
+    # left include_memory unset; ``agent.subagent_memory`` then decides. A person's
+    # spawn and a crew delegation never carry it, so they keep memory as before.
+    memory_shadow = False
+    if (
+        body.get("memory_default") is True
+        and not crew
+        and cleaned.get("include_memory", True) is not False
+    ):
+        from kiro_crew.context_assembly.inclusion import (
+            CHILD_MEMORY_SHADOW,
+            CHILD_MEMORY_WITHHOLD,
+            child_memory_mode,
+        )
+
+        memory_mode = child_memory_mode()
+        if memory_mode == CHILD_MEMORY_WITHHOLD:
+            cleaned["include_memory"] = False
+        memory_shadow = memory_mode == CHILD_MEMORY_SHADOW
     can_work = parent_work_supported(state, parent_session)
     # Batch/wave identity (transport-layer params from spawn_run MCP, like
     # approval_mode/silent above): validated inline, bounded, never LLM-schema.
@@ -904,6 +939,8 @@ async def api_spawn(request: web.Request) -> web.Response:
             include_memory=cleaned.get("include_memory", True) is not False,
             include_lessons=cleaned.get("include_lessons", True) is not False,
             include_project=cleaned.get("include_project", True) is not False,
+            # Only when set, so every other spawn passes exactly what it did before.
+            **({"memory_shadow": True} if memory_shadow else {}),
             memory_store=child_memory_store,
             crew=crew,
             # An app token's run is the app's: the gate then holds a named agent to
@@ -1058,32 +1095,38 @@ async def api_spawn(request: web.Request) -> web.Response:
     # Reporting only, like the effort verdict. Read from the run's own sharing
     # plan, the one decision the start and admission take, so the note can
     # never follow a copy of the pin rule. The plan reads config (file I/O),
-    # so off the loop; a crew spawn already loaded it above.
+    # so off the loop; a crew spawn already loaded it above. The run's AWS
+    # binding is resolved as the run resolves it: without it a possible
+    # profile split reads as dedicated and the pin is blamed for it.
+    try:
+        child_aws_profile = await state.subagents._run_events._resolve_child_aws_profile(info)
+    except Exception:
+        child_aws_profile = None
+
     def _runtime_note() -> str:
         manager = state.subagents
         if manager is None:
             return ""
-        import copy
-
         from kiro_crew.subagent import _selection_kind
 
         try:
             # Only a template run can ever take the shared arm.
             if _selection_kind(info) != "template":
                 return ""
-            plan = manager._sharing_plan(info, cfg=config)
+            plan = manager._sharing_plan(info, cfg=config, child_aws_profile=child_aws_profile)
             pins = (getattr(plan, "eff_model", ""), getattr(plan, "eff_effort", ""))
             if not any(isinstance(p, str) and p for p in pins):
                 return ""
             if getattr(plan, "shared", None) is not False or getattr(info, "keep", False):
                 return ""
             # Name the pin only when it is what took the share away: the same
-            # run without its own model would take the shared arm. A backend
-            # or setting that never shares gets no note.
-            unpinned = copy.copy(info)
-            unpinned.model = ""
-            unpinned.routed_model = ""
-            if manager._should_use_session_sharing(unpinned) is not True:
+            # run would take the shared arm without it. A backend or setting
+            # that never shares, or an AWS profile binding that keeps the run
+            # off the shared arm anyway, gets no note.
+            if manager._should_use_session_sharing(info) is not True:
+                return ""
+            rules_out = manager._run_events._aws_profile_rules_out_sharing
+            if rules_out(info, child_aws_profile) is True:
                 return ""
         except Exception:
             return ""
@@ -1140,6 +1183,11 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     a NEW run on the same underlying session (resumed via session/load), so
     the follow-up executes with the conversation's accumulated context.
     """
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "spawn.continue")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     if not state.subagents:
         return web.json_response(

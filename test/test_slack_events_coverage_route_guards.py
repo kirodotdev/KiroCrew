@@ -62,9 +62,7 @@ def _history_texts(orch: MagicMock, channel: str = "D1") -> list[str]:
     return [e.text for e in orch.channel_history._channels.get(channel, ())]
 
 
-# ---------------------------------------------------------------------------
 # _route_message guard branches
-# ---------------------------------------------------------------------------
 
 
 def _rich_text_scalar_block(element: dict) -> dict:
@@ -434,7 +432,12 @@ class TestRouteMessageGuards:
             with patch("kiro_crew.slack.events.handle_message", new_callable=AsyncMock) as hm:
                 await ev._route_message(orch, _event(), ev.SeenCache())
         hm.assert_not_called()
-        assert "not authorized" in orch.slack.post_ephemeral.await_args[0][2]
+        # Who may use the bot, and where the owner adds a person.
+        told = orch.slack.post_ephemeral.await_args[0][2]
+        assert told.startswith("⛔ Only the Kiro Crew owner") and told.endswith(
+            "The owner adds people in the dashboard: Settings → Messaging Channels → Slack → "
+            "Share Slack access."
+        )
         assert _audit_rows(_real_sel, "slack.message") == [
             ("U_OWNER", "denied", "unauthorized sender")
         ]
@@ -1191,7 +1194,7 @@ class TestRouteMessageGuards:
                 await ev._route_message(orch, _event(), ev.SeenCache())
         orch.slack.post_ephemeral.assert_awaited_once()
         assert orch.slack.post_ephemeral.await_args.args[:2] == ("D1", "U_OWNER")
-        assert "not authorized" in orch.slack.post_ephemeral.await_args.args[2]
+        assert "Share Slack access" in orch.slack.post_ephemeral.await_args.args[2]
         hm.assert_not_called()
         assert orch._session_tasks == {}
 

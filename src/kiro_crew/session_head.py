@@ -14,8 +14,8 @@ below, beside ``template://<agent>#prompt``) and the session-start build leaves 
 block out only when its record equals it byte for byte. Any difference sends the
 block in the message as before.
 
-The harness check (KAS with ``agent_prompt_applied``) is the caller's: only
-:class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
+The harness check (KAS with ``session_head_sent``, the relay at the floor) is the
+caller's: only :class:`~kiro_crew.acp.harness.kas.KasHarness` holds that evidence.
 """
 
 from __future__ import annotations
@@ -51,15 +51,6 @@ def agent_prompt_block(agent_prompt: str) -> str:
     return f"[AGENT SYSTEM PROMPT]\n{agent_prompt}\n[END AGENT SYSTEM PROMPT]\n\n"
 
 
-def _substitute_bot_name(prompt: str) -> str:
-    """``{bot_name}`` as the builder fills it: the live name, else KAS's default."""
-    from kiro_crew import context as ctx  # circular import: the facade imports this owner
-
-    snap = ctx.live.snapshot()
-    name = getattr(getattr(snap, "agent", None), "bot_name", "") if snap is not None else ""
-    return prompt.replace("{bot_name}", name or "Kiro")  # brand-ok
-
-
 def head_blocks(
     agent: str, spec: Mapping[str, Any], session_key: str, provider_label: str
 ) -> tuple[tuple[str, str], ...]:
@@ -84,14 +75,8 @@ def head_blocks(
     if not session_key or _resolve_runtime_source(session_key) != "dashboard":
         return ()
     try:
-        contract = _agent_spec._render_contract(
-            agent,
-            _agent_spec._read_prompt_file(ctx._prompt_path()),
-            session_key,
-            cap_figure=_agent_spec._live_cap_figure,
-            computer_use=_agent_spec._live_computer_use_gate,
-            browser=_agent_spec._live_browser_gate,
-            substitute_bot_name=_substitute_bot_name,
+        contract = _agent_spec.render_live_contract(
+            agent, _agent_spec._read_prompt_file(ctx._prompt_path()), session_key, provider_label
         )
     except Exception:
         # No head is the safe direction: every block then rides in the message.

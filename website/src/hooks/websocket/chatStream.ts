@@ -135,7 +135,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
         const slots = store.getState().dashboard.slots
         const marks = isMemberThreadSlot(slot, slots)
           ? memberThreadRowMarksUnread(data.role, data.meta?.notice)
-          : chatMessageMarksUnread(data.role, data.meta?.notice)
+          : chatMessageMarksUnread(data.role, data.meta?.notice, data.meta?.kind)
         // Criterion 7: a muted session (per row, by its app or by its creator)
         // never becomes unread from its own activity. This is the chat_message
         // half of the two automatic markSlotUnread sites; turnCompletion.ts has
@@ -298,7 +298,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
         if (isUpdate && tcid) {
           const entry = selectSlotToolLog(store.getState(), data.slot)
             .findLast((e) => e.type === 'tool' && e.tool_call_id === tcid)
-          if (entry && toolReturned(entry) && !entry.output_partial) return
+          if (entry && (entry.turn_ended || (toolReturned(entry) && !entry.output_partial))) return
         }
         const purpose = sanitizeLlmOutput((data as Record<string, unknown>).purpose as string || '')
         const frame = data as Record<string, unknown>

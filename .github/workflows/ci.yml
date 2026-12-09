@@ -91,16 +91,20 @@ jobs:
     # with local git instead of the REST API and needs no pull-requests:read.
     # Job-level permissions REPLACE the top-level grant, so contents:read is
     # restated. issues:read is for the one read of the open main-red issue
-    # ("Read the open main-red issue" below).
+    # ("Read the open main-red issue" below). actions:read is for the shadow
+    # test-selection step's read of the nightly bundle, an artifact of another
+    # run ("Score the diff for test selection" below).
     permissions:
       contents: read
       issues: read
+      actions: read
     outputs:
       only_backend: ${{ steps.decide.outputs.only_backend }}
       only_frontend: ${{ steps.decide.outputs.only_frontend }}
       # 'true' only on a pull request whose diff is nothing but prose docs
-      # (.github/scripts/docs_only.py). `lint-gate` and `backend-lint` skip on
-      # it, so every test, build and E2E lane behind them skips too, and
+      # (.github/scripts/docs_only.py). `lint-gate` skips on it (and
+      # `backend-lint`'s first step finds the same diff and runs no lint step),
+      # so every test, build and E2E lane behind the gate skips too, and
       # `docs-contract-tests` runs the tests that read docs instead. An absent
       # output (this job failed) reads as "not docs-only": everything runs.
       docs_only: ${{ steps.docs-only.outputs.docs_only }}
@@ -122,6 +126,14 @@ jobs:
       # shards deselect, or empty for "run everything" (scripts/ci_main_red_skip.py).
       # An absent output (this job failed) also runs everything.
       main_red_skip: ${{ steps.main-red.outputs.main_red_skip }}
+      # Diff-based test selection, read only while the repository variable
+      # TEST_SELECTION is `enforce` ("Decide test selection" below):
+      # `select` when the Linux backend shards run only the files this run's
+      # verdict selects, whose digest is selected_sha256. Empty, or an absent
+      # output, keeps today's scope.
+      test_selection: ${{ steps.selection.outputs.test_selection }}
+      selected_sha256: ${{ steps.selection.outputs.selected_sha256 }}
+      selection_summary: ${{ steps.selection.outputs.selection_summary }}
       # 'false' only on a fork pull request that touches nothing Windows-shaped
       # (see "Decide the fork Windows scope"). Every other run reads 'true', and
       # an absent output (this job failed) reads as "run", never as a skip.
@@ -241,11 +253,19 @@ jobs:
               - 'website/electron/bundle-location.js'
               # Loaded by the update lanes and gateway-stop.js to resolve the data home.
               - 'website/electron/home-dir.js'
+              # Loaded by the feed lane: shell-quotes the manual install command.
+              - 'website/electron/sandbox-profile.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
               # Run by build_backend to make bin/ console scripts relocatable.
               - 'packaging/relocate_posix_scripts.py'
+              # Run by build_backend to write the bundle's Python notices.
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
+              # Run by stage_kas_bundle to write the bundled engine's notices.
+              - 'packaging/kas_notices.py'
+              - 'packaging/kas-licenses/**'
               - 'scripts/stamp-distribution.sh'
               # The smoke install itself: a change to it must run it once.
               - 'scripts/smoke-linux-packages.sh'
@@ -534,8 +554,10 @@ jobs:
             if [ "$FULL_RUN" = "true" ]; then reason="ci-full-run"
             elif [ "$LABELLED" = "true" ]; then reason="label"
             elif [ "$PATHS_HIT" = "true" ]; then reason="paths"
+            # --text: a `-diff` or `binary` attribute would leave a *.py change
+            # with no lines to read.
             elif [ -z "${BASE_SHA:-}" ] \
-                || ! diff="$(git diff -U0 --no-color "${BASE_SHA}...HEAD" -- '*.py')"; then
+                || ! diff="$(git diff -U0 --no-color --text --no-textconv --no-ext-diff "${BASE_SHA}...HEAD" -- '*.py')"; then
               # An unreadable diff fails toward running the suite.
               reason="unreadable-diff"
             else
@@ -651,6 +673,61 @@ jobs:
             echo "windows_runner=windows-latest" >> "$GITHUB_OUTPUT"
           fi
 
+      # The scorer says what diff-based selection would run for this pull
+      # request, and the miss ledger (scripts/ci_test_selection_ledger.py) joins
+      # that with what failed. Nothing reads the verdict to skip a test unless
+      # the repository variable TEST_SELECTION is `enforce` ("Decide test
+      # selection" below). The scorer sets no output, and `continue-on-error`
+      # keeps a step that crashes or runs out of time from failing the job every
+      # other job waits for. The script answers every failure it can see with
+      # verdict `full` and exits 0 inside its own 60 s; the step's timeout only
+      # ends a hung interpreter. Which bundle it trusts, and the three API reads
+      # it makes: scripts/ci_test_selection_step.py.
+      - name: Score the diff for test selection (shadow)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_test_selection_step.py
+
+      - name: Upload the test-selection verdict (shadow)
+        id: verdict-upload
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-selection-verdict
+          path: ${{ runner.temp }}/test-selection-verdict/verdict.json
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      # ENFORCED only while the repository variable TEST_SELECTION is `enforce`;
+      # with it unset or anything else this step does not run, its outputs are
+      # empty and every shard runs as it would without it. The script selects
+      # only on a pull request into main whose scope would otherwise be the
+      # whole Linux backend suite, with the verdict above uploaded and saying
+      # `select`; every other case, and a step that crashes, keeps today's
+      # scope. The cases and the list each shard derives from the same verdict:
+      # scripts/ci_test_selection_enforce.py. Undo: set the variable to anything
+      # but `enforce`, and the next push runs today's scope.
+      - name: Decide test selection
+        id: selection
+        if: vars.TEST_SELECTION == 'enforce'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          TEST_SELECTION: ${{ vars.TEST_SELECTION }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_BRANCH: ${{ github.base_ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          DOCS_ONLY: ${{ steps.docs-only.outputs.docs_only }}
+          ONLY_FRONTEND: ${{ steps.decide.outputs.only_frontend }}
+          LEAF_TESTS: ${{ steps.leaf.outputs.leaf_tests }}
+          VERDICT_UPLOAD: ${{ steps.verdict-upload.outcome }}
+        run: python3 scripts/ci_test_selection_enforce.py decide "$RUNNER_TEMP/test-selection-verdict/verdict.json"
+
   # Build the Linux desktop packages and install them for real, but ONLY when the
   # diff could change what a package installs. The check is expensive (a PBS
   # interpreter, a full pip closure, then electron-builder three times), and it
@@ -724,6 +801,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -772,10 +850,12 @@ jobs:
     # (fast-gate.yml has a push trigger) and this job consumes it.
     if: github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]'
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus CANCEL_WAIT, so
+    # Covers TOTAL_BUDGET (2100s, await-fast-gate.sh) plus SUPERSEDE_SLACK
+    # and CANCEL_WAIT, so
     # the step reports its own verdict instead of being killed mid-poll. At
-    # 40 it is no longer than changes plus backend-lint (15 + 25), so the
-    # longest needs chain merge-queue-readiness.yml is sized to is unchanged.
+    # 40 it is the longest chain into `lint-gate` (`changes` plus
+    # `frontend-lint` is 15 + 20, `backend-lint` alone 25), and the longest
+    # needs chain merge-queue-readiness.yml is sized to stays at 40 here.
     timeout-minutes: 40
     permissions:
       # actions:read is what lets this read another workflow's runs. Job-level
@@ -856,7 +936,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !(vars.MERGE_QUEUE_ENABLED == 'true' && github.actor == 'github-merge-queue[bot]')
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     # Covers the probe's TOTAL_BUDGET (2100s, await-fast-gate.sh) plus
-    # LAND_BUDGET, so a gate evicted late in that wait is still cancelled.
+    # SUPERSEDE_SLACK and LAND_BUDGET, so a gate evicted late in that wait is
+    # still cancelled.
     timeout-minutes: 40
     permissions:
       # actions:write is what lets this cancel its own run (it also covers the
@@ -887,83 +968,6 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: bash .github/scripts/cancel-superseded-run.sh
 
-  # ── AI review hold (off unless CI_AI_BLOCK_HOLD is set) ──────────────
-  # The two blocking line reviewers (Opus 5.5 Review, GPT 6.1 Review) run in
-  # their own workflows and usually publish a verdict before the lint jobs
-  # finish. A head one of them BLOCKed is replaced by a new push, so the heavy
-  # jobs that start on it test a commit nobody will merge. This job reads the
-  # verdicts that are ALREADY published for the head, once, at the moment the
-  # lint jobs have passed, and `lint-gate` skips when it reports a hold.
-  #
-  # The repository variable CI_AI_BLOCK_HOLD switches it:
-  #   unset (or any other value)  the job is skipped and nothing changes
-  #   shadow    reads, reports what it would hold in the job summary, releases
-  #   enforce   fails with `hold=true` when a lane published BLOCK for the head
-  #
-  # It never waits for a verdict that is not published, and every read it
-  # cannot make releases the heavy jobs (see ai-block-hold.sh). `lint-gate`
-  # keys on the `hold` output and not on this job's result, so a runner fault
-  # or a timeout here releases them too.
-  #
-  # Same-repository pull requests only. A fork's reviewers start after Fast
-  # Gate completes and publish through the fork-* lanes, a merge group and a
-  # push are not reviewed at all, so on those events the job is skipped and
-  # `lint-gate` runs as it always has.
-  #
-  # A held run is red: this job fails, and Coverage Gate fails closed on the
-  # skipped shards and names the hold. Once the lane is green for the head (a
-  # passing re-run or a recorded `/ai-review override`), "Re-run failed jobs"
-  # re-runs this job, which reads the new verdict and releases the heavy jobs.
-  ai-block-hold:
-    name: AI Review Hold
-    needs: [changes, await-fast-gate, backend-lint, frontend-lint]
-    if: >-
-      ${{ !cancelled()
-      && github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && (vars.CI_AI_BLOCK_HOLD == 'shadow' || vars.CI_AI_BLOCK_HOLD == 'enforce')
-      && needs.changes.result == 'success'
-      && needs.await-fast-gate.result == 'success'
-      && contains(fromJSON('["success","skipped"]'), needs.backend-lint.result)
-      && contains(fromJSON('["success","skipped"]'), needs.frontend-lint.result) }}
-    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    permissions:
-      # checks:read is what lets this read the review lanes' check-runs and
-      # their annotations. Job-level permissions REPLACE the top-level grant,
-      # so contents:read is restated for the checkout.
-      checks: read
-      contents: read
-    outputs:
-      hold: ${{ steps.read.outputs.hold }}
-    steps:
-      # Sparse, shallow and credential-free, like the barrier's checkout: only
-      # .github/scripts is needed, and the gh reads authenticate with GH_TOKEN.
-      # A checkout that fails must not red the run: the step below releases the
-      # heavy jobs when the script is not there.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-          sparse-checkout-cone-mode: false
-
-      - name: Hold the heavy jobs on a published AI review BLOCK
-        id: read
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          # The head sha, not github.sha: the review lanes publish their
-          # check-runs on the PR head, and github.sha is the merge commit.
-          SHA: ${{ github.event.pull_request.head.sha }}
-          MODE: ${{ vars.CI_AI_BLOCK_HOLD }}
-        run: |
-          if [ ! -f .github/scripts/ai-block-hold.sh ]; then
-            echo "::warning::AI Review Hold: the script was not checked out. Releasing the heavy jobs."
-            exit 0
-          fi
-          bash .github/scripts/ai-block-hold.sh
-
   # ── Lint first (RFC "Fewer review loops and fewer escaped bugs", D2) ──
   # The heavy jobs below `need` this one, so a push that fails Backend Lint or
   # Frontend Lint does not start the test shards, Windows legs, e2e or builds.
@@ -985,14 +989,39 @@ jobs:
   # direct needs: the lint job skipped on a backend-only or frontend-only diff
   # would skip every heavy job behind a green gate.
   #
-  # `ai-block-hold` is a need so this job starts after it, and the `hold`
-  # output is the only thing read from it: the output is `true` only when that
-  # job positively read a published AI review BLOCK in enforce mode. Skipped
-  # (the default), green, failed for another reason or timed out, it leaves the
-  # output empty and this job runs.
+  # The AI review hold is a step of this job (off unless CI_AI_BLOCK_HOLD is
+  # set). The two blocking line reviewers (Opus 5.5 Review, GPT 6.1 Review) run
+  # in their own workflows and usually publish a verdict before the lint jobs
+  # finish. A head one of them BLOCKed is replaced by a new push, so the heavy
+  # jobs that start on it test a commit nobody will merge. The hold reads the
+  # verdicts that are ALREADY published for the head, once, at the moment the
+  # lint jobs have passed. As a step here rather than a job of its own, it
+  # costs the heavy jobs no extra runner start and queue.
+  #
+  # The repository variable CI_AI_BLOCK_HOLD switches it:
+  #   unset (or any other value)  the hold steps are skipped and nothing changes
+  #   shadow    reads, reports what it would hold in the job summary, releases
+  #   enforce   reports `hold=true` when a lane published BLOCK for the head
+  #
+  # It never waits for a verdict that is not published, and every read it
+  # cannot make releases the heavy jobs (see ai-block-hold.sh). Its steps are
+  # `continue-on-error` and only the `hold` output is read, so a fault or a
+  # timeout in them releases the heavy jobs too. A hold fails this job in its
+  # last step, and every heavy job, which needs this job's success, skips.
+  #
+  # Same-repository pull requests only. A fork's reviewers start after Fast
+  # Gate completes and publish through the fork-* lanes, a merge group and a
+  # push are not reviewed at all, so on those events the hold steps are
+  # skipped and this job runs as it always has.
+  #
+  # A held run is red: this job fails on the hold, and Coverage Gate fails
+  # closed on the skipped shards and names the hold. Once the lane is green for
+  # the head (a passing re-run or a recorded `/ai-review override`), "Re-run
+  # failed jobs" re-runs this job, which reads the new verdict and releases the
+  # heavy jobs.
   lint-gate:
     name: Lint Gate
-    needs: [changes, await-fast-gate, backend-lint, frontend-lint, ai-block-hold]
+    needs: [changes, await-fast-gate, backend-lint, frontend-lint]
     # Skipped on a docs-only pull request: every test, build and E2E lane
     # needs this job's success, so they all skip with it, and
     # `docs-contract-tests` runs instead.
@@ -1002,17 +1031,76 @@ jobs:
       && needs.changes.outputs.docs_only != 'true'
       && needs.await-fast-gate.result == 'success'
       && contains(fromJSON('["success","skipped"]'), needs.backend-lint.result)
-      && contains(fromJSON('["success","skipped"]'), needs.frontend-lint.result)
-      && needs.ai-block-hold.outputs.hold != 'true' }}
+      && contains(fromJSON('["success","skipped"]'), needs.frontend-lint.result) }}
     runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
     timeout-minutes: 5
+    # checks:read is what lets the hold read the review lanes' check-runs and
+    # their annotations. Job-level permissions REPLACE the top-level grant, so
+    # contents:read is restated for the checkout.
+    permissions:
+      checks: read
+      contents: read
+    outputs:
+      hold: ${{ steps.read.outputs.hold }}
     steps:
       - name: Backend and Frontend Lint passed or were not needed
         env:
           BACKEND_LINT: ${{ needs.backend-lint.result }}
           FRONTEND_LINT: ${{ needs.frontend-lint.result }}
         run: |
-          echo "backend-lint=$BACKEND_LINT frontend-lint=$FRONTEND_LINT -- releasing the heavy jobs."
+          echo "backend-lint=$BACKEND_LINT frontend-lint=$FRONTEND_LINT"
+
+      # The hold's scope: a same-repository pull request, with the variable set
+      # to a mode. Off scope, the next two steps skip and `hold` stays empty.
+      - name: Decide whether the AI review hold reads this head
+        id: hold-on
+        env:
+          IN_SCOPE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (vars.CI_AI_BLOCK_HOLD == 'shadow' || vars.CI_AI_BLOCK_HOLD == 'enforce') }}
+        run: echo "on=$IN_SCOPE" >> "$GITHUB_OUTPUT"
+
+      # Each hold step has its own timeout under the job's, so a hung read ends
+      # as a failed step this job continues past, never as a timed-out gate.
+      # Sparse, shallow and credential-free, like the barrier's checkout: only
+      # .github/scripts is needed, and the gh reads authenticate with GH_TOKEN.
+      # A checkout that fails must not red the run: the step below releases the
+      # heavy jobs when the script is not there.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.hold-on.outputs.on == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Hold the heavy jobs on a published AI review BLOCK
+        id: read
+        if: steps.hold-on.outputs.on == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # The head sha, not github.sha: the review lanes publish their
+          # check-runs on the PR head, and github.sha is the merge commit.
+          SHA: ${{ github.event.pull_request.head.sha }}
+          MODE: ${{ vars.CI_AI_BLOCK_HOLD }}
+        run: |
+          if [ ! -f .github/scripts/ai-block-hold.sh ]; then
+            echo "::warning::AI Review Hold: the script was not checked out. Releasing the heavy jobs."
+            exit 0
+          fi
+          bash .github/scripts/ai-block-hold.sh
+
+      - name: Release the heavy jobs unless the hold holds
+        env:
+          HOLD: ${{ steps.read.outputs.hold }}
+        run: |
+          if [ "$HOLD" = "true" ]; then
+            echo "::error::AI Review Hold: an AI review lane published BLOCK for this head, so the heavy jobs are held. See the job summary."
+            exit 1
+          fi
+          echo "Releasing the heavy jobs."
 
   backend-lint:
     name: Backend Lint & Type Check
@@ -1021,21 +1109,24 @@ jobs:
     # and the barrier. Behind it, the ~3-minute Fast Gate wait and the lint
     # time added up on the path to every test shard. A Fast Gate red now costs
     # one extra lint job, not the matrix, which still waits for both.
-    needs: [changes]
-    # black/flake8/isort/mypy read no file under website/, so a frontend-only
-    # diff cannot change this verdict. Gated on only_frontend (not on a
-    # positive "python changed" allowlist) so that anything the selector could
-    # not classify as frontend -- docs, a new root file, meta -- still runs it.
-    # A docs-only diff (prose Markdown only, see `changes`) has no Python to
-    # lint, so it skips too.
-    if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.docs_only != 'true'
+    #
+    # Not behind `changes` either: it is the last job the heavy jobs wait on, and
+    # `changes` takes about 90 s, so behind it every test shard would wait for
+    # `changes` and then for the whole lint. It needs nothing. Its runner is the inline fleet route `changes` itself runs on,
+    # at large compute (test_ci_fleet_routing_expression_parity.py holds both to
+    # the one policy, and test_backend_lint_scope.py checks it picks the runner
+    # `changes`' resolver would have, event by event). Whether the diff needs it
+    # at all -- `changes`' only_frontend and docs_only -- is its first step's
+    # question (.github/scripts/backend_lint_scope.py): a frontend-only or
+    # docs-only pull request ends this job green with no lint step run, and
+    # every doubt runs the lint.
+    #
+    # Skipped only on a queue-landed push (see `concurrency`), as `changes` is:
+    # with no needs, nothing else trims it off that push path.
     # Large alone did not fix black's process-pool failure. Bound its workers
     # below as well, on hosted and fleet alike; preserve every lint/type gate.
-    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}
-    # The job's floor on today's hosted runners is ~14-15 min (black --check
-    # over the whole tree alone takes 7-8 min, flake8 ~2 min, mypy cold ~3 min),
-    # so 15 cancelled mypy mid-run on green PRs. 25 is the budget frontend-test
-    # and bundle-size already run on, and leaves headroom for runner variance.
+    if: github.event_name != 'push' || vars.MERGE_QUEUE_ENABLED != 'true' || github.actor != 'github-merge-queue[bot]'
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 25
     strategy:
       max-parallel: 4
@@ -1050,6 +1141,18 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+
+      # The job's own scope decision, made before any lint step (see the job's
+      # comment): `lint=false` on a frontend-only or docs-only pull request, and
+      # `true` on everything else, including a diff it cannot read. It diffs the
+      # merge commit against HEAD^1, which the depth-2 checkout above holds.
+      # Every step below carries `steps.scope.outputs.lint == 'true'`.
+      - name: Decide whether this diff needs the backend lint
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FULL_RUN: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full-run') }}
+        run: python3 .github/scripts/backend_lint_scope.py
 
       # scripts/ratchet_scope.py scopes every baselined gate in this job to THIS
       # change, and it gets there by ANCESTRY, not by having the base commit:
@@ -1077,6 +1180,7 @@ jobs:
       # against ~296 MiB for depth 2 plus a 50-commit base, and a live PR's
       # merge ref sat 8 commits behind main.
       - name: Give the baselined gates their diff base (bounded)
+        if: steps.scope.outputs.lint == 'true'
         env:
           BASE_BRANCH: ${{ github.base_ref || github.event_name == 'push' && github.ref_name || 'main' }}
         run: |
@@ -1088,17 +1192,23 @@ jobs:
           # clone already has what the gates need.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --no-tags --quiet --depth=50 origin "$BASE_BRANCH"
-            if ! git merge-base --is-ancestor HEAD^1 "origin/$BASE_BRANCH" 2>/dev/null; then
+            if ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null; then
               echo "::notice::the base moved past the 50-commit window; unshallowing so the gates stay diff-scoped."
               git fetch --no-tags --quiet --unshallow origin "$BASE_BRANCH"
             fi
           fi
 
+      - uses: ./.github/actions/seed-python-tool-cache
+        if: steps.scope.outputs.lint == 'true'
+        with:
+          python-version: ${{ matrix.python-version }}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: steps.scope.outputs.lint == 'true'
         with:
           python-version: ${{ matrix.python-version }}
 
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        if: steps.scope.outputs.lint == 'true'
         with:
           enable-cache: true
           # This repo has no uv.lock (pip/pyproject-managed), so point the
@@ -1110,6 +1220,7 @@ jobs:
             setup.cfg
 
       - name: Install dependencies
+        if: steps.scope.outputs.lint == 'true'
         # uv resolves/installs the heavy deps far faster than pip and caches
         # across runs. --system targets the setup-python interpreter (no venv);
         # --group pulls [dependency-groups].dev from pyproject.
@@ -1130,6 +1241,7 @@ jobs:
       # only moves when someone moves it. Dropping continue-on-error is the
       # follow-up once a count is recorded and has held steady.
       - name: Python dependency audit (pinned, report-only)
+        if: steps.scope.outputs.lint == 'true'
         continue-on-error: true
         run: python3 scripts/check_python_audit.py
 
@@ -1143,6 +1255,7 @@ jobs:
       # change. The baseline makes the gate real for everything else, so new code
       # is formatted without any PR being forced to carry unrelated churn.
       - name: Check formatting (black, baselined)
+        if: steps.scope.outputs.lint == 'true'
         # Every runner recycles black workers: one file per child, at most eight,
         # capped at 2 GiB each on Linux. Hosted `ubuntu-latest` needs this too:
         # the compiled wheel retains memory per worker and the VM has no cgroup
@@ -1168,21 +1281,27 @@ jobs:
       # are the last files that should go unlinted.
 
       - name: Check imports (isort)
+        if: steps.scope.outputs.lint == 'true'
         # --jobs: one process per core. The verdict is per file, so it is the
         # serial run's (measured: 32s serial, ~5s at 8 jobs, same exit code).
         run: isort --check-only src/kiro_crew test conftest.py xdist_budget.py --jobs "$(nproc)"
 
-      # mypy takes ~150s cold over ~3,900 files and ~5s warm. A pull request
-      # restores the cache main last saved,
-      # and mypy's own incremental check re-verifies every module whose source
-      # hash (or any dependency's) differs, so the verdict is the cold run's.
+      # A pull request restores the cache main last saved, and mypy's own
+      # incremental check re-verifies every module whose source hash (or any
+      # dependency's) differs, so the verdict is the cold run's. The cache saves
+      # a pull request almost no time: most of the tree is one import cycle
+      # (imports under TYPE_CHECKING and inside functions count), mypy re-checks
+      # the whole cycle when any module in it has changed, and a pull request
+      # nearly always differs from main's cached commit inside it (its own
+      # change, or what main gained since). Re-measure mypy's time here once
+      # that cycle is broken.
       # A push to main never restores: it type-checks cold and saves the result,
       # so a stale entry can never outlive one main commit. Saved from main
       # only, because a pull request's entry is scoped to its own ref, no other
       # pull request can read it, and it would crowd main's out of the
       # repository's shared 10 GB cache.
       - name: Restore the mypy cache (pull requests)
-        if: github.event_name != 'push'
+        if: steps.scope.outputs.lint == 'true' && (github.event_name != 'push')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mypy_cache
@@ -1208,6 +1327,7 @@ jobs:
       # flake8 keeps its default of one worker per core and mypy is one
       # process, so the pair is one process over the core count.
       - name: Lint and type check (flake8 and mypy, side by side)
+        if: steps.scope.outputs.lint == 'true'
         run: |
           logs="$RUNNER_TEMP/backend-lint"
           mkdir -p "$logs"
@@ -1268,7 +1388,7 @@ jobs:
           exit "$failed"
 
       - name: Save the mypy cache (main)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.scope.outputs.lint == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .mypy_cache
@@ -1291,10 +1411,12 @@ jobs:
   # over-cap file, an on-loop `execute()`, an import that crosses the agent-SDK
   # boundary: no. The code compiles and its tests mean what they always meant.
   #
-  # `needs` and `if:` are copied from `backend-lint` verbatim and must stay
-  # that way: these gates read no file under website/, so a frontend-only diff
-  # cannot change their verdict, and `only_frontend` (rather than a positive
-  # "python changed" allowlist) keeps anything unclassifiable running them.
+  # Its `if:` is the surface `backend-lint` decides in its own first step
+  # (.github/scripts/backend_lint_scope.py: a frontend-only or docs-only pull
+  # request runs no lint step), and must stay that way: these gates read no
+  # file under website/, so a frontend-only diff cannot change their verdict,
+  # and `only_frontend` (rather than a positive "python changed" allowlist)
+  # keeps anything unclassifiable running them.
   backend-ratchets:
     name: Backend Ratchets & Boundaries
     needs: [changes, await-fast-gate]
@@ -1327,6 +1449,7 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
+      - uses: ./.github/actions/seed-python-tool-cache
       # No uv and no dependency install: every gate below is stdlib-only, so
       # setup-python is the whole toolchain this job needs. The one backend step
       # that DOES need the installed dev group -- the pip-audit dependency
@@ -1436,6 +1559,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -1545,6 +1669,8 @@ jobs:
           echo "backend=$([ -s "$BACKEND_FILE" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           echo "frontend=$([ -s "$FRONTEND_FILE" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
+      - if: steps.scope.outputs.backend == 'true'
+        uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         if: steps.scope.outputs.backend == 'true'
         with:
@@ -1669,10 +1795,13 @@ jobs:
     # to 'kirocrew-linux-4-core' and runs four shards in parallel instead of
     # eight; a single shard there takes about three times as long and needs 70
     # to clear its pytest run plus setup while still bounding a hung job. The
+    # fleet arm carries 5 more for shard 1's measure step (its own cap), which
+    # runs on the fleet only; an expression has no arithmetic, so every fleet
+    # shard gets them. The
     # predicate mirrors max-parallel below: startsWith(..., 'codebuild-') is
     # true only on CodeBuild-routed runs, so every non-fleet value keeps the
     # longer budget.
-    timeout-minutes: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && 60 || 70 }}
+    timeout-minutes: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && 65 || 70 }}
     strategy:
       # 4 protects the shared hosted pool and the larger-runner group's own
       # `maximum_runners` cap; the CodeBuild label has its own account quota.
@@ -1706,6 +1835,9 @@ jobs:
           # compare a change with its base. At depth 1 it compares nothing.
           fetch-depth: 2
 
+      - uses: ./.github/actions/seed-python-tool-cache
+        with:
+          python-version: ${{ matrix.python-version }}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -1728,6 +1860,15 @@ jobs:
       # stays there because it writes the runner-owned GITHUB_OUTPUT file.
       - uses: ./.github/actions/run-as-runner
 
+      # A selected run only (the `changes` job's "Decide test selection"): the
+      # verdict every shard derives the same list from.
+      - name: Download the test-selection verdict
+        if: needs.changes.outputs.test_selection == 'select'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-selection-verdict
+          path: ${{ runner.temp }}/test-selection-verdict
+
       - name: Select test scope
         id: scope
         env:
@@ -1737,6 +1878,9 @@ jobs:
           TARGETS_FILE: ${{ runner.temp }}/backend-targets.txt
           # Not empty when the run has a reduced list (the `changes` job).
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_sha256 }}
+          # `select` and one summary line only while TEST_SELECTION is `enforce`.
+          TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
+          SELECTION_SUMMARY: ${{ needs.changes.outputs.selection_summary }}
         # A frontend-only diff cannot affect a backend test that never touches
         # the frontend surface, so we run only the files the selector could NOT
         # prove single-surface (every parity guard, plus anything unclassified).
@@ -1746,6 +1890,9 @@ jobs:
         # reduced list. The other shards then run their share of that list and
         # leave this shard its own, which the full suite's split would not run.
         run: |
+          if [ -n "$SELECTION_SUMMARY" ]; then
+            echo "Test selection: $SELECTION_SUMMARY." >> "$GITHUB_STEP_SUMMARY"
+          fi
           # Leaf-test verdict wins: it is the narrower and more specific reduction,
           # and it is computed once in the `changes` job. `reduced=true` rides along
           # so every existing coverage guard keyed on it keeps working unchanged --
@@ -1759,6 +1906,22 @@ jobs:
               exit 0
             fi
             echo "::warning::leaf targets arrived empty -- running the FULL backend suite."
+          fi
+          # Diff-based test selection: the files this run's verdict selects, run
+          # as a reduced list is (sharded by measured time, coverage off), with
+          # the digest the `changes` job published. A shard that cannot read the
+          # list fails: the other shards run their share of it and leave this
+          # shard its own.
+          if [ "$TEST_SELECTION" = "select" ]; then
+            rc=0
+            python3 scripts/ci_test_selection_enforce.py list "$RUNNER_TEMP/test-selection-verdict/verdict.json" > "$TARGETS_FILE" || rc=$?
+            if [ "$rc" != "0" ] || [ ! -s "$TARGETS_FILE" ]; then
+              echo "::error::the run selected its tests, but this shard cannot list them (rc=$rc) -- refusing to run the full suite's share here, which would skip this shard's share of the selected list."
+              exit 1
+            fi
+            echo "reduced=true" >> "$GITHUB_OUTPUT"
+            echo "Selected scope: $(wc -l < "$TARGETS_FILE") backend test file(s)."
+            exit 0
           fi
           if [ "$ONLY_FRONTEND" != "true" ]; then
             echo "reduced=false" >> "$GITHUB_OUTPUT"
@@ -1835,12 +1998,19 @@ jobs:
           LEAF_REPEAT: "3"
           LEAF_GATES: ${{ needs.changes.outputs.leaf_gates }}
           TARGETS_FILE: ${{ runner.temp }}/backend-targets.txt
-          # The digests every shard's lists must have (the `changes` job).
+          # The digests every shard's lists must have (the `changes` job). A
+          # selected run's list takes the reduced arm with its own digest; a run
+          # has at most one of the two, since selection applies only where the
+          # scope is the full suite. Empty unless TEST_SELECTION is `enforce`.
           LEAF_GATES_SHA256: ${{ needs.changes.outputs.leaf_gates_sha256 }}
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_sha256 }}
+          SELECTED_SHA256: ${{ needs.changes.outputs.selected_sha256 }}
           # Node ids red on main, deselected by scripts.ci_main_red_skip (see the
           # `changes` job). Read by the plugin from the environment only.
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+          # The kill switch for the sysmon core: `off` makes this run measure as a push does
+          # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
+          CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
         run: |
           # Reuse payload-free progress on full, reduced and repeated leaf runs.
           # A worker crash stays red; do not replace it and lose its failure report.
@@ -1890,10 +2060,10 @@ jobs:
           # Not `add-problem-matchers: false`: that input does not exist on this
           # action pin, and passing it only adds an "Unexpected input(s)" warning.
           echo "::remove-matcher owner=python::"
-          # Reduced scope (frontend-only diff): run just the cross-surface
-          # files, still sharded, with coverage off -- a subset's coverage is
-          # not comparable to the repo floor, so Coverage Combine/Gate skip the
-          # backend lane for this run (see coverage-gate). The reduced and
+          # Reduced scope (frontend-only diff, or a selected run): run just the
+          # listed files, still sharded, with coverage off -- a subset's coverage
+          # is not comparable to the repo floor, so Coverage Combine/Gate skip
+          # the backend lane for this run (see coverage-gate). The reduced and
           # leaf-gate lists reach pytest as --file-shard-targets=PATH, never as
           # arguments, and a path option pointing outside the checkout keeps
           # its `=`; why both matter is in scripts/ci_file_shards.py. Each
@@ -1958,22 +2128,65 @@ jobs:
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --no-cov \
               --file-shard-targets="$TARGETS_FILE" \
-              --file-shard-targets-sha256="$REDUCED_SHA256"
+              --file-shard-targets-sha256="${SELECTED_SHA256:-$REDUCED_SHA256}"
             exit 0
           fi
-          python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv" \
+          # The coverage core for this run's event (scripts/ci/coverage_core.py):
+          # a pull-request run measures with coverage.py's sysmon core and records
+          # lines only, which is all Coverage Gate reads; a merge-queue run and a
+          # push keep the C tracer and branch arcs. The script prints the export line
+          # or nothing, so neither variable is ever set to an empty value, and
+          # the two other lanes that feed Coverage Combine make the same call:
+          # line data and branch data do not combine. The check after pytest
+          # fails the step when coverage.py fell back to another core, or when
+          # there is no log to read. `pipefail` keeps a failing pytest red
+          # through the tee.
+          CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"
+          eval "$CORE_EXPORTS"
+          # Under sysmon the lane also deselects `at_recursion_limit`: a test that
+          # fills the stack to the recursion limit leaves a sys.monitoring
+          # callback no frame to run in, and a `with` block can then end without
+          # its exit. Those tests run in the step after this one, on the C
+          # tracer. On the C tracer (a push, or the switch off) the script
+          # prints nothing and the expression is the one the other arms use.
+          AT_LIMIT="$(python scripts/ci/coverage_core.py lane-marker)"
+          COVERAGE_LOG="$RUNNER_TEMP/pytest-coverage.log"
+          python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv${AT_LIMIT:+ and $AT_LIMIT}" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins.txt \
-            --cov=kiro_crew --cov=sage_lib \
-            --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging \
-            --cov=src/kiro_crew/apps/builtins/code_review_sage/tests \
-            --cov-report=
+            --cov=kiro_crew \
+            --cov=src/kiro_crew/crew_packaging \
+            --cov-report= 2>&1 | tee "$COVERAGE_LOG"
+          python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
         # The shard union plus backend-test-ipv6 retains the full test population.
         # The eleven sandbox files -- the two sandbox suites, the two ops git/gh
         # suites, and the seven auto_improvement suites --
         # each carry `skipif(not userns_available())` on the tests that need a namespace
         # sandbox, so on this runner (`unshare(CLONE_NEWNS)` -> EPERM) those skip with a
         # named reason and the other ~523 run. See the note above the `jobs:` key.
+
+      # The step above deselects the tests red on main, so a file only they
+      # reach would read low in the coverage Coverage Gate judges. Shard 1 runs
+      # them once more here, serially, with the same coverage targets; what they
+      # cover counts only when that run exits 0 (scripts/ci_main_red_skip.py
+      # `measure`). Same shell as the tests. Fleet runs only: their job budget
+      # carries the step's 5 minutes, the hosted one has none to spare.
+      - name: Measure the tests skipped as red on main (coverage only)
+        if: matrix.group == 1 && steps.scope.outputs.reduced == 'false' && needs.changes.outputs.main_red_skip != '' && startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-')
+        shell: /usr/local/bin/ci-shell {0}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+          # Read by the script: this pass records lines or branch arcs as the
+          # step above does, so its data file combines with the shard's.
+          CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
+        run: |
+          python3 scripts/ci_main_red_skip.py measure -q -n0 --dist no --timeout=120 -m "not ipv6_required and not real_venv" \
+            --cov=kiro_crew \
+            --cov=src/kiro_crew/crew_packaging \
+            --cov-report=
 
       - name: Report peak memory
         if: ${{ always() }}
@@ -1990,14 +2203,64 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # The tests the step above deselects under sysmon, every one of them, on
+      # one shard. They run on the C tracer, which needs no Python frame at the
+      # depth they work at, with branch measurement set as the shards set it so
+      # the data appends to this shard's file and Coverage Gate's totals keep
+      # their lines. Full-suite runs only: a reduced or leaf run measures
+      # nothing and deselects nothing. On a run that deselected nothing (a
+      # push, or the switch off) the script lists no file and the step ends
+      # there. The files come from the marker's own text in the tree; pytest
+      # then selects by the marker, and exits non-zero when it selects no
+      # test, so a marker that names nothing cannot pass.
+      - name: Run the recursion-limit tests on the C tracer
+        if: ${{ matrix.group == 1 && steps.scope.outputs.reduced == 'false' }}
+        shell: /usr/local/bin/ci-shell {0}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          # Node ids red on main, deselected here as in the step that runs the
+          # shard: a marked test that is red on main must not fail this one.
+          CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+          # The kill switch for the sysmon core: `off` makes this run measure as a push does
+          # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
+          CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
+        run: |
+          echo "::remove-matcher owner=python::"
+          MARKED="$(python scripts/ci/coverage_core.py deselected-files)"
+          if [ -z "$MARKED" ]; then
+            echo "The shards deselected no at_recursion_limit test on this run; nothing to run here."
+            exit 0
+          fi
+          mapfile -t FILES <<< "$MARKED"
+          CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports --core ctrace)"
+          eval "$CORE_EXPORTS"
+          COVERAGE_LOG="$RUNNER_TEMP/pytest-coverage-recursion-limit.log"
+          rc=0
+          python -m pytest -p scripts.ci_main_red_skip -q -n0 --timeout=120 -m "at_recursion_limit and not ipv6_required and not real_venv" \
+            --cov=kiro_crew \
+            --cov=src/kiro_crew/crew_packaging \
+            --cov-report= --cov-append ${FILES[@]+"${FILES[@]}"} 2>&1 | tee "$COVERAGE_LOG" || rc=$?
+          # 5 = pytest selected no test. With a main-red skip plan that is the
+          # plan deselecting every marked test, as it does in the shards, and
+          # the step passes. With no plan the marker matched nothing, which is
+          # a fault. Every other status is pytest's own and ends the step.
+          if [ "$rc" = 5 ] && [ -n "$CI_MAIN_RED_SKIP" ]; then
+            echo "Every at_recursion_limit test is deselected as red on main; none ran here."
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          fi
+          python scripts/ci/coverage_core.py check --core ctrace "$COVERAGE_LOG"
+
       - name: Stage shard coverage data
         shell: /usr/local/bin/ci-shell {0}
         if: steps.scope.outputs.reduced != 'true'
         # Fold any xdist parallel data files into a single .coverage (no-op if
         # pytest-cov already combined this shard), then name it per-shard so the
-        # combine job can merge all shards with `coverage combine`.
+        # combine job can merge all shards with `coverage combine`. `--append`
+        # adds the measure step's file to the .coverage the tests' run left,
+        # instead of replacing it.
         run: |
-          coverage combine 2>/dev/null || true
+          coverage combine --append 2>/dev/null || true
           test -f .coverage || { echo "::error::shard ${{ matrix.group }} produced no coverage data"; exit 1; }
           mv .coverage ".coverage.${{ matrix.group }}"
 
@@ -2048,11 +2311,6 @@ jobs:
         group: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       SHARD_COUNT: 8
-      # windows-latest subprocess spawn + filesystem latency is slow and
-      # highly variable; the md_notebook git-ops default (30s) intermittently
-      # times out on plain `git add` here (#1673). Give git invocations a
-      # wider budget on this job only.
-      MDNB_GIT_TIMEOUT_SEC: 120
       KIROCREW_TMP_RESIDUE_STRICT: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2065,6 +2323,7 @@ jobs:
 
       - uses: ./.github/actions/setup-windows-tests
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -2194,6 +2453,25 @@ jobs:
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
         run: python scripts/ci_main_red_skip.py summary
 
+      - name: List the files this pull request changed
+        # For the shard retry: a pull request's own test must pass without a
+        # retry, so the plugin retries nothing when a failed test is in one of
+        # these files, or is set up by a conftest.py or a helper module among
+        # them. HEAD is the pull request's merge commit and HEAD^1 its base,
+        # which the checkout keeps. If the list cannot be written there is no
+        # file, and the plugin then retries nothing.
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          CHANGED_FILE: ${{ runner.temp }}/ci-shard-retry-changed.txt
+        run: |
+          # The first line is the marker the plugin requires, so an empty list
+          # is told from a file that was never written.
+          if ! { echo "# files this pull request changed"; git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD; } > "$CHANGED_FILE"; then
+            rm -f "$CHANGED_FILE"
+            echo "::warning::could not list the changed files; the shard retry is off for this shard."
+          fi
+
       # Same experiment and contract as backend-test's prewarm step (#39368),
       # with the Windows pin file and the test step's shell. --compile-product
       # also compiles every module under src/ to the import cache under the same
@@ -2258,6 +2536,19 @@ jobs:
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_windows_sha256 }}
           # Node ids red on main, deselected by scripts.ci_main_red_skip.
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+          # The shard retry (scripts/ci_shard_retry.py): 1 to 5 failed tests are
+          # run once more in a serial pass, and the job is green only when each
+          # of them passes it. The plugin does nothing unless the event is
+          # `pull_request`, so push and merge-queue runs show every failure.
+          # Removing the CI_SHARD_RETRY line turns the retry off.
+          CI_SHARD_RETRY: "1"
+          CI_SHARD_RETRY_EVENT: ${{ github.event_name }}
+          CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
+          CI_SHARD_RETRY_SHARD: windows-${{ matrix.group }}
+          CI_SHARD_RETRY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Written by "List the files this pull request changed". A failed test
+          # in one of those files is never retried, and with no list nothing is.
+          CI_SHARD_RETRY_CHANGED_FILES: ${{ runner.temp }}/ci-shard-retry-changed.txt
         run: |
           # Same as backend-test (#7296): the `python` matcher annotates any
           # traceback in the log, including one printed inside a warning, and
@@ -2296,9 +2587,17 @@ jobs:
           ' "$RUNNER_TEMP/mem-peak-mib" > /dev/null 2>&1 &
           MEM_SAMPLER=$!
           trap 'kill "$MEM_SAMPLER" 2>/dev/null || true' EXIT
-          PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir "$RUNNER_TEMP/pytest-progress")
+          # An option's path outside the checkout keeps its `=`
+          # (test/test_ci_pytest_path_options.py says why).
+          PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress")
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
+          # The shard retry (see CI_SHARD_RETRY above) is loaded by the corpus
+          # gates, the reduced run and the full suite. The leaf changed-files
+          # loop does not load it: on a test-only pull request that loop, run on
+          # every shard, is the flake check for the changed tests, and a retry
+          # would turn a test that fails on some shards green.
+          RETRY=(-p scripts.ci_shard_retry)
           # Reduced and leaf arms as in backend-test: subset lists reach pytest
           # as --file-shard-targets=PATH, never as arguments; the changed leaf
           # files run unsharded on every job, the corpus gates sharded once.
@@ -2327,7 +2626,7 @@ jobs:
             if [ "${#GATES[@]}" -gt 0 ]; then
               printf '%s\n' ${GATES[@]+"${GATES[@]}"} > "$RUNNER_TEMP/leaf-gates.txt"
               echo "::group::leaf corpus gates (${#GATES[@]} file(s), shard ${{ matrix.group }}/$SHARD_COUNT)"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
                 --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
                 --file-shard-targets="$RUNNER_TEMP/leaf-gates.txt" \
                 --file-shard-targets-sha256="$LEAF_GATES_SHA256"
@@ -2344,17 +2643,22 @@ jobs:
             exit 0
           fi
           if [ "$REDUCED" = "true" ]; then
-            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --file-shard-targets="$TARGETS_FILE" \
               --file-shard-targets-sha256="$REDUCED_SHA256"
             exit 0
           fi
           python -m pytest -p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip \
-            --ci-progress-dir "$RUNNER_TEMP/pytest-progress" \
-            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            -p scripts.ci_shard_retry \
+            --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
+            -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
+        # The full-suite run deselects `static_scan` (test/static-scan-tests.txt): a test
+        # that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
+        # The reduced and leaf runs above keep it. They hold only a PR's own files, so a
+        # shard of them could be left with nothing to run, and pytest's exit 5 would fail it.
         # Ordinary shards plus backend-test-ipv6 retain every Windows test.
         # Windows has no namespace sandbox, so `userns_available()` is False and every
         # sandbox-dependent test skips. Residual POSIX assumptions in
@@ -2362,10 +2666,15 @@ jobs:
         # test/windows-expected-failures.txt, which is the mechanism a whole-file deselect
         # was standing in for.
 
+      # Report only: a hang here ran a passing shard into the job cap twice (#46344).
+      # The step's own timeout ends it, and the trace names the command that hung.
       - name: Report peak memory
         if: ${{ always() }}
         shell: bash
+        continue-on-error: true
+        timeout-minutes: 2
         run: |
+          set -x
           total=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
           echo "peak memory in use: $(cat "$RUNNER_TEMP/mem-peak-mib" 2>/dev/null || echo unknown) MiB of ${total} MiB"
 
@@ -2377,6 +2686,26 @@ jobs:
         with:
           name: windows-pytest-progress-${{ matrix.group }}
           path: ${{ runner.temp }}/pytest-progress/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Summarize the shard retry
+        # Both counts and one line per retried test, on the job summary page.
+        if: ${{ always() }}
+        shell: bash
+        env:
+          CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
+        run: python scripts/ci_shard_retry.py summary
+
+      - name: Upload the shard retry record
+        # One JSON line per retried test with its outcome, for the test
+        # selection ledger. Uploaded from a red shard too; a shard that retried
+        # nothing has no file.
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-shard-retry-${{ matrix.group }}
+          path: ${{ runner.temp }}/ci-shard-retry.jsonl
           if-no-files-found: ignore
           retention-days: 7
 
@@ -2433,14 +2762,21 @@ jobs:
         env:
           ONLY_FRONTEND: ${{ needs.changes.outputs.only_frontend }}
           LEAF_TESTS: ${{ needs.changes.outputs.leaf_tests }}
+          # The kill switch for the sysmon core: `off` makes this run measure as a push does
+          # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
+          CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
         run: |
           echo "::remove-matcher owner=python::"
           COVERAGE=(--no-cov)
           if [ "$RUNNER_OS" = "Linux" ] && [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
-            COVERAGE=(--cov=kiro_crew --cov=sage_lib
-              --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging
-              --cov=src/kiro_crew/apps/builtins/code_review_sage/tests)
+            COVERAGE=(--cov=kiro_crew
+              --cov=src/kiro_crew/crew_packaging)
+            # The same coverage core as the Linux shards, whose data this lane's
+            # is combined with (see "Run tests" in backend-test).
+            CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"
+            eval "$CORE_EXPORTS"
           fi
+          COVERAGE_LOG="$RUNNER_TEMP/pytest-coverage.log"
           # The bounded IPv6 population always runs, even in reduced scope.
           # Leaf runs repeat it three times; ordinary corpus gates stay once.
           REPEAT=1
@@ -2448,7 +2784,11 @@ jobs:
           for pass in $(seq 1 "$REPEAT"); do
             python -m pytest -q -n0 --timeout=120 -m ipv6_required \
               ${COVERAGE[@]+"${COVERAGE[@]}"} --junitxml="$RUNNER_TEMP/ipv6.xml" \
-              test/test_meetings_providers.py test/test_platform_compat.py test/test_platform_compat_listening_ports.py
+              test/test_platform_compat.py test/test_platform_compat_listening_ports.py \
+              2>&1 | tee "$COVERAGE_LOG"
+            if [ "${COVERAGE[0]}" != "--no-cov" ]; then
+              python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
+            fi
             python - <<'PY'
           import os
           from pathlib import Path
@@ -2456,7 +2796,7 @@ jobs:
 
           report = Path(os.environ["RUNNER_TEMP"]) / "ipv6.xml"
           cases = ElementTree.parse(report).findall(".//testcase")
-          assert len(cases) == 5, f"Expected five native IPv6 cases, got {len(cases)}"
+          assert len(cases) == 2, f"Expected two native IPv6 cases, got {len(cases)}"
           skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
           expected_skips = [] if os.environ["RUNNER_OS"] == "Windows" else [
               "test_windows_finds_real_ipv6_loopback_listener"
@@ -2521,16 +2861,23 @@ jobs:
           KIROCREW_LOCK_OWNER_STRICT: "1"
           ONLY_FRONTEND: ${{ needs.changes.outputs.only_frontend }}
           LEAF_TESTS: ${{ needs.changes.outputs.leaf_tests }}
+          # The kill switch for the sysmon core: `off` makes this run measure as a push does
+          # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
+          CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
         run: |
           echo "::remove-matcher owner=python::"
           test -z "${KIROCREW_LOCK_TEST_ROOT:-}"
           test "$(stat -f -c %T /proc)" = proc
           COVERAGE=(--no-cov)
           if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
-            COVERAGE=(--cov=kiro_crew --cov=sage_lib
-              --cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging
-              --cov=src/kiro_crew/apps/builtins/code_review_sage/tests)
+            COVERAGE=(--cov=kiro_crew
+              --cov=src/kiro_crew/crew_packaging)
+            # The same coverage core as the Linux shards, whose data this lane's
+            # is combined with (see "Run tests" in backend-test).
+            CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"
+            eval "$CORE_EXPORTS"
           fi
+          COVERAGE_LOG="$RUNNER_TEMP/pytest-coverage.log"
           # Both strict cases always run, even in reduced scope. Leaf runs
           # repeat them three times; ordinary corpus gates stay once.
           REPEAT=1
@@ -2539,7 +2886,11 @@ jobs:
             python -m pytest -q -n0 --timeout=120 \
               ${COVERAGE[@]+"${COVERAGE[@]}"} --junitxml="$RUNNER_TEMP/kernel-lock-owner.xml" \
               "test/test_gateway_lock.py::TestLockHolder::test_live_holder_is_named_and_alive" \
-              "test/test_gateway_lock_diagnosis.py::test_flock_is_held_by_a_fork_orphan"
+              "test/test_gateway_lock_diagnosis.py::test_flock_is_held_by_a_fork_orphan" \
+              2>&1 | tee "$COVERAGE_LOG"
+            if [ "${COVERAGE[0]}" != "--no-cov" ]; then
+              python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
+            fi
             python - <<'PY'
           import os
           from pathlib import Path
@@ -2835,6 +3186,7 @@ jobs:
 
       - uses: ./.github/actions/setup-windows-tests
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -2987,12 +3339,6 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
 
-      - name: Widen git-operation timeout (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          echo "MDNB_GIT_TIMEOUT_SEC=120" >> "$GITHUB_ENV"
-
       - name: Select test files to repeat
         id: scope
         env:
@@ -3106,6 +3452,13 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e ".[voice,desktop]" --group dev
 
+      - name: Install connected-computer confinement runtime
+        # Use the Ubuntu bubblewrap package, as the review sandbox bootstrap does.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bwrap --version
+
       - name: Enable unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -3142,9 +3495,11 @@ jobs:
             test/test_cron_script_execution.py \
             test/test_cron_script_hardening.py \
             test/test_snapshot_read_only_real_view.py \
+            test/test_cron_store_sandbox_seal.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
+            test/test_app_backend_spawns_real_sandbox_secret_files.py \
             test/test_sandbox_hidden_leaf_parent_pins.py \
             test/test_app_credential_mask_dirs.py \
             test/test_session_record_directory_sealed.py \
@@ -3152,8 +3507,12 @@ jobs:
             test/test_seal_parent_pin_real_sandbox.py \
             test/test_stand_in_stage_real_sandbox.py \
             test/test_sandbox_readonly_layer_real_sandbox.py \
-            src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py \
-            src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py \
+            test/test_session_masks_real_sandbox.py \
+            test/test_sandbox_pod_host_secret_mask.py \
+            test/test_connected_computers_real_sandbox.py \
+            test/test_sandbox_git_control_real_sandbox.py \
+            test/test_scratch_root_seal_real_sandbox.py \
+            test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \
@@ -3219,7 +3578,9 @@ jobs:
         id: member-benchmark
         if: github.event_name == 'pull_request'
         run: |
-          CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+          # `-z`, then one name per line: line output C-quotes a name holding a
+          # quote, a backslash, a control character or a non-ASCII byte.
+          CHANGED="$(git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n')"
           if printf '%s\n' "$CHANGED" | grep -Eq '^(src/kiro_crew/(.*memory.*|embeddings(_[a-z_]+)?\.py|context\.py|context_assembly/.*|eval/bench/.*)|scripts/ci-member-memory-benchmark\.py|\.github/workflows/ci\.yml)$'; then
             echo "selected=true" >> "$GITHUB_OUTPUT"
           fi
@@ -3297,6 +3658,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -3307,7 +3669,7 @@ jobs:
           cache-dependency-glob: |
             pyproject.toml
             setup.cfg
-            src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/requirements.txt
+            src/kiro_crew/crew_image/runtime/container/requirements.txt
 
       # Two installs, deliberately not merged into one resolution.
       #
@@ -3339,7 +3701,7 @@ jobs:
         run: |
           uv pip install --system -e "." --group dev
           uv pip install --system -r \
-            src/kiro_crew/apps/builtins/aws_control/crew/runtime/container/requirements.txt
+            src/kiro_crew/crew_image/runtime/container/requirements.txt
 
       # CREW_CONTAINER_TESTS_REQUIRED is the point of this job, not a detail of it.
       # The suite's conftest answers a missing image dependency with
@@ -3366,7 +3728,7 @@ jobs:
           # pytest failure.
           echo "::remove-matcher owner=python::"
           pytest -q -n0 --timeout=180 --no-cov \
-            src/kiro_crew/apps/builtins/aws_control/crew/runtime/container_tests/
+            src/kiro_crew/crew_image/runtime/container_tests/
 
   # ── Real-adapter contract lane (the measurements no other runner makes) ──
   # The codex and opencode projections rest on facts about the ADAPTER, not about
@@ -3423,6 +3785,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -3485,7 +3848,12 @@ jobs:
           url="$(python3 -c 'import json; print(json.load(open("goose.json"))["url"])')"
           sha="$(python3 -c 'import json; print(json.load(open("goose.json"))["sha256"])')"
           mkdir -p .harness-bin
-          curl -fsSL --retry 3 -o .harness-bin/goose.tar.bz2 "$url"
+          # --retry-all-errors is required in addition to --retry: a bare
+          # --retry covers transient HTTP statuses and timeouts but not a
+          # connection reset (curl exit 35), which is how the Releases CDN
+          # fails here. The sha256sum check below still gates the download.
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+            -o .harness-bin/goose.tar.bz2 "$url"
           echo "$sha  .harness-bin/goose.tar.bz2" | sha256sum -c -
           tar -xjf .harness-bin/goose.tar.bz2 -C .harness-bin
           rm .harness-bin/goose.tar.bz2
@@ -3688,7 +4056,8 @@ jobs:
       && needs.backend-test-ipv6.result == 'success'
       && needs.backend-test-kernel-lock-owner.result == 'success'
       && needs.changes.outputs.only_frontend != 'true'
-      && needs.changes.outputs.leaf_tests != 'true' }}
+      && needs.changes.outputs.leaf_tests != 'true'
+      && needs.changes.outputs.test_selection != 'select' }}
     # CodeBuild-hosted runner (pilot); artifact-only job, default size. Rollback: `ubuntu-latest`.
     runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
     timeout-minutes: 15
@@ -3701,7 +4070,8 @@ jobs:
       # maps every spelling onto it. A measured file outside this list stops
       # `coverage xml` and `coverage report` with "No source for code", so a
       # list that falls behind turns this job red and can never shrink what
-      # is measured. test/test_ci_coverage_sparse_checkout.py holds the list
+      # is measured. The seed action is listed because the job runs it from
+      # the tree. test/test_ci_coverage_sparse_checkout.py holds the list
       # against the `--cov` targets and setup.cfg.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3711,8 +4081,10 @@ jobs:
             /setup.cfg
             /pyproject.toml
             /scripts/ci/coverage_chunked_report.py
+            /.github/actions/seed-python-tool-cache/
           sparse-checkout-cone-mode: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -3803,7 +4175,7 @@ jobs:
     # CodeBuild-hosted runner (pilot); artifact-only job, default size. Rollback: `ubuntu-latest`.
     runs-on: ${{ startsWith(needs.changes.outputs.linux_runner, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner || 'ubuntu-latest' }}
     timeout-minutes: 10
-    needs: [coverage-combine, frontend-test, frontend-coverage-merge, backend-test, backend-test-ipv6, backend-test-kernel-lock-owner, changes, backend-lint, frontend-lint, ai-block-hold]
+    needs: [coverage-combine, frontend-test, frontend-coverage-merge, backend-test, backend-test-ipv6, backend-test-kernel-lock-owner, changes, backend-lint, frontend-lint, lint-gate]
     # Single source of truth for the floors -- referenced by the check steps,
     # their names, and the summary table so the three can never drift apart.
     #
@@ -3888,6 +4260,7 @@ jobs:
         env:
           CC: ${{ needs.coverage-combine.result }}
           LEAF_TESTS: ${{ needs.changes.outputs.leaf_tests }}
+          TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
           FE: ${{ needs.frontend-test.result }}
           FCM: ${{ needs.frontend-coverage-merge.result }}
           BE: ${{ needs.backend-test.result }}
@@ -3898,7 +4271,7 @@ jobs:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           BACKEND_LINT: ${{ needs.backend-lint.result }}
           FRONTEND_LINT: ${{ needs.frontend-lint.result }}
-          AI_BLOCK_HOLD: ${{ needs.ai-block-hold.outputs.hold }}
+          AI_BLOCK_HOLD: ${{ needs.lint-gate.outputs.hold }}
         run: |
           echo "coverage-combine=$CC  frontend-test=$FE  frontend-coverage-merge=$FCM  backend-test=$BE  only_backend=$ONLY_BACKEND  only_frontend=$ONLY_FRONTEND  backend-lint=$BACKEND_LINT  frontend-lint=$FRONTEND_LINT"
           # Empty flags mean the surface-detection job never reported (it failed
@@ -3933,7 +4306,7 @@ jobs:
           # the shards are skipped because a reviewer BLOCKed this head, not
           # because coverage fell.
           if [ "$AI_BLOCK_HOLD" = "true" ]; then
-            echo "::error::the heavy jobs were held because an AI review lane published BLOCK for this head, so the test shards never started -- failing closed. See 'AI Review Hold'; coverage was not measured."
+            echo "::error::the heavy jobs were held because an AI review lane published BLOCK for this head, so the test shards never started -- failing closed. See the 'Lint Gate' job summary; coverage was not measured."
             exit 1
           fi
           # Both test jobs always RUN (only their scope narrows), so both must
@@ -3997,6 +4370,14 @@ jobs:
               exit 1
             fi
             echo "Leaf-test run: coverage-combine skipped by design; backend coverage not asserted."
+          # A selected run (diff-based test selection) is a subset too. Its
+          # backend coverage is asserted on main's next push run that measures it.
+          elif [ "$TEST_SELECTION" = "select" ]; then
+            if [ "$CC" != "skipped" ]; then
+              echo "::error::coverage-combine=$CC but this run was a selected run (expected exactly 'skipped') -- inconsistent."
+              exit 1
+            fi
+            echo "Selected run: coverage-combine skipped by design; backend coverage not asserted."
           elif [ "$ONLY_FRONTEND" = "true" ]; then
             if [ "$CC" != "skipped" ]; then
               echo "::error::coverage-combine=$CC but this run was frontend-only (expected exactly 'skipped') -- inconsistent."
@@ -4016,7 +4397,8 @@ jobs:
       # and pyproject.toml is here for setup-uv, which hashes it for its cache
       # key and warns when its glob matches nothing. A missing script exits 2,
       # and a missing baseline reads as an empty one, which holds every
-      # baselined file to the floor it is recorded as being under.
+      # baselined file to the floor it is recorded as being under. The seed
+      # action is listed because the job runs it from the tree.
       # test/test_ci_coverage_sparse_checkout.py holds the list against the
       # paths this job runs and the script's imports.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -4026,8 +4408,10 @@ jobs:
             /scripts/check_per_file_coverage.py
             /.github/coverage-baselines/
             /pyproject.toml
+            /.github/actions/seed-python-tool-cache/
           sparse-checkout-cone-mode: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       # The gate parses the Cobertura reports through defusedxml rather than the
       # stdlib parser, which resolves external entities -- and on a fork PR the
       # report is produced by contributor-controlled code. Installed here because
@@ -4215,8 +4599,9 @@ jobs:
   # `backend-ratchets` -- read the trade stated there; it is the same one. Two
   # jobs rather than one shared job because the condition is what keeps these
   # gates honest: `frontend-lint` runs on `only_backend != 'true'` and
-  # `backend-lint` on `only_frontend != 'true'`, so a ratchet step has to carry
-  # the condition of the lint job whose surface it reads. A single sibling carrying both toolchains could
+  # `backend-lint` lints unless its first step finds a frontend-only or
+  # docs-only diff, so a ratchet step has to carry the condition of the lint
+  # job whose surface it reads. A single sibling carrying both toolchains could
   # only express that as a step-level `if:` on each of the thirteen steps, and a
   # step skipped by a wrong `if:` writes no check run of its own -- the gate
   # would go quiet with nothing to notice it. A job-level condition copied
@@ -4362,6 +4747,7 @@ jobs:
           export I18N_BASE_REF
           npm run i18n:check
 
+      - uses: ./.github/actions/seed-python-tool-cache
       # The Python goldens that run the REAL generator (test_find_ui_auto.py's
       # `built` fixture: `gen-ui-index.mjs --out --auto-out` into a scratch dir)
       # skip wherever node or website/node_modules is missing, which is every
@@ -4419,9 +4805,7 @@ jobs:
           # traceback in the log, including one printed inside a warning, and
           # never matches a pytest failure.
           echo "::remove-matcher owner=python::"
-          python -m pytest -q -rs --no-cov \
-            test/test_find_ui_auto.py::test_the_generated_auto_tier_is_well_formed \
-            test/test_find_ui_auto.py::test_a_generated_shell_only_control_is_on_every_page
+          python -m pytest -q -rs --no-cov test/test_find_ui_auto.py
 
       - name: Check the color utilities this change touches name real tokens
         # A Tailwind utility naming a token the theme never declared is not an
@@ -4551,6 +4935,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -4584,6 +4969,7 @@ jobs:
         with:
           persist-credentials: false
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -5040,6 +5426,15 @@ jobs:
         working-directory: website
         run: npm ci --no-audit --no-fund
 
+      # The build below loads the auto stamp plugin, which stamps from the
+      # manifest `npm run build` writes as its first step. This is not
+      # `npm run build`, so it writes its own: without one the plugin stamps
+      # nothing, and the gates would measure a bundle without the stamps and the
+      # auto tier the shipped one carries.
+      - name: Write the auto stamp manifest
+        working-directory: website
+        run: npm run gen:ui:auto
+
       - name: Build in analyze mode
         working-directory: website
         # `--mode analyze` activates the kirocrew-bundle-report plugin (see
@@ -5320,6 +5715,7 @@ jobs:
       # against the same remote, through the shared diff-base resolver script.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -5694,6 +6090,11 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Verify private member namespace isolation
         run: unshare --mount --map-root-user true
+      # The suite's conftest sends every interpreter's bytecode, the gateway's
+      # included, under this prefix. With it empty, the first gateway boot
+      # compiles all it imports, mostly the product, inside its readiness window.
+      - name: Pre-compile kiro_crew source to warm the .pyc cache
+        run: PYTHONPYCACHEPREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/kirocrew/pycache" python -m compileall -q -j 0 src/kiro_crew
       - name: Require real private workflow MCP execution
         env:
           KIROCREW_E2E: "1"
@@ -5731,6 +6132,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -5875,6 +6277,7 @@ jobs:
       - uses: ./.github/actions/setup-windows-tests
         if: runner.os == 'Windows'
 
+      - uses: ./.github/actions/seed-python-tool-cache
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -5979,11 +6382,37 @@ jobs:
             exit 1
           }
 
+      - name: Check the Crew API contract on a real gateway
+        # Linux only: the contract does not differ by OS, and the step above is
+        # what proves each OS boots. One gateway serves every case, so this adds
+        # one boot. See test/e2e/crew_api_contract_spec.py.
+        if: runner.os == 'Linux'
+        env:
+          KIROCREW_E2E: "1"
+          KIROCREW_E2E_REQUIRE: "1"
+          KIROCREW_HARNESS_READY_TIMEOUT: "60"
+        run: |
+          set -o pipefail
+          echo "::remove-matcher owner=python::"
+          pytest -v -n0 --no-cov -p no:cacheprovider --timeout=420 \
+            test/e2e/test_crew_api_contract.py \
+            | tee crew-api-contract.log
+          # `pytest` exits 0 on a fully skipped module. The case count grows with
+          # every operation, so the canary is "some passed and none skipped"
+          # rather than an exact number.
+          grep -qE '(^|[^0-9])[1-9][0-9]* passed' crew-api-contract.log \
+            && ! grep -qE '(^|[^0-9])[1-9][0-9]* skipped' crew-api-contract.log || {
+            echo "::error::the Crew API contract cases did not all run (none passed, or some were skipped)"
+            exit 1
+          }
+
       - name: Upload the boot-matrix log
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: e2e-boot-matrix-${{ matrix.os }}
-          path: boot-matrix.log
+          path: |
+            boot-matrix.log
+            crew-api-contract.log
           if-no-files-found: ignore
           retention-days: 7

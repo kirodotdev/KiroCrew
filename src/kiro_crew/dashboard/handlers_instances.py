@@ -60,6 +60,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _registry,
     _status_for,
 )
+from kiro_crew.dashboard.handlers_instances_remint import remint_failure
 from kiro_crew.dashboard.peer_redaction import redact_peer_text  # noqa: F401
 from kiro_crew.dashboard.session_transfer import (
     SnapshotUnstable,
@@ -157,6 +158,11 @@ async def api_instances_list(request: web.Request) -> web.Response:
             # Served as stored: the menu resolves it against ``instances`` above,
             # so an id naming no registered crew simply marks nothing.
             "default_destination": instances_cfg.default_destination,
+            # Whether the pane relay is on (RFC rfc-remote-crew-pane-relay). The SPA
+            # reads this to decide, when the dashboard is on a non-loopback origin,
+            # whether to open a pane through the relay instead of the loopback
+            # forward port. Off by default, so the SPA behaves exactly as today.
+            "pane_relay": instances_cfg.pane_relay,
         }
     )
 
@@ -811,12 +817,15 @@ async def api_instances_connect(request: web.Request) -> web.Response:
                     error="token unconfirmed and re-mint failed",
                 )
                 # The token may still have hours left; what failed is the far
-                # end answering for it, usually a stopped remote gateway.
-                body["error"] = (
+                # end answering for it, usually a stopped remote gateway, unless
+                # the mint itself said otherwise.
+                body["error"], code = remint_failure(
+                    mgr,
+                    instance_id,
                     "the crew's token could not be confirmed or re-minted; "
-                    "check that its remote gateway is running"
+                    "check that its remote gateway is running",
                 )
-                body["code"] = _connect_failure_code(body, "instance_token_unconfirmed")
+                body["code"] = code or _connect_failure_code(body, "instance_token_unconfirmed")
                 return web.json_response(body, status=502)
         # The token and the port it is paired with are one answer. `body` froze the
         # port before the probe and the re-mint, both of which await for seconds,
@@ -881,8 +890,11 @@ async def api_instances_refresh_token(request: web.Request) -> web.Response:
             request_id=instance_id,
             error="mint failed or instance not connected",
         )
+        error, code = remint_failure(
+            mgr, instance_id, "could not refresh token (instance not connected?)"
+        )
         return web.json_response(
-            {"error": "could not refresh token (instance not connected?)"}, status=502
+            {"error": error, "code": code or "instance_token_refresh_failed"}, status=502
         )
     _audit("refresh_token", "success", request_id=instance_id)
     st = mgr.status(instance_id)
@@ -1170,6 +1182,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         # Deny decision made above; only the response label changes for a signed
         # pre-owner bootstrap subject (see stale_owner_session_response).
         return _owner_denial_response(request, "federated session search is owner-only")
+    from kiro_crew.search_marks import mark_rows
+
     state: DashboardState = request.app["state"]
     q = sanitize_string(request.query.get("q", "")).strip()[:256]
     if len(q) < SEARCH_MIN_CHARS:
@@ -1238,6 +1252,10 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 if field in SESSION_SEARCH_TEXT_FIELDS:
                     value = redact(value)
                 out[field] = value
+        # RFC session semantic search 8.2: a peer's match kind is kept when it is
+        # one of the two kinds; a row without one reads as a text match.
+        if row.get("match") in ("text", "meaning"):
+            out["match"] = row["match"]
         for field in ("modified", "messages"):
             value = row.get(field)
             # bool is an int subclass and 1e309 is a float — but True/Infinity
@@ -1275,6 +1293,7 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.handlers.sessions import _mark_open_sessions
 
         _mark_open_sessions(redacted_local, state)
+        mark_rows(redacted_local, q)
         sources.append(redacted_local)
     for iid, result in zip(connected, results[1:]):
         if isinstance(result, BaseException):
@@ -1297,6 +1316,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 c = _clean(row, iid)
                 if c is not None:
                     cleaned.append(c)
+        # Marked here from the cleaned snippet: the peer's own spans are not trusted.
+        mark_rows(cleaned, q)
         sources.append(cleaned)
 
     merged: list[dict] = []
@@ -1475,6 +1496,19 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    except OSError:
+        # The transcript or its rotated archive would not read. Shipping without
+        # the archive would drop the chat's oldest rows, so nothing is sent; the
+        # History view answers the same condition with a retryable 503.
+        logger.warning("send_session: could not read slot=%s", slot.key, exc_info=True)
+        _audit("send_session", "failure", request_id=instance_id, error="transcript unreadable")
+        return web.json_response(
+            {
+                "error": "the session could not be copied consistently right now; please retry",
+                "code": "transfer_snapshot_unstable",
+            },
+            status=503,
+        )
 
     def _recheck_before_post() -> dict | None:
         # Serialising a large session takes long enough for the privacy line to
@@ -1606,6 +1640,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CAP_MAX_ROWS,
         _CAP_MAX_STR,
         _CAP_MAX_VERSION_STR,
+        _NO_ANSWER_CODES,
         _PEER_SLOT_BOOL_FIELDS,
         _PEER_SLOT_PARENT_FIELDS,
         _PEER_SLOT_STR_FIELDS,
@@ -1633,6 +1668,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _redact_sse_event_async,
         _remote_is_behind,
         api_instances_approval_state,
+        api_instances_bots,
         api_instances_capabilities,
         api_instances_chat_slots,
         api_instances_proxy,

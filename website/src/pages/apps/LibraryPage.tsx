@@ -20,7 +20,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { LayoutGroup, motion } from 'framer-motion'
 import { guideConfirm } from '../../uiLocations/targetRegistry'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   Package, Bot, Zap, Clock, Lock, Trash2, X, ArrowUp, Compass,
   AlertTriangle, PowerOff,
@@ -29,6 +29,7 @@ import { api } from '../../api/client'
 import { appNavTarget } from '../../appNav'
 import { Btn, EmptyState, PageHeader, PanelSectionHeader, SearchInput } from '../../components/ui'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useRenderedLocationIsCurrent } from '../../hooks/useRenderedLocationIsCurrent'
 import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import { recordEvent } from '../../rum'
@@ -36,20 +37,24 @@ import TrustAppModal, { isTrustDeniedError } from '../../components/appstore/Tru
 import type { InstalledApp } from '../../components/appstore/types'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import useAppsData from './useAppsData'
 import type { LibraryApp } from './useAppsData'
 import { useAppActions } from './useAppActions'
 import { useAppUpdates } from './useAppUpdates'
+import { readLibraryRailIntent, type LibraryRailIntent } from './libraryRailIntent'
 import { cardDataKey } from './cardDataKey'
 import LaunchpadTile from './LaunchpadTile'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuideSelection } from '../../guide/guidePredicates'
 import { appDisplayName } from '../../components/appstore/appManifest'
 import AppStoreDialog from '../../components/appstore/AppStoreDialog'
-import { appActionNotice } from '../../components/appstore/backendRefused'
+import { appActionNotice, botChatStopFailedSlugs } from '../../components/appstore/backendRefused'
+import { botStopAppState, initialFromRoute, stopResultOf, useBotChatStop } from '../../components/appstore/useBotChatStop'
 import { reportAppView } from '../../lib/appViewTelemetry'
+import { appRegistryPrefetchHandlers } from '../../components/appRegistryPrefetch'
 
 /** Uninstall preview payload (mirrors ``api.uninstallPreview`` return shape). */
 type UninstallPreview = Awaited<ReturnType<typeof api.uninstallPreview>>
@@ -71,6 +76,10 @@ export default function LibraryPage() {
 
   const [query, setQuery] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
+  const displayOf = (name: string): string => {
+    const row = installedApps.find(a => a.name === name)
+    return row ? appDisplayName(row) : name
+  }
   const [actionLoading, setActionLoading] = useState<string | null>(null)
   // The app whose card ⋯ menu is open: a guide's "choose the app" step is done
   // once it is the one the person named (its Details and Uninstall are there).
@@ -79,6 +88,9 @@ export default function LibraryPage() {
   // here — the backend answers `{remote: true, command}` and the user runs
   // the command locally instead.
   const [remoteCmd, setRemoteCmd] = useState('')
+  // A sidebar request this page skipped because another action was running.
+  // Nothing failed, so it is a status, never the error slot.
+  const [railBusyMsg, setRailBusyMsg] = useState('')
 
   const {
     setError, displayError, dismissError,
@@ -86,6 +98,14 @@ export default function LibraryPage() {
   } = useAppActions({
     apps, browseApps, appsError, registryError, announceAppsChanged, sources, registriesUnknown,
   })
+  // A Bot-chat stop that did not finish under an uninstall or disable that did, or
+  // one the app detail page carried here after its uninstall.
+  const location = useLocation()
+  const { show: showBotStop, clear: clearBotStop, notice: botStopNotice } = useBotChatStop(
+    setError,
+    initialFromRoute(location.state),
+    name => botStopAppState(installedApps.find(a => a.name === name)),
+  )
 
   // Transient success surface for the shared update hook: the hook reports
   // outcomes, this page owns display + auto-dismiss (same 4s the other
@@ -169,16 +189,28 @@ export default function LibraryPage() {
   // The app whose enable or disable the reader just ran, with the state it
   // was in. When the refetch lands the tile changes section, which remounts
   // it, so focus held inside the old tile falls to the page. Put it back on
-  // the tile's face, once, and only if nothing else took focus meanwhile.
-  const refocusApp = useRef<{ name: string; enabled: boolean } | null>(null)
+  // the tile's face, once, and only if nothing else took focus meanwhile. A
+  // disable the sidebar asked for lands on the tile's Enable button instead,
+  // the one control that undoes it.
+  const refocusApp = useRef<{ name: string; enabled: boolean; control: 'face' | 'enable' } | null>(null)
   useEffect(() => {
     const pending = refocusApp.current
     if (!pending) return
     const app = installedApps.find(a => a.name === pending.name)
     if (app && app.enabled === pending.enabled) return
     refocusApp.current = null
-    if (!app || (document.activeElement && document.activeElement !== document.body)) return
-    document.querySelector<HTMLElement>(`[data-testid="launchpad-tile-${CSS.escape(app.name)}"] button`)?.focus()
+    if (!app) return
+    const tile = document.querySelector<HTMLElement>(`[data-testid="launchpad-tile-${CSS.escape(app.name)}"]`)
+    const active = document.activeElement
+    // Focus still inside this app's own tile is focus this page put there
+    // (the sidebar request focuses the tile face first), so moving it to the
+    // Enable button takes nothing from the reader.
+    const ownTile = pending.control === 'enable' && !!active && !!tile?.contains(active)
+    if (active && active !== document.body && !ownTile) return
+    const target = pending.control === 'enable' && !app.enabled
+      ? tile?.querySelector<HTMLElement>('[role="toolbar"] button')
+      : null
+    ;(target ?? tile?.querySelector<HTMLElement>('button'))?.focus()
   }, [installedApps])
   const menuApp = menuOpenFor !== null ? installedApps.find(a => appDisplayName(a) === menuOpenFor) : undefined
   useGuideSelection('app_tile_menu_open', { selected: menuOpenFor !== null, available: installedApps.length > 0, name: menuOpenFor ?? undefined, alias: menuApp ? menuApp.displayName || menuApp.name : undefined })
@@ -188,8 +220,12 @@ export default function LibraryPage() {
   // single enable path come from useAppActions — shared with DiscoverPage so
   // the two pages cannot drift on how an action behaves.
 
-  const handleAction = async (name: string, action: 'enable' | 'disable' | 'uninstall' | 'update', opener?: HTMLElement | null) => {
+  /** `fromRail`: the sidebar's app menu asked for this action (`libraryRailIntent`). */
+  const handleAction = async (
+    name: string, action: 'enable' | 'disable' | 'uninstall' | 'update', opener?: HTMLElement | null, fromRail = false,
+  ) => {
     if (!connected) return
+    setRailBusyMsg('')
     // Intercept uninstall to show confirmation modal with preview
     if (action === 'uninstall') {
       const app = apps.find(a => a.name === name)
@@ -215,19 +251,37 @@ export default function LibraryPage() {
     if (action === 'update') return runUpdate(name)
     setActionLoading(`${name}:${action}`)
     setError('')
-    refocusApp.current = { name, enabled: action === 'disable' }
+    const railDisable = fromRail && action === 'disable'
+    refocusApp.current = { name, enabled: action === 'disable', control: railDisable ? 'enable' : 'face' }
     try {
       if (action === 'enable') await runEnable(name)
       else if (action === 'disable') {
         // Disabled, but a hook, config sync or service notify failed: say so.
         const row = installedApps.find(a => a.name === name)
-        const warned = appActionNotice(row ? appDisplayName(row) : name, await api.disableApp(name), 'disable')
+        const display = row ? appDisplayName(row) : name
+        const result = await api.disableApp(name)
+        const warned = appActionNotice(display, result, 'disable')
+        // Trigger the app-list refetch BEFORE showing the warning so the tile
+        // moves to the Disabled section before the warning appears.
+        announceAppsChanged()
         if (warned) setError(warned)
+        // The person chose Disable from the sidebar, where the row then
+        // disappears. Say where the app went and how to turn it back on.
+        if (railDisable) showSuccess(i18nT('pages.libraryPage.rail_disabled_notice', { name: display }))
+        showBotStop('disable', name, display, botChatStopFailedSlugs(result))
+        return  // skip the announceAppsChanged() call below (already called)
       }
       announceAppsChanged()
     } catch (e) {
       refocusApp.current = null
-      if (action === 'enable' && isTrustDeniedError(e)) trust.open(trustTarget(name))
+      // An app whose record is gone answers a disable from its Bot tracking
+      // tables: a 409 naming the Bots still running is the stop's own result.
+      const named = action === 'disable' ? stopResultOf(e) : null
+      if (named) {
+        announceAppsChanged()
+        showBotStop('disable', name, displayOf(name), named)
+      }
+      else if (action === 'enable' && isTrustDeniedError(e)) trust.open(trustTarget(name))
       // One whole sentence per verb: an English verb dropped into a translated
       // frame ("Не удалось enable app") reads as a broken string.
       else setError((e as Error)?.message || i18nT(action === 'enable' ? 'pages.appsPage.failed_to_enable' : 'pages.appsPage.failed_to_disable', { name }))
@@ -241,20 +295,88 @@ export default function LibraryPage() {
     const name = uninstallTarget.name
     setActionLoading(`${name}:uninstall`)
     setError('')
+    clearBotStop()
     try {
-      const res = await api.uninstallApp(name, keepData, false, Array.from(keepSpecific))
-      const warned = appActionNotice(appDisplayName(uninstallTarget), res, 'uninstall')
+      const result = await api.uninstallApp(name, keepData, false, Array.from(keepSpecific))
+      const warned = appActionNotice(appDisplayName(uninstallTarget), result, 'uninstall')
       recordEvent('app_uninstall', { app: name, version: uninstallTarget.version })
       announceAppsChanged()
       if (warned) setError(warned)
+      // Some Bot chats using this app could not be stopped. The uninstall itself
+      // succeeded; this is a cleanup notice, not an error.
+      showBotStop('uninstall', name, appDisplayName(uninstallTarget), botChatStopFailedSlugs(result))
     } catch (e) {
-      setError((e as Error)?.message || i18nT('pages.appsPage.failed_to_uninstall', { name }))
+      const named = stopResultOf(e)
+      if (named) {
+        announceAppsChanged()
+        showBotStop('uninstall', name, appDisplayName(uninstallTarget), named)
+      }
+      else setError((e as Error)?.message || i18nT('pages.appsPage.failed_to_uninstall', { name }))
     } finally {
       setActionLoading(null)
       setUninstallTarget(null)
       setUninstallPreview(null)
     }
   }
+
+  // A request from the sidebar's app menu (`libraryRailIntent`): focus the
+  // app's tile, then disable the app or open its uninstall dialog with the tile
+  // as the opener. Taken once the installed list can answer it and cleared from
+  // the history entry at once, so Back or a reload does not run it again. The
+  // search is cleared so the tile is not filtered out of the grid. A render can
+  // still carry the previous location while a newer navigation waits to
+  // render, and a replace built from it would overwrite that navigation, so
+  // the request is taken only from the newest history entry. `location` is the
+  // one read above for the Bot-chat stop.
+  const renderedLocationIsCurrent = useRenderedLocationIsCurrent()
+  const railRequest = useRef<LibraryRailIntent | null>(null)
+  // The history entry whose request was taken. The router applies the replace
+  // below in a later render, so a refetch that lands first re-runs this effect
+  // with the same entry, and the request must not run a second time.
+  const takenRailEntry = useRef<string | null>(null)
+  useEffect(() => {
+    const intent = readLibraryRailIntent(location.state)
+    if (!intent || takenRailEntry.current === location.key || !renderedLocationIsCurrent()) return
+    const app = installedApps.find(a => a.name === intent.app)
+    if (!app && appsLoading) return
+    takenRailEntry.current = location.key
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+    if (!app) return
+    setQuery('')
+    railRequest.current = intent
+  }, [location.state, location.key, location.pathname, location.search, installedApps, appsLoading, navigate, renderedLocationIsCurrent])
+  // Runs after every commit until the tile is on screen: clearing the search
+  // above renders it one commit later. The request also waits until the router
+  // renders the entry the replace above wrote. A navigation to another page in
+  // that gap unmounts this page, so the request never runs. The busy notice is
+  // set only after the request is cleared, so it cannot set state twice.
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- runs after every commit by design, see above
+  useEffect(() => {
+    const request = railRequest.current
+    if (!request || !renderedLocationIsCurrent()) return
+    // The crashed-tile fallback below carries the same testid, so its recovery
+    // button stands in for the face.
+    const face = document.querySelector<HTMLElement>(`[data-testid="launchpad-tile-${CSS.escape(request.app)}"] button`)
+    if (!face) return
+    railRequest.current = null
+    face.focus()
+    // The tile menu locks every verb while any action runs on this page, and a
+    // request from the sidebar honours the same lock: it focuses the tile and
+    // runs nothing. The tile's caption shows only its own app's action, so a
+    // notice says why a Disable or Uninstall… did not happen.
+    if (actionLoading !== null || updatePending !== null || updatingAll !== null) {
+      if (request.action !== 'focus') {
+        const app = installedApps.find(a => a.name === request.app)
+        setRailBusyMsg(i18nT('pages.libraryPage.rail_busy_notice', { name: app ? appDisplayName(app) : request.app }))
+      }
+      return
+    }
+    if (request.action === 'disable' && installedApps.some(a => a.name === request.app && a.enabled)) {
+      void handleAction(request.app, 'disable', null, true)
+    } else if (request.action === 'uninstall') {
+      void handleAction(request.app, 'uninstall', face)
+    }
+  })
 
   // One tile, shared by both sections. A crashed tile falls back to a card
   // that keeps one recovery verb, so a broken app is never stranded.
@@ -275,11 +397,13 @@ export default function LibraryPage() {
         layoutId={`library-tile-${app.name}`}
         layout="position"
         transition={reduceMotion ? TILE_MOVE_REDUCED : TILE_MOVE}
+        // Opening a routed app loads its bundle, which needs the app registry.
+        {...(app.manifest?.openCommand ? undefined : appRegistryPrefetchHandlers)}
       >
         <ErrorBoundary
           scope="apps:installed-card"
           fallback={
-            <div className="flex flex-col items-center gap-2 rounded-xl border border-border px-1.5 pt-3.5 pb-2.5 text-center">
+            <div data-testid={`launchpad-tile-${app.name}`} className="flex flex-col items-center gap-2 rounded-xl border border-border px-1.5 pt-3.5 pb-2.5 text-center">
               <div className="w-[58px] h-[58px] rounded-[15px] bg-bg-elevated flex items-center justify-center">
                 <AlertTriangle aria-hidden className="lucide-inline text-[var(--warn)]" />
               </div>
@@ -353,13 +477,19 @@ export default function LibraryPage() {
 
   return (
     <>
-      {/* Standard page header with a right-side actions slot: search only —
-          no SegmentedControl (the split made Discover and Library pages), and
-          the Sources gear stays on Discover (page-layout-pattern). */}
+      {/* Standard page header with a right-side actions slot: the Discover
+          apps button and search — no SegmentedControl (the split made Discover
+          and Library pages), and the Sources gear stays on Discover
+          (page-layout-pattern). The button is how Discover is opened once its
+          sidebar row is off; below `sm` it is icon-only so it fits a phone
+          header beside the search box. */}
       <PageHeader
         title={i18nT('pages.appsPage.library')}
         subtitle={i18nT('pages.appsPage.manage_your_installed_apps')}
-        actions={
+        actions={<>
+          <Btn onClick={() => navigate('/apps')} aria-label={i18nT('pages.appsPage.discover_apps')}>
+            <Compass size={14} aria-hidden /><span className="hidden sm:inline">{i18nT('pages.appsPage.discover_apps')}</span>
+          </Btn>
           <SearchInput
             placeholder={i18nT('pages.appsPage.search_library')}
             value={query}
@@ -367,7 +497,7 @@ export default function LibraryPage() {
             className="w-[220px]"
             aria-label={i18nT('pages.appsPage.search_library')}
           />
-        }
+        </>}
       />
 
       <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
@@ -382,6 +512,12 @@ export default function LibraryPage() {
             askAgent
           />
         )}
+        <StatusNotice
+          message={railBusyMsg}
+          onDismiss={() => setRailBusyMsg('')}
+          className="mb-4 animate-rise"
+          testId="library-rail-busy"
+        />
         {/* Always mounted, so a screen reader hears the message when it lands:
             a live region inserted already holding its text is not announced
             by every reader. The visible card's copy is hidden from AT so the
@@ -393,6 +529,8 @@ export default function LibraryPage() {
             <button aria-label={i18nT('pages.appsPage.dismiss_message')} className="text-muted hover:text-text text-sm" onClick={() => setSuccessMsg('')}><X className="lucide-inline" /></button>
           </div>
         )}
+
+        {botStopNotice}
 
         {remoteCmd && (
           <div

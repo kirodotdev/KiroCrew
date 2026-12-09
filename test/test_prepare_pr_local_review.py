@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import copy_repo
+from push_guard_helpers import _git
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
@@ -64,6 +65,15 @@ NO_PYC = {"PYTHONDONTWRITEBYTECODE": "1"}
 
 KIROCREW_PROFILE = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
 PROFILE_MODELS = {r["name"]: r for r in KIROCREW_PROFILE["reviewers"]}
+#: Served to every CLI run, so no verdict depends on the host's own account.
+SERVED_PINS = ",".join(r["model"] for r in KIROCREW_PROFILE["reviewers"])
+
+
+@pytest.fixture(autouse=True)
+def _no_model_listing(_floor_monkeypatch):
+    """An in-process ``main`` never asks the host's kiro-cli which models it serves."""
+    _floor_monkeypatch.setattr(local_review, "list_served_models", lambda: None)
+
 
 # Local values for the GitHub event expressions the workflows interpolate.
 FAKE_VALUES = {
@@ -112,18 +122,6 @@ def _fixture_git_env() -> dict[str, str]:
     # Last, so the entry lands after the GIT_CONFIG_COUNT this helper set.
     env.update(git_maintenance_off_entries(env))
     return env
-
-
-def _git(cwd, *args):
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True, encoding="utf-8",
-        check=True,
-        env=_fixture_git_env(),
-    )
-    return proc.stdout.strip()
 
 
 def _profile_on_main(root, toml_text):
@@ -531,11 +529,6 @@ def test_the_gpt_pin_is_the_reviewers_not_its_adjudicators():
     assert local_review._extract_ci_model(text, scalars, prefer="cli") == "openai.gpt-6.1-sol"
 
 
-def test_model_drift_is_reported_not_swallowed():
-    notes = local_review._model_note("openai.gpt-9.9-nova", "gpt-5.6-sol")
-    assert notes and "MODEL DRIFT" in notes[0]
-
-
 def test_model_pin_is_read_from_config_not_from_prose():
     """`--model` appears in a workflow COMMENT too; a prose match would win."""
     scalars = local_review.block_scalars(_opus_text())
@@ -728,6 +721,7 @@ def test_cli_exits_40_on_a_contract_that_escapes_the_repo(parity_repo, tmp_path)
             [
                 sys.executable, "-X", "utf8",
                 str(SCRIPTS_DIR / "local_review.py"),
+                "--served-models", SERVED_PINS,
                 "--worktree",
                 str(parity_repo),
                 "--base",
@@ -845,15 +839,6 @@ def test_pr_intent_only_reaches_the_lane_whose_contract_injects_it(
     assert "feat(thing): add VALUE" in gpt_brief
     assert "feat(thing): add VALUE" not in opus_brief
     assert "injects no PR intent" in opus_brief
-
-
-def test_model_drift_warns_on_a_truncated_local_pin():
-    """CI ids gain provider prefixes, never trailing characters - so a prefix-
-    tolerant test must still reject a local pin that stops short."""
-    assert local_review._model_note("us.anthropic.claude-opus-4-8", "claude-opus-4.8") == []
-    assert local_review._model_note("openai.gpt-5.6-sol", "gpt-5.6-sol") == []
-    truncated = local_review._model_note("us.anthropic.claude-opus-4-8", "claude-opus-4")
-    assert truncated and "MODEL DRIFT" in truncated[0]
 
 
 @pytest.mark.parametrize("field", ["model", "model_tier"])
@@ -1073,9 +1058,9 @@ def test_default_out_and_stage_dirs_are_unique_per_run(parity_repo, tmp_path, mo
     seen = []
     real = local_review.assemble
 
-    def capture(worktree, base, out_dir, stage_dir, resolved=None):
+    def capture(worktree, base, out_dir, stage_dir, *rest):
         seen.append((out_dir, stage_dir))
-        return real(worktree, base, out_dir, stage_dir, resolved)
+        return real(worktree, base, out_dir, stage_dir, *rest)
 
     monkeypatch.setattr(local_review, "assemble", capture)
     for _ in range(2):
@@ -1126,7 +1111,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
     the wrong shape must not escape as a bare TypeError."""
     class Stub:
         @staticmethod
-        def resolve(worktree):
+        def resolve(worktree, base_ref=None, rerun=None):
             raise TypeError("'str' object has no attribute 'get'")
 
     monkeypatch.setattr(local_review, "_load_sibling", lambda *a, **k: Stub())
@@ -1135,7 +1120,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
             str(parity_repo), "main", str(tmp_path / "out"), str(tmp_path / "stage")
         )
     assert "cannot read the kirocrew-prepare-pr profile" in str(exc.value)
-    assert "TypeError" in str(exc.value)
+    assert "TypeError: 'str' object has no attribute 'get'" in str(exc.value)
 
 
 def test_staged_dest_cannot_escape_the_stage_dir(tmp_path):
@@ -1311,8 +1296,8 @@ def test_default_diff_base_honours_the_profiles_base_branch(parity_repo, tmp_pat
         str(parity_repo), None, str(tmp_path / "out"), str(tmp_path / "stage")
     )
 
-    assert summary["base_ref"] == "origin/release"
-    assert summary["base_sha"] == _git(parity_repo, "merge-base", "HEAD", "origin/release")
+    assert summary["base_ref"] == "refs/remotes/origin/release"
+    assert summary["base_sha"] == _git(parity_repo, "merge-base", "HEAD", summary["base_ref"])
 
 
 def test_default_diff_base_falls_back_to_the_remote_default_branch(parity_repo, tmp_path):
@@ -1336,7 +1321,7 @@ def test_default_diff_base_falls_back_to_the_remote_default_branch(parity_repo, 
         str(parity_repo), None, str(tmp_path / "out"), str(tmp_path / "stage")
     )
 
-    assert summary["base_ref"] == "origin/trunk"
+    assert summary["base_ref"] == "refs/remotes/origin/trunk"
 
 
 def test_contract_absent_at_base_exits_40_through_the_cli(parity_repo, tmp_path):
@@ -1637,6 +1622,7 @@ def test_cli_exits_40_when_the_prompt_assembly_is_gone(parity_repo, tmp_path):
         [
             sys.executable, "-X", "utf8",
             str(SCRIPTS_DIR / "local_review.py"),
+            "--served-models", SERVED_PINS,
             "--worktree",
             str(parity_repo),
             "--base",
@@ -1733,6 +1719,7 @@ def test_cli_json_summary_is_machine_readable(parity_repo, tmp_path):
         [
             sys.executable, "-X", "utf8",
             str(SCRIPTS_DIR / "local_review.py"),
+            "--served-models", SERVED_PINS,
             "--worktree",
             str(parity_repo),
             "--base",
@@ -1803,7 +1790,7 @@ def _run_copy(script, repo, out, stage, tmpdir):
     return subprocess.run(
         [
             sys.executable, str(script), "--worktree", str(repo), "--base", "main",
-            "--out-dir", str(out), "--stage-dir", str(stage),
+            "--out-dir", str(out), "--stage-dir", str(stage), "--served-models", SERVED_PINS,
         ],
         capture_output=True, text=True, encoding="utf-8", cwd=repo,
         env={**os.environ, **NO_PYC, "TMPDIR": str(tmpdir), "TEMP": str(tmpdir), "TMP": str(tmpdir)},
@@ -1855,17 +1842,17 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     assert str(checkout_copy) not in proc.stderr
     commands = [line[4:] for line in proc.stderr.splitlines() if line.startswith("    ")]
     if os.name == "nt":
-        # PowerShell's three lines always come first; their words are the ones run. The
+        # PowerShell's four lines always come first; their words are the ones run. The
         # cmd.exe lines must carry the same words, and are left out only when a path
         # holds % or !, which cmd.exe expands even inside quotes.
-        words = [_powershell_words(c) for c in commands[:3]]
-        cmd = [[token.strip('"') for token in shlex.split(c, posix=False)] for c in commands[3:]]
+        words = [_powershell_words(c) for c in commands[:4]]
+        cmd = [[token.strip('"') for token in shlex.split(c, posix=False)] for c in commands[4:]]
         unsafe = any(ch in path for path in (str(parity_repo), short, sys.executable) for ch in "%!")
         assert cmd == ([] if unsafe else words), proc.stderr
     else:
         words = [shlex.split(c) for c in commands]
-    assert len(words) == 3, proc.stderr
-    add, rerun, remove = words
+    assert len(words) == 4, proc.stderr
+    add, rerun, unlock, remove = words
     detached = add[-2]
     # The hint made the directory itself: new, empty, and private to this user.
     assert os.path.dirname(detached) == short
@@ -1874,9 +1861,14 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     if os.name != "nt":
         assert os.stat(detached).st_mode & 0o077 == 0
     subprocess.run(add, check=True, capture_output=True, env=_fixture_git_env())
+    os.rename(detached, detached + "-aside")  # a prune elsewhere that cannot see the directory
+    _git(parity_repo, "worktree", "prune")  # must keep the entry, or the unlock below fails
+    os.rename(detached + "-aside", detached)
     out2 = tmp_path / "out2"
     fixed = subprocess.run(
-        rerun + ["--out-dir", str(out2), "--stage-dir", str(tmp_path / "stage2")],
+        rerun
+        + ["--out-dir", str(out2), "--stage-dir", str(tmp_path / "stage2")]
+        + ["--served-models", SERVED_PINS],
         capture_output=True, text=True, encoding="utf-8", cwd=parity_repo,
         env={**os.environ, **NO_PYC},
     )
@@ -1884,6 +1876,7 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     assert sorted(p.name for p in out2.glob("local-review-*.md")) == [
         "local-review-gpt.md", "local-review-opus.md",
     ]
+    subprocess.run(unlock, check=True, capture_output=True, env=_fixture_git_env())
     subprocess.run(remove, check=True, capture_output=True, env=_fixture_git_env())
     assert not os.path.exists(detached)
 
@@ -1938,14 +1931,15 @@ def test_the_hint_never_runs_branch_controlled_siblings(parity_repo, tmp_path, m
     hint = local_review.stale_copy_hint(str(parity_repo), base_sha, "main")
     assert hint is not None
     text = "\n".join(hint)
-    # Compare words, not text: on Windows the first three commands are PowerShell's,
+    # Compare words, not text: on Windows the first four commands are PowerShell's,
     # each word single-quoted after the "& " call operator, which shlex splits as it
     # splits the POSIX hint.
     commands = [line[4:].removeprefix("& ") for line in hint if line.startswith("    ")]
-    add, _, remove = (shlex.split(command) for command in commands[:3])
-    assert add[3:6] == ["worktree", "add", "--detach"]
+    add, _, unlock, remove = (shlex.split(command) for command in commands[:4])
+    assert add[3:7] == ["worktree", "add", "--lock", "--detach"]
     assert add[-1] == base_sha
-    assert remove[3:5] == ["worktree", "remove"]
+    assert unlock[3:] == ["worktree", "unlock", add[-2]]
+    assert remove[3:] == ["worktree", "remove", add[-2]]
     assert str(checkout_copy) not in text
 
 

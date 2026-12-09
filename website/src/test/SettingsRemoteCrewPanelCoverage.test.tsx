@@ -11,7 +11,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createTestStore, renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import type {
   CloudPreflight,
   InstanceView,
@@ -75,8 +75,8 @@ vi.mock('../api/client', () => {
 vi.mock('../utils/clipboard', () => ({
   // Resolves `true` like the real helper: the panel now branches on the boolean
   // and reports a failed copy instead of painting "Copied" unconditionally.
-  copyToClipboard: vi.fn().mockResolvedValue(true),
-  copyCode: vi.fn().mockResolvedValue(undefined),
+  copyToClipboard: vi.fn(async () => true),
+  copyCode: vi.fn(async () => undefined),
 }))
 
 import { api, ApiError } from '../api/client'
@@ -171,8 +171,8 @@ const list = (instances: InstanceView[], extra: { active?: boolean; warm_set_cap
 
 /** A store whose instances slice already holds a warm connection for `id`. */
 function storeWithWarm(id: string) {
-  const base = createTestStore().getState()
-  return createTestStore({
+  const base = createConnectedTestStore().getState()
+  return createConnectedTestStore({
     ...base,
     instances: {
       ...base.instances,
@@ -191,7 +191,9 @@ async function openSetupTab(u: ReturnType<typeof setup>) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // resetAllMocks, not clearAllMocks: clearing keeps the implementation an earlier
+  // case set, so a case that sets no list would render that case's crews.
+  vi.resetAllMocks()
   // The launch form's size now persists here (like its sibling profile/region), and
   // the hand-off channel is a queue nothing drains, so without this a value left by
   // one case leaks into the next.
@@ -254,7 +256,7 @@ describe('RemoteCrewPanel — instance actions', () => {
       new Promise<InstanceTunnelStatus>(r => { release = r }) as ReturnType<typeof api.connectInstance>,
     )
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Connect' }))
     // The busy key is per-instance, so the clicked row is the one that changes.
@@ -273,7 +275,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     vi.mocked(api.connectInstance).mockRejectedValue(new ApiError(502, 'ssm tunnel refused'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Connect' }))
     expect(await screen.findByText(/Connect to m1 failed: ssm tunnel refused/, undefined, { timeout: 5_000 })).toBeInTheDocument()
@@ -299,7 +301,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([CONNECTED_MANUAL]))
     vi.mocked(api.disconnectInstance).mockRejectedValue(new Error('socket already gone'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: 'Disconnect' }))
@@ -330,7 +332,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.disconnectInstance).mockResolvedValue({ disconnected: 'm1', was_connected: false })
     vi.mocked(api.removeInstance).mockRejectedValue(new ApiError(409, 'registry is locked'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
@@ -520,7 +522,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.disconnectInstance).mockResolvedValue({ disconnected: 'kc1', was_connected: true })
     vi.mocked(api.removeInstance).mockResolvedValue({ removed: 'kc1' } as never)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Remove Kiro Crew Cloud/ }))
@@ -536,7 +538,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudStop).mockRejectedValue(new ApiError(404, 'stack kc-3f9a not found'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /^Stop Kiro Crew Cloud/ }))
@@ -557,7 +559,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudStart).mockRejectedValue('nope')
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /^Start Kiro Crew Cloud/ }))
@@ -572,7 +574,7 @@ describe('RemoteCrewPanel — instance actions', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.cloudDestroy).mockResolvedValue({ ok: true })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     // An absent cap falls back to the default rather than advertising "up to 0".
     expect(await screen.findByText(new RegExp(`Up to ${WARM_SET_CAP_AUTO_CEILING} stay warm at once`, 'i'))).toBeInTheDocument()
@@ -780,7 +782,7 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
       detail: 'Credentials for this profile have expired.',
     })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetupTab(u)
 
     expect(await screen.findByText('Credentials for this profile have expired.')).toBeInTheDocument()
@@ -807,6 +809,47 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
     }
   })
 
+  it.each([
+    {
+      name: 'no AWS CLI',
+      fields: { cause: 'cli_missing', detail: 'sandbox: FATAL — cannot exec aws (No such file or directory)' },
+      sentence: /The AWS CLI is not installed on the computer that runs/,
+      raw: 'sandbox: FATAL — cannot exec aws (No such file or directory)',
+    },
+    {
+      name: 'a profile that does not exist',
+      fields: { cause: 'profile_not_found', profile_missing: 'kirocrew-test', detail: 'aws: [ERROR]: The config profile (kirocrew-test) could not be found' },
+      sentence: /There is no AWS profile named kirocrew-test on the computer that runs .*aws configure sso --profile kirocrew-test/,
+      raw: 'aws: [ERROR]: The config profile (kirocrew-test) could not be found',
+    },
+    {
+      name: 'a Region that rejects credentials that work in us-east-1',
+      fields: { cause: 'region_rejects_credentials', detail: 'aws: [ERROR]: An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation' },
+      sentence: /Region .+ rejected these credentials.*Either .+ is not enabled for this AWS account, or the session token is valid only in Regions enabled by default/,
+      raw: 'aws: [ERROR]: An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation',
+    },
+  ])('names the cause in plain words when the credentials check fails on $name', async ({ fields, sentence, raw }) => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.cloudPreflight).mockResolvedValue({
+      ...PREFLIGHT_OK,
+      reachable: false,
+      account: '',
+      ec2_reachable: false,
+      cloudformation_reachable: false,
+      ssm_reachable: false,
+      ...fields,
+    })
+    const u = setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetupTab(u)
+
+    const row = (await screen.findByText(sentence)).closest('li') as HTMLElement
+    // The CLI's own text stays under the sentence as a detail, and no row asks for an IAM policy.
+    expect(within(row).getByText(raw)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Copy policy JSON/ })).toBeNull()
+    expect(screen.queryByText(/Profile did not resolve|needs permission for this service/)).toBeNull()
+  })
+
   it('offers a re-check when the preflight request itself fails', async () => {
     // No preflight object at all means the checklist cannot render — the panel
     // must still say why and give the user a way to try again.
@@ -828,7 +871,7 @@ describe('RemoteCrewPanel — launching', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([]))
     vi.mocked(api.cloudLaunch).mockRejectedValue(new ApiError(500, 'no capacity for m7g.2xlarge'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetupTab(u)
 
     const launch = await screen.findByRole('button', { name: 'Launch' })
@@ -961,7 +1004,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // The host changed, so the save reconnects on the new coordinates.
     vi.mocked(api.connectInstance).mockResolvedValue({ instance_id: 'm1', state: 'connected', local_port: 7999, token: 't' })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -990,7 +1033,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     vi.mocked(api.updateInstance).mockRejectedValue(new ApiError(400, 'invalid ssh_host'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1011,7 +1054,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([withBin]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...withBin, remote_bin: '' })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1030,7 +1073,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([live]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...live, remote_port: 7999 })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1054,7 +1097,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [DONE_JOB] })
     vi.mocked(api.updateInstance).mockResolvedValue(CLOUD_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for Kiro Crew Cloud/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1079,7 +1122,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // or a TTL the token minter cannot read — so Save is gated instead.
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1123,7 +1166,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...MANUAL_INSTANCE, remote_port: 7999 })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1147,7 +1190,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockImplementation(async () => list(rows))
     vi.mocked(api.updateInstance).mockResolvedValue(MANUAL_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1190,7 +1233,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     vi.mocked(api.updateInstance).mockResolvedValue({ ...ssm, aws_profile: 'Fixed' })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1227,7 +1270,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     // on "Remove…" leaves the row showing nothing but a button with no undo.
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u)
     await u.click(await screen.findByRole('button', { name: 'Remove dev-box-1' }))
@@ -1287,7 +1330,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
       () => new Promise<InstanceView>(() => {}),
     )
     const u = setup()
-    const view = renderWithProviders(<RemoteCrewPanel />)
+    const view = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     try {
       await openRowMenu(u, /details for dev-box-1/i)
@@ -1321,12 +1364,13 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('freezes the live edit form while its save is pending', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     let resolveSave!: (value: InstanceView) => void
     vi.mocked(api.updateInstance).mockImplementation(
       () => new Promise(resolve => { resolveSave = resolve }),
     )
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1369,7 +1413,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
       }),
     )
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1408,6 +1452,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('reuses the same-row edit form when Edit settings is chosen again', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
@@ -1436,6 +1481,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('keeps a typed edit while the Add Crew modal opens and closes', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     // The setup form used to be a tab that unmounted the crew list. It is a modal
     // over the list now, and an open edit must still hold what was typed after it.
     const u = setup()
@@ -1470,7 +1516,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockImplementation(async () => list(rows))
     vi.mocked(api.updateInstance).mockResolvedValue(MANUAL_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1509,6 +1555,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('discards the draft when the user cancels the edit', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     // Preserving work must not mean it can never be dropped: Cancel is the user
     // choosing to discard, so reopening the row must show the stored record.
     const u = setup()
@@ -1586,7 +1633,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockImplementation(async () => list(rows))
     vi.mocked(api.updateInstance).mockResolvedValue(MANUAL_INSTANCE)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -1664,7 +1711,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE, second]))
     vi.mocked(api.updateInstance).mockResolvedValue({ ...MANUAL_INSTANCE, ssh_host: 'fixed' } as never)
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))

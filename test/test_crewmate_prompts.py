@@ -34,6 +34,7 @@ SRC = ROOT / "src" / "kiro_crew"
 ASSEMBLERS: tuple[str, ...] = (
     "context_assembly/member.py",
     "mate_worker.py",
+    "mate_worker_conducts.py",
     "dashboard/goal_reminder.py",
     "dashboard/goal_setup.py",
     "dashboard/mate_thread_wakes.py",
@@ -147,9 +148,9 @@ def test_no_sentence_of_a_piece_is_left_as_a_literal(rel: str) -> None:
 #: The server modules whose tools only a crewmate is given.
 _CREWMATE_SERVERS: tuple[str, ...] = (
     "mcp_mate_tool_list.py",
-    "mcp_panel.py",
+    "mcp_panel_tool_list.py",
     "mcp_crew_log.py",
-    "mcp_work.py",
+    "mcp_work_tool_list.py",
 )
 #: The guide tools a crewmate calls directly; the rest are driven by the guide skill.
 _GUIDE_TOOLS: tuple[str, ...] = ("search_docs", "find_ui")
@@ -396,7 +397,7 @@ def test_the_worker_hands_a_blocked_command_back_for_the_user() -> None:
 _PATROL_MARKS = (
     'watch="work-ledger"',
     "every 300 seconds",
-    "7-day runaway backstop",
+    "7 days with no ledger activity",
     "ONE final report",
 )
 #: The ledger verbs the tracking sentence names only where they are mounted.
@@ -426,18 +427,22 @@ def test_the_patrol_piece_names_the_gated_ledger_watch_band_and_renewal() -> Non
     assert "the [Worker report] turns stay your patrol" in text
 
 
-def test_both_conductors_send_one_final_report_before_they_stop_the_patrol() -> None:
-    """Bot and conductor mode end a patrol the same way: the final report first, the stop
-    in a later step, and no bound for the model to pick (rfc-permanent-patrol.md)."""
+def test_both_conductors_send_one_final_report_and_leave_the_stop_to_the_gateway() -> None:
+    """Bot and conductor mode end a patrol the same way: the final report in the turn
+    that closes the last item, the gateway's own stop after it, and no bound for the
+    model to pick (rfc-permanent-patrol.md)."""
     from kiro_crew import agent
     from kiro_crew.context_assembly import member
 
     bot = " ".join(member.ledger_rules_block("conductor.patrol").split())
     root = " ".join(agent._CONDUCTOR_SYSTEM_PROMPT.split())
     for text in (bot, root):
-        report = text.index("First send the user ONE final report")
-        stop = text.index("Then, in a later step, stop the loop with `autonudge_stop`")
-        assert report < stop
+        report = text.index("in the turn that closes the last item, send the user ONE final report")
+        gateway = text.index("the gateway ends your patrol itself")
+        assert report < gateway
+        # Only a user's stop with items still open is a separate step.
+        user_stop = text.index("When the user says stop while items are open")
+        assert gateway < user_stop < text.index("stop the loop with `autonudge_stop`")
         assert "The final report is your last message to the user." in text
         assert "Pass no `interval_secs`, no `max_cycles` and no `max_runtime_secs`" in text
         assert "mode=renew" not in text
@@ -727,3 +732,120 @@ def test_how_you_work_tells_the_bot_not_to_wait_in_its_own_thread() -> None:
     words = " ".join(crewmate_prompts.text("conductor.how_you_work").split())
     assert "Never wait here with `sleep` or the `wait` tool" in words
     assert "Hand the wait to a worker or a babysit loop" in words
+
+
+# A Bot whose user named a skill it could not find wrote its own version of that
+# skill into the brief. The rule below sends it to the lookup that answers for the
+# worker's skills, in the prompt of every Bot chat and in the goal-conductor skill.
+
+#: The tool the rule names, and the argument it tells the conductor to pass.
+_SKILL_LOOKUP = "worker_capabilities"
+
+#: A part of the rule that is missing fails its pattern, matched in lower case.
+#: This checks wording, not meaning.
+_NAMED_SKILL_PARTS = (
+    r"a skill you cannot load yourself",
+    r"answer, with the same `?agent`? and `?backend`? you will",
+    r"[(:] ?its name as the `?query`?[;,]",
+    r"can load that skill, (name it in the brief|write the name in the seed) as the answer names it",
+    r"[,.] pass on unchanged what the (user|person) said about how to use it",
+    r"\bwrite none of (its|the skill's) content",
+    r"\. never write a substitute\.",
+)
+
+
+def _named_skill_rule(text: str, *, markdown: bool = False) -> str:
+    """The one paragraph of ``text`` that says what to do with a skill the user
+    names, in lower case with its line breaks folded.
+
+    A prompt piece is one paragraph a line. A ``markdown`` reference parts its
+    paragraphs with a blank line and may wrap one over several lines.
+    """
+    paragraphs = re.split(r"\n[ \t]*\n", text) if markdown else text.splitlines()
+    hits = [
+        " ".join(paragraph.split()).lower()
+        for paragraph in paragraphs
+        if _SKILL_LOOKUP in paragraph and "skill" in paragraph.lower()
+    ]
+    assert len(hits) == 1, f"expected one paragraph that names {_SKILL_LOOKUP} for a skill: {hits}"
+    return hits[0]
+
+
+def _missing_parts(rule: str) -> list[str]:
+    return [part for part in _NAMED_SKILL_PARTS if not re.search(part, rule)]
+
+
+def _dispatch_reference() -> str:
+    path = SRC / "builtin_skills" / "goal-conductor" / "references" / "dispatch.md"
+    return path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("ledger", [True, False])
+def test_a_bots_chat_checks_a_named_skill_with_a_tool_it_may_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ledger: bool
+) -> None:
+    """With the ledger or without it, the built prompt carries the rule, and the
+    lookup it names is one a Bot's chat calls with no approval and with the
+    argument the rule tells it to pass."""
+    from kiro_crew import agent
+    from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    rule = _named_skill_rule(_render(monkeypatch, ledger=ledger))
+    assert _missing_parts(rule) == [], rule
+    tool = worker_capabilities_tool()
+    assert tool.name == _SKILL_LOOKUP
+    assert "query" in tool.schema["properties"]
+    assert f"@kirocrew-dashboard/{tool.name}" in agent._MEMBER_DASHBOARD_GRANTS
+
+
+def test_the_goal_conductor_skill_gives_the_named_skill_rule_the_prompt_gives() -> None:
+    """Both conductors read the skill, and only a Bot's chat has the prompt line,
+    so the skill carries the prompt line word for word, and the root
+    conductor may call the lookup it names too.
+
+    Both also tell the conductor to ask with the agent and backend it will
+    dispatch with, and the tool takes both. The lookup answers for what it is
+    given: with no ``agent`` a caller that is not a Bot is answered about its own
+    agent
+    (``test_a_plain_conductor_reads_its_workers_session_spec_in_its_own_project``),
+    and with no ``backend`` a Bot is answered for its own harness
+    (``test_the_bots_own_backend_decides_unless_the_caller_names_one``)."""
+    from kiro_crew import agent
+    from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool
+
+    prompt_rule = _named_skill_rule(crewmate_prompts.text("conductor.operating_mode"))
+    skill_rule = _named_skill_rule(_dispatch_reference(), markdown=True)
+    assert _missing_parts(prompt_rule) == [], prompt_rule
+    assert prompt_rule in skill_rule, skill_rule
+    arguments = worker_capabilities_tool().schema["properties"]
+    for argument in ("agent", "backend"):
+        assert argument in arguments, argument
+    assert f"@kirocrew-dashboard/{_SKILL_LOOKUP}" in agent._CONDUCTOR_DASHBOARD_GRANTS
+
+
+def test_the_goal_conductor_core_sends_a_named_skill_seed_to_the_rule() -> None:
+    """The root conductor has no prompt line for the rule, and it opens the
+    dispatch reference only on the cases the core's Seed details paragraph
+    lists, so that paragraph lists a seed for work with a skill the person named."""
+    core = (SRC / "builtin_skills" / "goal-conductor" / "SKILL.md").read_text(encoding="utf-8")
+    paragraphs = [
+        " ".join(paragraph.split()).lower()
+        for paragraph in re.split(r"\n[ \t]*\n", core)
+        if paragraph.startswith("**Seed details.**")
+    ]
+    assert len(paragraphs) == 1, paragraphs
+    assert "references/dispatch.md" in paragraphs[0]
+    assert re.search(r"a skill (they|the person) named", paragraphs[0]), paragraphs[0]
+
+
+def test_the_goal_conductor_core_sends_a_conductor_to_the_rule_before_it_answers() -> None:
+    """The rule says to ask `worker_capabilities` before answering a person who
+    names a skill, and a conductor that answers without writing a seed never
+    reaches the seed-time pointer, so the core's Seed details paragraph also
+    sends it to the reference before that answer, and the one-item short path
+    sends that answer there too."""
+    core = (SRC / "builtin_skills" / "goal-conductor" / "SKILL.md").read_text(encoding="utf-8")
+    paragraph = next(p for p in re.split(r"\n[ \t]*\n", core) if p.startswith("**Seed details.**"))
+    assert "before you answer a person who names a skill" in " ".join(paragraph.split())
+    assert "or an answer or seed that Seed details names" in " ".join(core.split())

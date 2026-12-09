@@ -87,8 +87,10 @@ export default function AppDetailBrowserSites({ appName, onChanged }: { appName:
     try {
       if (action === 'add' && !(await confirmRestore(site, row.status))) return
       queryClient.setQueryData(key, await api.changeAppBrowserSite(appName, action, site))
-      // The reconsent notice reads the staged sites off the app row.
+      // The reconsent notice reads the staged sites off the app row, and so do
+      // the app's Library tile and sidebar marks (the shell's `['apps']` rows).
       onChanged?.()
+      window.dispatchEvent(new Event('mc:apps-changed'))
     } catch (e) {
       const detail = { error: e instanceof Error ? e.message : String(e) }
       setError(action === 'add'

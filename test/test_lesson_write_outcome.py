@@ -16,11 +16,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from lesson_write_outcome_helpers import (
-    _INJECTION,
-    _rule_of,
-    _store,
-)
+from lesson_write_outcome_helpers import _INJECTION, _rule_of, _store
 from named_cases_helpers import named_cases
 
 from kiro_crew.model_registry import MODEL_ID_LITERAL_PATTERN
@@ -134,6 +130,29 @@ class TestVolatileLessonWriteBoundary:
                 "This session is running as gpt-5.6-sol",
                 "knowledge",
             )
+
+            assert result.outcome is LessonWriteOutcome.REFUSED
+            assert result.reason == "volatile_session_fact"
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize(
+        "rule",
+        [
+            pytest.param("互換性は異なる。Use gpt-5.6-sol for reviews", id="after-a-cjk-sentence"),
+            pytest.param("अनुकूलता अलग है। Use gpt-5.6-sol for reviews", id="after-a-danda"),
+            pytest.param("Use gpt-5.6-sol。", id="model-ended-by-a-cjk-full-stop"),
+            pytest.param("Use gpt-5.6-sol।", id="model-ended-by-a-danda"),
+        ],
+    )
+    def test_a_pin_beside_a_non_latin_sentence_end_is_refused_in_knowledge(
+        self, tmp_path, rule: str
+    ) -> None:
+        # "Compatibility varies. Use gpt-5.6-sol for reviews" is refused, and a
+        # sentence that ends at a CJK mark or a danda ends the same way.
+        store = _store(tmp_path)
+        try:
+            result = store.write_lesson(rule, "knowledge")
 
             assert result.outcome is LessonWriteOutcome.REFUSED
             assert result.reason == "volatile_session_fact"
@@ -983,3 +1002,26 @@ class TestConsolidationSkipsANonStringRule:
         finally:
             store.close()
         assert rules == ["run the linter before committing"]
+
+
+class TestWrittenKey:
+    """A write that changed the store names the row it landed on."""
+
+    def test_insert_and_enrich_name_the_row_and_a_refusal_names_none(self, tmp_path) -> None:
+        store = _store(tmp_path)
+        try:
+            inserted = store.write_lesson("always run the linter before pushing", "tool")
+            stored = [e["key"] for e in store.get_all_semantic() if e["key"].startswith("lesson.")]
+            assert inserted.outcome is LessonWriteOutcome.INSERTED
+            assert stored == [inserted.key]
+
+            enriched = store.write_lesson(
+                "always run the linter before pushing", "tool", negative="pushing unlinted code"
+            )
+            assert enriched.outcome is LessonWriteOutcome.ENRICHED
+            assert enriched.key == inserted.key
+
+            refused = store.write_lesson("The current model identity is gpt-5.6-sol.", "knowledge")
+            assert refused.key is None
+        finally:
+            store.close()

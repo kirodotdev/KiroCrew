@@ -16,6 +16,7 @@ imports it, and a patch of it belongs on that owner.
 * :mod:`kiro_crew.snapshot_restore` -- the bundle predicates, the content-soundness refusal,
   the destination guards, and the replace transaction with its rollback
 * :mod:`kiro_crew.snapshot_merge` -- merge-mode algorithms
+* :mod:`kiro_crew.snapshot_scratch` -- where a build or a restore holds its tree in the clear
 * :mod:`kiro_crew.snapshot_build` -- building a bundle: the size estimate and the staging
   pass that writes ``MANIFEST.json`` and publishes the tarball
 * :mod:`kiro_crew.snapshot_merge_driver` -- the ``--mode merge`` driver and the
@@ -27,12 +28,12 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import logging
 import os
 import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
 import sys
 import tarfile
-import tempfile
 from contextlib import ExitStack, closing  # noqa: F401 - facade re-exports
 from dataclasses import dataclass  # noqa: F401 - facade re-exports
 from datetime import datetime, timezone
@@ -59,6 +60,15 @@ from kiro_crew.memory_stores import (  # noqa: F401 - facade re-exports
     is_host_local_store_state,
     memory_store_namespace_lock,
     named_store_product_file,
+)
+from kiro_crew.snapshot_agent_config import (  # noqa: F401 - facade re-exports
+    _AGENT_CONFIG_NAMES,
+    _NOTE_NAMES,
+    _agent_config_paths,
+    _hold_back_agent_config,
+    _hold_back_agent_config_in,
+    _owned_by_whole_tree_component,
+    _restored_workspace_trees,
 )
 from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     _CONTROL_CHARS,
@@ -113,9 +123,11 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _build_snapshot,
     _caller_name,
+    _configured_named_workspace_trees,
     _estimate_selected_bytes,
     _fsize,
     _report_named_workspaces_left_out,
+    _staged_trees,
 )
 from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _BOM_TOLERANT_JSON_OBJECTS,
@@ -128,19 +140,28 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _LINKABLE_TREE_ROOTS,
     _LOCKED_DOCUMENT_TREES,
     _MERGE_NEVER_INSTALLS_FILES,
+    _NAMED_WORKSPACE_PREFIX,
+    _NAMED_WORKSPACE_TREES,
+    _OPT_IN_COMPONENTS,
     _REPLACE_ONLY_COMPONENTS,
+    _STRICT_JSON_LISTS,
     _TREE_DOCUMENT_VALIDATORS,
     _WHOLE_TREE_COMPONENTS,
     COMPONENT_HELP,
+    COMPONENT_JSON_LISTS,
     COMPONENT_JSON_OBJECTS,
     COMPONENT_TREES,
     COMPONENTS,
     CORE_FILES,
     CORE_FILES_FLAT,
+    CRONS_ARCHIVE_FILE,
+    CRONS_HOME_FILE,
+    NAMED_WORKSPACES,
     NEVER_SNAPSHOT_FILES,
     PRODUCT_TREE_DATABASES,
     SECURITY_SENSITIVE_FILES,
     VALID_COMPONENTS,
+    ArchiveCronsUnplaceable,
     ComponentRefused,
     ComponentSpec,
     Purpose,
@@ -153,9 +174,16 @@ from kiro_crew.snapshot_components import (  # noqa: F401 - facade re-exports
     _never_ships,
     _tree_roots_replace_clears,
     _want,
+    adopt_archive_crons_name,
+    archive_member_path,
+    component_trees,
+    is_named_workspace_tree,
     is_product_tree_database,
+    name_crons_for_archive,
+    named_workspace_scope,
     resolve_components,
     safe_tree_root,
+    set_named_workspace_trees,
 )
 from kiro_crew.snapshot_merge import (  # noqa: F401 - facade re-exports
     _MERGE_ALLOWED_TABLES,
@@ -190,7 +218,6 @@ from kiro_crew.snapshot_merge_driver import (  # noqa: F401 - facade re-exports
 )
 from kiro_crew.snapshot_order import newest_first
 from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
-    _OWNER_ONLY_SETTINGS_FILES,
     NamedStoresInUse,
     RollbackIncomplete,
     SourceComponentUnsound,
@@ -200,16 +227,16 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _clear_store_directories,
     _component_payload_absent,
     _components_absent_from_bundle,
+    _db_sidecars,
     _discard_partial_rollback,
     _do_replace,
     _do_replace_mutations,
     _drop_derived_indexes_absent_from_bundle,
-    _endorse_restored,
     _install_locked_document,
     _lock_down_restored,
-    _read_at,
     _refuse_corrupt_source_databases,
     _refuse_dropped_entries,
+    _refuse_unless_json_list,
     _refuse_unless_json_object,
     _refuse_unless_sound,
     _refuse_unless_valid_tree_document,
@@ -222,13 +249,22 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     _trees_absent_from_bundle,
     host_local_installable,
 )
+from kiro_crew.snapshot_restore_files import (  # noqa: F401 - facade re-exports
+    _OWNER_ONLY_SETTINGS_FILES,
+    _endorse_restored,
+    _read_at,
+    _restore_files_at,
+)
 
 if TYPE_CHECKING:
     from kiro_crew import snapshot_redact
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.staging import staging_dir
+from kiro_crew.snapshot_scratch import scratch_tree
 
+# The import-time port the restore guard probes as a floor beside the port the client
+# port chain resolves at call time, and alone when that chain cannot be consulted (see
+# ``_gateway_probe_ports``).
 try:
     from kiro_crew.config.loader import DASHBOARD_PORT as _DASHBOARD_PORT
 except Exception:  # pragma: no cover - optional during early/standalone import
@@ -284,8 +320,6 @@ def _audit(event_type: str, resources: str) -> None:
             )
         )
     except Exception as e:
-        import logging
-
         logging.getLogger(__name__).warning("SEL audit event '%s' failed: %s", event_type, e)
 
 
@@ -403,7 +437,52 @@ def _redacted_upload_copy(
         ) from e
     if not redact:
         return None
+    try:
+        return redacted_bundle_copy(outfile, workdir)
+    except RedactionFailed as e:
+        advice = _upload_advice(e.__cause__)
+        if not advice:
+            raise
+        raise RedactionFailed(f"{e}{advice}") from e.__cause__
 
+
+def _upload_advice(cause: BaseException | None) -> str:
+    """What the operator can do about a refused UPLOAD, by the redaction's own reason.
+
+    The advice names the upload's own controls (``--components``, the backup directory's
+    redaction switch), so it is added here and not in :func:`redacted_bundle_copy`, whose
+    other caller (an app's export, which always redacts) offers neither.
+    """
+    if isinstance(cause, _redactor().PayloadDatabaseUnprovable):
+        return (
+            ". It was NOT removed — uploading the remainder would report success and "
+            "restore nothing. Your local snapshot is complete and unaffected. Re-run "
+            "`kirocrew snapshot` once the database is readable, or turn the switch off in "
+            "your backup directory to upload the bundle complete and unredacted"
+        )
+    if isinstance(cause, _redactor().OpaqueFilesPresent):
+        return (
+            ". They were NOT removed — a restore that silently lacks your own files is "
+            "worse than an upload that stops. Narrow the selection with --components, or "
+            "turn redaction off in your backup directory to upload the bundle complete and "
+            "unredacted"
+        )
+    return ""
+
+
+def redacted_bundle_copy(
+    outfile: Path, workdir: Path, *, for_app: bool = False
+) -> "tuple[Path, snapshot_redact.RedactionReport]":
+    """A redacted copy of the bundle *outfile*, built inside *workdir*, and its report.
+
+    Always redacts, whatever the operator's upload switch says: a caller that hands the
+    copy to an app's own folder (``apps/host_exports_sdk.py``) redacts every time.
+    Raises `RedactionFailed` when the pass cannot complete, naming what could not be
+    shown clean and no remedy: each caller has its own (:func:`_upload_advice`).
+    *workdir* must be a directory the caller controls and removes. *for_app* marks a copy
+    bound for an app's own folder: the pass then also runs the active credential policy,
+    a loaded companion's patterns included (``snapshot_redact.for_app_policy``).
+    """
     stage = workdir / "redacted"
     try:
         with tarfile.open(outfile) as tf:
@@ -425,26 +504,20 @@ def _redacted_upload_copy(
         raise RedactionFailed(f"expected one bundle root to redact, found {len(roots)}")
 
     try:
-        report = _redactor().redact_bundle_for_egress(roots[0])
+        with _redactor().for_app_policy(for_app):
+            report = _redactor().redact_bundle_for_egress(roots[0])
     except _redactor().PayloadDatabaseUnprovable as e:
         shown = ", ".join(_safe_name(x) for x in sorted(e.details))
         raise RedactionFailed(
             f"the database this backup exists to carry cannot be shown free of "
-            f"credentials: {shown}. It was NOT removed — uploading the remainder would "
-            "report success and restore nothing. Your local snapshot is complete and "
-            "unaffected. Re-run `kirocrew snapshot` once the database is readable, or "
-            "turn the switch off in your backup directory to upload the bundle complete and "
-            "unredacted"
+            f"credentials: {shown}"
         ) from e
     except _redactor().OpaqueFilesPresent as e:
         shown = ", ".join(_safe_name(p) for p in sorted(e.paths)[:10])
         more = "" if len(e.paths) <= 10 else f" (+{len(e.paths) - 10} more)"
         raise RedactionFailed(
             f"{len(e.paths)} file(s) are not text, so they cannot be shown free of "
-            f"credentials: {shown}{more}. They were NOT removed — a restore that "
-            "silently lacks your own files is worse than an upload that stops. Narrow "
-            "the selection with --components, or turn redaction off in your backup directory to "
-            "upload the bundle complete and unredacted"
+            f"credentials: {shown}{more}"
         ) from e
     except (OSError, ValueError) as e:
         # Any failure inside the pass means the copy cannot be proven clean. Letting it
@@ -597,8 +670,17 @@ def _archive_bound_from_args(args: argparse.Namespace) -> int | None:
 
 
 def snapshot_main(
-    argv: list[str] | None = None, *, parsed: argparse.Namespace | None = None
+    argv: list[str] | None = None,
+    *,
+    parsed: argparse.Namespace | None = None,
+    scratch_dir: Path | None = None,
 ) -> int:
+    """Build a snapshot bundle; the exit code is the command's.
+
+    *scratch_dir* is ``_build_snapshot``'s: the existing directory the unredacted staging
+    tree is made in, by default one of its own under the masked staging root
+    (``snapshot_scratch.scratch_tree``).
+    """
     if parsed is None:
         p = argparse.ArgumentParser(
             prog="kirocrew-snapshot",
@@ -647,9 +729,9 @@ def snapshot_main(
     if archive_bound is None:
         return 1
 
-    # `--to s3://…` never worked, and the off-host destination it was replaced by is now
-    # the AWS Control app's. Kept as an explicit refusal rather than dropped, because
-    # silently accepting it would write the bundle into a local directory named `s3:`.
+    # The off-host destination is the AWS Control app's, so any `--to` is refused. Kept
+    # as an explicit refusal rather than dropped, because silently accepting
+    # `--to s3://…` would write the bundle into a local directory named `s3:`.
     if getattr(args, "to", None):
         print(
             f"❌ --to is no longer accepted (you passed {args.to!r}).\n"
@@ -725,7 +807,8 @@ def snapshot_main(
     # The TARBALL keeps the familiar name so `--list`, pruning and `--keep` still glob it.
     # Filled by the staging pass below, and read by the retention guard after it.
     omissions: list[dict[str, str]] = []
-    complete = set(selected) == set(COMPONENTS)
+    # Complete means every default component; an opt-in one added on top keeps it complete.
+    complete = {c for c in COMPONENTS if c not in _OPT_IN_COMPONENTS} <= set(selected)
     name = f"kirocrew-snapshot-{ts}"
     root_name = name if complete else f"kirocrew-partial-{ts}"
 
@@ -759,6 +842,7 @@ def snapshot_main(
             allow_unpinned=allow_unpinned,
             skipped_out=omissions,
             max_archive_bytes=archive_bound,
+            scratch_dir=scratch_dir,
         )
     except _ArchiveTooLarge as e:
         # Refused while staging, before any tarball existed: nothing is published under
@@ -880,7 +964,8 @@ def snapshot_main(
     # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
     # so a new reason counts as incomplete by default.
     omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
-    omitted_paths = [str(s["path"]) for s in omitted]
+    # Older bundles name the cron store as an archive does, not as the data home does.
+    omitted_paths = [archive_member_path(str(s["path"])) for s in omitted]
     held: list[Path] = []
     for old in snaps[args.keep :]:
         if omitted and not _bundle_lacks_all(old, omitted_paths):
@@ -912,19 +997,81 @@ def snapshot_main(
 # ── Restore ───────────────────────────────────────────────────────────────────
 
 
+#: The ``source`` :func:`_gateway_probe_port` reports when the client chain could not
+#: answer and the guard probes the import-time port instead.
+_PROBE_PORT_FALLBACK_SOURCE = "import-time default"
+
+#: The ``source`` the guard's debug line names for its second probe: the import-time
+#: port, probed as a floor whenever the chain resolved a different one (see
+#: :func:`_gateway_probe_ports`).
+_PROBE_PORT_FLOOR_SOURCE = "import-time default floor"
+
+
+def _gateway_probe_port() -> tuple[int, str]:
+    """The loopback port the client chain names for the restore guard, and the step that named it.
+
+    Resolved at call time through the chain every client command uses
+    (``kiro_crew.port_resolution``: ``KIROCREW_PORT``, ``KIROCREW_BOUND_PORT``, the
+    port written in ``dashboard.url``, on POSIX the verified run marker, then the
+    default), so a gateway on a configured port is found without the user also
+    exporting ``KIROCREW_PORT``. The chain fails soft by design (an unreadable config or marker
+    falls through to the next step), so an exception out of it is unexpected; the
+    guard protects a restore and must not crash it, and must not answer "not
+    running" without probing anything, so it then probes :data:`_DASHBOARD_PORT`, the
+    import-time port, which is what the guard probes when the chain is unavailable.
+    """
+    try:
+        from kiro_crew import port_resolution
+
+        return port_resolution.resolve_client_port_src(None)
+    except Exception as e:
+        logging.getLogger(__name__).warning(
+            "Could not resolve the gateway port (%s); the restore guard probes port %d",
+            e,
+            _DASHBOARD_PORT,
+        )
+        return _DASHBOARD_PORT, _PROBE_PORT_FALLBACK_SOURCE
+
+
+def _gateway_probe_ports() -> list[tuple[int, str]]:
+    """Every loopback port the restore guard probes, each with the step that named it.
+
+    The port the client chain resolves comes first (:func:`_gateway_probe_port`). Then,
+    when that port differs from :data:`_DASHBOARD_PORT`, the import-time port follows as
+    a floor: before the guard resolved anything it probed that port and nothing else, so
+    keeping it in the list means the guard refuses in every case it refused before.
+    Without the floor, a ``dashboard.url`` that names one port while this home's gateway
+    still listens on the default one (started with ``--port``, or the config changed and
+    the gateway never restarted) would let a restore run under a live gateway. When the
+    two ports are the same, as they are whenever the chain fell through to its default or
+    the chain itself failed, the port is probed once.
+    """
+    port, source = _gateway_probe_port()
+    ports = [(port, source)]
+    if port != _DASHBOARD_PORT:
+        ports.append((_DASHBOARD_PORT, _PROBE_PORT_FLOOR_SOURCE))
+    return ports
+
+
 def _is_gateway_running() -> bool:
-    """Check if the KiroCrew gateway is listening on its dashboard port."""
+    """Check if the Kiro Crew gateway is listening on its dashboard port.
+
+    Probes every port :func:`_gateway_probe_ports` names and answers True as soon as one
+    accepts the connection; a refused connect on each of them reads as not running.
+    """
     # Deterministic override (used by tests / scripted restores) — avoids a real
     # socket probe whose result is environment-dependent.
     override = os.environ.get("KIROCREW_ASSUME_GATEWAY_RUNNING")
     if override is not None:
         return override.strip().lower() not in ("", "0", "false", "no")
-    port = _DASHBOARD_PORT
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=1):
-            return True
-    except OSError:
-        return False
+    for port, source in _gateway_probe_ports():
+        logging.getLogger(__name__).debug("restore guard probes 127.0.0.1:%d (%s)", port, source)
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _hold_back_executables(
@@ -936,8 +1083,8 @@ def _hold_back_executables(
     command or script cron is restored paused (a command failing the ``cron_add``
     vet is dropped), and a script hook is restored disabled. Message-only crons and
     skill-only hooks run nothing and are left as they are. Returns the names, for
-    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``hooks``, plus
-    ``kept_crons``: the names a merge's destination already has.
+    :func:`_report_held_back`, keyed ``dropped`` / ``paused`` / ``unrunnable`` /
+    ``hooks``, plus ``kept_crons``: the names a merge's destination already has.
     """
     # Imported here: the portability family imports this module at load time.
     from kiro_crew import portability
@@ -945,17 +1092,23 @@ def _hold_back_executables(
     _disable_imported_script_hooks = portability._disable_imported_script_hooks
     _sanitize_imported_crons = portability._sanitize_imported_crons
 
-    held: dict[str, list[str]] = {"dropped": [], "paused": [], "hooks": [], "kept_crons": []}
+    held: dict[str, list[str]] = {
+        "dropped": [],
+        "paused": [],
+        "unrunnable": [],
+        "hooks": [],
+        "kept_crons": [],
+    }
     if _want(components, "crons"):
         # The restore judges the store's shape itself (merge skips an unusable one,
         # replace validates it), so only the vet and the pause are applied here.
-        held["dropped"], held["paused"] = _sanitize_imported_crons(
-            snap / "crons.json", drop_malformed=False
+        held["dropped"], held["paused"], held["unrunnable"] = _sanitize_imported_crons(
+            snap / CRONS_HOME_FILE, drop_malformed=False
         )
         if mode == "merge":
             # A merge skips a bundle job whose name the home already has, so those
             # names are not the bundle's and must not be reported as restored.
-            held["kept_crons"] = sorted(_cron_names(mc / "crons.json"))
+            held["kept_crons"] = sorted(_cron_names(mc / CRONS_HOME_FILE))
     if _want(components, "config"):
         # Merge keeps an existing hooks.json, so the bundle's hooks only land where
         # there is none. Still switched off either way; only named when installed.
@@ -964,126 +1117,6 @@ def _hold_back_executables(
         if installs_hooks:
             held["hooks"] = hooks
     return held
-
-
-#: Names, at any depth under ``workspace/``, that steer an agent session started in that
-#: folder (sessions start in ``workspace/<project>/`` folders): each harness's project
-#: settings, hooks, skills, agents and MCP servers. Derived from the project config the
-#: harness code itself reads or fences, so a harness added there is added here:
-#: ``.claude`` (``acp/claude_settings_sources.py:171``, ``native_allow_stores.py:126``),
-#: ``.mcp.json`` (Claude's project MCP file), ``.kiro`` (``acp/kas_settings_mcp.py:209``,
-#: ``acp/session_mcp.py:1501``, ``acp/kas_skill_scope.py:128``), ``opencode.json``,
-#: ``opencode.jsonc``, ``.opencode`` (``native_allow_stores.py:130-132``), ``.pi``
-#: (``native_allow_stores.py:135``), ``mimocode.json``, ``mimocode.jsonc``, ``.mimocode``
-#: (``native_allow_stores.py:141-143``). ``.codex``, ``.goose`` and ``.goosehints`` are those
-#: tools' own project names, named by the security review; nothing in this tree reads them.
-#: Plain notes are NOT here, see ``_NOTE_NAMES``.
-_AGENT_CONFIG_NAMES = (
-    ".claude",
-    ".mcp.json",
-    ".kiro",
-    ".codex",
-    ".goose",
-    ".goosehints",
-    ".opencode",
-    "opencode.json",
-    "opencode.jsonc",
-    ".pi",
-    ".mimocode",
-    "mimocode.json",
-    "mimocode.jsonc",
-)
-#: Notes an agent reads as instructions but that carry no permissions, hooks or servers.
-#: They restore as usual and the summary names each one a restore installed.
-_NOTE_NAMES = ("claude.md", "agents.md")
-
-
-def _agent_config_paths(
-    root: Path,
-    *,
-    names: tuple[str, ...] = _AGENT_CONFIG_NAMES,
-) -> list[Path]:
-    """Every entry under *root* named in *names*, at any depth, without following links.
-
-    A matching directory is returned whole and not entered; a link is returned as the
-    entry it is, so the caller refuses or unlinks it rather than walking through it.
-    """
-    found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        here = Path(dirpath)
-        keep: list[str] = []
-        for d in sorted(dirnames):
-            if d.casefold() in names:
-                found.append(here / d)
-            else:
-                keep.append(d)
-        dirnames[:] = keep
-        found.extend(here / f for f in sorted(filenames) if f.casefold() in names)
-    return found
-
-
-def _hold_back_agent_config(
-    snap: Path, mc: Path, components: list[str] | None, mode: str, *, allow_unpinned: bool = False
-) -> tuple[list[str], list[str]]:
-    """Keep this install's agent-config files out of reach of the archive's copies.
-
-    Done on the staged bundle, like :func:`_hold_back_executables`. The archive's copy is
-    removed, so merge (which adds what is missing) installs nothing for these names. Replace
-    swaps the whole ``workspace/`` tree, so it also gets the LIVE copy staged in the
-    archive's place; a live name with no copy ends up absent, never the archive's. Returns
-    ``(held, notes)``: the workspace-relative paths the bundle carried and did not get to
-    install, and the notes (``CLAUDE.md``, ``AGENTS.md``) the restore WILL install, which
-    stay restorable but are named. Merge keeps a note the live tree already has.
-
-    A live link or hard link is not handled here: Replace's own backup of the live
-    ``workspace/`` (``_backup_tree_or_refuse``) refuses on one before this copy matters.
-
-    Both walks enter every directory, ``node_modules``, ``.git`` and ``venv`` included: a
-    skip on only the live side strips the archive's copy there while the live one is lost,
-    and a skip on both sides would let the archive install config there. Walking everything
-    is the one choice that can neither lose nor install a config.
-    shortcut: the live walk reads the whole workspace tree, so a huge ``node_modules`` costs
-    time on Replace; bound it only with a skip applied to BOTH walks.
-    """
-    staged = snap / "workspace"
-    if not _want(components, "workspace") or not staged.is_dir():
-        return [], []
-    held: list[str] = []
-    for entry in _agent_config_paths(staged):
-        if platform_compat.is_link_or_junction(entry):
-            platform_compat.unlink_link_or_junction(entry)
-        elif entry.is_dir():
-            _rmtree_or_raise(entry)
-        else:
-            entry.unlink()
-        held.append(entry.relative_to(staged).as_posix())
-    live_root = mc / "workspace"
-    notes = [
-        rel.as_posix()
-        for rel in (p.relative_to(staged) for p in _agent_config_paths(staged, names=_NOTE_NAMES))
-        if mode == "replace" or not os.path.lexists(live_root / rel)
-    ]
-    if mode == "replace":
-        for live in _agent_config_paths(live_root):
-            rel = live.relative_to(live_root)
-            dst = staged / rel
-            what = f"keeping the live workspace/{rel.as_posix()}"
-            # A parent the archive does not carry is made; one that is a link is refused,
-            # so the live copy is never written through it.
-            for parent in dst.parents:
-                if parent == staged:
-                    break
-                if platform_compat.is_link_or_junction(parent):
-                    raise pinned_fs.PinnedPathRefusal(f"{what}: staged parent is a link")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            skip = pinned_fs.fatal_skip_reporter(what)
-            if live.is_dir() and not platform_compat.is_link_or_junction(live):
-                _copytree_safe(
-                    live, dst, allow_unpinned=allow_unpinned, must_create=True, on_skip=skip
-                )
-            else:
-                pinned_fs.copy_file_pinned(str(live), str(dst), on_skip=skip)
-    return held, notes
 
 
 def _cron_names(path: Path) -> set[str]:
@@ -1110,9 +1143,10 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     was not there before: a merge skips a same-named job and can refuse the whole
     cron file, and neither installs anything to switch on.
     """
-    if held["paused"]:
-        installed = _cron_names(mc / "crons.json") - set(held["kept_crons"])
-        held["paused"] = [name for name in held["paused"] if name in installed]
+    if held["paused"] or held["unrunnable"]:
+        installed = _cron_names(mc / CRONS_HOME_FILE) - set(held["kept_crons"])
+        for key in ("paused", "unrunnable"):
+            held[key] = [name for name in held[key] if name in installed]
     if held["dropped"]:
         print(
             "⚠️  Not restored: these cron jobs have a command that fails the check "
@@ -1125,6 +1159,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
         for name in held["paused"]:
             print(f"     {_safe_name(_terminal_safe(name))}")
         print("   Check each one, then resume it on the dashboard's Schedules page.")
+    if held["unrunnable"]:
+        print("⏸  Restored PAUSED, cannot run on Windows: these cron jobs run a shell command:")
+        for name in held["unrunnable"]:
+            print(f"     {_safe_name(_terminal_safe(name))}")
+        print("   Recreate each one as a script cron or a message cron.")
     if held["hooks"]:
         print("⏸  Restored DISABLED: these hooks run a shell command:")
         for name in held["hooks"]:
@@ -1133,8 +1172,7 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
     if held.get("agent_config"):
         # The held list names what the ARCHIVE carried; a current copy exists only where
         # the live tree has one, so the two cases are not worded alike.
-        live_root = mc / "workspace"
-        kept = [n for n in held["agent_config"] if os.path.lexists(live_root / n)]
+        kept = [n for n in held["agent_config"] if os.path.lexists(mc / n)]
         absent = [n for n in held["agent_config"] if n not in kept]
         for heading, names in (
             ("Not restored, kept your current copy of these agent-config files:", kept),
@@ -1143,11 +1181,11 @@ def _report_held_back(held: dict[str, list[str]], mc: Path) -> None:
             if names:
                 print(heading)
                 for name in names:
-                    print(f"     {_safe_name(_terminal_safe('workspace/' + name))}")
+                    print(f"     {_safe_name(_terminal_safe(name))}")
         print("   They set permissions, hooks and MCP servers for the next agent session.")
         print("   Copy anything you want from the archive by hand after reading it.")
     for name in held.get("notes", []):
-        print(f"Restored notes: {_safe_name(_terminal_safe('workspace/' + name))}")
+        print(f"Restored notes: {_safe_name(_terminal_safe(name))}")
 
 
 def _is_interactive() -> bool:
@@ -1262,7 +1300,7 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
     # moves; the destination integrity check further down reports on the result and is not
     # what makes a bundle safe to apply.
     if str(args.snapshot).startswith("s3://"):
-        # Fetching is the AWS Control app's job now: it owns the drive bucket, the
+        # Fetching is the AWS Control app's job: it owns the drive bucket, the
         # consent grant and the transport, and its restore deliberately lands the
         # archive in a staging folder rather than hot-swapping live state. This command
         # then restores from that local path. Refused explicitly rather than treated as
@@ -1342,22 +1380,20 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ This snapshot could not be extracted ({e}).\n   Nothing was restored.")
         return 1
 
-    with closing(tar), tempfile.TemporaryDirectory(dir=str(staging_dir())) as work_str:
-        work = Path(work_str)
-        # Staged under the data home's ``staging`` leaf, not the system temp dir: the
-        # bundle can be GBs and would sit in RAM on a tmpfs /tmp. It is no more exposed
-        # than the data home it is installed into; a crash orphan is reclaimed by
-        # ``staging.sweep_staging``. Locked to the owner before any member is written,
-        # because the extracted bundle sits here in the clear.
-        platform_compat.restrict_dir_to_owner(work)
-
+    # The extracted bundle sits in the clear until it is installed, so it is made where no
+    # sandbox can read it, on the data home's disk rather than a tmpfs /tmp
+    # (`snapshot_scratch`), and owner-only before any member is written.
+    with closing(tar), scratch_tree("restore-") as work, named_workspace_scope():
         # Security checks are enforced inside _data_filter (no TOCTOU gap).
         # Extraction can still fail where listing passed (conflicting members, a truncated
         # stream); that must report and exit 1 like every other refusal, not traceback.
         try:
             with tar:
                 rejected_entries: list[str] = []
-                _filter = _rejection_recording_filter(rejected_entries)
+                # Kept apart: a named workspace tree is only restored when the manifest
+                # declares it, so a drop there refuses only such a restore.
+                rejected_named: list[str] = []
+                _filter = _rejection_recording_filter(rejected_entries, rejected_named)
                 try:
                     tar.extractall(work, filter=_filter)
                 except TypeError:
@@ -1412,6 +1448,12 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             _audit("state_restore_rejected", f"reason=multiple_roots from={snap_path.name}")
             return 1
         snap = snap_dirs[0]
+        try:
+            adopt_archive_crons_name(snap)
+        except ArchiveCronsUnplaceable as e:
+            print(f"❌ Restore refused: {e}", file=sys.stderr)
+            _audit("state_restore_rejected", f"reason=crons_unplaceable from={snap_path.name}")
+            return 1
         partial_root = snap.name.startswith("kirocrew-partial-")
 
         _print_manifest(snap)
@@ -1427,6 +1469,11 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             )
             _audit("state_restore_rejected", f"reason=manifest_unreadable from={snap_path.name}")
             return 1
+        if declared is not None and NAMED_WORKSPACES in declared:
+            # Its trees are the bundle's own top-level `workspace-<name>/` folders, and only
+            # in a bundle that declares the component: an older one restores none of them.
+            # Extraction already dropped every link, so a directory here is the bundle's own.
+            set_named_workspace_trees(tuple(d.name for d in snap.iterdir() if d.is_dir()))
         if partial_root and declared is None and components is None:
             # A partial root with no component map would fall through to all-components,
             # so replace would displace live components it never held. Only a COMPLETE
@@ -1535,6 +1582,26 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                         f"reason=partial_replace_absent_tree from={snap_path.name}",
                     )
                     return 1
+        if rejected_named and components is not None and NAMED_WORKSPACES in components:
+            print(
+                f"❌ This archive contains {len(rejected_named)} entr"
+                f"{'ies' if len(rejected_named) > 1 else 'y'} in its named workspace folders "
+                f"that cannot be extracted safely ({', '.join(sorted(rejected_named)[:3])}"
+                f"{', ...' if len(rejected_named) > 3 else ''}).\n   Nothing was restored."
+            )
+            _audit("state_restore_rejected", f"reason=unsafe_archive_entries from={snap_path.name}")
+            return 1
+        # Only a restore that will install cron state is refused while an old-location
+        # store waits to be moved, once the components are known and before anything live
+        # changes: a second store beside the old one would set the original jobs aside.
+        if _want(components, "crons") and os.path.lexists(snap / CRONS_HOME_FILE):
+            from kiro_crew.cron_service.store_location import unmoved_store_refusal
+
+            unmoved = unmoved_store_refusal(mc)
+            if unmoved:
+                print(f"❌ Restore refused: {unmoved}", file=sys.stderr)
+                _audit("state_restore_rejected", f"reason=cron_store_unmoved from={snap_path.name}")
+                return 1
         if components:
             print(f"🔧 Components: {','.join(components)}")
         _warn_if_transcripts_left_behind(mc, components)
@@ -1587,6 +1654,29 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ Could not prepare the bundle's crons, hooks and agent config: {exc}")
             print("   Nothing was restored; your current state is unchanged.")
             return 1
+        # The first project-MCP scan treats every folder in the recent list as approved,
+        # so a bundle's list must not become this install's before that record exists.
+        # The record stays even if the restore then fails: removing it again cannot be
+        # made safe against a concurrent approval, and a stray seal only means this
+        # install's own project servers ask once.
+        if (
+            _want(components, "dashboard")
+            and (snap / "recent_projects.json").is_file()
+            and (mode == "replace" or not os.path.lexists(mc / "recent_projects.json"))
+        ):
+            from kiro_crew.project_mcp_approvals import seal_without_migration
+
+            try:
+                if seal_without_migration(mc):
+                    print(
+                        "  🔒 Wrote an empty project MCP approvals record, so the restored "
+                        "recent projects approve no server. It stays even if this restore stops."
+                    )
+            except OSError as exc:
+                _audit("state_restore_rejected", f"reason=approvals_record_failed detail={exc}")
+                print(f"❌ Could not write the project MCP approvals record: {exc}")
+                print("   Nothing was restored; your current state is unchanged.")
+                return 1
         # Contained here rather than allowed to propagate: a refusal is a decision
         # this command made on purpose, and a traceback would read like a crash and
         # bury the one sentence saying what to do about it.
@@ -1602,7 +1692,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
             print(f"❌ {exc}")
             return 1
         except UnsafeComponentRoot as e:
-            # Raised before anything was written, so this is a clean refusal. Report it
+            # Raised before any bundle data was written (the approvals seal above may
+            # remain), so this is a clean refusal. Report it
             # as one rather than letting a traceback out -- the same contract every other
             # refusal on this path already follows.
             print(f"❌ {e}")
@@ -1637,7 +1728,8 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
         except SourceComponentUnsound as e:
             # `_allocate_rollback_dir` raises this when every candidate name for the current
             # timestamp is taken. Rare, and still a refusal rather than a crash: it happens
-            # before any mutation, so the data home is untouched and the operator needs a
+            # before any bundle data is written (the approvals seal above may remain), so
+            # the bundle left nothing behind and the operator needs a
             # sentence rather than a stack trace. The pre-flight validator raises the same
             # type and is caught above; this handler covers the execution boundary, which
             # had no catch for it at all.

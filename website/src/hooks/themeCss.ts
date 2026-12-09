@@ -4,8 +4,8 @@
  *
  * Split out of `useTheme.tsx` so the i18n lint does not read stylesheet text as
  * user-visible copy — the same named-boundary idiom as
- * `apps/md-notebook/styles.ts` and `apps/spec-builder/inlineStyles.ts`, and this
- * module is ignored by path in `website/eslint.i18n.config.js`. The rest of
+ * `apps/spec-builder/inlineStyles.ts`, and this module is ignored by path in
+ * `website/eslint.i18n.config.js`. The rest of
  * `useTheme.tsx` stays fully gated, which is the point of the split: the theme
  * picker's 19 display names live there and must keep being reported.
  *
@@ -349,6 +349,11 @@ export const safeAssetPath = (p: string): string => {
 
 /** A `url()` CSS VALUE addressing one asset in an installed pack, for a custom property. */
 export const assetUrlValue = (slug: string, rel: string) => `url('${assetBase(slug)}/${rel}')`
+
+/** The font families a pack's @font-face rules declare, as `buildThemeFontCss` writes them. */
+export function themeFontFamilies(theme: CustomThemeData): string[] {
+  return (theme.assets?.fonts || []).map((f) => _safeFamily(f.family || '')).filter(Boolean)
+}
 
 /**
  * Build @font-face rules + the role font tokens for an installed theme, scoped to

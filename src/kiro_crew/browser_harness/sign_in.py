@@ -1,223 +1,240 @@
-"""Let the edition's credential provider finish a sign-in an agent's ``navigate`` landed on.
+"""Run an agent op with the edition's per-origin sign-in in view.
 
-A site the provider's cookies do not sign in to sends the browser to
-the edition's sign-in page. Some editions can finish that sign-in themselves, out
-of band. Such a provider has the OPTIONAL method ``complete_sign_in(target, url)``
-(:class:`~kiro_crew.platform.interfaces.BrowserCredentialProvider`): asked about the
-URL the tab landed on, it answers a single-use URL that completes the sign-in, or
-``None``. The public Default has no such method, so nothing here runs there.
+The interception itself lives in :mod:`kiro_crew.browser_harness.sign_in_guard`,
+on the relay's own session of each agent tab, and is on only while the supervisor
+says so (:meth:`HarnessSupervisor.active_sign_in_guard`). This wrapper is what an op
+adds to it:
 
-**When.** Only after a ``navigate`` that committed, on an ``https`` page whose host
-is in BOTH the provider's ``domains()`` and ``browser.credentials.domains``, while
-the browser is Kiro's own Chromium and ``browser.credentials.enabled`` is on
-(:func:`_scope`), and the person does not hold the tab.
-Once per op: a completion that lands on a sign-in page again is not asked again.
-It runs inside the op's own task, so a takeover cancels it like any op, and inside
-the op's budget, which the route widens by ``budgets.SIGN_IN_WORST_S``.
+- A ``navigate`` names its host to the guard (:meth:`SignInGuard.begin`), and a
+  ``tabs new`` the host of the tab it opens (:meth:`SignInGuard.expect_new`), so the
+  agent's own request to a sign-in host goes on unsigned and a landing on that host
+  may be opened. Once a sign during the navigate lands,
+  the same URL is opened again here through ``ops.navigate_to``, so the agent gets a
+  judged landing (the URL gate, the commit wait) rather than the aborted first one;
+  again after each re-open during which a new host signed, at most
+  :data:`REOPENS_MAX` times within the route's sign-in budget.
+- Every op, once it ends, waits for a sign in flight on the caller's tab and puts the
+  last outcome on the result as ``sign_in: {outcome, reason, provider, host, note}``.
+  A renewal the page did by itself between ops shows on the tab's next op.
 
-**The URL is fenced.** ``https`` only, no userinfo, no control character, at most
-the navigate cap, a host in both domain lists, and the route's own committed-URL
-gate (``OpContext.url_allowed``). The landing is judged again by that gate.
-
-**The URL never leaves.** The agent is told the final page as origin and path,
-redacted; the live card's step names the host; the SEL row carries the provider's
-name, both hosts and the outcome. A refusal names the host only.
+The ``sign_in`` block never carries a URL: the agent sees the host, a fixed reason code
+and a fixed note (or the provider's own short message). A landing the op opens is the
+tab's committed URL like any page's, one-time value included (an owner decision).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
-from kiro_crew.browser_harness import credentials
 from kiro_crew.browser_harness import ops as harness_ops
-from kiro_crew.browser_harness.budgets import SIGN_IN_NAV_S, SIGN_IN_PROVIDER_S
-from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.browser_harness import sign_in_guard
+from kiro_crew.browser_harness.budgets import SIGN_IN_NAV_S, SIGN_IN_WORST_S
+from kiro_crew.browser_harness.op_classes import READ_ONLY_OPS
+
+__all__ = ["run_op"]
 
 logger = logging.getLogger(__name__)
 
-#: The optional provider method, read with ``getattr``.
-METHOD = "complete_sign_in"
-
-_SKIP = object()
-
-__all__ = ["METHOD", "fenced", "run_op"]
+#: The most times one agent ``navigate`` opens its page again. Each re-open after the
+#: first needs a sign during the one before it for a host not signed before it (a
+#: chain of sites: the opened one, the one its page moves to, an API host), so a
+#: page that only signs the same hosts again is never re-opened twice.
+REOPENS_MAX = 3
+#: How long after a re-open's ``navigate_to`` returns a sign the page starts still
+#: counts for the next re-open: a console's script asks its API host only once it
+#: has run. Inside ``budgets.SIGN_IN_WORST_S``; a navigate that signed nothing never
+#: waits for it.
+LOAD_GRACE_S = 3.0
 
 
 async def run_op(
-    op: str, args: dict[str, Any], ctx: harness_ops.OpContext, supervisor: Any
+    op: str,
+    args: dict[str, Any],
+    ctx: harness_ops.OpContext,
+    supervisor: Any,
+    caller_key: str = "",
 ) -> dict[str, Any]:
-    """``ops.run_op``, then a sign-in completion when a ``navigate`` landed on one."""
-    result = await harness_ops.run_op(op, args, ctx)
-    if op != "navigate" or not isinstance(result, dict) or not result.get("ok"):
-        return result
-    return await _complete_if_offered(ctx, supervisor, result)
+    """``ops.run_op``, with the sign-in guard told about a navigate and read after.
 
-
-def _host(url: str) -> str:
+    *caller_key* is the caller's runtime session key, which governance binds on: a
+    renewal on the tab later is judged against it."""
+    getter = getattr(supervisor, "active_sign_in_guard", None)
+    guard = getter() if callable(getter) else None
+    if guard is None:
+        return await harness_ops.run_op(op, args, ctx)
+    target = await _tab(ctx)
+    if target:
+        guard.note_caller(target, caller_key, ctx.url_allowed, moves=op not in READ_ONLY_OPS)
+    raw = args.get("url")
+    # Stripped as ``ops._navigate`` strips it, so the host the guard keeps is the one opened.
+    raw_url = raw.strip() if isinstance(raw, str) else raw
+    url = raw_url if op == "navigate" and isinstance(raw_url, str) else ""
+    if target and url:
+        guard.begin(target, url)
+    if op == "tabs" and args.get("action") == "new" and isinstance(raw_url, str):
+        guard.expect_new(raw_url, caller_key, ctx.url_allowed)
+        if target:
+            # Harness reuses a blank current tab instead of opening one.
+            guard.allow(target, raw_url)
+    # A renewal the page did since the last op is reported, but only a sign during
+    # this op decides whether its navigate opens the page again.
+    earlier = guard.take(target) if target else []
+    outcomes: list[dict[str, Any]] = []
+    new_tabs: list[str] = []
+    started = guard.signs_started(target) if target else 0
+    held = False
     try:
-        return (urlsplit(url).hostname or "").lower()
-    except ValueError:
+        try:
+            result = await harness_ops.run_op(op, args, ctx)
+        except Exception:
+            # The guard holds a bounce while the signer runs, which can outlast the
+            # helper's own wait for the page: the navigate is opened again below.
+            if not (target and url and guard.signs_started(target) > started):
+                raise
+            logger.info("browser sign-in: navigate outlasted by a held sign; opening it again")
+            result = harness_ops.refusal("nav_timeout", "the page took too long to open")
+            held = True
+        # The route's budget for the signs and re-opens after the op itself.
+        deadline = asyncio.get_running_loop().time() + SIGN_IN_WORST_S
+        new_tabs = guard.take_new()
+        for tab in ([target] if target else []) + new_tabs:
+            await guard.settle(tab)
+            outcomes += guard.take(tab)
+        # Only a sign whose bounce this navigate caused re-runs it; a renewal already in
+        # flight before it is reported, not replayed.
+        if target and url and (_reruns(outcomes) or held) and isinstance(result, dict):
+            result, outcomes = await _reopen(ctx, guard, target, url, outcomes, deadline)
+    finally:
+        # Also when the op was cut (a takeover): a tab it opened ends with it.
+        new_tabs += guard.take_new()
+        for tab in ([target] if target else []) + new_tabs:
+            guard.end(tab)
+    block = sign_in_guard.told(earlier + outcomes)
+    if block is None or not isinstance(result, dict):
+        return result
+    return {**result, "sign_in": block}
+
+
+async def _late_signs(guard: Any, target: str, loaded: float, seen: int, deadline: float) -> None:
+    """Wait for the signs a re-opened page starts within :data:`LOAD_GRACE_S` of
+    *loaded* (a console that asks its API host for its user once its script runs),
+    each bounded by *deadline*, so one that lands then counts for a re-open. *seen*
+    is :meth:`SignInGuard.signs_started` at *loaded*: a sign that started while the
+    first settle waited is waited for too."""
+    loop = asyncio.get_running_loop()
+    until = min(loaded + LOAD_GRACE_S, deadline)
+    while await guard.next_sign(target, seen, until - loop.time()):
+        seen = guard.signs_started(target)
+        await guard.settle(target, max(0.0, deadline - loop.time()))
+
+
+def _signed_key(outcome: dict[str, Any]) -> str:
+    """The host a sign signed."""
+    return str(outcome.get("host"))
+
+
+def _reruns(outcomes: list[dict[str, Any]]) -> set[str]:
+    """The hosts a sign during the agent's navigate (or its re-open) signed in: each
+    re-runs the navigate. A bounce the signer did not sign went on to the sign-in host
+    and needs no re-run."""
+    return {
+        _signed_key(o)
+        for o in outcomes
+        if o.get("during_navigate") and o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN
+    }
+
+
+async def _reopen(
+    ctx: harness_ops.OpContext,
+    guard: Any,
+    target: str,
+    url: str,
+    outcomes: list[dict[str, Any]],
+    deadline: float,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Open *url* again after a sign, and again after each re-open during which a
+    host not signed before it signed (a page that moved to another site, an API host
+    it named), at most :data:`REOPENS_MAX` times and only while a whole re-open fits
+    before *deadline*. A sign the last re-open got is reported ``nav_failed``."""
+    loop = asyncio.get_running_loop()
+    host = sign_in_guard.host_of(url)
+    seen = {_signed_key(o) for o in outcomes if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN}
+    outcomes = list(outcomes)
+    result: dict[str, Any] = {}
+    landing = _landing(outcomes)
+    for count in range(1, REOPENS_MAX + 1):
+        before, held = guard.signs_started(target), False
+        try:
+            # A sign whose result is in the URL opens that URL once (the guard judged
+            # it for this tab); every other re-open opens the URL the agent asked for.
+            result = await asyncio.wait_for(
+                harness_ops.navigate_to(ctx, landing or url, label=f"Open {host} signed in"),
+                SIGN_IN_NAV_S,
+            )
+        except asyncio.TimeoutError:
+            result = harness_ops.refusal("nav_timeout", f"{host} did not open again in time")
+        except Exception:
+            # As for the op itself: a bounce held for the signer outlasted the
+            # helper's wait. Another re-open follows, within the cap and budget.
+            if guard.signs_started(target) <= before:
+                raise
+            result = harness_ops.refusal("nav_timeout", f"{host} did not open again in time")
+            held = True
+        loaded, started = loop.time(), guard.signs_started(target)
+        await guard.settle(target, max(0.0, deadline - loop.time()))
+        await _late_signs(guard, target, loaded, started, deadline)
+        got = guard.take(target)
+        fresh = _reruns(got) - seen
+        again = (
+            (bool(fresh) or held)
+            and count < REOPENS_MAX
+            # A re-open the new host's own bounce aborted is the one to run again.
+            and deadline - loop.time() >= SIGN_IN_NAV_S
+        )
+        capped = fresh if count == REOPENS_MAX else set()
+        if capped:
+            # Hosts only, never a URL: shows whether a site needs more re-opens.
+            logger.info(
+                "browser sign-in: re-open cap %d reached; %s signed after it",
+                REOPENS_MAX,
+                ", ".join(sorted(capped)),
+            )
+        outcomes += got if again else [_not_reopened(o, capped) for o in got]
+        if not again:
+            break
+        seen |= fresh
+        landing = _landing(got)
+    return result, outcomes
+
+
+def _landing(outcomes: list[dict[str, Any]]) -> str:
+    """The landing of the last sign during the navigate that named one, else ``""``."""
+    for o in reversed(outcomes):
+        if o.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and o.get("during_navigate"):
+            if o.get("landing"):
+                return str(o["landing"])
+    return ""
+
+
+def _not_reopened(outcome: dict[str, Any], capped: Collection[str] = ()) -> dict[str, Any]:
+    """A sign that the last re-open bounced for is not followed by another: the op's
+    budget is spent (:func:`_reopen`), so the agent is told to open the page itself.
+    A new host that signed only after :data:`REOPENS_MAX` re-opens is told as
+    ``reopen_cap``, naming that host."""
+    if outcome.get("outcome") == sign_in_guard.OUTCOME_SIGNED_IN and outcome.get("during_navigate"):
+        cap = sign_in_guard.REOPEN_CAP if _signed_key(outcome) in capped else "nav_failed"
+        return {**outcome, "reason": outcome.get("reason") or cap}
+    return outcome
+
+
+async def _tab(ctx: harness_ops.OpContext) -> str:
+    """The caller's tab target id, or ``""``."""
+    try:
+        tab = await ctx.helper("current_tab")
+    except Exception:  # noqa: BLE001 - no tab means nothing to watch
         return ""
-
-
-def fenced(
-    url: Any,
-    declared: Sequence[str],
-    allowed: Sequence[str],
-    url_allowed: Any,
-) -> bool:
-    """May the gateway open *url*, a provider's answer? See the module docstring."""
-    if not isinstance(url, str) or not url or len(url) > harness_ops._URL_MAX:
-        return False
-    if "\\" in url or " " in url or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
-        return False
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return False
-    host = _host(url)
-    if parts.scheme != "https" or "@" in parts.netloc or not host:
-        return False
-    if not (
-        credentials.domain_allowed(host, declared) and credentials.domain_allowed(host, allowed)
-    ):
-        return False
-    try:
-        return bool(url_allowed(url))
-    except Exception:  # noqa: BLE001 - a gate that cannot answer refuses
-        return False
-
-
-def _shown(url: str) -> str:
-    """*url* as the agent may see it: origin and path, redacted (URL redactor first)."""
-    try:
-        parts = urlsplit(url)
-        text = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-    except ValueError:
-        return ""
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
-    return text
-
-
-async def _scope(supervisor: Any) -> tuple[Any, credentials.CredentialSettings, Any] | None:
-    """``(provider, settings, target)`` for a completion, or ``None``: the cookies' opt-in.
-
-    Kiro's own Chromium, an edition provider, ``browser.credentials.enabled`` on. Read
-    through the supervisor's credential seam (``_handle``, ``_provider``,
-    ``_credential_settings``) so the apply and this question always agree.
-    """
-    handle = getattr(supervisor, "_handle", None)
-    choice = getattr(handle, "choice", None)
-    if choice is None or choice.kind != "kiro_chromium":
-        return None
-    provider = supervisor._provider()
-    if credentials.provider_name(provider) is None:
-        return None
-    settings = await asyncio.to_thread(supervisor._credential_settings, provider)
-    if not settings.enabled:
-        return None
-    return provider, settings, credentials.Target(choice.kind, choice.headless, "sign_in")
-
-
-def _ask(provider: Any, method: Any, target: Any, url: str) -> tuple[tuple[str, ...], Any]:
-    """In a worker thread: the provider's domains, then its answer for *url*."""
-    declared = credentials.normalize_declared_domains(provider.domains())
-    if not credentials.domain_allowed(_host(url), declared):
-        return declared, _SKIP
-    return declared, method(target, url)
-
-
-async def _complete_if_offered(
-    ctx: harness_ops.OpContext, supervisor: Any, result: dict[str, Any]
-) -> dict[str, Any]:
-    landed = str(result.get("url") or "")
-    host = _host(landed)
-    if not landed.startswith("https://") or not host or await harness_ops._in_control(ctx):
-        return result
-    scope = await _scope(supervisor)
-    if scope is None:
-        return result
-    provider, settings, target = scope
-    method = getattr(provider, METHOD, None)
-    if not callable(method) or not credentials.domain_allowed(host, settings.domains):
-        return result
-    name = credentials.provider_name(provider)
-    try:
-        declared, offered = await asyncio.wait_for(
-            asyncio.to_thread(_ask, provider, method, target, landed), SIGN_IN_PROVIDER_S
-        )
-    except asyncio.TimeoutError:
-        return _told(result, name, host, "", "provider_timeout")
-    except Exception as exc:  # noqa: BLE001 - its text could carry a secret; reduced to a code
-        logger.warning("browser sign-in: provider failed (%s)", type(exc).__name__)
-        return _told(result, name, host, "", "provider_failed")
-    if offered is _SKIP:
-        return result
-    if offered is None:
-        return _told(result, name, host, "", "not_offered")
-    if not isinstance(offered, str):
-        return _told(result, name, host, "", "provider_bad_shape")
-    if not fenced(offered, declared, settings.domains, ctx.url_allowed):
-        return _told(result, name, host, "", "url_refused")
-    to_host = _host(offered)
-    if await harness_ops._in_control(ctx):
-        return _told(result, name, host, to_host, "held")
-    try:
-        done = await asyncio.wait_for(
-            harness_ops.navigate_to(ctx, offered, label=f"Finish sign-in on {to_host}"),
-            SIGN_IN_NAV_S,
-        )
-    except asyncio.TimeoutError:
-        done = {"ok": False, "code": "nav_timeout"}
-    if done.get("ok"):
-        final = str(done.get("url") or "")
-        page = {"ok": True, "url": _shown(final), "title": done.get("title", "")}
-        return _told(page, name, host, to_host, "completed")
-    if done.get("code") == "redirect_refused":
-        page = {"ok": True, "url": "about:blank", "title": ""}
-        told = _told(page, name, host, to_host, "redirect_refused")
-        told["sign_in"]["note"] = (
-            f"finishing the sign-in on {to_host} landed on a page the browser may not "
-            "open, so the tab was moved to about:blank"
-        )
-        return told
-    page = {"ok": True, "url": "", "title": ""}
-    told = _told(page, name, host, to_host, "nav_failed")
-    told["sign_in"]["note"] = (
-        f"finishing the sign-in on {to_host} did not load in time; take a snapshot to "
-        "see where the page is"
-    )
-    return told
-
-
-def _told(
-    result: dict[str, Any], provider: str | None, host: str, to_host: str, outcome: str
-) -> dict[str, Any]:
-    """*result* with the ``sign_in`` outcome, and its one SEL row."""
-    _audit(provider, host, to_host, outcome)
-    return {**result, "sign_in": {"outcome": outcome, "provider": provider}}
-
-
-def _audit(provider: str | None, host: str, to_host: str, outcome: str) -> None:
-    """One SEL row per asked provider: its name, both hosts, the outcome. Never a URL."""
-
-    def clean(text: str) -> str:
-        return "".join(ch for ch in text if ch.isprintable() and ch != " ")[:253] or "-"
-
-    try:
-        from kiro_crew.sel import sel
-
-        sel().log_api_access(
-            caller="gateway",
-            operation="browser_harness.sign_in",
-            outcome=outcome,
-            source="browser_api",
-            resources=f"provider={clean(provider or '')} from={clean(host)} to={clean(to_host)}",
-        )
-    except Exception:  # noqa: BLE001 - an audit failure never stops the browser
-        logger.warning("browser sign-in: SEL write failed", exc_info=True)
+    target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
+    return target if isinstance(target, str) else ""

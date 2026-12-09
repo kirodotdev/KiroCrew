@@ -68,6 +68,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     slot_history_key,
     subagent_event_slot,
 )
+from kiro_crew.dashboard.crew_api_app_turn import message_target_refusal  # noqa: F401
 from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     clear_cron_item_recorded,
     cron_note_transition,
@@ -150,6 +151,7 @@ from kiro_crew.dashboard.messaging_api.discord_settings import (  # noqa: F401
     _validate_discord_token,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
 )
 from kiro_crew.dashboard.messaging_api.feishu_settings import (  # noqa: F401
     _channel_sdk_status,
@@ -167,6 +169,7 @@ from kiro_crew.dashboard.messaging_api.imessage_settings import (  # noqa: F401
 )
 from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
     _audit_withheld,
+    _feed_write_refusal,
     _persist_failed,
     _refuse_owner_only_note,
     _withheld_from,
@@ -174,6 +177,8 @@ from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
+    api_notification_dnd_get,
+    api_notification_dnd_put,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -211,6 +216,7 @@ from kiro_crew.dashboard.messaging_api.run_control import (  # noqa: F401
     _flag_collected_inline,
     _log_panel_dismissal,
     _native_child_refusal,
+    _open_engine_subagents,
     _queue_unreadable,
     _queued_lookup,
     _queued_not_started,
@@ -229,6 +235,7 @@ from kiro_crew.dashboard.messaging_api.run_control import (  # noqa: F401
     api_spawn_stop_all,
 )
 from kiro_crew.dashboard.messaging_api.run_views import (  # noqa: F401
+    _answer_finished,
     _apply_result_view,
     _awaiting_spawn_approval,
     _failover_fields,
@@ -275,10 +282,10 @@ from kiro_crew.dashboard.messaging_api.spawn import (  # noqa: F401
     _chain_note,
     _continue_on_loop,
     _failover_backend,
+    _granted_approval_mode,
     _inherited_backend_name,
     _kiro_cli_pick,
     _light_tier_pins,
-    _lts_kiro_successor,
     _parent_run_is_silent,
     _qualified_model_refusal,
     _requested_backend,
@@ -447,7 +454,7 @@ def _is_slack_ts(value: object) -> bool:
     return (
         isinstance(value, str)
         and len(value) <= _SLACK_TS_MAX_LEN
-        and bool(SLACK_THREAD_TS_RE.match(value))
+        and bool(SLACK_THREAD_TS_RE.fullmatch(value))
     )
 
 
@@ -654,7 +661,8 @@ async def api_send_message(request: web.Request) -> web.Response:
     to that channel's configured owner. The Slack-only options are refused, not
     ignored, when combined with a channel session (see ``_SLACK_ONLY_BODY_FIELDS``).
 
-    ``_read_send_message`` reads and refuses the body (and delivers a configured
+    ``_read_send_message`` reads and refuses the body (including a local grant's
+    send to anywhere but the owner's notification, and delivers a configured
     ``channel_type`` + ``target_id`` itself), and the fallback legs, the audit row
     and the response are built in ``messaging_api.proactive_send``. The redaction and authorization of the
     Slack target and the origin-session injection stay here.
@@ -675,10 +683,10 @@ async def api_send_message(request: web.Request) -> web.Response:
 
     # Validate format first, then redact (#2)
     if target_channel and (
-        len(target_channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(target_channel)
+        len(target_channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(target_channel)
     ):
         return web.json_response({"error": "invalid channel ID format"}, status=400)
-    if target_user and not USER_ID_RE.match(target_user):
+    if target_user and not USER_ID_RE.fullmatch(target_user):
         return web.json_response({"error": "invalid user ID format"}, status=400)
 
     # Redact after format validation
@@ -725,13 +733,10 @@ async def api_send_message(request: web.Request) -> web.Response:
             downstream_service="slack",
             resources=f"target_channel={target_channel}",
         )
+        from kiro_crew.slack.tracked_channels import untracked_channel_error
+
         return web.json_response(
-            {
-                "error": f"channel {target_channel} not in tracked channels. "
-                "Add it to config.json: "
-                f'{{"slack": {{"tracking_channels": [{{"channel_id": "{target_channel}"}}]}}}}. '
-                "Then restart the gateway."
-            },
+            {"error": untracked_channel_error(target_channel), "code": "channel_not_tracked"},
             status=403,
         )
 
@@ -808,7 +813,7 @@ async def api_send_message(request: web.Request) -> web.Response:
         # Validate the cron session format before trusting it to escalate
         # routing from notification-only to owner Slack DM — a malformed or
         # injected value must not abuse that upgrade.
-        is_cron_caller = bool(CRON_SESSION_RE.match(caller_session))
+        is_cron_caller = bool(CRON_SESSION_RE.fullmatch(caller_session))
         # A channel session takes the routing over, INCLUDING the cron default:
         # a cron asking for a Discord DM did not ask for a Slack one as well.
         send_to_slack = not channel_target and (

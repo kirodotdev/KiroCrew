@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { render, screen, act, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders as renderBare, createTestStore } from './helpers'
 import { namedCeiling } from './namedCeiling'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { readIndexCss } from './indexCssSource'
 import App, { NavBadge } from '../App'
 import { sseConnected, sseDisconnected, markSlotUnread } from '../store/dashboardSlice'
@@ -529,20 +530,19 @@ describe('App routing', () => {
   // CapabilitiesPage is a lazy route chunk, so it lands after a Suspense tick.
   it('redirects /agents to the Customize panel', async () => {
     renderWithProviders(<App />, { route: '/agents' })
-    expect(await screen.findByTestId('capabilities-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('capabilities-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 
-  // /projects now resolves through BuiltinAppRoute -> BUILTIN_COMPONENT_REGISTRY
-  // like every other builtin app page, so the component arrives lazily behind a
-  // Suspense fallback. These two await it rather than querying synchronously.
+  // ProjectsPage is a `lazyPage` route chunk, and /tasks redirects to it, so
+  // both wait for the chunk rather than querying synchronously.
   it('renders projects page at /projects', async () => {
     renderWithProviders(<App />, { route: '/projects' })
-    expect(await screen.findByTestId('projects-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('projects-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 
   it('redirects /tasks to /projects', async () => {
     renderWithProviders(<App />, { route: '/tasks' })
-    expect(await screen.findByTestId('projects-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('projects-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 
   it('renders logs page at /logs', () => {
@@ -559,7 +559,7 @@ describe('App routing', () => {
     ['/capabilities', 'capabilities-page'],
   ])('renders the lazy route page at %s', async (route, testId) => {
     renderWithProviders(<App />, { route })
-    expect(await screen.findByTestId(testId)).toBeInTheDocument()
+    expect(await screen.findByTestId(testId, undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 
   // A rejected lazy import must stay inside its route area, preserve its
@@ -571,7 +571,7 @@ describe('App routing', () => {
     try {
       sessionStorage.clear()
       const view = renderWithProviders(<App />, { route: '/hooks' })
-      const notice = await screen.findByRole('alert')
+      const notice = await screen.findByRole('alert', undefined, LAZY_ROUTE_CHUNK)
       const caughtDiagnostic = '[vitest] There was an error when mocking a module.'
       expect(notice).toHaveTextContent("This page couldn't load. Check the connection to the gateway, then try again.")
       expect(notice).toHaveTextContent(caughtDiagnostic)
@@ -591,7 +591,7 @@ describe('App routing', () => {
       expect(await screen.findByRole('alert')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Try Again' }))
 
-      expect(await screen.findByTestId('hooks-page')).toBeInTheDocument()
+      expect(await screen.findByTestId('hooks-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
       expect(hooksPageMock.attempts).toBe(2)
     } finally {
       consoleError.mockRestore()

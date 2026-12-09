@@ -170,8 +170,8 @@ jobs:
       # is the two-dot `<merge-base>..HEAD`. A two-dot diff compares two trees
       # and needs no history, and it is the same diff the three-dot range gave
       # on a full clone.
-      #   tree        merge-base of base.sha and the checkout (the UI-scope
-      #               gate and the committed-screenshot listing)
+      #   tree        merge-base of the base tip (`base_tip`) and the checkout
+      #               (the UI-scope gate and the committed-screenshot listing)
       #   patch_base  the merge ref's first parent, which is its own merge-base
       #               with it; where the checkout is not a merge commit, `tree`
       - name: Fetch the merge-base commits (shallow history)
@@ -183,12 +183,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           # The base-owned redactor is staged from this commit.
           need "$BASE_SHA"
           tip="$(git rev-parse HEAD)"
-          tree="$(merge_base "$BASE_SHA" "$tip")"
+          base="$(base_tip "$BASE_SHA")"
+          tree="$(merge_base "$base" "$tip")"
           need "$tree"
           patch_base="$tree"
           if git rev-parse -q --verify HEAD^2 >/dev/null; then
@@ -198,7 +199,7 @@ jobs:
             echo "tree=$tree"
             echo "patch_base=$patch_base"
           } >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and the checkout $tip: $tree; patch base: $patch_base"
+          echo "merge-base of $base and the checkout $tip: $tree; patch base: $patch_base"
 
       # UI-scope gate: this lane only earns its Bedrock spend when the PR
       # touches a user-facing surface. website/** is the dashboard frontend;
@@ -212,7 +213,10 @@ jobs:
           MERGE_BASE: ${{ steps.merge_base.outputs.tree }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "$MERGE_BASE"..HEAD)"
+          # `-z`, then one name per line: line output C-quotes a name holding a
+          # quote, a backslash, a control character or a non-ASCII byte
+          # ("website/caf\303\251.tsx"), and the quoted spelling matches no prefix.
+          changed="$(git diff --name-only -z "$MERGE_BASE"..HEAD | tr '\0' '\n')"
           # Here-string, NOT `printf … | grep -q`: under `pipefail` a matching
           # `grep -q` exits as soon as it has its answer, closing the pipe while
           # `printf` is still writing. `printf` then dies on SIGPIPE and the
@@ -327,7 +331,8 @@ jobs:
           MAX_CLIPS: "4"
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only --diff-filter=AM "$MERGE_BASE"..HEAD)"
+          # `-z` for the reason the scope gate above gives.
+          changed="$(git diff --name-only -z --diff-filter=AM "$MERGE_BASE"..HEAD | tr '\0' '\n')"
           rm -rf "$BLIND_DIR" "$FETCH_DIR"
           mkdir -p "$BLIND_DIR" "$FETCH_DIR"
           : > "$SHOTS"
@@ -532,10 +537,33 @@ jobs:
           # falls back to it only where the checkout is not a merge commit and
           # has no parent to read the base from.
           BASE: ${{ steps.merge_base.outputs.patch_base }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
           set -uo pipefail
-          git diff --no-color "$BASE..HEAD" > "$PATCH"
+          # The base-owned builder omits whole-file deletion bodies, run from its
+          # base blob, never this checkout; the cap below applies to its output.
+          # See docs/ci/ci-and-reviews.md, "The diff a review lane reads".
+          builder=.github/scripts/review_diff.py
+          if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
+            echo "::error::Could not read the base commit's tree ($BASE_SHA) for $builder; failing closed."
+            exit 1
+          elif [ -n "$listed" ]; then
+            staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
+            git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$BASE..HEAD" > "$PATCH" \
+              || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
+          else
+            echo "::warning::$builder is absent on the base commit ($BASE_SHA); reviewing the raw diff (bootstrap for the pull request that introduces it)."
+            if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
+              git --attr-source="$BASE_SHA" diff --no-color "$BASE..HEAD" > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            else
+              echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
+              git diff --no-color "$BASE..HEAD" --text --no-textconv --no-ext-diff > "$PATCH" \
+                || { echo "::error::git diff failed; failing closed."; exit 1; }
+            fi
+          fi
           if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
             echo "::error::diff exceeds 1 MB; failing closed (split the PR)."
             exit 1
@@ -957,6 +985,14 @@ jobs:
                  caption, helper line or tooltip the diff ADDS or CHANGES is a
                  finding when the label, icon, heading or placement already
                  says it; quote the line and name what already says it.
+               - No reassurance lines: a sentence of the shape "Nothing is
+                 sent / saved / created / changes until you <act>" is a
+                 finding wherever the diff adds or changes it. The control
+                 already shows that nothing happens before it is used; delete
+                 the sentence. When the act has a consequence the reader
+                 cannot infer (a cost, a resource left running), state that
+                 consequence instead. website/src/i18n/noReassuranceCopy.test.ts
+                 enforces it on English catalog copy.
                - Errors: what happened + what to do next, ≤2 sentences, in the
                  user's vocabulary — never raw codes, exception text, or a bare
                  "Something went wrong".

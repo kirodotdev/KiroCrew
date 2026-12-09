@@ -1,12 +1,12 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertTriangle,
-  ArrowLeft,
   Building2,
   Check,
   Copy,
   Globe,
   IdCard,
+  KeyRound,
   Link2,
   Loader2,
   RefreshCw,
@@ -16,9 +16,10 @@ import { Trans } from 'react-i18next'
 import {
   type KasLoginDeviceSession,
   type KasLoginLoopbackSession,
+  type KasLoginRefusal,
   type KasLoginStatus,
 } from '../api/client'
-import { ApiError, apiErrorCode, isPermissionRefusal } from '../api/apiError'
+import { apiErrorCode, isPermissionRefusal } from '../api/apiError'
 import { isUnansweredRead } from '../api/queryClient'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import {
@@ -29,13 +30,17 @@ import {
   type ShellAsideCopy,
 } from './OnboardingChapterShell'
 import GithubLogo from './icons/GithubLogo'
-import { Btn, IconButton } from './ui'
-import { initialCompanySignIn, rememberCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
+import { Btn } from './ui'
+import { initialCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 import ErrorNotice from './ErrorNotice'
+import KasProfileChoice from './KasProfileChoice'
+import { lazyRetry } from './lazyRetry'
 import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
-import { openAuthTab, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import ShownLink from './ShownLink'
+import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
 import awsMarkUrl from '../assets/aws-mark.svg'
 
@@ -59,16 +64,6 @@ const SSO_ERROR_ID = 'kas-sso-begin-error'
 const SSO_PREFILLED_ID = 'kas-sso-start-url-prefilled'
 const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 
-/** The `reason` a begin refusal's JSON body names (the start-URL rule it broke), or ''. */
-function refusalReason(err: unknown): string {
-  if (!(err instanceof ApiError)) return ''
-  try {
-    const reason = (JSON.parse(err.body || '{}') as { reason?: unknown }).reason
-    return typeof reason === 'string' ? reason : ''
-  } catch {
-    return ''
-  }
-}
 
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
@@ -99,6 +94,19 @@ function ssoRefusalText(code: string, reason: string): string {
       return ''
   }
 }
+
+// Lazy: the chooser is on the dashboard's first load, and this form renders
+// only after the organization choice is clicked. A chunk that fails to load
+// shows its failure in the form's place, with Try Again, so the throw never
+// reaches the host's boundary (the Settings card, the sign-in notice, the chat
+// page) and the other sign-in choices stay usable.
+// No hand-off: the lookup and region fields the form holds are unsaved.
+const KasOrganizationForm = lazyRetry(() => import('./KasOrganizationForm'), {
+  layout: 'block',
+  title: () => i18nT('components.kasLogin.could_not_start_sign_in'),
+  scope: 'kas-org-form',
+  askAgent: false,
+})
 
 /**
  * Which chrome the flow renders in. `gate` is the full-screen door (scrim +
@@ -180,13 +188,28 @@ function ViewShell({ aside, children }: { aside: ShellAsideCopy; children: React
  * in a new tab (a click is a user gesture, so a popup blocker lets it through),
  * and a separate always-visible button copies it for approval on ANOTHER device.
  */
+/** A `Btn` drawn as quiet text: the code screen's Copy link and its way back. */
+export const SIGN_IN_TEXT_BUTTON =
+  'border-transparent bg-transparent px-1 py-0.5 text-muted hover:border-transparent hover:bg-transparent hover:text-text disabled:opacity-50'
+
+/** The device screen's way back to the choices, as handed to a host. */
+export interface SignInBack {
+  onBack: () => void
+  disabled: boolean
+}
+
 /**
- * Where a surface that hosts the flow in its own header (the sign-in dialog) puts
- * the device screen's back control. `set(null)` takes it away. Without a host the
- * device screen draws its own back button.
+ * Where a surface that hosts the flow puts the device screen's back control
+ * (the sign-in dialog: in its header; Settings > Kiro account: above the
+ * screen). `set(null)` takes it away. Without a host the device screen draws its
+ * own back control. `ownsHeading`: the host also draws the screen's heading and
+ * its one-line hint in its own header (Settings' centered header), so the
+ * screen leaves them out; the dialog's header says "Sign in to Kiro", so there
+ * the screen keeps them.
  */
 export interface SignInBackSlot {
-  set: (back: { onBack: () => void; disabled: boolean } | null) => void
+  set: (back: SignInBack | null) => void
+  ownsHeading?: boolean
 }
 export const SignInBackContext = createContext<SignInBackSlot | null>(null)
 
@@ -213,10 +236,14 @@ function FellBackLine({ fellBack, className }: { fellBack?: KasLoginFellBack | f
 }
 
 /**
- * The device-code screen in card chrome (the sign-in dialog): one heading, one
- * button that opens the issuer's page with a small copy control, the code in a
- * plain box with its own copy control, one waiting line, and a back control to
- * the choices. A copy that fails shows the value to select by hand.
+ * The device-code screen in card chrome (the sign-in dialog and Settings > Kiro
+ * account): a heading and one-line hint unless the host draws them, a full-width
+ * button that opens the issuer's page, the link itself in small text under it
+ * (the way on when the press opens nothing), a Copy link text button, the
+ * code in a box the same width, one waiting line, and a back control to the
+ * choices (the host's, else its own). The code has no copy control: it is only
+ * compared by eye against the issuer's page, never typed. A copy that fails
+ * shows the link to select by hand.
  */
 function DeviceCodeCard({
   session,
@@ -232,89 +259,76 @@ function DeviceCodeCard({
   onCancel: () => void
 }) {
   const href = safeHref(session.verification_uri_complete)
-  const [copied, setCopied] = useState<'link' | 'code' | null>(null)
-  const [copyFailed, setCopyFailed] = useState<'link' | 'code' | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
-  const copy = async (what: 'link' | 'code', value: string) => {
+  const copyLink = async () => {
     // copyCode-style contract: false when both clipboard paths failed.
-    if (!(await copyToClipboard(value))) {
-      setCopyFailed(what)
+    if (!(await copyToClipboard(session.verification_uri_complete))) {
+      setCopyFailed(true)
       return
     }
-    setCopyFailed(null)
-    setCopied(what)
+    setCopyFailed(false)
+    setCopied(true)
     if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => setCopied(null), 1500)
+    timer.current = setTimeout(() => setCopied(false), 1500)
   }
   const back = useContext(SignInBackContext)
   const cancelRef = useRef(onCancel)
   cancelRef.current = onCancel
-  useEffect(() => {
+  // Layout effects: the host's header and back control change in the same
+  // paint as this screen, never one frame later with the chooser's header.
+  useLayoutEffect(() => {
     back?.set({ onBack: () => cancelRef.current(), disabled: busy })
   }, [back, busy])
-  useEffect(() => () => back?.set(null), [back])
-  const linkLabel = copied === 'link' ? i18nT('components.kasLogin.copied') : i18nT('components.kasLogin.copy_link')
-  const codeLabel = copied === 'code' ? i18nT('components.kasLogin.copied') : i18nT('components.kasLogin.copy_code')
+  useLayoutEffect(() => () => back?.set(null), [back])
   return (
-    <div className="w-full">
-      <div className="flex items-center gap-2">
-        {back ? null : (
-          <IconButton aria-label={i18nT('components.kasLogin.use_different_sign_in')} disabled={busy} onClick={onCancel}>
-            <ArrowLeft size={16} aria-hidden="true" />
-          </IconButton>
-        )}
-        <h2 className="text-[15px] font-semibold text-text-strong">{i18nT('components.kasLogin.finish_in_browser')}</h2>
-      </div>
-      <FellBackLine fellBack={fellBack} className="mt-2" />
-      <div className="mt-4 flex items-center gap-2">
-        {href ? (
-          <a
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="kas-login-verification-link"
-            className="btn-sweep inline-flex min-h-9 items-center rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg hover:bg-accent-hover focus-ring"
-          >
-            {i18nT('components.kasLogin.open_sign_in_page')}
-          </a>
-        ) : (
-          <code className="min-w-0 overflow-x-auto font-mono text-[13px] text-text-strong">{session.verification_uri_complete}</code>
-        )}
-        <IconButton aria-label={linkLabel} onClick={() => void copy('link', session.verification_uri_complete)}>
-          {copied === 'link' ? <Check size={14} className="text-ok" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-        </IconButton>
-      </div>
-      {copyFailed === 'link' ? (
+    <div className="flex w-full flex-col items-stretch text-center" data-testid="kas-login-device-code">
+      {back?.ownsHeading ? null : (
+        <div className="mb-4" data-testid="kas-login-code-heading">
+          <h2 className="text-[15px] font-semibold text-text-strong">{i18nT('components.kasLogin.finish_in_browser')}</h2>
+          <p className="mt-1 text-[13px] text-muted">{i18nT('components.kasLogin.check_code')}</p>
+        </div>
+      )}
+      <FellBackLine fellBack={fellBack} className="mb-3" />
+      {href ? (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="kas-login-verification-link"
+          className="btn-sweep inline-flex h-11 w-full items-center justify-center rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg hover:bg-accent-hover focus-ring"
+        >
+          {i18nT('components.kasLogin.open_sign_in_page')}
+        </a>
+      ) : null}
+      <ShownLink url={session.verification_uri_complete} wrap className="mt-2" testId="kas-login-verification-url" />
+      <Btn type="button" onClick={() => void copyLink()} className={`mx-auto mt-2 ${SIGN_IN_TEXT_BUTTON}`} data-testid="kas-login-copy-link-text">
+        {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+        {copied ? i18nT('components.kasLogin.copied') : i18nT('components.kasLogin.copy_link')}
+      </Btn>
+      {copyFailed ? (
         <ErrorNotice
-          className="mt-2"
+          className="mt-2 text-left"
           variant="inline"
           message={i18nT('components.kasLogin.copy_link_failed', { url: session.verification_uri_complete })}
-          onDismiss={() => setCopyFailed(null)}
+          onDismiss={() => setCopyFailed(false)}
           noHandoffReason="a sign-in is in progress in this dialog and the agent may run as the very sign-in being replaced; the value is shown to select by hand"
           testId="kas-login-copy-link-failed"
         />
       ) : null}
-      <p className="mt-5 text-[13px] text-text">{i18nT('components.kasLogin.check_code')}</p>
-      <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-bg-elevated py-2 pl-4 pr-2">
+      {back ? null : (
+        <Btn type="button" disabled={busy} onClick={onCancel} className={`mx-auto mt-1 ${SIGN_IN_TEXT_BUTTON}`} data-testid="kas-login-back-to-options">
+          {i18nT('components.kasLogin.use_another_way')}
+        </Btn>
+      )}
+      <div className="mt-4 flex h-14 w-full items-center justify-center rounded-lg border border-border bg-bg-elevated">
         <span className="font-mono text-2xl font-bold tracking-[0.2em] text-text-strong" data-testid="kas-login-user-code">
           {session.user_code}
         </span>
-        <IconButton aria-label={codeLabel} onClick={() => void copy('code', session.user_code)}>
-          {copied === 'code' ? <Check size={14} className="text-ok" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-        </IconButton>
       </div>
-      {copyFailed === 'code' ? (
-        <ErrorNotice
-          className="mt-2"
-          variant="inline"
-          message={i18nT('components.kasLogin.copy_code_failed')}
-          onDismiss={() => setCopyFailed(null)}
-          noHandoffReason="a sign-in is in progress in this dialog and the agent may run as the very sign-in being replaced; the value is shown to select by hand"
-          testId="kas-login-copy-code-failed"
-        />
-      ) : null}
-      <p className="mt-4 flex items-center gap-2 text-[13px] text-muted" aria-live="polite" data-testid="kas-login-code-expiry">
+      <p className="mt-3 flex items-center justify-center gap-2 text-[13px] text-muted" aria-live="polite" data-testid="kas-login-code-expiry">
         <Loader2 className="lucide-inline animate-spin text-accent" aria-hidden="true" />
         {i18nT('components.kasLogin.waiting_code_expires', { time: fmtTime(session.expires_at) })}
       </p>
@@ -396,23 +410,45 @@ function LinkField({ value, onCopied }: { value: string; onCopied: (ok: boolean)
 }
 
 /**
+ * Makes `target` focusable for as long as this is mounted, and focuses it once,
+ * when it mounts, only if nothing else holds focus: a re-render never moves
+ * focus, and a field the person moved to keeps it. The attribute is set here,
+ * not as a prop, so the container is not focusable once the content it holds
+ * the place of has rendered.
+ */
+function FocusOnMount({ target }: { target: { current: HTMLElement | null } }) {
+  useEffect(() => {
+    const el = target.current
+    if (!el) return
+    el.setAttribute('tabindex', '-1')
+    const active = document.activeElement
+    if (!active || active === document.body) el.focus()
+    return () => el.removeAttribute('tabindex')
+  }, [target])
+  return null
+}
+
+/**
  * One sign-in choice. `primary` renders the accent-filled variant — on the
  * gate only. In card chrome every choice is the outlined, shorter form and the
- * four sit in a two-column grid: the card lives inside a Settings detail whose
+ * choices sit in a two-column grid: the card lives inside a Settings detail whose
  * own primary button is "Use {{name}}", and a second accent-filled button the
  * full width of the panel read as the page's main action rather than as one of
- * four equal ways to sign in.
+ * several equal ways to sign in.
  */
 function ProviderButton({
   icon,
   label,
   primary,
+  wide,
   disabled,
   onClick,
 }: {
   icon: ReactNode
   label: string
   primary?: boolean
+  /** Spans the whole card-chrome grid row, for a label too long for one cell. */
+  wide?: boolean
   disabled?: boolean
   onClick: () => void
 }) {
@@ -423,8 +459,9 @@ function ProviderButton({
   const variant = primary && !card
     ? 'btn-sweep border-none bg-accent font-semibold text-accent-fg hover:bg-accent-hover hover:shadow-[0_0_20px_var(--accent-glow)]'
     : 'border border-border bg-transparent font-medium text-text hover:border-border-strong hover:bg-bg-hover'
+  const span = wide ? ' sm:col-span-full' : ''
   return (
-    <button type="button" disabled={disabled} onClick={onClick} className={`${base} ${variant}`}>
+    <button type="button" disabled={disabled} onClick={onClick} className={`${base} ${variant}${span}`}>
       {icon}
       {label}
     </button>
@@ -437,6 +474,8 @@ function Chooser({
   beginErrorCode,
   companyDefault,
   localAgentOffUrls = [],
+  gatewayOrganisationOnly = false,
+  organizationAvailable,
   bare = false,
   beginErrorReason,
   beginErrorReport,
@@ -450,6 +489,12 @@ function Chooser({
   companyDefault?: KasLoginStatus['company_sign_in']
   /** Portals whose sign-in turns the local agent off (`KasLoginStatus.local_agent_off_start_urls`). */
   localAgentOffUrls?: string[]
+  /** The gateway accepts only Company SSO (`KasLoginStatus.organisation_only`). */
+  gatewayOrganisationOnly?: boolean
+  /** The organization (external IdP) sign-in returns only to a loopback
+   *  listener on this machine and has no device flow, so the choice is offered
+   *  only where a loopback sign-in can land. */
+  organizationAvailable: boolean
   bare?: boolean
   /** The begin refusal's `reason`, or '' (see refusalReason). */
   beginErrorReason: string
@@ -460,10 +505,35 @@ function Chooser({
   // The company-SSO choice expands an inline form (start URL + region) instead of
   // beginning immediately: the portal URL is per-company, so there is nothing to
   // start until the user supplies it.
-  const organisationOnly = useContext(OrganisationOnlyContext)
+  const organisationOnly = useContext(OrganisationOnlyContext) || gatewayOrganisationOnly
   const onSkip = useContext(SkipContext)
-  const [ssoOpen, setSsoOpen] = useState(organisationOnly)
-  // Seeded from the last company sign-in submitted on this browser, else the
+  const [ssoOpen, setSsoOpenState] = useState(organisationOnly)
+  // The organization choice expands its own form (optional domain or start URL,
+  // optional region). At most one of the two forms is open.
+  const [orgOpen, setOrgOpenState] = useState(false)
+  // An enterprise gateway accepts Company SSO only, so it offers no organization choice.
+  const offerOrganization = organizationAvailable && !organisationOnly
+  const [orgLookup, setOrgLookup] = useState('')
+  const [orgRegion, setOrgRegion] = useState('')
+  const setSsoOpen = (open: boolean) => {
+    setSsoOpenState(open)
+    if (open) setOrgOpenState(false)
+  }
+  const setOrgOpen = (open: boolean) => {
+    setOrgOpenState(open)
+    if (open) setSsoOpenState(false)
+  }
+  const orgSlot = useRef<HTMLDivElement>(null)
+  const organizationChoice = (disabled: boolean, onClick: () => void) => (
+    <ProviderButton
+      icon={<KeyRound className="lucide-inline" />}
+      label={i18nT('components.kasLogin.continue_with_organization_idp')}
+      wide
+      disabled={disabled}
+      onClick={onClick}
+    />
+  )
+  // Seeded from the last company sign-in that succeeded on this browser, else the
   // gateway's default portal, so a person need not look the URL up.
   const [initial] = useState(() => initialCompanySignIn(companyDefault))
   const [startUrl, setStartUrl] = useState(initial.startUrl)
@@ -549,16 +619,21 @@ function Chooser({
           <form
             className="rounded-lg border border-border bg-bg-elevated p-3 sm:col-span-full"
             data-testid="kas-login-sso-form"
+            aria-labelledby="kas-sso-form-title"
             onSubmit={(e) => {
               e.preventDefault()
               if (!startUrlReady || busy) return
-              rememberCompanySignIn(startUrl, region)
               onPick('idc', {
                 start_url: startUrl.trim(),
                 ...(region.trim() ? { region: region.trim() } : {}),
               })
             }}
           >
+            {/* Each open form names the choice that opened it, so the
+                button it replaced is not the only place that said what it is. */}
+            <h2 id="kas-sso-form-title" className="mb-2 text-[13px] font-semibold text-text-strong">
+              {i18nT('components.kasLogin.provider_company_sso')}
+            </h2>
             <label
               className="block text-[12px] font-medium text-text-strong"
               htmlFor="kas-sso-start-url"
@@ -630,6 +705,9 @@ function Chooser({
                 className="focus-ring mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[13px] font-normal text-text-strong placeholder:text-muted aria-invalid:border-danger"
               />
             </label>
+            <p className="mt-1 text-[12px] leading-relaxed text-muted">
+              {i18nT('components.kasLogin.org_region_hint')}
+            </p>
             <div className="mt-3 flex items-center gap-2">
               <Btn type="submit" primary disabled={!startUrlReady || busy}>
                 {i18nT('components.kasLogin.sso_continue')}
@@ -645,10 +723,40 @@ function Chooser({
           <ProviderButton
             icon={<Building2 className="lucide-inline" />}
             label={i18nT('components.kasLogin.continue_with_company_sso')}
+            wide
             disabled={busy}
             onClick={() => setSsoOpen(true)}
           />
         )}
+        {offerOrganization && orgOpen ? (
+          // The slot is focusable and takes focus only while the chunk loads or
+          // its failure notice shows, so focus is not left on the page when the
+          // clicked choice unmounts, and the notice's Try Again is inside it.
+          // Once the form renders, the slot is a plain container again and the
+          // form's own autoFocus places focus.
+          <div ref={orgSlot} className="outline-none sm:col-span-full">
+            <KasOrganizationForm
+              // While the chunk loads, the clicked choice holds its row, so the
+              // rows below do not move.
+              loading={
+                <>
+                  <FocusOnMount target={orgSlot} />
+                  {organizationChoice(true, () => undefined)}
+                </>
+              }
+              keepOnFailure={<FocusOnMount target={orgSlot} />}
+              lookup={orgLookup}
+              region={orgRegion}
+              busy={busy}
+              onLookup={setOrgLookup}
+              onRegion={setOrgRegion}
+              onSubmit={(extra) => onPick('external_idp', extra)}
+              onCancel={() => setOrgOpen(false)}
+            />
+          </div>
+        ) : offerOrganization ? (
+          organizationChoice(busy, () => setOrgOpen(true))
+        ) : null}
       </div>
       {/* The failure appears in place after the click (ErrorNotice is
           role="alert"), with no route change a screen reader would announce.
@@ -665,7 +773,7 @@ function Chooser({
       <ErrorNotice
         id={SSO_ERROR_ID}
         className={chrome.card ? 'mt-3 max-w-lg' : 'mt-4 max-w-md'}
-        askAgent={chrome.card && !ssoOpen}
+        askAgent={chrome.card && !ssoOpen && !orgOpen}
         title={
           eitherBad
             ? i18nT('components.kasLogin.sso_start_url_or_region_invalid')
@@ -753,9 +861,11 @@ function LoopbackWaiting({
       </p>
       {/* role="status", mounted before the notice fills it: assistive tech
           announces a live region's change, not one that arrives full, and
-          should hear it once without being interrupted by it. */}
+          should hear it once without being interrupted by it. The
+          organization sign-in has no code to switch to, so the hint that
+          promotes one is not shown for it. */}
       <div role="status">
-        {slow ? (
+        {slow && provider !== 'external_idp' ? (
           <div
             className="mt-4 max-w-md rounded-lg border border-border bg-bg-elevated px-3 py-2"
             data-testid="kas-login-loopback-slow"
@@ -784,10 +894,15 @@ function LoopbackWaiting({
           <ExternalLink className="lucide-inline" />
           {i18nT('components.kasLogin.loopback_open_again')}
         </Btn>
-        <Btn type="button" disabled={busy} onClick={onUseCode}>
-          {i18nT('components.kasLogin.loopback_use_code')}
-        </Btn>
+        {provider !== 'external_idp' ? (
+          <Btn type="button" disabled={busy} onClick={onUseCode}>
+            {i18nT('components.kasLogin.loopback_use_code')}
+          </Btn>
+        ) : null}
       </div>
+      {/* The page opens on its own after an await, which a popup blocker
+          refuses; the address itself stays on screen as the way on. */}
+      <ShownLink url={session.auth_url} className="mt-3 max-w-md" testId="kas-login-auth-url" />
       <button
         type="button"
         disabled={busy}
@@ -931,9 +1046,35 @@ function DeviceWaiting({
 // profile" only when the lookup answered with none, never when the lookup
 // itself failed. A poll the gateway never answered gets one too, since the
 // browser's own text for it ("Failed to fetch") names no cause and no remedy.
+/**
+ * The headline for a profile lookup Kiro answered and that could not be used:
+ * its request limit, a refusal (4xx), an error of its own (5xx), or a success
+ * that was not a listing. '' when the failure has no answer to name, which
+ * keeps the plain "Sign-in failed" screen.
+ */
+function lookupProblemTitle(code: string | undefined, refusal: KasLoginRefusal | undefined): string {
+  if (code === 'profile_lookup_throttled') return i18nT('components.kasLogin.profile_lookup_throttled_title')
+  if (code !== 'profile_lookup_failed' || !refusal) return ''
+  const statusClass = Math.floor(refusal.status / 100)
+  if (statusClass === 4) return i18nT('components.kasLogin.profile_lookup_refused_title')
+  if (statusClass === 5) return i18nT('components.kasLogin.profile_lookup_error_title')
+  if (statusClass === 2) return i18nT('components.kasLogin.profile_lookup_unreadable_title')
+  return ''
+}
+
+/**
+ * The status and error type of Kiro's answer, as they came: a line a person can
+ * copy into a report. The same in every language, so it is not a catalog string.
+ */
+function refusalLine(refusal: KasLoginRefusal): string {
+  const status = `HTTP ${refusal.status}`
+  return refusal.type ? `${status} · ${refusal.type}` : status
+}
+
 function SignInProblem({
   expired,
   code,
+  refusal,
   connectionLost,
   report,
   detail,
@@ -944,6 +1085,8 @@ function SignInProblem({
 }: {
   expired: boolean
   code?: string
+  /** What Kiro answered to a profile lookup it did not finish, when the poll says. */
+  refusal?: KasLoginRefusal
   /** The poll got no answer from the gateway: it restarted, or the link dropped. */
   connectionLost: boolean
   /** The poll failure's own report, so the hand-off keeps it under a reworded sentence. */
@@ -959,16 +1102,44 @@ function SignInProblem({
   const chrome = useChrome()
   // The coded sentence goes through ErrorNotice (alert role, hand-off), under a
   // plain "Sign-in failed" headline; expired and uncoded failures keep the
-  // eyebrow-plus-headline shape.
+  // eyebrow-plus-headline shape. A profile lookup Kiro answered has its own
+  // headline, one sentence shared by every such answer but "too many requests",
+  // and inside the notice a line with the status and error type Kiro sent: the
+  // browser approval worked, so "failed" would not be true.
+  const answered = !expired && !connectionLost
+  const lookupTitle = answered ? lookupProblemTitle(code, refusal) : ''
+  // Kiro answered "too many requests": the account is fine and a later try
+  // works, so the body says that and the button is a plain retry.
+  const throttled = answered && code === 'profile_lookup_throttled'
+  const lookupAnswer = answered && refusal && code?.startsWith('profile_lookup_') ? refusal : undefined
   const coded = expired
     ? ''
     : connectionLost
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
-        : code === 'profile_lookup_failed'
-          ? i18nT('components.kasLogin.profile_lookup_failed_body')
-          : ''
+        : code === 'profile_lookup_throttled'
+          ? i18nT('components.kasLogin.profile_lookup_throttled_body')
+          : lookupTitle
+            ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
+            : code === 'profile_lookup_failed'
+              ? i18nT('components.kasLogin.profile_lookup_failed_body')
+              : ''
+  // The poll answered, so no request failed and the journal holds nothing for
+  // this sentence. The hand-off gets what the screen shows: the poll's code,
+  // the headline, and the status and type Kiro sent.
+  const lookupReport: ErrorReport | undefined = lookupAnswer
+    ? {
+        id: 'kas-login-profile-lookup',
+        at: Date.now(),
+        source: 'system',
+        code,
+        message: coded,
+        detail: [lookupTitle, refusalLine(lookupAnswer)].filter(Boolean).join('\n'),
+        endpoint: '/api/kas-login/poll',
+        route: window.location.pathname,
+      }
+    : undefined
   return (
     <ViewShell
       aside={{
@@ -983,7 +1154,7 @@ function SignInProblem({
       </div>
       {coded ? (
         <h1 className={`${chrome.afterTile} ${chrome.headline}`}>
-          {i18nT('components.kasLogin.sign_in_failed')}
+          {lookupTitle || i18nT('components.kasLogin.sign_in_failed')}
         </h1>
       ) : (
         <>
@@ -1008,7 +1179,14 @@ function SignInProblem({
         className="mt-3 max-w-lg"
         askAgent={chrome.card}
         message={coded || detail || null}
-        report={report}
+        report={report ?? lookupReport}
+        footer={
+          lookupAnswer ? (
+            <span className="font-mono text-[12px]" data-testid="kas-login-problem-refusal">
+              {refusalLine(lookupAnswer)}
+            </span>
+          ) : undefined
+        }
         testId="kas-login-problem-detail"
       />
       <ErrorNotice
@@ -1020,7 +1198,9 @@ function SignInProblem({
       <div className="mt-6">
         <Btn type="button" primary disabled={busy} onClick={onStartOver}>
           <RefreshCw className="lucide-inline" />
-          {i18nT('components.kasLogin.start_over')}
+          {throttled
+            ? i18nT('components.kasLogin.profile_lookup_throttled_retry')
+            : i18nT('components.kasLogin.start_over')}
         </Btn>
       </div>
       <button
@@ -1062,7 +1242,7 @@ export interface KasLoginFlowSlots {
    * `renderAuthenticated`; the gate never re-authenticates.
    */
   renderReauthCancel?: (cancel: () => void, busy: boolean) => ReactNode
-  /** Only the four choices: no intro line, no browser note (the dialog's form). */
+  /** Only the sign-in choices: no intro line, no browser note (the dialog's form). */
   bare?: boolean
   /** Show the choices over a stored sign-in too: a switch, or one Kiro refused. */
   startInReauth?: boolean
@@ -1115,6 +1295,15 @@ export function KasLoginEmbedded(props: Required<Pick<KasLoginFlowSlots, 'render
   )
 }
 
+/** The line a card shows in place of the sign-in choices to someone who may not use them. */
+export function SignInOwnerOnly({ text, className = 'm-0' }: { text: string; className?: string }) {
+  return (
+    <p className={`${className} text-[13px] leading-relaxed text-muted`} data-testid="kas-login-owner-only">
+      {text}
+    </p>
+  )
+}
+
 function KasLoginFlow({
   children,
   renderPending,
@@ -1126,6 +1315,7 @@ function KasLoginFlow({
   const chrome = useChrome()
   const flow = useKasLoginFlow({ startInReauth })
   const { statusQuery, status, session, pollQuery, settling, settleError } = flow
+  const { notOwner } = useViewerIsNotOwner()
 
   // Mirror KiroPrerequisiteGate: an unresolved check is UNKNOWN, never a locked
   // door — render the app rather than flashing a sign-in screen at every load.
@@ -1134,11 +1324,7 @@ function KasLoginFlow({
   // Not the owner: the read is refused, and so is every sign-in control, so the
   // card and the dialog say whose sign-in it is instead of an error to retry.
   if (!status && chrome.card && isPermissionRefusal(statusQuery.error)) {
-    return (
-      <p className="m-0 text-[13px] leading-relaxed text-muted" data-testid="kas-login-owner-only">
-        {i18nT('components.kasLogin.owner_only')}
-      </p>
-    )
+    return <SignInOwnerOnly text={i18nT('components.kasLogin.owner_only')} />
   }
 
   if (!status) {
@@ -1224,6 +1410,10 @@ function KasLoginFlow({
     )
   }
 
+  // A Shared Crew teammate: signing the Crew in is the Crew's owner's, so the
+  // choices give way to the notice that says so, never offered and then refused.
+  if (chrome.card && notOwner) return <SignInOwnerOnly text={i18nT('components.kasLogin.crew_owner_only')} />
+
   if (session) {
     const effective = pollQuery.error ? 'error' : (pollQuery.data?.status ?? 'pending')
     const terminal = effective === 'expired' || effective === 'error'
@@ -1233,13 +1423,19 @@ function KasLoginFlow({
     const loopbackDeadEnd =
       session.kind === 'loopback' &&
       terminal &&
-      (pollQuery.error != null || pollQuery.data?.code === 'token_store_failed')
+      (pollQuery.error != null ||
+        pollQuery.data?.code === 'token_store_failed' ||
+        session.provider === 'external_idp')
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
       const detail = pollQuery.error?.message || pollQuery.data?.error || ''
+      // "The code expired" names the device flow's code; the organization
+      // sign-in has none, so its timeout reads as a failed sign-in.
+      const codeExpired = effective === 'expired' && session.provider !== 'external_idp'
       return (
         <SignInProblem
-          expired={effective === 'expired'}
+          expired={codeExpired}
           code={pollQuery.error ? undefined : pollQuery.data?.code}
+          refusal={pollQuery.error ? undefined : pollQuery.data?.refusal}
           // A coded refusal is the gateway's own answer (its 502 when the auth
           // service is unreachable), so it keeps its text.
           connectionLost={isUnansweredRead(pollQuery.error) && !apiErrorCode(pollQuery.error)}
@@ -1250,6 +1446,28 @@ function KasLoginFlow({
           onStartOver={flow.startOver}
           onCancel={flow.reset}
         />
+      )
+    }
+    if (pollQuery.data?.status === 'choose_profile') {
+      return (
+        <ViewShell
+          aside={{
+            ariaLabel: i18nT('components.kasLogin.choose_profile_title'),
+            panelHeadline: i18nT('components.kasLogin.aside_headline'),
+            panelBody: i18nT('components.kasLogin.aside_body'),
+            panelFootnote: i18nT('components.kasLogin.aside_footnote'),
+          }}
+        >
+          <KasProfileChoice
+            profiles={pollQuery.data.profiles ?? []}
+            selected={pollQuery.data.selected ?? ''}
+            busy={pollQuery.isFetching || settling}
+            notice={settleError}
+            askAgent={chrome.card}
+            onContinue={flow.chooseProfile}
+            onCancel={flow.reset}
+          />
+        </ViewShell>
       )
     }
     if (session.kind === 'loopback') {
@@ -1287,6 +1505,8 @@ function KasLoginFlow({
         beginErrorCode={flow.beginErrorCode}
         companyDefault={status.company_sign_in}
         localAgentOffUrls={status.local_agent_off_start_urls}
+        gatewayOrganisationOnly={status.organisation_only === true}
+        organizationAvailable={flow.loopbackOk}
         bare={bare}
         beginErrorReason={refusalReason(flow.beginDeviceError)}
         beginErrorReport={

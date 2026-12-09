@@ -252,6 +252,13 @@ class ProcessSession(Protocol):
         """Have the session read stdout between turns (idempotent)."""
 
 
+def wrap_as_is(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]], argv: list[str], **options: Any
+) -> Awaitable[tuple[list[str], str | None]]:
+    """``SpawnPlan.wrap_child`` of every host but one with a wrap of its own."""
+    return wrap(argv, **options)
+
+
 @dataclass(frozen=True)
 class SpawnPlan:
     """The argv to spawn, plus what the spawn decided about itself."""
@@ -370,6 +377,15 @@ class SpawnPlan:
     permission mode it pinned). Empty for every other host.
     """
 
+    wrap_child: Callable[..., Awaitable[tuple[list[str], str | None]]] = field(default=wrap_as_is)
+    """How this spawn's argv reaches the sandbox wrap: ``wrap_child(wrap, argv, **options)``.
+
+    The default calls the wrap with what it was given, and every host but the ones
+    below keeps it. A harness the Windows harness mask covers hands over
+    ``launch.wrap_harness_session`` bound to its backend, which starts the child
+    through that mask's launcher on native Windows.
+    """
+
 
 # ── Seam 3: session/new and session/load extras ──
 
@@ -430,6 +446,33 @@ class SessionExtras:
     every other host.
     """
 
+    hoist_user_servers: bool = False
+    """Whether the hoist moves the agent's own stdio servers to the session-level array.
+
+    Set by the runtime (``runtime_session_setup._kas_custom_agents``) for a host
+    that registers its agents on the wire, when the engine the harness spawned is
+    known to read a session-level server's ``_meta.kiro.timeout``
+    (``kas_engine_features.engine_reads_session_mcp_timeout``) and the session has
+    no remote workspace, whose ``"*"`` grant becomes the array's servers. Handed to
+    ``kas_agents.hoist_servers_for_session``. ``False`` on every other host.
+    """
+
+    hoist_registry_pointers: bool = False
+    """Whether the hoist moves Crew's own registry-marked servers to that array too.
+
+    Set beside ``hoist_user_servers`` from ``kas_registry_loopback.harness_marks_pointers``:
+    true only while this gateway serves the loopback site. ``False`` on every other host.
+    """
+
+    withheld_servers: tuple[tuple[str, str], ...] = ()
+    """``(server, reason code)`` for each server of the agent's spec this start withholds.
+
+    Decided by the projection before ``session/new`` (``kas_spec_projection.withheld_servers``),
+    and recorded on the session's MCP report right after each ``begin_session``
+    that uses this payload (``McpSessionReport.record_withheld``). Empty on every
+    other host.
+    """
+
     withdrawn_stub_names: frozenset[str] = frozenset()
     """Session-level stubs the caller selected that this payload does not mount.
 
@@ -437,6 +480,24 @@ class SessionExtras:
     projected worker spec drops or mutes. That spec is read after the stubs were
     selected, so a mute saved in between shows here, and the caller removes those
     stubs from the session-level array. Empty on every other host.
+    """
+
+    shipped_helper_parent: str = ""
+    """The agent this projection mounted Kiro Crew's shipped helper for, or ``""``.
+
+    Host memory only: set from the call that built and appended the helper
+    (``kas_engine_subagents.with_engine_subagents``), never read from an agent
+    entry or file and never sent to the engine. ``""`` on every other host.
+    """
+
+    mcp_prereg_clients: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    """Each confidential client's secret by server name, for the request
+    ``kas_client_secret.deliver_prereg_clients`` sends after the session starts.
+
+    KAS only, and only from an engine that announced ``mcpOAuthClientSecret``:
+    the projection sent those servers' ``oauth`` blocks without the secret. Kept
+    out of ``repr`` so a logged payload never carries a value. Empty on every
+    other host.
     """
 
     withheld_credentials_notice: str = ""
@@ -778,7 +839,9 @@ class HarnessAdapter(LaunchAdapter):
         projection reads it, for the profiles a translated allow meets.
         """
 
-    def record_session_projection(self, handle: Any, custom_agents: Any, active_agent: str) -> None:
+    def record_session_projection(
+        self, handle: Any, custom_agents: Any, active_agent: str, shipped_helper_parent: str = ""
+    ) -> None:
         """Record on a new or resumed session's *handle* what its agent batch grants.
 
         For a host whose PreToolUse hooks Crew runs at the permission request, so
@@ -821,7 +884,7 @@ class HarnessAdapter(LaunchAdapter):
         *,
         agent_capabilities: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None]:
-        """The ``session/new`` / ``session/load`` params to send, and the agent to activate.
+        """The ``session/new`` / restore params to send, and the agent to activate.
 
         Asked after the runtime built the request and before it goes out. This
         default sends what the runtime built and activates the agent the caller asked
@@ -830,9 +893,7 @@ class HarnessAdapter(LaunchAdapter):
         (:class:`~kiro_crew.acp.harness.kas.KasHarness`) also names the mode a
         ``session/new`` starts in, its injected agent or the start agent it adds
         beside one that declares MCP servers, and still activates the
-        caller's agent. A host that places the session where Kiro Crew's agent does
-        not exist (:class:`~kiro_crew.acp.harness.kas_cloud.KasCloudSandboxHarness`)
-        reshapes the request and activates nothing. Raising ``AcpRuntimeError`` here
+        caller's agent. Raising ``AcpRuntimeError`` here
         refuses the start before anything is sent.
         """
         return params, agent
@@ -842,9 +903,14 @@ class HarnessAdapter(LaunchAdapter):
     #: True on a host that prepares each session on its own before ``session/new`` /
     #: ``session/load`` and checks it after (:meth:`prepare_session` and the seams
     #: below). The runtime reads this before awaiting any of them, so a host that
-    #: answers False -- kiro-cli, KAS, codex -- makes no extra call at all
+    #: answers False -- kiro-cli, KAS -- makes no extra call at all
     #: (harness-parity H13).
     per_session_state: bool = False
+
+    #: True on a host that keeps no per-session state but still acts on each session
+    #: in :meth:`after_session_start`, with *state* None (codex titles its helper
+    #: sessions there). False keeps the call off kiro-cli and KAS (H13).
+    checks_stateless_session_start: bool = False
 
     #: True on a host whose adapter can report an inheriting session's model without
     #: passing it on to the agent it runs (claude-agent-acp reports the settings
@@ -909,6 +975,10 @@ class HarnessAdapter(LaunchAdapter):
         agent_version: str = "",
     ) -> None:
         """Check the session that just started, before its first prompt.
+
+        Called where :attr:`per_session_state` or
+        :attr:`checks_stateless_session_start` is True. *state* is what
+        :meth:`prepare_session` returned, or None on a stateless host.
 
         *agent_version* is the ``agentInfo.version`` the process reported at its
         handshake.

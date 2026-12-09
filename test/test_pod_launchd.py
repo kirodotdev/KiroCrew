@@ -14,6 +14,7 @@ import subprocess
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.pod import launchd
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -66,9 +67,7 @@ def test_up_user_bus_preflight_is_linux_only(
     pod_cli._require_up_user_bus("smoke")
 
 
-# --------------------------------------------------------------------------
 # plist rendering
-# --------------------------------------------------------------------------
 def test_plist_declares_no_resource_ceiling(cfg):
     """macOS cannot enforce the cgroup ceiling, so the plist must not imply it.
 
@@ -139,9 +138,7 @@ def test_env_selection_is_shared_with_the_systemd_backend(cfg):
     assert body.get("EnvironmentVariables") == environment_vars(cfg)
 
 
-# --------------------------------------------------------------------------
 # launchctl print parsing
-# --------------------------------------------------------------------------
 _RUNNING = "state = running\n\tpid = 4242\n\tlast exit code = 0\n"
 _DEAD = "state = waiting\n\tlast exit code = 1\n"
 _ABSENT = _cp(returncode=113, stderr='Could not find service "x" in domain')
@@ -211,9 +208,7 @@ def test_active_names_filters_to_our_prefix_and_liveness(cfg, monkeypatch):
     assert launchd.active_names(cfg) == {"alpha"}
 
 
-# --------------------------------------------------------------------------
 # journal stand-in + the teardown gap
-# --------------------------------------------------------------------------
 def test_recent_journal_tails_the_pod_log_files(cfg):
     out, err = launchd.log_paths(cfg, "smoke")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -301,9 +296,7 @@ def test_orphan_homes_skips_a_pod_with_an_installed_plist(cfg, monkeypatch):
     assert rt.orphan_homes(cfg) == ["orphan"]
 
 
-# --------------------------------------------------------------------------
 # dispatch: the runtime must route to launchd on darwin and nowhere else
-# --------------------------------------------------------------------------
 def test_runtime_dispatches_to_launchd_on_macos(cfg, monkeypatch):
     monkeypatch.setattr(rt, "IS_MACOS", True)
     monkeypatch.setattr(rt.launchd, "is_active", lambda c, n: "sentinel")
@@ -710,3 +703,23 @@ def test_ls_translates_orphan_probe_failures_to_the_documented_error(cfg, monkey
     monkeypatch.setattr(launchd, "launchctl", lambda *a, **k: _cp(returncode=5, stderr="EIO"))
     with pytest.raises(rt.PodError):
         pod_cli._ls(cfg, argparse.Namespace(json=False))
+
+
+def test_launchctl_never_runs_a_path_launchctl(tmp_path, monkeypatch):
+    impostor_dir = tmp_path / "bin"
+    impostor_dir.mkdir()
+    marker = tmp_path / "impostor-ran"
+    impostor = impostor_dir / "launchctl"
+    impostor.write_text(f'#!/bin/sh\necho ran > "{marker}"\n', encoding="utf-8")
+    impostor.chmod(0o755)
+    monkeypatch.setenv("PATH", str(impostor_dir))
+    monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda _name: None)
+
+    raised: launchd.LaunchdError | None = None
+    try:
+        launchd.launchctl("print", "gui/1/x")
+    except launchd.LaunchdError as exc:
+        raised = exc
+
+    assert not marker.exists(), "a launchctl found on PATH was run"
+    assert raised is not None and "trusted system directories" in str(raised)

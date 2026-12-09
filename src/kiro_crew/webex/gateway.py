@@ -13,12 +13,13 @@ The turn itself runs on the shared ``TurnDriver`` (credential/exfil redaction
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.messaging.driver import APPROVAL_AUTO, APPROVAL_INTERACTIVE
 from kiro_crew.messaging.queue_drain import unregister_drain
-from kiro_crew.webex.client import WebexClient
+from kiro_crew.webex.client import WebexClient, _resolve_proxy
 from kiro_crew.webex.transport import WebexTransport
 from kiro_crew.webex.transport_dispatch import _CHANNEL, WebexDispatcher
 
@@ -99,6 +100,8 @@ async def maybe_start_webex(orch: "GatewayOrchestrator") -> "WebexClient | None"
             # defaulting it here would spell a pin and "discover" identically, and
             # the client could not tell them apart.
             device_base=webex_cfg.wdm_base,
+            # Reading the OS proxy settings blocks, so it runs off the loop.
+            proxy=await asyncio.to_thread(_resolve_proxy) or "",
         )
         transport = WebexTransport(
             client,

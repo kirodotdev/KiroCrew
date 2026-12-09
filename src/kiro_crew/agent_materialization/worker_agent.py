@@ -30,7 +30,8 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_files import HEARTBEAT_AGENT_FILENAME as _HEARTBEAT_FILENAME
 from kiro_crew.agent_files import WORKER_AGENT_FILENAME as _WORKER_AGENT_FILENAME
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
-from kiro_crew.agent_spec_format import parse_markdown_spec, volatile_env_keys
+from kiro_crew.agent_spec_creds_agent import with_creds_agent_binary
+from kiro_crew.agent_spec_format import parse_markdown_spec, without_volatile_mcp_env
 from kiro_crew.context_assembly.output_contract import ASK_CORE, WORKER_ASK_TAIL
 from kiro_crew.platform import safe_context_call
 
@@ -936,6 +937,10 @@ class DerivedSpecSnapshot(NamedTuple):
     """The derived agent this snapshot verified. It selects the default-spec surface the
     post-load check fingerprints, so the two halves of the bracket hash the same thing."""
 
+    same_binary: str | None = None
+    """:func:`_same_binary_fingerprint` of the same bytes, for the post-load check alone.
+    ``None`` when the default's ``creds-agent`` command named no file at the gate."""
+
 
 class DerivedSpecStale(RuntimeError):
     """A derived agent spec does not match the default spec and cannot be repaired.
@@ -1023,58 +1028,43 @@ def _surface_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
     """:func:`_spec_fingerprint` over the surface *agent*'s derived spec copies."""
     if spec is None:
         return None
-    mirrored = _without_volatile_mcp_env(_mirrored_surface(spec, agent))
-    payload = json.dumps(mirrored, sort_keys=True, separators=(",", ":"), default=str)
+    # Per-launch MCP env nonce VALUES are left out (``without_volatile_mcp_env``).
+    # Hashing them made every concurrent session launch read as a trust change, so
+    # ``require_unchanged_derived_spec`` ended any worker whose load straddled one.
+    # A default that drops the key altogether is a changed spec -- otherwise the
+    # mirror would keep an env entry absent from the default -- and the key stays in
+    # the hash, so it still fingerprints differently.
+    #
+    # Two checks read this fingerprint: the post-load bracket
+    # (``require_unchanged_derived_spec``) and the mirror-freshness check
+    # (``_derived_spec_matches_default``), which compares it against the fingerprint
+    # ``set_mirrored_from`` recorded at derive time. So a change to a volatile value
+    # alone also skips the mirror re-derive. That is safe: the launcher writes every
+    # agent spec it manages, the worker's own included, each with its own per-launch
+    # value, so the mirror never needs the default's copy.
+    return _surface_digest(without_volatile_mcp_env(_mirrored_surface(spec, agent)))
+
+
+def _surface_digest(surface: dict[str, Any]) -> str:
+    payload = json.dumps(surface, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _without_volatile_mcp_env(mirrored: dict[str, Any]) -> dict[str, Any]:
-    """*mirrored* with per-launch MCP env nonce VALUES replaced, so they cannot move the hash.
+def _same_binary_fingerprint(spec: dict[str, Any] | None, agent: str) -> str | None:
+    """:func:`_surface_fingerprint` with the ``creds-agent`` command read as its file.
 
-    A launcher may re-stamp a nonce into an ``mcpServers`` entry's ``env`` on every
-    session launch (``AIM_CREDS_AGENT_INJECTION`` is written into every agent spec the
-    launcher manages). A nonce is not a grant: the ACP skill views already leave those keys out
-    of their identity digests through :func:`kiro_crew.agent_spec_format.volatile_env_keys`,
-    and this hash follows the same list. Hashing them made every concurrent session
-    launch read as a trust change, so ``require_unchanged_derived_spec`` ended any
-    worker whose load straddled one.
-
-    Only the VALUE is normalized; the key stays in the hash. A default that drops the
-    key altogether is a changed spec -- otherwise the mirror would keep an env entry
-    absent from the default -- so it must still fingerprint differently. Every other
-    env value still counts: a rotated credential is a different grant.
-
-    Two checks read this fingerprint: the post-load bracket
-    (``require_unchanged_derived_spec``) and the mirror-freshness check
-    (``_derived_spec_matches_default``), which compares it against the fingerprint
-    ``set_mirrored_from`` recorded at derive time. So a change to a volatile value alone
-    also skips the mirror re-derive. That is safe: the launcher writes every agent spec it
-    manages, the worker's own included, each with its own per-launch value, so the mirror
-    never needs the default's copy.
+    For the post-load bracket alone, and only as a second way to match: two writers
+    spell that launcher as a bare name and as a full path, and a flip between two
+    spellings of one real file during a load is no change. ``None`` when the command
+    names no file (``with_creds_agent_binary``), so an unresolved spelling matches
+    only as written. The mirror-freshness check never reads this: the mirror follows
+    the default's spelling exactly, so a default pinned to a full path never leaves a
+    worker on a bare name that a later ``PATH`` could answer differently.
     """
-    servers = mirrored.get("mcpServers")
-    if not isinstance(servers, dict):
-        return mirrored
-    volatile = volatile_env_keys()
-    stripped: dict[str, Any] = {}
-    for name, entry in servers.items():
-        env = entry.get("env") if isinstance(entry, dict) else None
-        if not isinstance(env, dict) or not any(str(key) in volatile for key in env):
-            stripped[name] = entry
-            continue
-        stripped[name] = {
-            **entry,
-            "env": {
-                key: (_VOLATILE_VALUE_SENTINEL if str(key) in volatile else value)
-                for key, value in env.items()
-            },
-        }
-    return {**mirrored, "mcpServers": stripped}
-
-
-#: What a volatile env value hashes as. A fixed marker rather than omission, so the
-#: key's presence is still part of the fingerprint while its per-launch value is not.
-_VOLATILE_VALUE_SENTINEL = "<volatile>"
+    if spec is None:
+        return None
+    resolved = with_creds_agent_binary(without_volatile_mcp_env(_mirrored_surface(spec, agent)))
+    return None if resolved is None else _surface_digest(resolved)
 
 
 def default_spec_identity() -> str | None:
@@ -1222,7 +1212,13 @@ def require_fresh_derived_spec(
             and _file_identity(worker_path) == worker_identity
             and (default_spec_identity() == identity)
         ):
-            return DerivedSpecSnapshot(identity, fingerprint, worker_spec, agent)
+            return DerivedSpecSnapshot(
+                identity,
+                fingerprint,
+                worker_spec,
+                agent,
+                _same_binary_fingerprint(default_spec, agent),
+            )
     # Fails CLOSED on a file that will not hold still. A snapshot taken anyway would be
     # the torn pair above, and the bracket built on it would either accept a stale spec
     # or kill a valid session -- neither is better than refusing a spawn that is
@@ -1261,7 +1257,9 @@ def require_unchanged_derived_spec(
     current_identity = default_spec_identity()
     if current_identity is not None and current_identity == snapshot.identity:
         return
-    current_fingerprint = _default_surface_fingerprint(snapshot.agent)
+    # One read for both hashes, so the two describe the same bytes.
+    current_spec = _installed_default_spec()
+    current_fingerprint = _surface_fingerprint(current_spec, snapshot.agent)
     loaded = "heartbeat" if snapshot.agent == _HEARTBEAT_AGENT else "worker"
     if current_fingerprint is None:
         raise DerivedSpecStale(
@@ -1269,7 +1267,10 @@ def require_unchanged_derived_spec(
             "being loaded, so the generation the session started on cannot be confirmed; "
             f"ending the session (verified {snapshot.fingerprint[:12]})"
         )
-    if current_fingerprint != snapshot.fingerprint:
+    if current_fingerprint != snapshot.fingerprint and (
+        snapshot.same_binary is None
+        or _same_binary_fingerprint(current_spec, snapshot.agent) != snapshot.same_binary
+    ):
         raise DerivedSpecStale(
             f"the default agent spec changed during {loaded} load, so this session may "
             "have started on a spec nobody verified; ending it "
@@ -1491,9 +1492,9 @@ def _heartbeat_copy_mismatch(
         return f"it carries keys the derivation does not write: {', '.join(extra)}"
     expected = heartbeat_mcp_servers(default_spec)
     servers = copy_spec.get("mcpServers")
-    if not isinstance(servers, dict) or _without_volatile_mcp_env(
+    if not isinstance(servers, dict) or without_volatile_mcp_env(
         {"mcpServers": servers}
-    ) != _without_volatile_mcp_env({"mcpServers": expected}):
+    ) != without_volatile_mcp_env({"mcpServers": expected}):
         return "its mcpServers differ from the default spec's mirrored entries"
     if copy_spec.get("tools") != [f"@{name}" for name in expected]:
         return "its tools differ from the servers it mounts"

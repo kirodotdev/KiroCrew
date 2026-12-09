@@ -99,6 +99,19 @@ describe('ArtifactsPage', () => {
     await waitFor(() => expect(screen.getByText(/No artifacts yet/i)).toBeInTheDocument())
   })
 
+  it('renders when storage access throws (an opaque-origin relayed pane)', async () => {
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
+    const denied = () => { throw new DOMException('denied', 'SecurityError') }
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(denied)
+    try {
+      renderWithProviders(<ArtifactsPage />)
+      // The page's list query settles first; an explicit budget, not the default 1 s.
+      await waitFor(() => expect(screen.getByText(/No artifacts yet/i)).toBeInTheDocument(), { timeout: 5000 })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('renders the library with artifacts', async () => {
     vi.mocked(api).artifacts = vi.fn().mockResolvedValue({
       artifacts: [
@@ -821,10 +834,12 @@ describe('ArtifactsPage', () => {
     await user.click(screen.getByLabelText('Star document'))
 
     // Both slugs must appear: the one it landed at, and the one already taken.
-    // The page has other status regions, so pick the one carrying the slug.
-    const statuses = await screen.findAllByRole('status')
-    const notice = statuses.find((n) => (n.textContent ?? '').includes('findings-md-2'))
-    if (!notice) throw new Error('collision notice did not render')
+    // The page has other status regions, so wait for the one carrying the slug.
+    const notice = await waitFor(() => {
+      const found = screen.getAllByRole('status').find((n) => (n.textContent ?? '').includes('findings-md-2'))
+      if (!found) throw new Error('collision notice did not render')
+      return found
+    })
     expect(notice.textContent).toMatch(/findings-md["”']/)
 
     // The cards render a.name only, so the notice is the only place either slug
@@ -834,11 +849,33 @@ describe('ArtifactsPage', () => {
     expect(notice).toContainElement(openNew)
     expect(notice).toContainElement(openOld)
     // At rest neither may be the stock transparent Btn, which disappears on the warn tint.
-    for (const btn of [openNew, openOld]) {
+    // Its dismiss button as well.
+    for (const btn of [openNew, openOld, within(notice).getByRole('button', { name: 'Dismiss' })]) {
       expect(btn).toHaveClass('bg-bg-elevated', 'border-border-strong')
       expect(btn).not.toHaveClass('bg-transparent')
     }
     await user.click(openNew)
+  })
+
+  it('gives the saved notice dismiss button a resting fill and a strong edge on its tint', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api).artifacts = vi.fn().mockResolvedValue({ artifacts: [] })
+    vi.mocked(api).artifactSessionDocs = vi.fn().mockResolvedValue({
+      docs: [mkDoc('/ws/research/FINDINGS.md', 'FINDINGS.md')],
+    })
+    vi.mocked(api).materializeArtifact = vi.fn().mockResolvedValue({ slug: 'findings-md' })
+    renderWithProviders(<ArtifactsPage />, { store: connectedStore() })
+    await waitFor(() => expect(screen.getByText('FINDINGS.md')).toBeInTheDocument())
+
+    await user.click(screen.getByLabelText('Star document'))
+
+    // Wait on the notice's own text: the page always mounts another status region.
+    const saved = (await screen.findByText('Saved “FINDINGS.md” to your artifacts.')).closest<HTMLElement>('[role="status"]')
+    if (!saved) throw new Error('saved notice has no status region')
+    const dismiss = within(saved).getByRole('button', { name: 'Dismiss' })
+    expect(dismiss).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(dismiss).not.toHaveClass('bg-transparent')
+    expect(dismiss).not.toHaveClass('border-border')
   })
 
   // Negative control for the test above: the notice must be driven by the FIELD,

@@ -41,6 +41,17 @@ from kiro_crew.agent_sdk import kas_bundle
 _PIN = cli_kas.KAS_PIN_VERSION
 
 
+@pytest.fixture(autouse=True)
+def _normal_host_pin(_floor_monkeypatch):
+    """These tests drive the CLI flow, not the host's pin choice: hold it to the
+    normal pin whatever the runner's glibc is, both where the CLI reads it and
+    where ``pinned_version()`` does (the AL2 choice has its own test)."""
+    from kiro_crew.acp import kas_pin
+
+    _floor_monkeypatch.setattr(cli_kas, "host_pin_version", lambda: _PIN)
+    _floor_monkeypatch.setattr(kas_pin, "host_pin_version", lambda *a, **k: _PIN)
+
+
 def _set_route(monkeypatch, *, bundle: bool, reason: str = "") -> None:
     """Pin the route `_report_installed` reads (the predicate doctor shares)."""
     from kiro_crew.acp.kas_route import KasRoute
@@ -89,7 +100,7 @@ def cfg(monkeypatch):
 @pytest.fixture
 def host(monkeypatch):
     monkeypatch.setattr(kas_bundle, "host_platform_key", lambda: "linux-x64")
-    monkeypatch.setattr(kas_bundle, "host_node_key", lambda: "linux-x64")
+    monkeypatch.setattr(kas_bundle, "host_node_key", lambda *a: "linux-x64")
 
 
 @pytest.fixture
@@ -99,7 +110,7 @@ def local_source(tmp_path, monkeypatch):
     src.mkdir()
     raw = json.dumps(_manifest_doc()).encode()
     (src / kas_bundle.KAS_BUNDLE_MANIFEST_NAME).write_bytes(raw)
-    monkeypatch.setattr(cli_kas, "KAS_PIN_MANIFEST_SHA256", hashlib.sha256(raw).hexdigest())
+    monkeypatch.setitem(cli_kas.KAS_PIN_MANIFESTS, _PIN, hashlib.sha256(raw).hexdigest())
     return src
 
 
@@ -265,7 +276,7 @@ class TestInstallFromDir:
     def test_a_manifest_that_does_not_hash_to_the_pin_is_refused_without_unpinned(
         self, cfg, local_source, monkeypatch, capsys
     ):
-        monkeypatch.setattr(cli_kas, "KAS_PIN_MANIFEST_SHA256", "f" * 64)
+        monkeypatch.setitem(cli_kas.KAS_PIN_MANIFESTS, _PIN, "f" * 64)
         monkeypatch.setattr(
             kas_bundle, "install_bundle", lambda *a, **k: pytest.fail("install_bundle reached")
         )
@@ -331,10 +342,29 @@ class TestInstallFromUrl:
         assert seen == {
             "base": "https://kas.test",
             "version": _PIN,
-            "sha256": cli_kas.KAS_PIN_MANIFEST_SHA256,
+            "sha256": cli_kas.KAS_PIN_MANIFESTS[_PIN],
             "source": f"https://kas.test/kas/{_PIN}/manifest.json",
         }
         assert f"Fetching manifest for KAS {_PIN} from https://kas.test" in capsys.readouterr().out
+
+    def test_a_host_on_the_al2_pin_fetches_it_and_refuses_the_normal_pin_unpinned(
+        self, cfg, host, tmp_path, monkeypatch, capsys
+    ):
+        """On a host whose pin is the AL2 one, the default install fetches that pin
+        with its own digest, and naming the normal pin is "another version"."""
+        al2 = cli_kas.KAS_PIN_AL2_VERSION
+        monkeypatch.setattr(cli_kas, "host_pin_version", lambda: al2)
+        seen: dict = {}
+
+        def fake_fetch(base, *, version, sha256):
+            seen.update(version=version, sha256=sha256)
+            raise kas_bundle.KasBundleError("stop here")
+
+        monkeypatch.setattr(kas_bundle, "fetch_manifest", fake_fetch)
+        assert cli_kas.kas_cmd(self._args()) == 1
+        assert seen == {"version": al2, "sha256": cli_kas.KAS_PIN_MANIFESTS[al2]}
+        assert cli_kas.kas_cmd(self._args(version=_PIN)) == 1
+        assert f"this release pins KAS {al2}; pass --unpinned" in capsys.readouterr().err
 
     def test_url_flag_and_unpinned_drop_the_digest(self, cfg, host, tmp_path, monkeypatch):
         seen: dict = {}
@@ -493,9 +523,31 @@ class TestInstallWhenAlreadyInstalled:
 
 
 class TestStatus:
+    @pytest.fixture(autouse=True)
+    def _relay_route(self, _floor_monkeypatch):
+        # The route never depends on whether the runner has kiro-cli.
+        _set_route(_floor_monkeypatch, bundle=False)
+
     def _run(self, capsys) -> tuple[int, str]:
         code = cli_kas.kas_cmd(argparse.Namespace(kas_action="status"))
         return code, capsys.readouterr().out
+
+    def test_the_route_line_names_the_route_in_effect_not_the_setting(
+        self, cfg, tmp_path, monkeypatch, capsys
+    ):
+        """agent.kas_bundle off, no kiro-cli: the bundle runs, and status says so."""
+        from kiro_crew.acp.kas_route import REASON_NO_KIRO_CLI
+
+        _set_route(monkeypatch, bundle=True, reason=REASON_NO_KIRO_CLI)
+        monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: _installed(tmp_path))
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda *, root: [_PIN])
+        code, out = self._run(capsys)
+        assert code == 0
+        assert (
+            "bundle route:  on  -- KAS runs on Kiro Crew's own engine "
+            "because kiro-cli is not installed"
+        ) in out
 
     def test_nothing_installed_route_off_is_an_error(self, cfg, tmp_path, monkeypatch, capsys):
         """Engine guarantee: missing on a host that can run it fails."""
@@ -522,13 +574,18 @@ class TestStatus:
         assert code == 0
 
     def test_nothing_installed_route_on_is_an_error(self, cfg, tmp_path, monkeypatch, capsys):
+        from kiro_crew.acp.kas_route import REASON_CONFIGURED
+
         cfg.kas_bundle = True
+        _set_route(monkeypatch, bundle=True, reason=REASON_CONFIGURED)
         monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda: tmp_path)
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
         monkeypatch.setattr(kas_bundle, "installed_versions", lambda *, root: [])
         code, out = self._run(capsys)
         assert code == 1
-        assert "bundle route:  on" in out
+        assert (
+            "bundle route:  on  -- KAS runs on Kiro Crew's own engine (agent.kas_bundle is on)"
+        ) in out
 
     def test_installed_names_the_engine_and_the_other_versions_on_disk(
         self, cfg, tmp_path, monkeypatch, capsys

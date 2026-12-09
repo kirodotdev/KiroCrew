@@ -150,9 +150,34 @@ class TestQuietEndReachesTheThread:
         assert any("went red on lint" in p for p in posts), posts
         assert not any(QUIET_END_OUTCOME_PREFIX in p for p in posts), posts
 
+    @pytest.mark.asyncio
+    async def test_a_quiet_end_that_only_acked_a_steer_posts_the_outcome(self, monkeypatch) -> None:
+        # kiro-cli's steer ack is protocol, not an answer, so the turn is still quiet
+        # on both reply legs.
+        from kiro_crew.dashboard import chat_runner
+
+        sent: list[str] = []
+
+        async def _capture(_state: Any, _key: str, text: str, **_kw: Any) -> None:
+            sent.append(text)
+
+        monkeypatch.setattr(chat_runner, "_deliver_cross_surface_reply", _capture)
+        ack = "[STEERING steer-1a2b3c4d-0e5f: Nothing moved, so I ended the cycle.]"
+        slack = await _run_linked_wake(
+            [AcpEvent(kind=EVENT_TEXT_CHUNK, text=ack), *_quiet_end("Cycle 3: unchanged.")]
+        )
+        for texts in (slack.posts(), sent):
+            assert any(QUIET_END_OUTCOME_PREFIX in t for t in texts), texts
+            assert not any("[STEERING" in t for t in texts), texts
+
 
 # A hidden gateway turn as ``goal_reminder.fire`` stamps a Bot's Heartbeat wake.
-_HEARTBEAT = {"_synthetic_payload": True, "_turn_actor": "gateway", "_mirror_reply_only": True}
+_HEARTBEAT = {
+    "_synthetic_payload": True,
+    "_turn_actor": "gateway",
+    "_mirror_reply_only": True,
+    "_text_injected": True,
+}
 _THREAD_WRITES = {
     "post_message",
     "post_blocks",

@@ -4,9 +4,9 @@ Production sets some process-global state once and never resets it, so a test th
 changes it would hand the change to the next test; the rootdir conftest puts it back.
 Covers the dynamic ``JIRA_TOKEN_<HEX>`` credential keys, the inherited shell preloads
 ``name_grant`` refuses, the logging record factory, logger levels, the CLI log queue
-listener, the environment CLI startup mutates, the hooks dispatcher globals and the
-globals a gateway wires once at boot (relay ingress, the dashboard state's hooks), and
-the skills loaders a test opened. The
+listener, the environment CLI startup mutates, the hooks dispatcher globals, the
+globals a gateway wires once at boot (relay ingress, the dashboard state's hooks), the
+adoption pin table's caches, and the skills loaders a test opened. The
 other floor guards are in ``test_host_isolation_floor.py`` and the worker budget in
 ``test_host_isolation_floor_worker_budget.py``; the conftest loader comes from
 ``host_isolation_floor_helpers.py``.
@@ -15,19 +15,21 @@ other floor guards are in ``test_host_isolation_floor.py`` and the worker budget
 from __future__ import annotations
 
 import io
+import json
 import logging
 import os
 import queue
 import random
 import sys
 from logging.handlers import QueueListener
+from pathlib import Path
 
 import pytest
 from host_isolation_floor_helpers import (
     _root,
 )
 
-from kiro_crew import cli
+from kiro_crew import cli, cli_log_files
 from kiro_crew.log_redaction import install_log_redaction
 
 # ── driving the floor's own between-test restores ─────────────────────────
@@ -499,6 +501,46 @@ class TestTheLogQueueListenerIsRestored:
         assert cli._LOG_QUEUE_LISTENER is sentinel
 
 
+# ── the CLI's gateway.log append handlers ─────────────────────────────────────
+
+
+def test_the_file_handler_a_short_lived_command_attached_comes_off_and_nothing_else(
+    monkeypatch, tmp_path
+) -> None:
+    """``conftest._restore_cli_log_file_handlers``, one cycle of the real floor.
+
+    The handler comes from the real ``_setup_cli_logging``, as in the wild. Left on
+    ``kiro_crew`` it writes into a ``tmp_path`` deleted after the test, and every later
+    ``kiro_crew`` record prints ``--- Logging error ---`` to stderr.
+    """
+    monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+    kc = logging.getLogger("kiro_crew")
+    inherited = cli_log_files._AppendOnlyLogFileHandler(tmp_path / "inherited.log")
+    added_by_hand = logging.NullHandler()
+    kc.addHandler(inherited)
+    try:
+        cycle = _autouse_floor_generator("_restore_cli_log_file_handlers")()
+        next(cycle)  # the floor's setup: snapshot, taken with ``inherited`` attached
+
+        cli._setup_cli_logging("status", 1)
+        kc.addHandler(added_by_hand)
+        [attached] = [
+            h
+            for h in kc.handlers
+            if isinstance(h, cli_log_files._AppendOnlyLogFileHandler) and h is not inherited
+        ]
+
+        with pytest.raises(StopIteration):
+            next(cycle)  # the floor's teardown: the removal under test
+        assert attached not in kc.handlers, "the test's gateway.log handler is still attached"
+        assert inherited in kc.handlers, "a handler the test inherited was taken off"
+        assert added_by_hand in kc.handlers, "a handler of another class was taken off"
+    finally:
+        for handler in (inherited, added_by_hand):
+            kc.removeHandler(handler)
+            handler.close()
+
+
 class TestCliProcessEnvironmentIsRestored:
     """CLI startup may mutate this call, not the next test's environment."""
 
@@ -726,6 +768,165 @@ class TestBootWiredGlobalsGoBack:
         with pytest.raises(StopIteration):
             next(cycle)
         assert provider._gateway_ingress is None
+
+
+# ── the adoption pin table's caches are re-filled after a test changes them ──
+
+
+class TestTheAdoptionPinCachesAreRefilled:
+    """``conftest._clear_adoption_pin_caches``, driven for real cycles.
+
+    ``install_pins`` repoints the pin table and clears ``load_adoption_pins`` at setup
+    only, so after its ``monkeypatch`` undo the cache still holds the fixture table and
+    the next test on the worker reads it in place of the shipped one. The floor re-fills
+    a cache the test changed from the shipped table and leaves an untouched one alone, so
+    a later test that patches ``Path.read_text`` for the whole process still reads the
+    table from the cache. Each test drives the floor's own cycles (see
+    ``_autouse_floor_generator``), so the proof does not depend on which test xdist or
+    the shard split runs next.
+    """
+
+    #: A frozen ``agentTools`` block for the fixture app, as a deleted copy's row holds one.
+    _BLOCK = {
+        "route": "agent-tools",
+        "tools": [
+            {
+                "name": "fixture_former_note",
+                "description": "Post one note to an item.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"item_id": {"type": "string", "maxLength": 64}},
+                    "required": ["item_id"],
+                },
+            }
+        ],
+    }
+
+    @staticmethod
+    def _caches():
+        from kiro_crew.apps import app_agent_tools
+        from kiro_crew.apps import builtin_adoption_pins as pins_mod
+
+        return pins_mod.load_adoption_pins, app_agent_tools.shipped_tools
+
+    @pytest.fixture
+    def shipped_table(self, monkeypatch):
+        """Both caches warm with the shipped table, and that table parsed afresh."""
+        from builtin_adoption_helpers import NAME
+
+        from kiro_crew.apps import app_agent_tools
+        from kiro_crew.apps import builtin_adoption_pins as pins_mod
+
+        # Every read here takes the shipped file, whatever this worker's env holds.
+        monkeypatch.delenv(pins_mod.HARNESS_PINS_ENV, raising=False)
+        # No wheel copy is read, so the deny universe holds only what pin rows froze.
+        monkeypatch.setattr(app_agent_tools, "_shipped_first_party_roots", lambda: {})
+        shipped = Path(pins_mod.__file__).resolve().with_name("adoption-pins.json")
+        table = pins_mod.parse_adoption_pins(json.loads(shipped.read_text(encoding="utf-8")))
+        assert NAME not in table, "the fixture table must differ from the shipped one"
+        for cached in self._caches():
+            cached.cache_clear()
+            cached()
+        return table
+
+    def _repointing_test(self, tmp_path) -> None:
+        """A repointing test's body: a fixture table both caches read, then its undo."""
+        from builtin_adoption_helpers import NAME, install_pins, pin_row
+
+        load, tools = self._caches()
+        frozen = {"permissions": {}, "grants": {}, "agentTools": self._BLOCK}
+        row = pin_row("a" * 40, "b" * 64, "c" * 64, deletedCopy=frozen)
+        with pytest.MonkeyPatch.context() as test_monkeypatch:
+            install_pins(test_monkeypatch, tmp_path / "adoption-pins.json", [row])
+            tools.cache_clear()
+            assert set(load()) == {NAME}
+            assert {tool.app for tool in tools()} == {NAME}
+        # The undo put the shipped path back, and both caches still answer from the
+        # fixture table: what the next test would read without the floor.
+        assert set(load()) == {NAME}, "not cached, so drop this floor"
+        assert {tool.app for tool in tools()} == {NAME}
+
+    def _assert_warm_with(self, table) -> None:
+        """Both caches answer from *table* as hits, with no read of their own."""
+        load, tools = self._caches()
+        misses = [cached.cache_info().misses for cached in (load, tools)]
+        assert load() == table
+        assert tools() == tools.__wrapped__()
+        assert [cached.cache_info().misses for cached in (load, tools)] == misses, "a read"
+
+    def test_a_repointing_test_leaves_both_caches_warm_with_the_shipped_table(
+        self, tmp_path, shipped_table
+    ) -> None:
+        cycle = _autouse_floor_generator("_clear_adoption_pin_caches")()
+        next(cycle)
+        self._repointing_test(tmp_path)
+        with pytest.raises(StopIteration):
+            next(cycle)  # the re-fill under test
+        self._assert_warm_with(shipped_table)
+
+    def test_a_test_that_never_touched_the_caches_costs_no_clear_and_no_read(
+        self, shipped_table
+    ) -> None:
+        caches = self._caches()
+        held = [cached() for cached in caches]
+        misses = [cached.cache_info().misses for cached in caches]
+
+        cycle = _autouse_floor_generator("_clear_adoption_pin_caches")()
+        next(cycle)
+        with pytest.raises(StopIteration):
+            next(cycle)
+        # A clear zeroes the counters and a read is a miss, so either would show here.
+        assert [cached.cache_info().misses for cached in caches] == misses
+        assert all(cached() is before for cached, before in zip(caches, held))
+
+    def test_a_later_test_patching_read_text_reads_the_table_from_the_cache(
+        self, tmp_path, shipped_table
+    ) -> None:
+        """The class a cold re-fill caused: a read inside a test that patches ``Path``."""
+        from unittest.mock import patch
+
+        repointing = _autouse_floor_generator("_clear_adoption_pin_caches")()
+        next(repointing)
+        self._repointing_test(tmp_path)
+        with pytest.raises(StopIteration):
+            next(repointing)
+
+        later = _autouse_floor_generator("_clear_adoption_pin_caches")()
+        next(later)
+        with patch.object(Path, "read_text", side_effect=AssertionError("read the table")):
+            self._assert_warm_with(shipped_table)
+        with pytest.raises(StopIteration):
+            next(later)
+
+    def test_a_fixture_rows_frozen_host_grants_do_not_outlive_its_test(
+        self, tmp_path, shipped_table
+    ) -> None:
+        """The frozen host grants are read from the table once per process: without the
+        floor, a fixture row's relay refusal would answer for every later test."""
+        from builtin_adoption_helpers import NAME, install_pins, pin_row
+
+        from kiro_crew.apps import builtin_host_grants as grants_mod
+
+        grants_mod._read_frozen_host_grants.cache_clear()
+        shipped = grants_mod.frozen_host_grants()
+        mint = f"/apps/{NAME}/api/mint"
+        frozen = {
+            "permissions": {},
+            "grants": {},
+            "hostGrants": {"app": NAME, "relay_credential_paths": [mint]},
+        }
+        row = pin_row("a" * 40, "b" * 64, "c" * 64, deletedCopy=frozen)
+        cycle = _autouse_floor_generator("_clear_adoption_pin_caches")()
+        next(cycle)
+        with pytest.MonkeyPatch.context() as test_monkeypatch:
+            install_pins(test_monkeypatch, tmp_path / "adoption-pins.json", [row])
+            grants_mod._read_frozen_host_grants.cache_clear()
+            assert [g.app for g in grants_mod.frozen_host_grants()] == [NAME]
+        assert mint in grants_mod.relay_credential_paths(), "not cached, so drop this entry"
+        with pytest.raises(StopIteration):
+            next(cycle)  # the re-fill under test
+        assert grants_mod.frozen_host_grants() == shipped
+        assert mint not in grants_mod.relay_credential_paths()
 
 
 # ── the skills loaders a test opens are closed at its teardown ────────────

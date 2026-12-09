@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, NamedTuple, Optional
 
 from kiro_crew.sandbox import cgroup_scope_argv, run_limited, without_python_env, wrap_argv
@@ -97,10 +98,15 @@ def random_bucket_name() -> str:
 # exactly why the Artifact Deploy "Verify" step failed for Homebrew users until
 # the gateway was relaunched from a shell that carried the full PATH. The SSM
 # session-manager-plugin installs into these same dirs, so it is resolved and
-# spawn-searched through them too. Windows skips both: see :func:`_aws_bin_dirs`.
+# spawn-searched through them too. A relative entry is a Windows folder under
+# ``%ProgramFiles%``: see :func:`_aws_bin_dirs`.
 _AWS_BIN_DIRS = (
     "/opt/homebrew/bin",  # Apple Silicon Homebrew
     "/usr/local/bin",     # Intel Homebrew + official AWS CLI v2 pkg symlink
+    # The plugin's and the CLI v2's Windows installers add these to the registry
+    # PATH only, which a running gateway never re-reads.
+    os.path.join("Amazon", "SessionManagerPlugin", "bin"),
+    os.path.join("Amazon", "AWSCLIV2"),
 )
 # The tools in those dirs that a child runs by name: ``aws ssm start-session``
 # runs the plugin, and an ssh ``ProxyCommand`` can run either.
@@ -110,15 +116,19 @@ _AWS_BIN_DIR_TOOLS = ("session-manager-plugin", "aws")
 def _aws_bin_dirs() -> tuple[str, ...]:
     """:data:`_AWS_BIN_DIRS` for this platform.
 
-    On Windows the drive-less POSIX dirs are left out: there ``/usr/local/bin``
-    resolves against the current drive, to a folder no AWS installer uses.
+    Elsewhere only the POSIX dirs. On Windows the drive-less POSIX dirs are left
+    out: there ``/usr/local/bin`` resolves against the current drive, to a folder no
+    AWS installer uses. A relative dir is read under ``%ProgramFiles%`` and skipped
+    while that is unset or relative; a hit there still passes the provenance check.
     """
-    if sys.platform == "win32":
-        return tuple(d for d in _AWS_BIN_DIRS if not d.startswith("/"))
-    return _AWS_BIN_DIRS
+    if sys.platform != "win32":
+        return tuple(d for d in _AWS_BIN_DIRS if d.startswith("/"))
+    program_files = os.environ.get("ProgramFiles", "")
+    dirs = (os.path.join(program_files, d) for d in _AWS_BIN_DIRS if not d.startswith("/"))
+    return tuple(d for d in dirs if os.path.isabs(d))
 
 
-# ``(name, directory)`` pairs in :data:`_AWS_BIN_DIRS` whose candidate the
+# ``(name, directory)`` pairs in :func:`_aws_bin_dirs` whose candidate the
 # provenance chokepoint most recently REFUSED. Keyed by the pair, not the dir
 # alone, because :func:`resolve_aws_tool_bin` is generic over ``name``: ``aws``
 # and ``session-manager-plugin`` share one body and one install dir, so a dir can
@@ -334,7 +344,7 @@ def refused_aws_tool(name: str) -> AwsToolRefusal | None:
             for tool, directory, path, reason in _WARNED_AWS_TOOL_REFUSALS
             if tool == name
         }
-    return next((recorded[d] for d in _AWS_BIN_DIRS if d in recorded), None)
+    return next((recorded[d] for d in _aws_bin_dirs() if d in recorded), None)
 
 
 def refresh_aws_tool_trust() -> None:
@@ -468,9 +478,10 @@ def tool_spawn_env(argv_head: str) -> dict[str, str]:
     pairs its configured spelling with the canonical path published to the
     child, so retargeting a checked link cannot redirect the child's lookup.
 
-    Dirs already on ``PATH`` under either their configured or canonical spelling
-    are not repeated, so a terminal-launched gateway gets a byte-identical env
-    and the fix is inert outside the minimal-PATH case it exists for.
+    Dirs already on ``PATH`` under either their configured or canonical spelling,
+    a trailing separator included, are not repeated, so a terminal-launched
+    gateway gets a byte-identical env and the fix is inert outside the
+    minimal-PATH case it exists for.
 
     Unlike the resolvers above this touches no filesystem — it is a dict copy and
     a string join over ``os.environ`` — so it is safe to call directly on the
@@ -482,12 +493,12 @@ def tool_spawn_env(argv_head: str) -> dict[str, str]:
         # alone so it keeps failing execvp, as it did before this env existed.
         return env
     current = env.get("PATH", "")
-    have = {os.path.normcase(p) for p in current.split(os.pathsep) if p}
+    have = {os.path.normcase(os.path.normpath(p)) for p in current.split(os.pathsep) if p}
     # Copied in one step: resolver walks in worker threads add and discard pairs.
     refused_dirs = {directory for _name, directory in _REFUSED_AWS_BIN_DIRS.copy()}
     extra: list[str] = []
     for original, canonical in _TRUSTED_AWS_BIN_DIRS:
-        spellings = {os.path.normcase(original), os.path.normcase(canonical)}
+        spellings = {os.path.normcase(os.path.normpath(p)) for p in (original, canonical)}
         if original in refused_dirs or spellings & have:
             continue
         extra.append(canonical)
@@ -511,6 +522,7 @@ def run_aws(
     timeout: int = 30,
     *,
     extra_visible_dirs: tuple[str, ...] = (),
+    extra_private_dirs: tuple[str, ...] = (),
     stdin_fd: int | None = None,
 ) -> tuple[int, str, str]:
     """Run an ``aws`` CLI command. Returns (returncode, stdout, stderr).
@@ -529,7 +541,10 @@ def run_aws(
     transfer that must land in a directory every agent sandbox masks (so a
     same-UID agent cannot swap the destination for a link) still needs the CLI
     itself to see that directory. Naming it here lifts the mask for the one
-    fixed-argv child, never for the agent.
+    fixed-argv child, never for the agent. ``extra_private_dirs`` is the narrower
+    form for a child whose argv another party builds: each directory is re-exposed
+    as a window inside the masked tree, and the tree's mask and every sibling stay
+    hidden (``sandbox.wrap_argv``).
 
     ``stdin_fd`` becomes the child's standard input, which is how a caller uploads
     a file it has already opened and checked rather than a name the child would
@@ -542,7 +557,10 @@ def run_aws(
     """
     argv = _aws(args, profile)
     sandboxed, cleanup = wrap_argv(
-        argv, mode="standard", extra_visible_dirs=extra_visible_dirs
+        argv,
+        mode="standard",
+        extra_visible_dirs=extra_visible_dirs,
+        extra_private_dirs=extra_private_dirs,
     )
     sandboxed = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
     # stdin is CLOSED by default rather than inherited. The CLI resolves credentials
@@ -635,6 +653,11 @@ def _checked(
     if stdin_fd is not None:
         extra["stdin_fd"] = stdin_fd
     rc, out, err = run_aws(args, profile, timeout=timeout, **extra)
+    return checked_output(rc, out, err, action=action)
+
+
+def checked_output(rc: int, out: str, err: str, *, action: str) -> str:
+    """*out* for a zero exit; else :class:`AWSError`, its text redacted and trimmed."""
     if rc != 0:
         # Only attach an IAM-statement remediation hint when the failure is a
         # genuine authorization error. Client-side errors (NoRegion,
@@ -706,32 +729,39 @@ def find_site_by_tag(site_id: str, profile: str, region: str = DEFAULT_REGION) -
 
 # --- create primitives -----------------------------------------------------
 
-def _harden_bucket(bucket: str, profile: str, tagset: str) -> None:
+def _harden_bucket(
+    bucket: str, profile: str, tagset: str, *, checked: Optional[Callable[..., str]] = None
+) -> None:
     """Apply every at-rest control for a deploy bucket. Idempotent puts, so this is
     safe whether the bucket was freshly created or recovered from a partial run.
 
     Single source of truth on purpose: this ran as two divergent copies before, and
     a control added to one silently did not apply to the deploy path that actually
     runs. ``tagset`` is the only per-caller difference.
+
+    ``checked`` runs each call, :func:`_checked` when omitted. The App Kit seam that
+    hardens a bucket an app just created passes its own runner, which records each
+    step and stops at the first that fails (``apps/aws_cli_harden.py``).
     """
-    _checked(
+    run = checked or _checked
+    run(
         ["s3api", "put-public-access-block", "--bucket", bucket,
          "--public-access-block-configuration",
          "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"],
         profile, action="s3:PutBucketPublicAccessBlock",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-ownership-controls", "--bucket", bucket,
          "--ownership-controls", "Rules=[{ObjectOwnership=BucketOwnerEnforced}]"],
         profile, action="s3:PutBucketOwnershipControls",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-encryption", "--bucket", bucket,
          "--server-side-encryption-configuration",
          '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'],
         profile, action="s3:PutEncryptionConfiguration",
     )
-    _checked(
+    run(
         ["s3api", "put-bucket-tagging", "--bucket", bucket, "--tagging", tagset],
         profile, action="s3:PutBucketTagging",
     )

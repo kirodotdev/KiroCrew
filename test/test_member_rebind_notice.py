@@ -188,7 +188,16 @@ def surfaced(monkeypatch):
 def dispatched(monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def dispatch(state, slot, prompt, *, human_seen, heartbeat=False):
+    def dispatch(
+        state,
+        slot,
+        prompt,
+        *,
+        human_seen,
+        heartbeat=False,
+        sound_automation=None,
+    ):
+        assert sound_automation is None
         calls.append((slot.key, prompt))
 
     monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
@@ -270,7 +279,7 @@ async def test_a_bots_own_thread_has_the_bot_tell_its_user_after_the_turn(
     home, surfaced, dispatched
 ):
     """The notice is offered inside the thread's turn and runs once that turn ends."""
-    state, slot, key = _bot_thread(_record("fixer", MATE_CONDUCTOR_AGENT))
+    state, slot, key = await asyncio.to_thread(_bot_thread, _record("fixer", MATE_CONDUCTOR_AGENT))
     cfg = _config(fixer="beta-agent")
     bindings = await asyncio.to_thread(
         resolve_session_agent_bindings, resolve_agent_bindings, cfg, key, None
@@ -307,7 +316,7 @@ async def test_a_notice_its_flush_could_not_deliver_waits_for_the_next_turn_end(
     home, surfaced, dispatched
 ):
     """A thread busy with a queued message and no running turn gets the notice at that turn's end."""
-    state, slot, key = _bot_thread(_record("fixer", MATE_CONDUCTOR_AGENT))
+    state, slot, key = await asyncio.to_thread(_bot_thread, _record("fixer", MATE_CONDUCTOR_AGENT))
     cfg = _config(fixer="beta-agent")
     bindings = await asyncio.to_thread(
         resolve_session_agent_bindings, resolve_agent_bindings, cfg, key, None
@@ -409,7 +418,7 @@ def harnesses(monkeypatch):
     from kiro_crew.agent_sdk import backends
 
     monkeypatch.setattr(backends, "selectable_backends", lambda: _SELECTABLE)
-    monkeypatch.setattr(backends, "kiro_cli_pick_backend", lambda: "kas")
+    monkeypatch.setattr(backends, "kiro_cli_listed_backend", lambda: "kas")
     monkeypatch.setattr(members_mod, "_CREWMATE_WORKER_SLOTS", set())
     monkeypatch.setattr(members_mod, "_CREWMATE_WORKER_MEMBERS", {})
     monkeypatch.setattr(members_mod, "_SESSION_BACKEND_PICKS", {})

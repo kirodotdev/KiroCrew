@@ -22,8 +22,9 @@ directions on purpose:
   no other browser to fall back to, and there must not be one, or the control
   would not control anything. The gateway asks the same row again, fail-closed,
   and answers ``policy_denied``; that code ends a parked hand-back or ask wait too.
-* **The navigate gate**: only a public http(s) URL, or a loopback ``host:port``
-  the OPERATOR listed in ``dashboard.browser_local_origins``, is ever opened.
+* **The navigate gate**: only a public http(s) URL, or a local ``host:port``
+  (a loopback spelling or a dev name such as ``myapp.test``) the OPERATOR listed in
+  ``dashboard.browser_local_origins``, is ever opened.
   Everything else (loopback, private, link-local, the cloud metadata address, a
   parser-differential spelling) is refused, because those are where the user's
   own control planes live, this dashboard included. The same gate covers the
@@ -37,6 +38,7 @@ so an install made mid-session is picked up on the next call.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -53,7 +55,8 @@ from kiro_crew.browser_harness import url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
 from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
-from kiro_crew.browser_harness.ops import SLOW_OPS
+from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
+from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -63,7 +66,7 @@ from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     schemas,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.validation import ASK_WAIT_SLICE_SECS
+from kiro_crew.validation import ASK_WAIT_SLICE_SECS, TextWithImage
 
 logger = logging.getLogger(__name__)
 
@@ -88,20 +91,42 @@ COMMAND_TIMEOUT_SECS = SLOW_COMMAND_TIMEOUT_SECS
 
 _RESULT_CAP = 20_000
 
+
+def _outline_cut(dropped: int) -> str:
+    """The line a snapshot ends with when its header pushed the outline past the cap."""
+    return f"\n(outline cut: {dropped} more elements after this line are not listed)"
+
+
 _NOT_INSTALLED_TEXT = (
     "Error: browsing is not set up on this host. Ask the user to install it from "
     "Settings -> Browser (one click), then call the tool again."
 )
 
 _URL_GATE_TEXT = (
-    "Error: the browser tool only opens public http(s) URLs, plus loopback origins "
+    "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
+    "dev name such as myapp.test:80). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "
     "'[\"localhost:5173\"]'`, which replaces the whole list), or to open it in "
     "their own browser."
+)
+
+_GATEWAY_PORT_GATE_TEXT = (
+    "Error: port {port} is this dashboard's own address. The browser tool never "
+    "opens it, even when it is listed under Settings -> Browser -> Local preview "
+    "origins, so adding it there will not help. If the user wants to see this "
+    "page, ask them to open it in their own browser."
+)
+
+_PORT_UNKNOWN_GATE_TEXT = (
+    "Error: the browser tool cannot open any local origin right now: it could not "
+    "read the dashboard's own port, so it cannot rule out that this address is the "
+    "dashboard. Listing it under Settings -> Browser -> Local preview origins will "
+    "not help until the port can be read. Ask the user to open it in their own "
+    "browser, or try again later."
 )
 
 
@@ -125,14 +150,30 @@ def _allowed_local_origins() -> frozenset[str]:
     return frozenset(e for e in raw if isinstance(e, str)) if isinstance(raw, list) else frozenset()
 
 
+def _gateway_port() -> int | None:
+    """The gateway's own port, or None when it cannot be read."""
+    try:
+        return mcp_core._api_port()
+    except Exception:
+        return None
+
+
 def _navigate_target_is_allowed_local(url: str, allowed: frozenset[str]) -> bool:
     """See :func:`kiro_crew.browser_harness.url_gate.target_is_allowed_local`; the gateway's
     own port is read here, in the shim, and an unknowable port refuses every local target."""
-    try:
-        port: int | None = mcp_core._api_port()
-    except Exception:
-        port = None
-    return url_gate.target_is_allowed_local(url, allowed, port)
+    return url_gate.target_is_allowed_local(url, allowed, _gateway_port())
+
+
+def _url_refusal_text(url: Any) -> str:
+    """What a refused *url* returns: the reason listing it cannot help, else the generic text."""
+    if isinstance(url, str):
+        port = _gateway_port()
+        reason = url_gate.local_refusal_reason(url, port)
+        if reason == "gateway_port":
+            return _GATEWAY_PORT_GATE_TEXT.format(port=port)
+        if reason == "port_unknown":
+            return _PORT_UNKNOWN_GATE_TEXT
+    return _URL_GATE_TEXT
 
 
 def _url_allowed(url: Any) -> bool:
@@ -273,12 +314,14 @@ def _redacted(text: str) -> str:
 
 
 def _popup_note(result: dict[str, Any]) -> str:
-    """The route's popup fields (``popup``, ``popup_closed``) as one line, or ``""``.
+    """The route's own notices (``popup``, ``popup_closed``, ``sign_in``) as one line, or ``""``.
 
-    The snapshot and screenshot branches below print only their own fields, so
-    without this the notice that the tab changed would be lost there.
+    The snapshot and screenshot branches below print only their own fields, and a
+    refusal prints only its error, so without this the notice that the tab changed,
+    or why a site could not be signed in, would be lost there.
     """
-    notes = {k: result[k] for k in ("popup", "popup_closed") if isinstance(result.get(k), dict)}
+    keys = ("popup", "popup_closed", "sign_in")
+    notes = {k: result[k] for k in keys if isinstance(result.get(k), dict)}
     return f"\n{json.dumps(notes, default=str)}" if notes else ""
 
 
@@ -293,7 +336,8 @@ def _result_text(op: str, result: Any) -> str:
             return _redacted(f"Browser {op}: popup closed{_popup_note(result)}")[:_RESULT_CAP]
     if op == "screenshot":
         path = str(result.get("path", ""))
-        text = f"Browser screenshot saved: {path}\nShow it with ![screenshot]({path})"
+        markup = f"![screenshot]({_encode_destination(path, angle_wrapped=False)})"
+        text = f"Browser screenshot saved: {path}\nShow it with {markup}"
         # The gateway's own fixed text (ops.py) naming an option it left out.
         warning = result.get("warning")
         if isinstance(warning, str) and warning:
@@ -310,7 +354,14 @@ def _result_text(op: str, result: Any) -> str:
         # The gateway's own fixed text (ops.py), never page content.
         note = f"\n(note: {result['note']})" if isinstance(result.get("note"), str) else ""
         popup = _popup_note(result)
-        return _redacted(f"{head}{partial}{note}{popup}\n{outline}")[:_RESULT_CAP]
+        text = _redacted(f"{head}{partial}{note}{popup}\n{outline}")
+        if len(text) <= _RESULT_CAP:
+            return text
+        # A header longer than the room the gateway leaves for it (``SNAPSHOT_OUTLINE_CAP``)
+        # pushes the outline past the cap. Keep whole lines only, since a cut line can end
+        # inside a ref (`[ref=e7` for e712), and count the elements this cut leaves out.
+        kept, dropped = fit_outline(text, _RESULT_CAP - len(_outline_cut(text.count("\n") + 1)))
+        return kept + _outline_cut(dropped)
     if op == "read":
         return _read_text(result)
     if op in HARNESS_HELPER_OPS:
@@ -319,6 +370,43 @@ def _result_text(op: str, result: Any) -> str:
     if not fields:
         return f"Browser {op}: ok"
     return _redacted(f"Browser {op}: {json.dumps(fields, default=str)}")[:_RESULT_CAP]
+
+
+def _with_shot_image(op: str, op_args: dict[str, Any], payload: Any, text: str) -> str:
+    """*text*, carrying the screenshot as an image when ``screenshot`` asked ``inline: true``.
+
+    The image is the file the op just saved, held to the inline-image budget
+    (:func:`kiro_crew.imaging.downscale_image_block`). One that cannot be read
+    or fitted is left out with a warning, so the agent opens the file instead.
+    """
+    inline = op_args.get("inline")
+    if op != "screenshot" or inline is None or inline is False:
+        return text
+    ran = isinstance(payload, dict) and payload.get("ok") is True
+    result = payload.get("result") if ran else None
+    path = result.get("path") if isinstance(result, dict) else None
+    if not isinstance(path, str) or not path:
+        return text
+    if inline is not True:
+        return f"{text}\nWarning: `inline` ignored: it must be true or false"
+    # Imported here, as in _read_text: test_mcp_listing_import_budget caps what the list loads.
+    from kiro_crew import hooks
+    from kiro_crew.browser_snapshots import snapshot_dir
+    from kiro_crew.imaging import downscale_image_block
+
+    # The agent's sandbox can write the screenshot leaf and this process runs outside it,
+    # so only a regular file whose real path is inside the leaf is read, the leaf spelled
+    # literally as SNAPSHOT_DIR_NAME asks: a leaf replaced by a link fails the pin.
+    snap = snapshot_dir()
+    root = os.path.join(os.path.realpath(snap.parent), snap.name)
+    try:
+        data = hooks.safe_read_file_bytes_nolink(path, root, within_root_is_canonical=True)
+    except hooks.FileTooLargeError:
+        data = None
+    fitted = None if data is None else downscale_image_block(data, "image/png")
+    if fitted is None:
+        return f"{text}\nWarning: `inline` left out: the image could not be read or fitted"
+    return TextWithImage(text, (base64.b64encode(fitted[0]).decode("ascii"), fitted[1]))
 
 
 def _read_text(result: dict[str, Any]) -> str:
@@ -585,7 +673,7 @@ class _HandbackWait(DeferredTool):
             return None
         text = _settle(self.op, status, payload)
         if text is not None:
-            return text + said
+            return _with_shot_image(self.op, self.op_args, payload, text + said)
         # Taken over again before the op could run: a new hold, as the gateway's
         # re-park starts one (``LiveHub.park``), so the two ends stay in step.
         self.deadline = mcp_core.time.monotonic() + budgets.HOLD_TIMEOUT_S + budgets.HOLD_GRACE_S
@@ -616,7 +704,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
     if gated is not None and not _url_allowed(gated):
-        return _URL_GATE_TEXT
+        return _url_refusal_text(gated)
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict
@@ -643,7 +731,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return carded
     text = _settle(op, status, payload)
     if text is not None:
-        return text
+        return _with_shot_image(op, op_args, payload, text)
     # The person holds the browser: park, poll for the hand-back, then run the op.
     interrupted = isinstance(payload, dict) and payload.get("code") == "interrupted"
     return _HandbackWait(

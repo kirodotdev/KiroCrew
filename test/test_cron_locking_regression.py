@@ -32,8 +32,10 @@ from kiro_crew.cron import (
     CronSchedule,
     CronService,
     CronStoreBusy,
+    CronStoreUnreadable,
     compute_next_run_ts,
 )
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 
 # ── Bug 1: blocking flock on the event loop ──
 
@@ -265,6 +267,103 @@ class TestReadPathsLocked:
         target = next(j for j in fresh if j.name == "j2")
         got = await svc.get_job_async(target.id)
         assert got is not None and got.name == "j2"
+
+    @pytest.mark.asyncio
+    async def test_strict_job_read_raises_when_the_store_is_busy(self, tmp_path: Path) -> None:
+        """A busy store degrades the plain read to the cache but fails a strict one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+
+        @contextlib.contextmanager
+        def _busy():  # type: ignore[no-untyped-def]
+            raise CronStoreBusy("held")
+            yield  # pragma: no cover
+
+        with patch.object(svc, "_file_lock", _busy):
+            cached = await svc.get_job_async(job.id)
+            with pytest.raises(CronStoreBusy):
+                await svc.get_job_async(job.id, strict=True)
+        assert cached is not None and cached.id == job.id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            "store_locked",
+            "file_unreadable",
+            "parse_error",
+            "partial_write",
+            "not_a_jobs_document",
+            "row_missing_after_rewrite",
+            "store_file_gone",
+            "store_unmoved",
+        ],
+    )
+    async def test_a_strict_read_never_answers_from_the_cache(
+        self, tmp_path: Path, failure: str
+    ) -> None:
+        """Every way the store fails to give a fresh owner ends in raise or no job.
+
+        The cache still holds the job, owned by the session; a strict reader must
+        never be handed that cached copy. (A lock timeout is ``store_locked``: the
+        bounded spin raises ``CronStoreBusy`` when it runs out.)
+        """
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+        other = svc.add_job(name="k", message="m", every_secs=60)
+        path = svc._path
+        good = path.read_bytes()
+
+        @contextlib.contextmanager
+        def _busy():  # type: ignore[no-untyped-def]
+            raise CronStoreBusy("held")
+            yield  # pragma: no cover
+
+        ctx: contextlib.AbstractContextManager[object] = contextlib.nullcontext()
+        if failure == "store_locked":
+            ctx = patch.object(svc, "_file_lock", _busy)
+        elif failure == "file_unreadable":
+            ctx = patch.object(type(path), "read_bytes", side_effect=OSError(5, "EIO"))
+        elif failure == "parse_error":
+            path.write_bytes(b"{not json")
+        elif failure == "partial_write":
+            path.write_bytes(good[: len(good) // 2])
+        elif failure == "not_a_jobs_document":
+            path.write_bytes(b'{"jobs": null}')
+        elif failure == "row_missing_after_rewrite":
+            # Another process rewrote the store without this job.
+            svc2 = CronService(base_dir=tmp_path)
+            svc2.remove_job(job.id, actor="test", source="test")
+        elif failure == "store_file_gone":
+            path.unlink()
+        elif failure == "store_unmoved":
+            # The old-location store could not be moved, so _sync never reads.
+            ctx = patch.object(svc, "_sync", side_effect=CronStoreMigrationError("unmoved"))
+
+        with ctx:
+            try:
+                fresh = await svc.get_job_async(job.id, strict=True)
+            except (CronStoreBusy, CronStoreUnreadable):
+                fresh = None
+        assert fresh is None
+        # The other job shows the plain read still works where the store is intact.
+        if failure == "row_missing_after_rewrite":
+            assert await svc.get_job_async(other.id, strict=True) is not None
+
+    @pytest.mark.asyncio
+    async def test_strict_job_read_raises_when_the_store_cannot_be_read(
+        self, tmp_path: Path
+    ) -> None:
+        """An unreadable store degrades the plain read to the cache but fails a strict one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+        svc._reset_fingerprint()
+
+        with patch.object(type(svc._path), "read_bytes", side_effect=OSError(5, "EIO")):
+            cached = await svc.get_job_async(job.id)
+            with pytest.raises(CronStoreUnreadable):
+                await svc.get_job_async(job.id, strict=True)
+        assert cached is not None and cached.id == job.id
 
     @pytest.mark.asyncio
     async def test_async_read_does_not_block_loop_offloads_to_thread(self, tmp_path: Path) -> None:
@@ -706,7 +805,7 @@ class TestAppSDKMutationLoopSafety:
 
             svc._file_lock = guarded_lock  # type: ignore[method-assign, assignment]
 
-            job = await sdk.add_job_async(name="demo-app/x", message="m", every_secs=3600)
+            job = await sdk.add_job_async(name="demo-app/x", message="m", every_secs=3600, agent="app-agent")
             assert job is not None and job.created_by == "app:demo-app"
             # Fully persisted through the (off-loop) locked core.
             assert any(j.id == job.id for j in svc.list_jobs(include_disabled=True))
@@ -733,7 +832,7 @@ class TestAppSDKMutationLoopSafety:
             assert not hasattr(svc, "rearm_after_offload")
             assert not hasattr(svc, "_arm_after_offload")
 
-            await sdk.add_job_async(name="demo-app/y", message="m", every_secs=3600)
+            await sdk.add_job_async(name="demo-app/y", message="m", every_secs=3600, agent="app-agent")
 
             assert svc._timer_task is not None and not svc._timer_task.done()
             assert svc._timer_task is not before, "add must (re)arm the timer in-service"

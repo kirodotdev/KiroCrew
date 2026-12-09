@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { setUpdateProgress, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
@@ -359,6 +360,116 @@ describe('App — update progress overlay', () => {
     expect(screen.getByText('Page will reconnect when ready…')).toBeInTheDocument()
   })
 
+  it('is a modal: focus stays inside and keys do not reach the page shortcuts behind it', async () => {
+    await startProgress()
+    const overlay = await screen.findByRole('dialog', { name: 'Updating Kiro Crew…' })
+    expect(overlay).toHaveAttribute('aria-modal', 'true')
+    expect(overlay.contains(document.activeElement)).toBe(true)
+    const pageKeys = vi.fn()
+    window.addEventListener('keydown', pageKeys)
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: ',', metaKey: true, bubbles: true, cancelable: true })) })
+    window.removeEventListener('keydown', pageKeys)
+    expect(pageKeys).not.toHaveBeenCalled()
+    // With no focus stop inside it yet, Tab stays put rather than walking onto the shell.
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { document.activeElement!.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(true)
+  })
+
+  it('swallows Escape too: the overlay has no Escape action, so Escape must not reach the page behind it', async () => {
+    await startProgress()
+    await screen.findByRole('dialog', { name: 'Updating Kiro Crew…' })
+    const pageKeys = vi.fn()
+    window.addEventListener('keydown', pageKeys)
+    try {
+      act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+      expect(pageKeys).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener('keydown', pageKeys)
+    }
+  })
+
+  it('pin: once the overlay has a focus stop, Tab is left to the focus trap', async () => {
+    const { store } = await startProgress()
+    const overlay = await screen.findByRole('dialog', { name: 'Updating Kiro Crew…' })
+    act(() => { store.dispatch(setUpdateProgress({ step: 'failed', detail: 'boom' })) })
+    const [first] = within(overlay).getAllByRole('button')
+    first.focus()
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { first.dispatchEvent(tab) })
+    expect(tab.defaultPrevented).toBe(false)
+  })
+
+  it('holds the update-found prompt while the overlay is up, so focus returns to the prompt, not the page behind', async () => {
+    vi.mocked(api.status).mockResolvedValue({ ...STATUS, update_latest_version: '0.4.1' } as never)
+    let finish!: () => void
+    vi.mocked(api.applyUpdate).mockReturnValueOnce(new Promise<never>(r => { finish = r as () => void }) as never)
+    const behind = document.createElement('button')
+    behind.textContent = 'behind'
+    document.body.appendChild(behind)
+    try {
+      behind.focus()
+      await startUpdate()
+      const overlay = await screen.findByRole('dialog', { name: 'Updating Kiro Crew…' })
+      await waitFor(() => expect(overlay.contains(document.activeElement)).toBe(true))
+      await act(async () => { finish() })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Updating Kiro Crew…' })).toBeNull())
+      // Chain: the lazy UpdateFoundModal import resolves, then its mc-config-update-nudge query answers and it opens.
+      const prompt = await screen.findByRole('dialog', {}, namedCeiling('UPDATE_PROMPT_READY', 5000))
+      await waitFor(() => expect(prompt.contains(document.activeElement)).toBe(true))
+    } finally {
+      behind.remove()
+    }
+  })
+
+  it('a container below the minimum version gets its prompt, though it reports no update', async () => {
+    // The lazy prompt mounted on `update_available` alone, which a container
+    // never sets, so its prompt never reached the page of a real dashboard.
+    const pull = 'docker pull ghcr.io/kirodotdev/kirocrew:0.4.1'
+    vi.mocked(api.status).mockResolvedValue({
+      ...STATUS, update_available: null, update_can_apply: false, update_managed_by: 'container',
+      update_required: true, update_min_version: '0.4.1', update_required_by_policy: true,
+      update_image_version: '0.4.1', update_image_command: pull,
+    } as never)
+    localStorage.setItem('mc-last-version', '0.4.0')
+    renderWithProviders(<App />, { route: '/chat' })
+    // Chain: the status answers, the lazy UpdateFoundModal import resolves, and it opens without a verdict record.
+    const prompt = await screen.findByRole('dialog', { name: 'Update required' }, namedCeiling('IMAGE_PROMPT_READY', 5000))
+    expect(within(prompt).getByText(pull)).toBeInTheDocument()
+  })
+
+  it('keeps the required container prompt exclusive when a desktop download finishes', async () => {
+    const pull = 'docker pull ghcr.io/kirodotdev/kirocrew:0.4.1'
+    vi.mocked(api.status).mockResolvedValue({
+      ...STATUS, update_available: null, update_can_apply: false, update_managed_by: 'container',
+      update_required: true, update_min_version: '0.4.1', update_required_by_policy: true,
+      update_image_version: '0.4.1', update_image_command: pull,
+    } as never)
+    const onState = vi.fn<(cb: (state: UpdateState) => void) => () => void>(() => () => {})
+    const previousBridge = window.updateAPI
+    ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
+      onState, getInfo: async () => ({ channel: 'stable', autoDownload: true }),
+      armsOnQuit: true, install: vi.fn(),
+    }
+    localStorage.setItem('mc-last-version', '0.4.0')
+    const { unmount, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    try {
+      // Chain: status arrives, then the lazy container prompt mounts.
+      const prompt = await screen.findByRole('dialog', { name: 'Update required' }, namedCeiling('IMAGE_PROMPT_READY', 5000))
+      // The desktop feed can finish a build still below the connected container's floor.
+      await act(async () => { onState.mock.calls[0][0]({ state: 'downloaded', version: '0.4.0' }) })
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0), namedCeiling('SHELL_QUERIES_SETTLED', 5000))
+      expect(queryClient.getQueryData(['update-state'])).toEqual({ state: 'downloaded', version: '0.4.0' })
+      expect(screen.getAllByRole('dialog', { hidden: true })).toEqual([prompt])
+      expect(within(prompt).getByText(pull)).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Update ready', hidden: true })).toBeNull()
+      expect(prompt.contains(document.activeElement)).toBe(true)
+    } finally {
+      unmount()
+      window.updateAPI = previousBridge
+    }
+  })
+
   it.each(['failed', 'error'] as const)('treats the %s step as terminal', async (step) => {
     // The apply worker pushes `failed` from its outer handler and `error` from
     // its per-step handlers (a fast-forward that will not apply, pip refusing
@@ -599,6 +710,6 @@ describe('App — Developer page route', () => {
 
   it('still serves the old /developer route', async () => {
     renderWithProviders(<App />, { route: '/developer' })
-    expect(await screen.findByTestId('developer-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('developer-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 })

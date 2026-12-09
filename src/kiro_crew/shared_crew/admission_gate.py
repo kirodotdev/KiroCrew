@@ -557,6 +557,7 @@ class AdmissionService:
         estimate: ResourceEstimate | None = None,
         allow_queue: bool = True,
         park: bool = False,
+        wait_while: Callable[[], bool] | None = None,
     ) -> Admission:
         """Admit, queue or refuse one root execution charged to *budget_key*.
 
@@ -564,6 +565,7 @@ class AdmissionService:
         than on capacity (a message sent to a busy session): it is bounded by
         the same queue depths and request size and counts as queued, but it is
         not dispatched until that session's drain calls :meth:`start_parked`.
+        *wait_while* keeps a person's message from an open chat past its expiry (``Ticket.waits``).
         """
         if not self.enabled:
             if self._limits.hard_limits:
@@ -624,6 +626,7 @@ class AdmissionService:
                 slots=request.estimate.slots,
                 weight=request.estimate.weight,
                 expires_at=expires_at,
+                wait_while=wait_while,
             )
             if park:
                 result = self._scheduler.park(ticket)
@@ -916,7 +919,7 @@ class AdmissionService:
         if live.work.state is not S.QUEUED:
             live.admitted.set()
             return
-        if self._clock() >= live.ticket.expires_at:
+        if self._clock() >= live.ticket.expires_at and not live.ticket.waits():
             await self._end(live, S.EXPIRED, reason=ReasonCode.QUEUE_EXPIRED)
             return
         try:
@@ -936,13 +939,13 @@ class AdmissionService:
 
     async def drain_promotions(self) -> None:
         """Await every in-flight promotion write (tests and shutdown)."""
-        while self._promotions:
-            await asyncio.gather(*list(self._promotions), return_exceptions=True)
+        while pending := [task for task in self._promotions if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def drain_relaunches(self) -> None:
         """Await every relaunched execution (tests and shutdown)."""
-        while self._relaunches:
-            await asyncio.gather(*list(self._relaunches), return_exceptions=True)
+        while pending := [task for task in self._relaunches if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def wait_admitted(self, work_id: str) -> AcceptedWork:
         live = self._live.get(work_id)
@@ -1758,20 +1761,17 @@ def installed_service() -> AdmissionService | None:
 
 
 def _load_limits() -> EffectiveLimits:
-    from kiro_crew.agent_sdk import session_start_concurrency
     from kiro_crew.config.sections_shared_crew import effective_limits, load_shared_crew_config
 
-    return effective_limits(
-        load_shared_crew_config(), auto_crew_concurrency=session_start_concurrency()
-    )
+    return effective_limits(load_shared_crew_config())
 
 
 def _open_default_store() -> WorkStore | None:
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq.store import TaskStore, TaskStoreUnavailable
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, start_writer
 
     try:
-        tasks = TaskStore(TaskStore.default_path(data_home())).open()
+        tasks = start_writer(TaskStore(TaskStore.default_path(data_home())).open())
     except TaskStoreUnavailable:
         logger.warning("shared crew: the durable work store is unavailable", exc_info=True)
         return None
@@ -1801,21 +1801,18 @@ async def current_service() -> AdmissionService:
             if service is not None:
                 return service
             raise
-        if service is None:
+        # An enabled service whose store did not open retries the open on every refresh.
+        if service is None or (limits.enabled and service._store is None):
             store = await asyncio.to_thread(_open_default_store) if limits.enabled else None
-            service = AdmissionService(store, limits=limits, slices=_containment.SliceManager())
+            if service is not None and store is None and limits == service.limits:
+                return service
+            slices = _containment.SliceManager() if service is None else service._slices
+            service = AdmissionService(store, limits=limits, slices=slices)
             install_service(service)
             _SERVICE_LOOP = loop
             _start_ticker(service)
             return service
         if limits != service.limits:
-            if limits.enabled and service._store is None:
-                store = await asyncio.to_thread(_open_default_store)
-                service = AdmissionService(store, limits=limits, slices=service._slices)
-                install_service(service)
-                _SERVICE_LOOP = loop
-                _start_ticker(service)
-                return service
             await service.set_limits(limits)
             install_service(service)
             _SERVICE_LOOP = loop

@@ -1,12 +1,21 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, ShieldAlert, Webhook } from 'lucide-react'
+import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook } from 'lucide-react'
+import { useState } from 'react'
 import { i18nT } from '../i18n/t'
+import { api } from '../api/client'
+import { Toggle } from '../components/ui'
+import ErrorNotice from '../components/ErrorNotice'
 import { desktopCapabilityLine, knownDesktopCapabilities, type DesktopCapability } from '../components/appstore/desktopCapabilities'
 import { browserVerbLine, knownBrowserVerbs, type BrowserVerb } from '../components/appstore/browserVerbs'
+import { hostDataLine, isExportEntry, knownHostData, type HostDataEntry } from '../components/appstore/hostData'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../utils/previewFlags'
 import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../components/appstore/chatLaunch'
+import { recipeLine } from '../components/appstore/browserRecipes'
+import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
+import type { AgentToolGrant } from '../components/appstore/agentTools'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
+export { default as AppDetailAgentTools } from './AppDetailAgentTools'
 
 // The declared-grant boxes of the detail page's permissions card, and the
 // reach lines of its "approve new permissions" notice. They live here because
@@ -150,6 +159,21 @@ export function WorkerAutoApproveStaged() {
   return <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_worker_auto_approve')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.members`. */
+export function MembersStaged() {
+  return <div className="text-[13px]" data-testid="members-staged">{i18nT('pages.appDetailPage.grants_reconsent_members')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.unattended`. */
+export function UnattendedStaged() {
+  return <div className="text-[13px]" data-testid="unattended-staged">{i18nT('pages.appDetailPage.grants_reconsent_unattended')}</div>
+}
+
+/** The reconsent line for a held-back `permissions.slack`. */
+export function SlackStaged() {
+  return <div className="text-[13px]" data-testid="slack-staged">{i18nT('pages.appDetailPage.grants_reconsent_slack')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.
@@ -187,6 +211,34 @@ export function DesktopCapabilitiesStaged({ staged }: { staged: DesktopCapabilit
   )
 }
 
+function HostDataGroup({ label, entries, testId }: { label: string; entries: HostDataEntry[]; testId: string }) {
+  if (entries.length === 0) return null
+  return (
+    <div>
+      <div className="text-[13px]">{label}</div>
+      <ul className="list-disc pl-5 mt-1 text-[13px]" data-testid={testId}>
+        {entries.map(entry => <li key={entry}>{hostDataLine(entry)}</li>)}
+      </ul>
+    </div>
+  )
+}
+
+/** `permissions.hostData` entries an update holds back, each in the trust prompt's words. */
+export function HostDataStaged({ staged }: { staged: string[] }) {
+  const entries = knownHostData(staged)
+  return (
+    <>
+      <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_data')} entries={entries.filter(e => !isExportEntry(e))} testId="staged-host-data" />
+      <HostDataGroup label={i18nT('pages.appDetailPage.grants_reconsent_host_exports')} entries={entries.filter(isExportEntry)} testId="staged-host-exports" />
+    </>
+  )
+}
+
+/** The held `permissions.hostData` entries' words, for the approval sentence. */
+export function hostDataLabels(staged: string[]): string[] {
+  return knownHostData(staged).map(hostDataLine)
+}
+
 /**
  * What `permissions.browser` lets the app do on its own slots' browser tabs
  * (rfc-app-sdk-browser.md). Each verb not approved yet carries its own tag; with the
@@ -219,12 +271,12 @@ export function BrowserVerbsBox({ declared, staged, preview }: { declared: Brows
   )
 }
 
-/** The browser verbs waiting for the owner, one line each, for the approval notice. */
-export function BrowserVerbsStaged({ staged }: { staged: BrowserVerb[] }) {
+/** The browser verbs waiting for the owner, one line each, for the approval notice; *first* names the first-approval button. */
+export function BrowserVerbsStaged({ staged, first = false }: { staged: BrowserVerb[]; first?: boolean }) {
   if (staged.length === 0) return null
   return (
     <>
-      <div className="text-[13px]" data-testid="staged-browser-note">{i18nT('pages.appDetailPage.grants_reconsent_browser')}</div>
+      <div className="text-[13px]" data-testid="staged-browser-note">{i18nT(first ? 'pages.appDetailPage.grants_first_browser' : 'pages.appDetailPage.grants_reconsent_browser')}</div>
       {staged.map(verb => (
         <div key={verb} className="text-[13px]" data-testid="staged-browser-verb">{browserVerbLine(verb)}</div>
       ))}
@@ -270,5 +322,130 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>kiroOperations</code>
       </div>
     </div>
+  )
+}
+
+/** Stored grant entries as list items; an entry that does not parse is left out. */
+function recipeItems(entries: string[], staged?: string[], watchOn?: string[]): BrowserRecipeItem[] {
+  return entries.flatMap(entry => {
+    const line = recipeLine(entry)
+    return line ? [{ key: entry, line, staged: staged?.includes(entry), watchOn: watchOn?.includes(entry) }] : []
+  })
+}
+
+/** The approval notice's row for recipes an update added or changed, in the same words as the card. */
+export function StagedBrowserRecipes({ label, entries }: { label: string; entries: string[] }) {
+  if (entries.length === 0) return null
+  // Approving sends every entry, so one that does not read as a recipe still shows, as stored.
+  const unread = entries.filter(entry => !recipeLine(entry))
+  return (
+    <div>
+      <div className="text-[13px]">{label}</div>
+      <div className="mt-1 flex flex-col gap-1" data-testid="staged-browser-recipes">
+        <BrowserRecipeList items={recipeItems(entries)} />
+        {unread.map(entry => (
+          <code key={entry} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{entry}</code>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** `agentTools` an install or update holds back (not the ones the owner turned off): each tool by name and description, never by its entry. */
+export function AgentToolsStaged({ staged }: { staged: AgentToolGrant[] }) {
+  if (staged.length === 0) return null
+  return (
+    <div>
+      <div className="text-[13px]">{i18nT('pages.appDetailPage.grants_reconsent_agent_tools')}</div>
+      <ul className="mt-1 flex flex-col gap-1 text-[13px]" data-testid="staged-agent-tools">
+        {staged.map(tool => (
+          <li key={tool.entry}>
+            <code className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{tool.name}</code>
+            {tool.description && <span className="text-muted"> {tool.description}</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/**
+ * `permissions.browserRecipes`: every declared recipe as it runs, the held-back ones
+ * marked. An approved watch recipe runs only when the page asks until the owner gives
+ * the separate run-by-itself yes here (`browserRecipeWatch`), one recipe at a time and
+ * never in the notice's approve-all. Offered on a running app only: on a disabled one
+ * the enable route would also switch the app on.
+ */
+export function BrowserRecipesBox({ grant, appName, enabled, onChanged }: {
+  grant?: { approved: string[]; staged: string[]; watchOn?: string[]; watchOff?: string[]; preview?: boolean }
+  appName?: string
+  enabled?: boolean
+  onChanged?: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const items = recipeItems([...(grant?.approved || []), ...(grant?.staged || [])], grant?.staged, grant?.watchOn)
+  if (items.length === 0) return null
+  // Each approved watch recipe's own switch: on is the owner's separate yes, off takes
+  // back only that yes (the recipe still runs when the page asks, the app stays on).
+  const watchOn = grant?.watchOn || []
+  const switchable = [...watchOn, ...(grant?.watchOff || [])].filter(entry => grant?.approved.includes(entry) && recipeLine(entry))
+  const setWatch = async (entry: string, on: boolean) => {
+    if (!appName) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = on
+        ? await api.enableApp(appName, false, { api: [], events: [], browserRecipeWatch: [entry] })
+        : await api.stopAppRecipeWatch(appName, entry)
+      if (result && result.ok === false) setError(String(result.error || ''))
+      onChanged?.()
+      window.dispatchEvent(new Event('mc:apps-changed'))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="browser-recipes">
+      <div className="flex items-start gap-2 text-text">
+        <MousePointerClick size={13} className="mt-[2px] shrink-0 text-muted" />
+        <div className="flex min-w-0 flex-col gap-1">
+          <span>{i18nT('pages.appDetailPage.browser_recipes_card_heading')}</span>
+          <BrowserRecipeList items={items} testIdPrefix="browser-recipe-" />
+          <p className="text-[11px] text-muted leading-relaxed">{i18nT('pages.appDetailPage.browser_recipes_card_note')}</p>
+          {grant?.preview === false && <span className="text-[11px] text-muted" data-testid="browser-recipes-preview-off">{i18nT('components.appstore.trustAppModal.browser_preview_off')}</span>}
+          {appName && switchable.map(entry => {
+            const name = recipeLine(entry)?.name || ''
+            const on = watchOn.includes(entry)
+            const label = i18nT('pages.appDetailPage.browser_recipe_watch_switch', { name })
+            return (
+              <div key={entry} className="flex items-center justify-between gap-2" data-testid={`browser-recipe-watch-${name}`}>
+                <span className="text-[12px]">{label}</span>
+                {/* Turning it on is an approval, offered on a running app only; off works either way. */}
+                <Toggle checked={on} onChange={v => void setWatch(entry, v)} busy={busy} disabled={!on && !enabled} label={label} />
+              </div>
+            )
+          })}
+          {switchable.length > 0 && <p className="text-[11px] text-muted leading-relaxed">{i18nT('pages.appDetailPage.browser_recipe_watch_note')}</p>}
+          {error && <ErrorNotice message={error} variant="inline" askAgent />}
+        </div>
+      </div>
+      <div className="mt-1.5 text-[11px] text-muted">
+        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>browserRecipes</code>
+      </div>
+    </div>
+  )
+}
+
+/** The approval notice's last line. Approved agent tools get their own switches on the app page, so with tools held back it names those, not disabling the app. */
+export function GrantsReconsentUndo({ agentTools, name }: { agentTools: boolean; name: string }) {
+  return (
+    <span className="text-[13px] text-muted" data-testid="grants-reconsent-undo">
+      {agentTools
+        ? i18nT('pages.appDetailPage.grants_reconsent_undo_agent_tools')
+        : i18nT('pages.appDetailPage.grants_reconsent_undo', { name })}
+    </span>
   )
 }

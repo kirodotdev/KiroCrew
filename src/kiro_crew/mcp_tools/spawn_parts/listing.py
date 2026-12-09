@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from kiro_crew import mcp_core
+from kiro_crew.agent_discovery import is_internal_agent_spec
 from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVERIFIED_MODEL_NOTE
 from kiro_crew.mcp_tools.spawn_parts.schemas import (
     _parent_allowlist_filter,
@@ -24,9 +25,9 @@ from kiro_crew.mcp_tools.spawn_parts.schemas import (
 )
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.subagent import (  # noqa: F401 -- visible_agent_names: the facade serves it
+from kiro_crew.subagent_ending import STOPPED_AS_IT_FINISHED, STOPPED_BEFORE_COMPLETING
+from kiro_crew.subagent_standalone import (  # noqa: F401 -- visible_agent_names: the facade serves it
     format_subagent_usage,
-    is_internal_agent_spec,
     visible_agent_names,
 )
 from kiro_crew.subagent_wait_reasons import queued_wait_text
@@ -34,6 +35,19 @@ from kiro_crew.validation import MAX_RESPONSE_LEN, sanitize_string
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_shared import DeferredTool
+
+
+def stopped_run_note(record: Mapping[str, Any]) -> str:
+    """What a read of a stopped run says beside the output it kept.
+
+    The completion event's words (:mod:`kiro_crew.subagent_ending`). A stop leaves
+    ``error`` unset on purpose, so without it the partial output reads as a result.
+    Exactly True ``answer_finished``: the stop landed as the run finished its whole
+    answer, which the parent may use.
+    """
+    if record.get("answer_finished") is True:
+        return f"Stopped {STOPPED_AS_IT_FINISHED}"
+    return f"Stopped {STOPPED_BEFORE_COMPLETING}"
 
 
 def _queued_why(record: Mapping[str, Any]) -> str:
@@ -87,7 +101,14 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             # ("Check spawn_list", in ``mcp_tools.spawn``) -- it reads as work in progress when
             # the truth is that a human has not approved it yet.
             if a.get("done"):
-                status = "done"
+                # A stopped run is done, but its output is not a finished result
+                # unless the stop landed as it finished its answer (stopped_run_note).
+                # An error still wins, as in spawn_status and spawn_sub_agents.
+                if a.get("stopped") is True and not a.get("error"):
+                    finished = a.get("answer_finished") is True
+                    status = "stopped as it finished its answer" if finished else "stopped"
+                else:
+                    status = "done"
             elif a.get("awaiting_approval"):
                 status = "awaiting-approval"
             else:
@@ -134,7 +155,7 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             lines.append(f"\nAvailable agents: {', '.join(names)}")
         if restricted:
             lines.append(
-                "(restricted to this agent's toolsSettings.subagent.availableAgents; "
+                "(restricted to this agent's availableAgents; "
                 + ("other installed agents are" if names else "every installed agent is")
                 + " refused at spawn)"
             )
@@ -249,6 +270,15 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             )
             if d.get(flag) is True
         ]
+        stale = d.get("stale_turn_end")
+        if isinstance(stale, str) and stale:
+            notes.append(f"This agent {stale}")
+        downgrade = d.get("served_model_downgrade")
+        if isinstance(downgrade, str) and downgrade:
+            notes.append(f"This agent ran on {downgrade}.")
+        withheld = d.get("crew_tools_withheld")
+        if isinstance(withheld, str) and withheld:
+            notes.append(f"This agent {withheld}")
         if notes:
             result = "\n".join([*notes, result])
 
@@ -290,10 +320,19 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         out = result
     else:
         out = f"[usage: {usage}]\n{result}" if usage else result
-    if ended_with_error:
+    resumed_as = d.get("resumed_as")
+    if ended_with_error and isinstance(resumed_as, str) and resumed_as.isalnum():
+        # A restart cut this run off and its work continues under another id:
+        # say so, as the resume notice did, rather than report a failure.
+        from kiro_crew.subagent_restart_resume import resumed_lines
+
+        out = "\n".join([*resumed_lines(agent_id, resumed_as), out])
+    elif ended_with_error:
         reason, _ = redact_exfiltration_urls(str(d["error"]))
         reason, _ = redact_credentials(reason)
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"
+    elif d.get("done") is True and d.get("stopped") is True:
+        out = f"[STOPPED · {stopped_run_note(d)}]\n{out}"
     if (
         spawn_params
         or (isinstance(meta, dict) and meta)

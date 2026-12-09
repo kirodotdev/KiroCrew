@@ -103,7 +103,7 @@ class _ConversationLog:
     def list_sessions_indexed(self) -> list[dict]:
         return self.list_sessions()
 
-    def search_sessions(self, query: str, limit: int) -> list[dict]:
+    def search_sessions(self, query: str, limit: int, **_kwargs) -> list[dict]:
         self.searched.append(query)
         needle = query.casefold()
         return [r for r in self.rows if needle in str(r.get("title", "")).casefold()]
@@ -957,6 +957,28 @@ class TestAChipRunsOnlyWhereItWasPosted:
         assert d._active_renderers.get(native) is renderer
         assert d._session_key(_OWNER) == native, "the check must not rotate"
         assert d._conv.last_active(_OWNER) == now - idle_gap_minutes * 60
+
+    @pytest.mark.asyncio
+    async def test_a_chip_on_a_long_turns_answer_is_not_refused(self, monkeypatch) -> None:
+        """The idle window counts from the turn's end, as the turn's own rotation does."""
+        seen = self._record(monkeypatch)
+        client = _Client()
+        d = _dispatcher(_Sessions(), client, _ConversationLog(_rows("Launch plan")))
+        d.cfg.messaging.idle_reset_minutes = 60
+        monkeypatch.setattr(d, "_live_cfg", lambda: d.cfg)
+        now = 1_000_000.0
+        monkeypatch.setattr(
+            "kiro_crew.teams.transport_dispatch.time", SimpleNamespace(time=lambda: now)
+        )
+        d._conv.maybe_rotate(_OWNER, now - 91 * 60, idle_minutes=60)
+        d._conv.record_turn_end(_OWNER, now - 60)
+        native = d._session_key(_OWNER)
+        renderer = self._chip(client, native)
+        d._active_renderers[native] = renderer
+
+        await d._handle_card_action(_inbound("", value=self._press_value()))
+
+        assert seen == [(native, "ship it")]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("bound", [False, True], ids=["native", "resumed"])

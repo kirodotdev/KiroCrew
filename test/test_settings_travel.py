@@ -34,6 +34,7 @@ from test_snapshot import _make_snapshot, _setup_fake_kirocrew, unpinnable_argv
 from conftest import requires_symlinks
 from kiro_crew import portability
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.hooks import ScriptHookStore
 from kiro_crew.notifications.settings import ChannelSettings
 from kiro_crew.snapshot import restore_main
 from kiro_crew.snapshot_components import COMPONENT_JSON_OBJECTS, CORE_FILES
@@ -579,6 +580,54 @@ class TestCliRestoreAcceptsAByteOrderMarkTheReaderAccepts:
         assert (dst / name).read_bytes() == saved
 
 
+class TestCliRestoreReadsAHooksFileAsItsStoreDoes:
+    """The hook store parses ``hooks.json`` from its bytes, so a file Windows PowerShell 5.1
+    saved as UTF-16 runs on the source machine and must not refuse the restore."""
+
+    def _restore(self, tmp_path, monkeypatch, saved: bytes) -> tuple[int, Path]:
+        src = tmp_path / "src"
+        _setup_fake_kirocrew(src)
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+        (src / "hooks.json").write_bytes(saved)
+        tarball = _make_snapshot(src, tmp_path / "out")
+        dst = tmp_path / "dst"
+        _setup_fake_kirocrew(dst)
+        (dst / "hooks.json").unlink()
+        monkeypatch.setenv("KIROCREW_HOME", str(dst))
+        ret = restore_main(
+            [str(tarball), "--mode", "replace", "--components", "config", "--force"]
+            + unpinnable_argv()
+        )
+        return ret, dst
+
+    @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le"])
+    def test_a_marked_utf16_or_utf32_file_installs_with_its_command_hook_off(
+        self, tmp_path, monkeypatch, encoding
+    ):
+        hook = {"id": "h1", "event": "UserPromptSubmit", "command": "echo x"}
+        saved = ("\ufeff" + json.dumps({"hooks": [hook]})).encode(encoding)
+
+        ret, dst = self._restore(tmp_path, monkeypatch, saved)
+
+        assert ret == 0
+        loaded = ScriptHookStore(config_dir=dst).list_all()
+        assert [(h.id, h.enabled) for h in loaded] == [("h1", False)]
+
+    @pytest.mark.parametrize(
+        "saved",
+        [b'{"hooks": [{"id": "caf\xe9"}]}', "\ufeff[]".encode("utf-16-le")],
+        ids=["no-encoding-decodes-it", "array"],
+    )
+    def test_a_file_the_store_cannot_load_is_still_refused(
+        self, tmp_path, monkeypatch, capsys, saved
+    ):
+        ret, dst = self._restore(tmp_path, monkeypatch, saved)
+
+        assert ret != 0
+        assert "hooks.json in this snapshot" in capsys.readouterr().out
+        assert not (dst / "hooks.json").exists()
+
+
 class TestCliMergeSaysWhatItKept:
     def _bundle(self, tmp_path, monkeypatch) -> Path:
         src = tmp_path / "src"
@@ -758,6 +807,89 @@ class TestCliMergeSaysWhatItKept:
         assert ret == 0
         assert "project_dir" not in out
         assert "✅ config" in out
+
+
+#: The data-home store the MCP Servers page writes (`mcp_config_files._kirocrew_mcp_json`).
+#: A server's ``env`` holds credentials, which is why its writer creates the file owner-only.
+_MCP_STORE = {
+    "mcpServers": {"echo": {"command": "python3", "args": ["echo.py"], "env": {"T": "t"}}}
+}
+
+
+class TestTheMcpServersStoreRidesInConfig:
+    """The servers added on the MCP Servers page live in ``<data home>/mcp.json``. A backup
+    restored onto a new machine brings them back, and a merge names the file it keeps."""
+
+    def _bundle(self, tmp_path, monkeypatch, body: str = json.dumps(_MCP_STORE)) -> Path:
+        src = tmp_path / "src"
+        _setup_fake_kirocrew(src)
+        (src / "mcp.json").write_text(body, encoding="utf-8")
+        monkeypatch.setenv("KIROCREW_HOME", str(src))
+        return _make_snapshot(src, tmp_path / "out")
+
+    def _restore(self, tarball: Path, dst: Path, monkeypatch, mode: str) -> int:
+        monkeypatch.setenv("KIROCREW_HOME", str(dst))
+        return restore_main(
+            [str(tarball), "--mode", mode, "--components", "config", "--force"] + unpinnable_argv()
+        )
+
+    def test_a_merge_onto_a_new_machine_restores_it_and_says_so(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        tarball = self._bundle(tmp_path, monkeypatch)
+        with tarfile.open(tarball) as tar:
+            carried = {"/".join(Path(m.name).parts[1:]) for m in tar.getmembers()}
+        assert "mcp.json" in carried
+        dst = tmp_path / "dst"
+        _setup_fake_kirocrew(dst)
+        capsys.readouterr()
+
+        ret = self._restore(tarball, dst, monkeypatch, "merge")
+
+        assert ret == 0
+        assert json.loads((dst / "mcp.json").read_text(encoding="utf-8")) == _MCP_STORE
+        assert "mcp.json: restored (was missing)" in capsys.readouterr().out
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows uses a DACL")
+    @pytest.mark.parametrize("mode", ["replace", "merge"])
+    def test_it_is_installed_owner_only(self, tmp_path, monkeypatch, mode):
+        tarball = self._bundle(tmp_path, monkeypatch)
+        dst = tmp_path / "dst"
+        _setup_fake_kirocrew(dst)
+
+        assert self._restore(tarball, dst, monkeypatch, mode) == 0
+
+        assert stat.S_IMODE((dst / "mcp.json").stat().st_mode) == 0o600
+
+    def test_a_merge_keeps_this_machines_servers_and_names_the_file(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        tarball = self._bundle(tmp_path, monkeypatch)
+        dst = tmp_path / "dst"
+        _setup_fake_kirocrew(dst)
+        local = '{"mcpServers": {"local": {"command": "node"}}}'
+        (dst / "mcp.json").write_text(local, encoding="utf-8")
+        capsys.readouterr()
+
+        ret = self._restore(tarball, dst, monkeypatch, "merge")
+
+        out = capsys.readouterr().out
+        assert ret == 0
+        assert (dst / "mcp.json").read_text(encoding="utf-8") == local
+        assert "mcp.json: kept the existing file" in out
+        assert "✅ config" not in out
+
+    def test_a_store_with_comments_is_restored_as_written(self, tmp_path, monkeypatch):
+        """Its reader accepts comments, so a hand-commented store is a usable one and must
+        not stop the restore the way an unreadable config.json does."""
+        body = "// my servers\n" + json.dumps(_MCP_STORE)
+        tarball = self._bundle(tmp_path, monkeypatch, body)
+        dst = tmp_path / "dst"
+        _setup_fake_kirocrew(dst)
+
+        assert self._restore(tarball, dst, monkeypatch, "replace") == 0
+
+        assert (dst / "mcp.json").read_text(encoding="utf-8") == body
 
 
 class TestNestingBound:

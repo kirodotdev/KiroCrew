@@ -11,6 +11,7 @@ argv.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
 
@@ -56,6 +57,31 @@ def test_home_and_user_references_are_substituted() -> None:
 )
 def test_anything_else_is_left_exactly_as_written(arg: str) -> None:
     assert expand_spec_args([arg]) == [arg]
+
+
+@pytest.mark.usefixtures("home_env")
+def test_a_set_name_left_literal_is_not_logged_as_credential_filtered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Only the home and login names are read, so a set, non-secret name stays
+    # literal without any credential filter involved; the log must say so.
+    monkeypatch.setenv("KC44249_PLAIN", "plainval")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "fake-secret")
+    monkeypatch.delenv("KC44249_NOT_SET", raising=False)
+    refs = ["${KC44249_PLAIN}", "${AWS_SECRET_ACCESS_KEY}", "${KC44249_NOT_SET}"]
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.rewriter"):
+        assert expand_spec_args(refs, server="srv") == refs
+        env = {str(i): ref for i, ref in enumerate(refs)}
+        assert mcp_sources._expand_env_values(env, server="srv") == env
+    logged = [r.getMessage() for r in caplog.records]
+    plain = [m for m in logged if "KC44249_PLAIN" in m]
+    assert len(plain) == 2
+    assert all("is set but not filled" in m and "credential-filtered" not in m for m in plain)
+    secret = [m for m in logged if "AWS_SECRET_ACCESS_KEY" in m]
+    assert len(secret) == 2 and all("credential-filtered" in m for m in secret)
+    unset = [m for m in logged if "KC44249_NOT_SET" in m]
+    assert len(unset) == 2 and all("is unset" in m for m in unset)
+    assert "plainval" not in caplog.text and "fake-secret" not in caplog.text
 
 
 @pytest.mark.usefixtures("home_env")

@@ -44,8 +44,9 @@ Exit codes:
                   no [BLOCK-MERGE] marker for the current head, and a
                   pull_request-event run exists for the current head (when the
                   repo uses Actions)
-  10  RUNNING   - a required check is still queued/in-progress, or mergeability
-                  has not been computed yet
+  10  RUNNING   - a required check is still queued/in-progress, or GitHub has
+                  not computed mergeability or the merge state yet (both read
+                  UNKNOWN for a while after the head or the base moves)
   20  BLOCKED   - failing readiness, merge conflict, draft, CHANGES_REQUESTED,
                   a terminal PR state (MERGED/CLOSED), a stale reviewer stamp,
                   a blocking review marker on the current head, no
@@ -117,6 +118,8 @@ _review_contract = _verdict._review_contract
 _green_age = _load_sibling("green_age.py", "_prepare_pr_green_age")
 # argv[0] resolution and the batch-launcher guard every runner below applies.
 _tool_argv = _load_sibling("_tool_argv.py", "_prepare_pr_status_tool_argv")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_bounded_run.py", "_prepare_pr_status_bounded_run")
 REVIEWED_STAMP_RE = _review_contract.REVIEWED_STAMP_RE
 BLOCK_MERGE_RE = _review_contract.BLOCK_MERGE_RE
 DEFAULT_MARKER_AUTHORS = _review_contract.DEFAULT_MARKER_AUTHORS
@@ -942,8 +945,10 @@ def disposition_gate(argv, environ):
     Usage: --disposition-gate --repo OWNER/NAME --pr N --head SHA
     (--marker-bindings / --marker-authors and their env forms apply as usual.)
 
-    Prints ``{"ok", "violations", "unpublished", "comments", "records",
-    "unverified", "error"}``. ``ok`` is False when the record set could not be
+    Prints ``{"ok", "violations", "notices", "unpublished", "comments",
+    "records", "unverified", "error"}``; ``notices`` names the malformed markers
+    that do not block (they judged an older head or were replaced). ``ok`` is
+    False when the record set could not be
     established, which the caller must treat as UNKNOWN (pending) rather than as
     a red: a transient API failure red-lighting the required status is that class
     of bug. Exit status is 0 for both outcomes -- the JSON carries the verdict,
@@ -960,6 +965,7 @@ def disposition_gate(argv, environ):
     result = {
         "ok": False,
         "violations": [],
+        "notices": [],
         "comments": 0,
         "records": 0,
         "unverified": 0,
@@ -978,18 +984,22 @@ def disposition_gate(argv, environ):
             # Filtered page by page, so a comment neither selector wants is
             # never retained.
             authors = resolve_marker_authors(argv, environ)
+            reader = retrying_gate_reads(run)
             all_comments = fetch_issue_comments(
                 repo,
                 number,
                 keep=lambda c: (
                     _review_contract.is_disposition_comment(c) or is_trusted_bot_comment(c, authors)
                 ),
+                run_command=reader,
             )
             comments = bot_comments = None
             if all_comments is not None:
                 comments = _review_contract.select_disposition_comments(all_comments)
                 bot_comments = select_bot_comments(all_comments, authors)
-            records = writer_disposition_records(repo, comments)
+            # The shared helper, because this module's writer_disposition_records
+            # reads each author's permission through the unretried ``run``.
+            records = _review_contract.writer_disposition_records(repo, comments, reader)
             if comments is None or bot_comments is None or records is None:
                 result["error"] = "disposition or marker comments could not be read"
             else:
@@ -1000,10 +1010,14 @@ def disposition_gate(argv, environ):
                 # would forge an extra blocker line. Nothing in the strings can
                 # carry one today (logins, span ids and target= are all charset-
                 # limited), which is exactly why flattening here is free.
+                notices: list = []
                 result["violations"] = [
                     " ".join(sanitize(v).split())
-                    for v in disposition_violations(records, bot_comments, head_sha, bindings)
+                    for v in disposition_violations(
+                        records, bot_comments, head_sha, bindings, notices
+                    )
                 ]
+                result["notices"] = [" ".join(sanitize(n).split()) for n in notices]
                 # The whole-design lanes that owe this head a verdict and have
                 # none. Free here: the trusted comment set is already read, and
                 # ``evaluate_reviewer_markers`` is the definition both gates
@@ -1071,7 +1085,7 @@ def bounded_run(args, timeout=_GATE_CALL_TIMEOUT_SECS):
     if refused:
         return refused
     try:
-        p = subprocess.run(
+        p = _bounded_run.run(
             argv,
             capture_output=True,
             text=True,
@@ -1086,6 +1100,48 @@ def bounded_run(args, timeout=_GATE_CALL_TIMEOUT_SECS):
         return 127, "", "{}: {}".format(args[0], exc)
 
 
+# One failed read makes a gate UNKNOWN, which holds the required status pending
+# until the sweep recomputes it, and GitHub answers a GraphQL read with HTTP 504
+# often enough under load to do that to a healthy pull request. So the gates
+# retry by the rules pr-readiness.yml's gh_retry applies to its shell reads:
+# three attempts, 2 s then 4 s apart. A permanent HTTP 4xx is final, unless it
+# is a 429 or a rate-limit or abuse-detection 403, and so is the exhausted
+# primary rate limit, which refills hourly rather than within the backoff.
+_GATE_READ_BACKOFF_SECS = (2, 4)
+_PERMANENT_HTTP_RE = re.compile(r"HTTP 4(?!29)\d\d")
+_THROTTLE_RE = re.compile(r"rate limit|abuse detection", re.IGNORECASE)
+
+
+def _gate_read_is_final(err_text):
+    """True when retrying this failed read cannot change its answer."""
+    if "API rate limit exceeded" in err_text:
+        return True
+    return bool(_PERMANENT_HTTP_RE.search(err_text)) and not _THROTTLE_RE.search(err_text)
+
+
+def retrying_gate_reads(runner, deadline=None):
+    """``runner`` with gh_retry's bounded retry; no retry starts past ``deadline``."""
+
+    def read(args):
+        rc, out, err_text = runner(args)
+        for pause in _GATE_READ_BACKOFF_SECS:
+            if rc == 0 or _gate_read_is_final(err_text or ""):
+                break
+            if deadline is not None and time.monotonic() + pause >= deadline:
+                break
+            first_line = next(iter((err_text or "").splitlines()), "")
+            err(
+                "pr_status gate: {} read failed (rc={}: {}); retrying in {}s".format(
+                    " ".join(args[:3]), rc, first_line, pause
+                )
+            )
+            time.sleep(pause)
+            rc, out, err_text = runner(args)
+        return rc, out, err_text
+
+    return read
+
+
 def supersession_gate(argv, environ):
     """Report verdicts for one head that a later sample at the same head replaced.
 
@@ -1098,14 +1154,15 @@ def supersession_gate(argv, environ):
     (--marker-bindings / --marker-authors and their env forms apply as usual.)
 
     Prints ``{"ok", "blocking_dropped", "superseded", "lanes_seen", "lanes",
-    "error"}``. ``superseded`` is the total count of replaced same-head samples,
+    "error", "cause"}``. ``superseded`` is the total count of replaced same-head samples,
     ``lanes_seen`` is how many lanes were examined, and ``blocking_dropped``
     names the lanes where a replaced sample BLOCKED this head and the presented
     body does not -- the only direction that can turn a judged block into a clean
     board. A sample blocks in either spelling the lanes use, ``[BLOCK-MERGE]
     <head>`` or a whole-design ``<Lane>-Verdict: BLOCK`` line. A presented body
     whose workflow-authored heading says adjudication downgraded this head is a
-    SANCTIONED clear and is not named.
+    SANCTIONED clear and is not named. ``cause`` is the evaluator's ``no-lanes``
+    or ``unreadable`` for an ``ok`` False it reached, else empty.
 
     ``ok`` False means UNKNOWN and must be treated as pending, never as "nothing
     was superseded". It covers an unreadable history, a head where NO lane was
@@ -1125,23 +1182,24 @@ def supersession_gate(argv, environ):
         "lanes_seen": 0,
         "lanes": [],
         "error": "",
+        "cause": "",
     }
     try:
         if not repo or not number or not head_sha:
             result["error"] = "--repo, --pr and --head are all required"
         else:
             deadline = time.monotonic() + _GATE_TOTAL_BUDGET_SECS
+            reader = retrying_gate_reads(bounded_run, deadline)
             bindings = resolve_marker_bindings(argv, environ)
             authors = resolve_marker_authors(argv, environ)
-            comments = fetch_bot_comments(repo, number, authors, bounded_run)
+            comments = fetch_bot_comments(repo, number, authors, reader)
             if comments is None:
                 result["error"] = "bot comments could not be read"
             else:
-                found = superseded_verdicts(
-                    comments, head_sha, bindings, bounded_run, authors, deadline
-                )
+                found = superseded_verdicts(comments, head_sha, bindings, reader, authors, deadline)
                 result["ok"] = bool(found["ok"])
                 result["error"] = found["error"]
+                result["cause"] = found["cause"]
                 result["blocking_dropped"] = found["blocking_dropped"]
                 result["lanes"] = found["lanes"]
                 result["lanes_seen"] = found["lanes_seen"]
@@ -1154,6 +1212,10 @@ def supersession_gate(argv, environ):
 
 
 def main(argv):
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        print(__doc__)
+        return 0
+
     # Before the auth probe and PR detection below: this mode is given its
     # repo/PR/head explicitly and must stay usable from a workflow runner,
     # where `gh auth status` prose is noise and the JSON is the whole output.
@@ -1163,13 +1225,19 @@ def main(argv):
     if "--supersession-gate" in argv[1:]:
         return supersession_gate(argv, os.environ)
 
+    pos = positional_args(argv[1:])
+    unknown = [a for a in pos if a.startswith("-")]
+    if unknown:
+        # Read as the PR number, a flag reaches `gh pr view` as one of gh's own.
+        err("ERROR: unrecognized argument '{}'. Run with --help for usage.".format(unknown[0]))
+        return 2
+
     if run(["gh", "auth", "status"])[0] != 0:
         err("ERROR: gh not found or not authenticated. Run: gh auth login")
         return 2
 
     readiness_context = resolve_readiness_context(argv, os.environ)
     reviewers_filter = resolve_reviewers(argv, os.environ)
-    pos = positional_args(argv[1:])
     pr = pos[0] if pos else ""
     if not pr:
         pr = run(["gh", "pr", "view", "--json", "number", "-q", ".number"])[1]
@@ -1363,6 +1431,7 @@ def main(argv):
     disposition_comments = fetch_disposition_comments(repo, d.get("number"))
     disposition_records = writer_disposition_records(repo, disposition_comments)
     disposition_violation_list: list = []
+    disposition_notices: list = []
     # BOTH inputs must be readable: the records (the rulings) and the trusted
     # reviewer comments (the finding map the rulings are validated against).
     # An unreadable finding map is not "no findings" -- computing with an
@@ -1372,7 +1441,7 @@ def main(argv):
     disposition_ok = disposition_records is not None and bot_comments is not None
     if disposition_ok:
         disposition_violation_list = disposition_violations(
-            disposition_records, bot_comments, head_sha, marker_bindings
+            disposition_records, bot_comments, head_sha, marker_bindings, disposition_notices
         )
     disposition_eval = {"ok": disposition_ok, "violations": disposition_violation_list}
     # A second sample at ONE head replaces the first in the lane's slot, so the
@@ -1463,6 +1532,8 @@ def main(argv):
                 "  NOTICE: target lane(s) outside the marker bindings "
                 "(claim checks do not apply): " + ", ".join(sanitize(t) for t in unknown_targets)
             )
+        for n in disposition_notices:
+            print("  NOTICE: " + sanitize(n))
         for v in disposition_violation_list:
             print("  VIOLATION: " + sanitize(v))
         if not disposition_violation_list:

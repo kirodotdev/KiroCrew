@@ -11,10 +11,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import os
-import stat
-import tempfile
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -22,6 +18,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 
 from kiro_crew.config.loader import ACTIVATION_ALWAYS, KiroCrewConfig, MessagingConfig
@@ -42,7 +39,6 @@ from kiro_crew.slack.format import SLACK_MSG_LIMIT, TRUNCATION_NOTICE
 from kiro_crew.slack.handler import _THINKING
 from kiro_crew.slack.renderer import SlackRenderer
 from kiro_crew.slack.transport import SLACK_CAPABILITIES
-from kiro_crew.testing.wait import await_until, default_timeout
 
 #: A one-pixel PNG: real leading bytes, so the extractor's magic-byte allowlist
 #: accepts it the way it would accept a chart the agent rendered.
@@ -110,18 +106,13 @@ class _FakeSlack:
         self.calls.append(("set_thread_status", {"status": status}))
 
     async def upload_file(self, channel, thread_ts, file, filename, title) -> None:
-        # Read through the path Slack was handed, exactly as files_upload_v2 does.
-        with open(file, "rb") as fh:
-            data = fh.read()
         self.uploads.append(
             {
                 "channel": channel,
                 "thread_ts": thread_ts,
-                "path": file,
-                "dir_mode": stat.S_IMODE(os.stat(os.path.dirname(file)).st_mode),
                 "filename": filename,
                 "title": title,
-                "data": data,
+                "data": file,
             }
         )
         if self.upload_raises:
@@ -188,13 +179,13 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=False)
         renderer = _renderer(slack, tmp_path)
 
-        await _turn(renderer, f"Here is the chart:\n\n![revenue]({chart})\n")
+        await _turn(renderer, f"Here is the chart:\n\n![revenue]({md_image_dest(chart)})\n")
 
         assert len(slack.uploads) == 1, slack.calls
         assert slack.uploads[0]["data"] == PNG
         assert slack.uploads[0]["thread_ts"] == "t1"
         # The picture travels; the path does not survive as prose.
-        assert str(chart) not in slack.shown()
+        assert md_image_dest(chart, angle_wrapped=True) not in slack.shown()
         assert "![revenue]" not in slack.shown()
         assert "Here is the chart:" in slack.shown()
 
@@ -213,76 +204,30 @@ class TestOutboundUploads:
 
         assert rejections == []
         assert slack.uploads[0]["data"] == PNG
-        assert slack.uploads[0]["path"] != str(swapped)
 
     @pytest.mark.asyncio
-    async def test_the_staged_copy_is_owner_only_and_removed(self, tmp_path) -> None:
+    async def test_uploading_images_hands_no_work_to_threads(self, monkeypatch) -> None:
+        # Each image goes to the client as its bytes: no worker-thread hop, and no
+        # path for the SDK to open and read on the event loop.
+        hops: list[object] = []
+        real_to_thread = asyncio.to_thread
+
+        async def counting_to_thread(fn, /, *args, **kwargs):
+            hops.append(fn)
+            return await real_to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", counting_to_thread)
         slack = _FakeSlack()
-        file = OutboundFile(path="/tmp/chart.png", data=PNG, alt="", mime="image/png")
+        files = [
+            OutboundFile(path=f"/ws/c{i}.png", data=PNG + bytes([i]), alt="", mime="image/png")
+            for i in range(5)
+        ]
 
-        await upload_outbound_files(slack, "C1", "t1", [file])
+        rejections = await upload_outbound_files(slack, "C1", "t1", files)
 
-        staged = slack.uploads[0]["path"]
-        assert not os.path.exists(staged), "the staged bytes outlived the upload"
-        if os.name == "posix":
-            assert slack.uploads[0]["dir_mode"] == 0o700
-
-    @pytest.mark.asyncio
-    async def test_cancels_during_the_staging_mkdtemp_still_remove_the_dir(
-        self, monkeypatch
-    ) -> None:
-        """Two cancels land while the mkdtemp thread is held, and the thread makes the
-        dir only after both were delivered. Each step is queued on the loop behind
-        the one before it, so the order is fixed rather than raced against a timer."""
-        loop = asyncio.get_running_loop()
-        ceiling = default_timeout()
-        entered = asyncio.Event()
-        finished = asyncio.Event()
-        release = threading.Event()
-        made: list[str] = []
-        real_mkdtemp = tempfile.mkdtemp
-
-        def _held_mkdtemp(*args, **kwargs):
-            if kwargs.get("prefix") != "kirocrew-slack-upload-":
-                return real_mkdtemp(*args, **kwargs)
-            try:
-                loop.call_soon_threadsafe(entered.set)
-                assert release.wait(timeout=ceiling), "never released"
-                path = real_mkdtemp(*args, **kwargs)
-                made.append(path)
-                return path
-            finally:
-                loop.call_soon_threadsafe(finished.set)
-
-        monkeypatch.setattr(tempfile, "mkdtemp", _held_mkdtemp)
-
-        def _second_cancel_then_release() -> None:
-            # Runs after the first cancel was delivered; the release is queued
-            # behind the second one, so the thread returns only after both.
-            task.cancel()
-            loop.call_soon(release.set)
-
-        file = OutboundFile(path="/tmp/chart.png", data=PNG, alt="", mime="image/png")
-        task = asyncio.ensure_future(upload_outbound_files(_FakeSlack(), "C1", "t1", [file]))
-        try:
-            try:
-                await await_until(entered, what="the staging mkdtemp thread")
-            finally:
-                task.cancel()
-                loop.call_soon(_second_cancel_then_release)
-            with pytest.raises(asyncio.CancelledError):
-                await await_until(task, what="the cancelled upload")
-            # Without the settle the thread outlives the task; wait for it to return.
-            await await_until(finished, what="the staging mkdtemp thread's return")
-
-            assert made, "the mkdtemp thread never made the staging dir"
-            leaked = [p for p in made if os.path.exists(p)]
-            assert not leaked, f"a cancel during mkdtemp leaked the staging dir: {leaked}"
-        finally:
-            release.set()
-            for path in made:
-                with contextlib.suppress(OSError):
-                    os.rmdir(path)
+        assert rejections == []
+        assert hops == []
+        assert [upload["data"] for upload in slack.uploads] == [f.data for f in files]
 
     @pytest.mark.asyncio
     async def test_the_filename_comes_from_the_sniffed_type(self, tmp_path) -> None:
@@ -293,7 +238,7 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=False)
         renderer = _renderer(slack, tmp_path)
 
-        await _turn(renderer, f"![c]({lying})")
+        await _turn(renderer, f"![c]({md_image_dest(lying)})")
 
         assert slack.uploads[0]["filename"] == "chart.png"
 
@@ -308,10 +253,10 @@ class TestOutboundUploads:
             slack, tmp_path, capabilities=replace(SLACK_CAPABILITIES, files_outbound=False)
         )
 
-        await _turn(renderer, f"chart: ![c]({chart})")
+        await _turn(renderer, f"chart: ![c]({md_image_dest(chart)})")
 
         assert slack.uploads == []
-        assert str(chart) in slack.shown()
+        assert md_image_dest(chart, angle_wrapped=True) in slack.shown()
 
     @pytest.mark.asyncio
     async def test_a_restricted_session_ships_no_bytes(self, tmp_path) -> None:
@@ -322,10 +267,10 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=False)
         renderer = _renderer(slack, tmp_path, uploads_allowed=False)
 
-        await _turn(renderer, f"chart: ![c]({chart})")
+        await _turn(renderer, f"chart: ![c]({md_image_dest(chart)})")
 
         assert slack.uploads == []
-        assert str(chart) in slack.shown()
+        assert md_image_dest(chart, angle_wrapped=True) in slack.shown()
 
     @pytest.mark.asyncio
     async def test_an_unauthorized_root_ships_no_bytes(self, tmp_path) -> None:
@@ -335,10 +280,10 @@ class TestOutboundUploads:
         # No authorize_upload_root call: "anywhere" is not an approved root.
         renderer = _renderer(slack)
 
-        await _turn(renderer, f"chart: ![c]({chart})")
+        await _turn(renderer, f"chart: ![c]({md_image_dest(chart)})")
 
         assert slack.uploads == []
-        assert str(chart) in slack.shown()
+        assert md_image_dest(chart, angle_wrapped=True) in slack.shown()
 
     @pytest.mark.asyncio
     async def test_a_reference_outside_the_root_is_refused_visibly(self, tmp_path) -> None:
@@ -349,12 +294,12 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=False)
         renderer = _renderer(slack, root)
 
-        await _turn(renderer, f"see ![c]({outside})")
+        await _turn(renderer, f"see ![c]({md_image_dest(outside)})")
 
         shown = slack.shown()
         assert slack.uploads == []
         # Refused, and the refusal says which reference and why.
-        assert str(outside) in shown
+        assert md_image_dest(outside, angle_wrapped=True) in shown
         assert "not sent" in shown
 
     @pytest.mark.asyncio
@@ -366,12 +311,14 @@ class TestOutboundUploads:
         tiny = ExtractLimits(max_files=4, max_total_bytes=1024, max_file_bytes=4)
 
         with patch("kiro_crew.slack.files.UPLOAD_LIMITS", tiny):
-            await _turn(renderer, f"see ![c]({chart})")
+            await _turn(renderer, f"see ![c]({md_image_dest(chart)})")
 
         shown = slack.shown()
         assert slack.uploads == []
         assert "per-file limit" in shown
-        assert str(chart) in shown, "a refused reference keeps its markup"
+        assert (
+            md_image_dest(chart, angle_wrapped=True) in shown
+        ), "a refused reference keeps its markup"
 
     @pytest.mark.asyncio
     async def test_a_failed_upload_is_reported(self, tmp_path) -> None:
@@ -381,7 +328,7 @@ class TestOutboundUploads:
         slack.upload_raises = True
         renderer = _renderer(slack, tmp_path)
 
-        await _turn(renderer, f"see ![c]({chart})")
+        await _turn(renderer, f"see ![c]({md_image_dest(chart)})")
 
         # The reference was already cut out of the text, so an unreported failure
         # would be a reply about a picture with neither picture nor reason.
@@ -400,11 +347,15 @@ class TestOutboundUploads:
         renderer = _renderer(slack, tmp_path)
         long_prose = "\n".join(f"line {i} of the analysis" * 3 for i in range(220))
 
-        await _turn(renderer, f"{long_prose}\n\n![c]({chart})\n\nand that is the trend.")
+        await _turn(
+            renderer, f"{long_prose}\n\n![c]({md_image_dest(chart)})\n\nand that is the trend."
+        )
 
         texts = slack.texts()
         assert len(slack.uploads) == 1, slack.calls
-        assert all("![c](" not in t and str(chart) not in t for t in texts), texts
+        assert all(
+            "![c](" not in t and md_image_dest(chart, angle_wrapped=True) not in t for t in texts
+        ), texts
         assert any("and that is the trend." in t for t in texts), texts
 
     @pytest.mark.asyncio
@@ -417,11 +368,15 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=True)
         renderer = _renderer(slack, tmp_path)
 
-        await _turn(renderer, "Here it is: ", f"![c]({chart})", " and more after it.")
+        await _turn(
+            renderer, "Here it is: ", f"![c]({md_image_dest(chart)})", " and more after it."
+        )
 
         appended = [kw["text"] for m, kw in slack.calls if m == "append_stream"]
         assert appended, slack.calls
-        assert all("![c](" not in t and str(chart) not in t for t in appended), appended
+        assert all(
+            "![c](" not in t and md_image_dest(chart, angle_wrapped=True) not in t for t in appended
+        ), appended
         assert "Here it is:" in "".join(appended)
         assert "and more after it." in "".join(appended), "the text after the image was lost"
         assert len(slack.uploads) == 1
@@ -433,14 +388,14 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=False)
         renderer = _renderer(slack, tmp_path)
 
-        await renderer.on_text_chunk(f"chart: ![c]({chart}) done")
+        await renderer.on_text_chunk(f"chart: ![c]({md_image_dest(chart)}) done")
         # No frame is drawn while the turn runs: the reply is held to the end.
         assert [m for m, _ in slack.calls if m == "update_message"] == [], slack.calls
         await renderer.on_done()
         frames = [kw["text"] for m, kw in slack.calls if m == "update_message"]
 
         assert frames, slack.calls
-        assert all(str(chart) not in t for t in frames), frames
+        assert all(md_image_dest(chart, angle_wrapped=True) not in t for t in frames), frames
 
     @pytest.mark.asyncio
     async def test_a_fenced_reference_is_documentation_not_an_upload(self, tmp_path) -> None:
@@ -449,10 +404,12 @@ class TestOutboundUploads:
         slack = _FakeSlack(streaming=False)
         renderer = _renderer(slack, tmp_path)
 
-        await _turn(renderer, f"like this:\n\n```\n![c]({chart})\n```\n")
+        await _turn(renderer, f"like this:\n\n```\n![c]({md_image_dest(chart)})\n```\n")
 
         assert slack.uploads == []
-        assert str(chart) in slack.shown(), "fenced markup is content and stays verbatim"
+        assert (
+            md_image_dest(chart, angle_wrapped=True) in slack.shown()
+        ), "fenced markup is content and stays verbatim"
 
 
 # 3. the renderer splits with the shared fence-safe splitter
@@ -635,7 +592,8 @@ def _memo(**over) -> dict:
 async def _drain(orch: MagicMock) -> None:
     for _ in range(3):
         await asyncio.sleep(0)
-    tasks = list(orch._handler_tasks) + list(ev._bg_tasks)
+    # A finished task can belong to an earlier test's closed loop, which gather refuses.
+    tasks = [t for t in (*orch._handler_tasks, *ev._bg_tasks) if not t.done()]
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -856,7 +814,9 @@ class TestReleasedTailIsRedacted:
         slack = _FakeSlack(streaming=True)
         renderer = _renderer(slack, tmp_path)
 
-        await _turn(renderer, f"key {self._HEAD}![revenue]({chart}){self._TAIL} done")
+        await _turn(
+            renderer, f"key {self._HEAD}![revenue]({md_image_dest(chart)}){self._TAIL} done"
+        )
 
         # Concatenated with NO separator, because that is how Slack renders a run
         # of appends: as one continuous message body. Joining them on a newline
@@ -883,7 +843,9 @@ class TestReleasedTailIsRedacted:
         renderer = _renderer(slack)
         chart = tmp_path / "chart.png"
 
-        shown = await renderer._shown(f"{self._HEAD}![c]({chart}){self._TAIL} trailing prose")
+        shown = await renderer._shown(
+            f"{self._HEAD}![c]({md_image_dest(chart)}){self._TAIL} trailing prose"
+        )
 
         assert shown
         assert "![c]" not in shown

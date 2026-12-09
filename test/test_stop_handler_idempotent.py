@@ -24,6 +24,10 @@ class _FakeSlot:
         self._stop_generation = 0
         self._stop_event_id = None
         self._stop_escalated_card_id = None
+        #: A real slot carries these from birth (slot_ladder): a person's Stop holds
+        #: the sub-agent reports (stop_report_hold).
+        self._reports_held = False
+        self._held_reports: list[dict] = []
         self._queue: list[dict] = []
         self.running = True
         self.key = "test-slot"

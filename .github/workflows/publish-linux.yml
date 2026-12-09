@@ -15,7 +15,10 @@ name: Publish Linux Desktop (reusable)
 # AppImage always carries verifiable provenance even when the macOS
 # sign-and-notarize workflow (which independently attests the AppImage from
 # the same build artifact) fails or is cancelled. The same bytes also ship
-# on GitHub Releases.
+# on GitHub Releases. The feed also carries a manifest (version, arch,
+# format, file name, sha512, size) signed with the CLI manifest's KMS key;
+# the app pins that key and installs a Linux update only when the downloaded
+# bytes match it, so a feed writer alone cannot ship code.
 #
 # Key properties:
 #   - The versioned key desktop/<channel>/<version>/KiroCrew-<arch>.<ext>
@@ -116,6 +119,7 @@ jobs:
     environment: prod
     env:
       HAS_SIGNING_SECRETS: ${{ secrets.AWS_SIGNING_ROLE_ARN != '' && 'true' || '' }}
+      HAS_MANIFEST_KEY: ${{ vars.CLI_MANIFEST_SIGNING_KEY_ARN != '' && 'true' || '' }}
       GH_TOKEN: ${{ github.token }}
       CHANNEL: ${{ inputs.channel }}
       # Published file stem: the LTS edition's own on lts (release-lts.yml),
@@ -125,6 +129,15 @@ jobs:
       ARCH: ${{ inputs.arch }}
       FORMAT: ${{ inputs.format }}
     steps:
+      # The app refuses a Linux update whose feed carries no signed manifest
+      # (runtime/update/linux-manifest.js), so publishing without the key would
+      # strand every verifying install on its current version.
+      - name: Refuse publishing without the manifest signing key
+        if: env.HAS_SIGNING_SECRETS && !env.HAS_MANIFEST_KEY
+        run: |
+          echo "::error::Linux publishing requires CLI_MANIFEST_SIGNING_KEY_ARN to sign the desktop update manifest."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -414,6 +427,8 @@ jobs:
       - name: Write update feed
         if: env.HAS_SIGNING_SECRETS
         id: feed
+        env:
+          KEY_ARN: ${{ vars.CLI_MANIFEST_SIGNING_KEY_ARN }}
         run: |
           set -euo pipefail
           ARTIFACT_SHA512=$(openssl dgst -sha512 -binary "${ARTIFACT_PATH}" | base64 -w 0)
@@ -472,9 +487,23 @@ jobs:
             exit 1
           fi
           echo "advance=true" >> "$GITHUB_OUTPUT"
-          # The version's CHANGELOG.md section as one JSON string, which the
+          # The version's CHANGELOG.md section as one YAML quoted string, which the
           # app shows before the update installs; "" when it has none.
           RELEASE_NOTES=$(python3 scripts/feed_release_notes.py "${VERSION}")
+          # The signed manifest the app checks before it installs these bytes
+          # (packaging/signing/desktop-linux-manifest.py). Same KMS key and
+          # role as the CLI manifest; KMS's public half must byte-match the
+          # committed PEM before anything is signed.
+          python3 packaging/signing/desktop-linux-manifest.py payload \
+            --version "${VERSION}" --arch "${ARCH}" --format "${FORMAT}" \
+            --file-name "${LINUX_BASENAME}.${LINUX_EXT}" \
+            --sha512 "${ARTIFACT_SHA512}" --size "${ARTIFACT_SIZE}" \
+            --public-key packaging/signing/cli-manifest-public.pem \
+            --output "$RUNNER_TEMP/desktop-manifest-payload.json"
+          python3 packaging/signing/desktop-linux-manifest.py kms-sign \
+            --payload "$RUNNER_TEMP/desktop-manifest-payload.json" --key-arn "${KEY_ARN}" \
+            --public-key packaging/signing/cli-manifest-public.pem \
+            --output "$RUNNER_TEMP/desktop-manifest-feed.yml"
           cat > /tmp/"${FEED_FILE}" <<EOF
           version: ${VERSION}
           files:
@@ -486,6 +515,7 @@ jobs:
           releaseDate: '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
           releaseNotes: ${RELEASE_NOTES}
           EOF
+          cat "$RUNNER_TEMP/desktop-manifest-feed.yml" >> /tmp/"${FEED_FILE}"
           aws s3 cp /tmp/"${FEED_FILE}" \
             "s3://${{ vars.CLI_DIST_BUCKET }}/${FEED_PREFIX}/${FEED_FILE}" \
             --content-type text/yaml \

@@ -48,6 +48,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.exfil import refuses
 from kiro_crew.security.redaction import redact_credentials_with_records
 from kiro_crew.session_summary import _is_injected
+from kiro_crew.url_token_end import url_runs
 
 logger = logging.getLogger(__name__)
 
@@ -441,6 +442,25 @@ _USER_SAMPLE_CHARS = 300
 _PASTED = re.compile(r"```.*?(?:```|$)|`[^`\n]*`|https?://\S+", re.DOTALL)
 
 
+def _cut_pasted(match: re.Match[str]) -> str:
+    """What a pasted span leaves in the language sample.
+
+    A space, and for a link the words typed straight after it: a link ends
+    where :mod:`kiro_crew.url_token_end` says a raw link ends, so prose that
+    follows one without a space stays in the sample.
+    """
+    span = match.group(0)
+    if span.isascii() or not span.startswith("http"):
+        return " "
+    kept: list[str] = []
+    last = 0
+    for start, end in url_runs(_PASTED, span):
+        kept.append(span[last:start])
+        last = end
+    kept.append(span[last:])
+    return " " + " ".join(kept) + " "
+
+
 def _card_language(rows: list[dict], ui_language: str) -> dict[str, str] | None:
     """The language the card's sentences must be written in, as model evidence.
 
@@ -457,7 +477,7 @@ def _card_language(rows: list[dict], ui_language: str) -> dict[str, str] | None:
     for row in rows:
         if row.get("role") != "user":
             continue
-        text = " ".join(_PASTED.sub(" ", row.get("text") or "").split())
+        text = " ".join(_PASTED.sub(_cut_pasted, row.get("text") or "").split())
         if text:
             sample = f"{sample} {text}" if sample else text
         if len(sample) >= _USER_SAMPLE_CHARS:
@@ -480,10 +500,14 @@ def _read_card_folds(slot_key: str) -> _CardReads:
     fold it. No unit of this slot at all: the folds are read and empty, so each field
     says ``not recorded``. Units the store cannot rank: ``could not be read``.
 
-    Those folds come in one pass over one file, because that is what
-    ``fold_session`` is. ``work`` is slot-keyed and eager, so this is usually a memo
-    lookup rather than a walk. ``unit`` and ``no_unit`` carry that answer to
-    :func:`_read_card_tools`, which only the prompt path calls.
+    Those folds are continued from the unit's warm session cell, which the eager folder
+    advances on every committed entry, so a refresh after a growth reads the new entries
+    alone instead of resuming the unit from its savepoint
+    (:func:`~kiro_crew.crew_log.projection.fold_session_from_memo`). The read leaves the
+    cell to the eager folder, whose pass publishes the session frame for those entries.
+    ``work`` is slot-keyed and eager, so this is usually a memo lookup rather than a walk.
+    ``unit`` and ``no_unit`` carry that answer to :func:`_read_card_tools`, which only the
+    prompt path calls.
     """
     from kiro_crew.crew_log import projection as projections
     from kiro_crew.crew_log.emit import slot_previous_store
@@ -506,7 +530,7 @@ def _read_card_folds(slot_key: str) -> _CardReads:
     if unit:
         reads["unit"] = unit
         try:
-            bundle = projections.fold_session(unit, session_folds)
+            bundle = projections.fold_session_from_memo(unit, session_folds)
         except Exception:
             logger.debug("root card: session folds unreadable for %s", unit, exc_info=True)
         else:

@@ -4,12 +4,15 @@
 leading UTF-8 BOM (Windows PowerShell ``Set-Content -Encoding UTF8``) loads like
 plain UTF-8. A file that still cannot be parsed leaves the in-memory list empty,
 so the create that follows answers 5xx and leaves the file bytes as they were,
-instead of writing a list that holds only the new row over every saved one.
+instead of writing a list that holds only the new row over every saved one. A
+column write or the column list re-reads ``tag_boards.json`` first when its boot
+load failed, so a file that was only held at boot works again once the hold ends.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import chat_tags_helpers
 import pytest
@@ -66,6 +69,31 @@ _PIN_BODY = {
     "role": "assistant",
     "preview": "p3",
 }
+_BOARDS = [*_COLUMNS, {"id": "c2", "name": "C2", "tag_ids": [], "order": 1}]
+# One write per column route: method, url, body, and the column names the file holds afterwards.
+_COLUMN_WRITES = {
+    "create": ("post", "/api/chat/tag-columns", {"name": "C3"}, ["C1", "C2", "C3"]),
+    "update": ("patch", "/api/chat/tag-columns/c1", {"name": "Renamed"}, ["Renamed", "C2"]),
+    "delete": ("delete", "/api/chat/tag-columns/c1", None, ["C2"]),
+    "reorder": ("put", "/api/chat/tag-columns/order", {"ids": ["c2", "c1"]}, ["C2", "C1"]),
+}
+
+
+def _fail_reads_of(monkeypatch, name: str) -> None:
+    """Make ``Path.read_text`` on *name* raise, as a Windows share-mode-0 holder does."""
+    real = Path.read_text
+
+    def _read_text(self, *args, **kwargs):
+        if self.name == name:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _read_text)
+
+
+def _column_names(path: Path) -> list[str]:
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    return [row["name"] for row in sorted(rows, key=lambda row: row["order"])]
 
 
 @pytest.mark.asyncio
@@ -132,6 +160,102 @@ async def test_unreadable_tag_boards_file_refuses_create_and_keeps_bytes(
         assert resp.status >= 500
     assert (cfg / "tag_boards.json").read_bytes() == original
     assert state._tag_boards == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", sorted(_COLUMN_WRITES))
+async def test_tag_boards_held_at_boot_then_released_keeps_columns_on_write(
+    cfg, tmp_path, monkeypatch, op
+) -> None:
+    method, url, body, names = _COLUMN_WRITES[op]
+    (cfg / "tag_boards.json").write_text(json.dumps(_BOARDS), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "tag_boards.json")
+        state.load_tags()
+    assert state._tag_boards == []
+    async with TestClient(TestServer(_make_tags_app(state))) as client:
+        resp = await client.request(method, url, json=body)
+        assert resp.status in (200, 201), await resp.text()
+    assert _column_names(cfg / "tag_boards.json") == names
+
+
+@pytest.mark.asyncio
+async def test_tag_column_list_after_a_held_boot_shows_the_columns_on_disk(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    (cfg / "tag_boards.json").write_text(json.dumps(_BOARDS), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "tag_boards.json")
+        state.load_tags()
+    async with TestClient(TestServer(_make_tags_app(state))) as client:
+        resp = await client.get("/api/chat/tag-columns")
+        assert resp.status == 200
+        listed = [c["name"] for c in await resp.json()]
+    assert listed == ["C1", "C2"], f"GET /api/chat/tag-columns listed {listed} after a held boot"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["held", "typo"])
+async def test_tag_boards_still_unreadable_at_write_refuses_then_recovers(
+    cfg, tmp_path, monkeypatch, trouble
+) -> None:
+    good = json.dumps(_COLUMNS).encode()
+    original = good if trouble == "held" else good[:-1]
+    (cfg / "tag_boards.json").write_bytes(original)
+    state = _make_state(tmp_path)
+    async with TestClient(TestServer(_make_tags_app(state))) as client:
+        with monkeypatch.context() as held:
+            if trouble == "held":
+                _fail_reads_of(held, "tag_boards.json")
+            state.load_tags()
+            resp = await client.post("/api/chat/tag-columns", json={"name": "C2"})
+            assert resp.status == 500
+        assert (cfg / "tag_boards.json").read_bytes() == original
+        # The hold has ended, or the person repaired the file: no restart needed.
+        (cfg / "tag_boards.json").write_bytes(good)
+        resp = await client.post("/api/chat/tag-columns", json={"name": "C2"})
+        assert resp.status == 201, await resp.text()
+    assert _column_names(cfg / "tag_boards.json") == ["C1", "C2"]
+
+
+@pytest.mark.asyncio
+async def test_tag_boards_reread_keeps_malformed_columns_and_hides_missing_tags(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    (cfg / "tags.json").write_text(json.dumps(_TAGS), encoding="utf-8")
+    stray = {"name": "no id"}
+    column = {"id": "c1", "name": "C1", "tag_ids": ["t-a", "gone"], "order": 0}
+    (cfg / "tag_boards.json").write_text(json.dumps([column, stray]), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "tag_boards.json")
+        state.load_tags()
+    async with TestClient(TestServer(_make_tags_app(state))) as client:
+        resp = await client.post("/api/chat/tag-columns", json={"name": "C2"})
+        assert resp.status == 201, await resp.text()
+    rows = json.loads((cfg / "tag_boards.json").read_text(encoding="utf-8"))
+    # The unlisted id is hidden from the column, not dropped from disk.
+    assert [rows[0]["id"], rows[0]["tag_ids"], rows[-1]] == ["c1", ["t-a", "gone"], stray]
+    assert state._tag_boards[0]["tag_ids"] == ["t-a"]
+
+
+@pytest.mark.asyncio
+async def test_a_tag_boards_reread_that_fails_the_request_still_tells_open_tabs(
+    cfg, tmp_path, monkeypatch
+) -> None:
+    (cfg / "tag_boards.json").write_text(json.dumps(_COLUMNS), encoding="utf-8")
+    state = _make_state(tmp_path)
+    with monkeypatch.context() as held:
+        _fail_reads_of(held, "tag_boards.json")
+        state.load_tags()
+    before = state.tags_generation()
+    async with TestClient(TestServer(_make_tags_app(state))) as client:
+        resp = await client.patch("/api/chat/tag-columns/missing", json={"name": "X"})
+        assert resp.status == 404
+    assert [c["id"] for c in state._tag_boards] == ["c1"]
+    assert state.tags_generation() > before
 
 
 @pytest.mark.asyncio

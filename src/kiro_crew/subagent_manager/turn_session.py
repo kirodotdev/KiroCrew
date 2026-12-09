@@ -1,13 +1,16 @@
 """What a sub-agent's turn does on its session before the stream starts.
 
-``run_turn._run_inner_impl`` calls these in order: the tool-approval policy the run
-inherits (``resolve_parent_policy``), the session it runs on, shared or dedicated
+``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
+(``restore_memory_mode``, before any session exists), the tool-approval policy the run
+inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
+sharing plan they follow (``start_kwargs``), the session it runs on, shared or dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
 at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
 the child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
+``restore_memory_mode``, which needs only the run's record, and
 ``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
 session does not apply, which needs only the session.
 
@@ -22,7 +25,8 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
 ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_write_state_off_loop``, ``hook_store``.
+``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_write_state_off_loop``,
+``hook_store``.
 """
 
 from __future__ import annotations
@@ -70,6 +74,21 @@ def _run_on(manager: Any, key: str) -> SubagentInfo | None:
         if (run.conversation_key or f"subagent:{run.id}") == key
     ]
     return max(runs, key=lambda run: (not run.done, run.started)) if runs else None
+
+
+def _parent_provider(manager: Any, parent_key: str) -> Any:
+    """The live provider of the session at *parent_key*, or ``None``.
+
+    A sub-agent parent on a shared runtime keeps its session on its run
+    (``_shared_provider``), outside the session registry; any other parent is
+    in the registry.
+    """
+    if not parent_key:
+        return None
+    run = _run_on(manager, parent_key) if parent_key.startswith("subagent:") else None
+    if run is not None and not run.done and run._session_sharing and run._shared_provider:
+        return run._shared_provider
+    return manager._sessions.get_provider(parent_key)
 
 
 def _approval_lineage(
@@ -120,6 +139,36 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+async def restore_memory_mode(info: SubagentInfo) -> None:
+    """Restore a continuation's protected memory mode, off the loop, on *info*.
+
+    The mode becomes the tighter of the original conversation's and this run's. A
+    conversation identity that is not a sub-agent's, or a mode that cannot be read, fails
+    the run with ``memory_unavailable``.
+    """
+    from kiro_crew.subagent_persistence import tighten_run_memory_mode
+    from kiro_crew.workflows.registry import _await_owned
+
+    if not info.conversation_key.startswith("subagent:"):
+        raise ValueError("memory_unavailable: unrecognized conversation identity")
+    original_id = info.conversation_key.removeprefix("subagent:")
+    requested_mode = info.memory_mode
+
+    def restore_mode():
+        mode = tighten_run_memory_mode(original_id, requested_mode)
+        return tighten_run_memory_mode(info.id, mode)
+
+    owned = asyncio.create_task(asyncio.to_thread(restore_mode))
+    info._state_drain_active = True
+    try:
+        info.memory_mode = await _await_owned(owned)
+        info._memory_mode_ready = True
+    except (OSError, ValueError):
+        raise ValueError("memory_unavailable: conversation memory mode is unavailable") from None
+    finally:
+        info._state_drain_active = False
 
 
 async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -> tuple[str, str]:
@@ -234,6 +283,89 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
     return parent_policy, ask_key
 
 
+async def start_kwargs(
+    self: RunEventCoordinator, info: SubagentInfo, kind: str, execution: Any
+) -> tuple[dict[str, Any], Any]:
+    """The factory kwargs of the run's session start, and the sharing plan they follow.
+
+    Returns ``(extra_kwargs, plan)``. A required run's ``required_pick`` is not set here:
+    the turn body adds it, before it acquires the session.
+    """
+    extra_kwargs: dict[str, Any] = {
+        "crew_agent": execution.selection_name if kind == "member" else "",
+    }
+    # The owning app the spawn was vetted for (the turn body's ``_vet_spawn_governance``)
+    # is the child session's app too: its provider's ``owning_app`` is what
+    # the child's own governance reads, its git proxy's egress checks among
+    # them, so an app-owned chat's subagent keeps the app's profile. Passed as
+    # ``owning_app``, not ``app_name``: the child keeps the model the spawn
+    # path resolves and reports (``_spawn_effective_model``), not the app's pin.
+    if info.app:
+        extra_kwargs["owning_app"] = info.app
+    # An explicit per-spawn model wins; otherwise fall back to the
+    # configured sub-agent role model (agent.role_models['subagent']). When
+    # that role is unpinned the helper returns "" so we omit the kwarg and
+    # defer to the provider's configured default.
+    #
+    # The one sharing decision (``_sharing_plan``), which admission also read
+    # to price this start: template execution, not ``keep``, the eligibility
+    # predicate, no reasoning-effort pin, and a model only where the parent's
+    # runtime takes one per session.
+    #
+    # An UNPINNED start may take a model from ``model.route``'s derived tiers
+    # (``decisions.model_route_derive``, off by default). Decided before the
+    # sharing plan, which reads the routed model as a pin.
+    await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    plan = self._manager._sharing_plan(
+        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+    )
+    eff_model = plan.eff_model
+    # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
+    # config pin, via ``_subagent_default_model()``) as the requested side of
+    # the downgrade comparison — keying off the bare per-spawn ``model`` would
+    # miss a config-pinned run served a different model.
+    # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
+    # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
+    # can show a neutral chip instead of nothing at all.
+    info.requested_model = eff_model or "auto"
+    if eff_model:
+        extra_kwargs["model"] = eff_model
+    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
+    # -> chat default). Passed as an override so it wins over the factory's
+    # agent-derived default; "" leaves it to that default.
+    eff_effort = plan.eff_effort
+    if eff_effort:
+        extra_kwargs["reasoning_effort_override"] = eff_effort
+    # The per-spawn backend (spawn_run ``backend``). ``is not None``: ``""``
+    # is a Kiro request and must reach the factory under a non-Kiro default.
+    if info.backend is not None:
+        extra_kwargs["backend_override"] = info.backend
+    if info.bare:
+        extra_kwargs["bare"] = True
+    if info.allowed_tools:
+        extra_kwargs["allowed_tools"] = info.allowed_tools
+    if info.cwd:
+        extra_kwargs["cwd"] = info.cwd
+    # A run that withholds memory keeps the harness's own memory out too.
+    if not info.include_memory:
+        extra_kwargs["include_memory"] = False
+    # A dedicated process joins its parent's session tree: the parent's
+    # ``$KIROCREW_SCRATCH`` is mounted beside the child's own scratch and is
+    # what the child's ``$KIROCREW_SCRATCH`` names, so a brief the parent
+    # staged there is readable (agent_scratch). Inert on the shared-runtime
+    # arm, where the child already runs in the parent's process; None when
+    # the parent has no live provider or spawned without scratch. Also the
+    # signal that skips the warm pool, whose mounts were fixed at pre-spawn.
+    if info.parent_session_key:
+        resolve_scratch = getattr(self._manager._sessions, "parent_work_scratch_dir", None)
+        shared_scratch = (
+            resolve_scratch(info.parent_session_key) if resolve_scratch is not None else None
+        )
+        if shared_scratch is not None:
+            extra_kwargs["shared_scratch"] = shared_scratch
+    return extra_kwargs, plan
+
+
 async def acquire_session(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -248,7 +380,58 @@ async def acquire_session(
 
     Returns ``(client, is_new, resumed, is_cc, use_session_sharing)``; the last is False
     when the shared runtime was unavailable and the run fell back to a dedicated process.
+
+    Every start path of a run passes here: the shared runtime, its replacement session,
+    the fallback to a dedicated process and a dedicated process. A start that fails
+    leaves the run the adaptive controller's id for the timed-out ``session/new`` it
+    failed with (``_timed_out_start_sample``), or 0, so the controller counts that start
+    and the run's failure as one timeout.
     """
+    try:
+        return await _start_session(
+            self,
+            info,
+            session_key,
+            agent,
+            parent_policy=parent_policy,
+            extra_kwargs=extra_kwargs,
+            use_session_sharing=use_session_sharing,
+        )
+    except BaseException as exc:
+        # BaseException: a run its deadline or a reap cancels while it waits for its
+        # timed-out start's late answer failed with that start too.
+        info._timed_out_start_sample = _timed_out_start_sample(exc)
+        raise
+
+
+def _timed_out_start_sample(exc: BaseException) -> int:
+    """The ``start_sample`` of the ``AcpSessionStartTimeout`` on *exc*'s chain, or 0.
+
+    The provider raises its own error from the timeout and the late-start wait raises
+    while it handles one, so the timeout is often a cause of *exc*, not *exc* itself.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        sample = getattr(link, "start_sample", 0)
+        if isinstance(sample, int) and sample > 0:
+            return sample
+        link = link.__cause__ or link.__context__
+    return 0
+
+
+async def _start_session(
+    self: RunEventCoordinator,
+    info: SubagentInfo,
+    session_key: str,
+    agent: str,
+    *,
+    parent_policy: str,
+    extra_kwargs: dict[str, Any],
+    use_session_sharing: bool,
+) -> tuple[Any, bool, bool, bool, bool]:
+    """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
@@ -301,6 +484,7 @@ async def acquire_session(
                 exc,
             )
             info._session_sharing = False
+            info._shared_slot_reserved = False
             info._shared_provider = None
             use_session_sharing = False
             # Admitted at the shared price; the process this launches was
@@ -358,6 +542,7 @@ async def acquire_session(
         # teardown to the shared arm. The old attempt's teardown, which read
         # it, has finished before this one runs.
         info._session_sharing = False
+        info._shared_slot_reserved = False
         info._shared_provider = None
 
         def _claim():
@@ -379,8 +564,11 @@ async def acquire_session(
     if is_new:
         # A spawn prompts the moment its session opens, and nobody reconnects a
         # slow server mid-run: hold the first prompt (bounded) for the agent
-        # spec's servers, as every other unattended run does.
-        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
+        # spec's servers, as every other unattended run does. Not for one the
+        # parent's session on this host has given up on (failed, or hung): a
+        # dead server would cost every spawn the whole bound.
+        parent = _parent_provider(self._manager, info.parent_session_key)
+        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 

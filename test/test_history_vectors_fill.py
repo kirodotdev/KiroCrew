@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import embeddings
+from kiro_crew import embeddings, history_listing_memo
 from kiro_crew import history_vectors_fill as fill
 from kiro_crew import history_vectors_index as chunking
 from kiro_crew.eval.bench import session_recall
@@ -71,6 +71,14 @@ def space(monkeypatch: pytest.MonkeyPatch) -> dict:
         fill, "embeds_on_this_host", lambda embedder: isinstance(embedder, _Embedder)
     )
     return state
+
+
+@pytest.fixture(autouse=True)
+def _no_listing_memo(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    # ``_write`` writes as another process would, which moves no write epoch, and a
+    # rewrite in place or a create inside the directory stamp's clock tick moves no
+    # stamp, so the whole-listing memo would answer the next pass from before it.
+    _floor_monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
 
 
 def _write(base: Path, key: str, *texts: str, mode: str = "persistent") -> None:
@@ -272,6 +280,25 @@ class TestFillBatch:
         _drain(tmp_path)
         assert _coverage(tmp_path)["embedded"] == 1
         assert _rows(tmp_path, "SELECT signature FROM chunk") == [("space-2",)]
+
+    def test_a_policy_refused_backend_keeps_the_stored_vectors(self, tmp_path: Path, space) -> None:
+        _write(tmp_path, "s", "some words")
+        _chunk(tmp_path)
+        _drain(tmp_path)
+        assert _coverage(tmp_path)["embedded"] == 1
+
+        # An LTS deny rebuilds the backend under another identity; that is not a
+        # model change, so nothing is released.
+        refused = _Embedder(space, model_id="custom:unavailable")
+        refused._policy_allowed = False  # type: ignore[attr-defined]
+        space["embedder"] = refused
+        store = chunking.vector_store_for(tmp_path)
+        try:
+            assert fill.fill_batch(ConversationLog(base_dir=tmp_path), store)["filled"] == 0
+        finally:
+            store.close()
+        assert _rows(tmp_path, "SELECT signature FROM chunk") == [("space-1",)]
+        assert refused.calls == []
 
     def test_a_session_released_by_a_model_change_is_still_pruned(
         self, tmp_path: Path, space

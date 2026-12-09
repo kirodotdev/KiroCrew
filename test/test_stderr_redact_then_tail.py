@@ -33,7 +33,6 @@ import pytest
 from redaction_structured_cases import github_classic
 from test_theme_clone_stderr_redact_before_bound import _find_slice_before_redact_offenders
 
-import kiro_crew.apps.builtins.dev_fleet.gateway_service as gateway_service
 import kiro_crew.cli_setup as cli_setup
 import kiro_crew.dashboard.tailnet as tailnet
 import kiro_crew.env as env_mod
@@ -42,8 +41,10 @@ from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
     ScriptHook,
+    ScriptHookResult,
     run_script_hook,
 )
+from kiro_crew.service import gateway_backends as gateway_service
 
 # Built at runtime so no credential-shaped literal lands in the repo.
 _FAKE_KEY = github_classic(seed=50)  # a GitHub classic token with a valid checksum
@@ -83,7 +84,7 @@ def _assert_tail_anchored(excerpt: str) -> None:
     assert "FIRST-LINE-MARKER" not in excerpt
 
 
-# ── dev_fleet gateway_service (returned as the user-visible failure reason) ──
+# ── the cutover's gateway_backends (returned as the user-visible failure reason) ──
 
 
 def _systemd(run_cmd, tmp_path: Path) -> gateway_service.SystemdBackend:
@@ -328,16 +329,7 @@ class TestHookLastErrorAnchor:
 # ── structural pins ─────────────────────────────────────────────────────────
 
 
-#: Ops Mission Control's GitHub Issues adapter is named by path, not imported: core tests
-#: do not import a built-in app, and its behavioural straddle and tail cases run in that
-#: app's own ``tests/``. The row leaves with the file.
-_OMC_GITHUB_ISSUES = (
-    Path(__file__).resolve().parents[1]
-    / "src/kiro_crew/apps/builtins/ops_mission_control/backend/providers/github_issues.py"
-)
-
 _CONVERTED_MODULES = (
-    _OMC_GITHUB_ISSUES,
     Path(gateway_service.__file__),
     Path(cli_setup.__file__),
     Path(env_mod.__file__),
@@ -365,7 +357,7 @@ def _hook_fire_block() -> str:
         if turn_file.name != "__init__.py"
     )
     start = text.index('logger.info("Hook %s stdout: %s", r.hook_name, r.stdout[:200])')
-    end = text.index('logger.warning("Hook %s (%s) failed: %s", r.hook_name, event, detail)', start)
+    end = text.index('BLOCKED (no verdict): {detail[:100]}",', start)
     return text[start : text.index("\n", end)]
 
 
@@ -373,15 +365,20 @@ def test_chat_runner_hook_excerpts_anchor_by_exit_semantics() -> None:
     """``_fire`` reads the turn's state, so its anchors are pinned by text.
 
     Authored text (stdout, the exit-2 deny reason) keeps the head; the crashed-
-    hook paths (fail-closed detail and the non-gating warning) keep the tail.
+    hook paths (fail-closed detail, and the failed-hook warning ``fire`` logs from
+    ``failure_detail``) keep the tail.
     """
     block = _hook_fire_block()
     assert block.count("r.stdout[:200]") == 1
     # BLOCKED payload + warning log
     assert block.count("r.stderr[:HOOK_DENY_REASON_MAX_CHARS] if r.stderr else") == 2
     assert block.count("r.stderr[:100] if r.stderr else") == 1  # BLOCKED activity event
-    assert "r.stderr[-200:] if r.stderr else" in block  # crash detail: fail-closed + warning
+    assert "r.stderr[-200:] if r.stderr else" in block  # fail-closed crash detail
     assert "r.stderr[:200])" not in block
+    crashed = ScriptHookResult(
+        hook_id="h", hook_name="h", event="Stop", stderr="x" * 300 + "DIAGNOSIS", exit_code=1
+    )
+    assert crashed.failure_detail.endswith("DIAGNOSIS")  # non-gating crash warning
 
 
 def test_slack_pip_failure_logs_keep_the_redacted_tail() -> None:

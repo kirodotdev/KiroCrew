@@ -9,8 +9,9 @@ thread for the whole timeout.
 
 That is why this module is deliberately **sync with no asyncio anywhere**: it runs
 in the gateway, and the gateway's rule is that no blocking syscall touches the
-event loop. :mod:`kiro_crew.computer_use.tools` is the async half — it offloads
-every call here onto ``run_in_executor(subprocess_executor(), ...)``. Keeping the
+event loop. :mod:`kiro_crew.computer_use.tools` is the async half. It offloads
+every call here onto computer use's own pool
+(:mod:`kiro_crew.computer_use.dispatch_pool`). Keeping the
 split at the module boundary means a future caller cannot accidentally await a
 blocking body, and this module stays trivially unit-testable against the fake
 backend with no event loop at all.
@@ -19,10 +20,12 @@ Responsibilities, and only these:
 
 * resolve an app query to an :class:`AppRef` (always from the on-screen window
   list — never a process-name search);
+* refuse a launch query that is not an application name, before any driver sees it;
 * walk a window into a :class:`Snapshot`, persist any captured pixels, and cache
   the result in the shared :class:`~kiro_crew.computer_use.index.SnapshotIndex`;
 * re-walk and compare fingerprints before a mutating action;
-* forward the mutating verbs to the driver.
+* forward the mutating verbs to the driver, and say in their result when the real
+  pointer moved or keyboard focus was taken (``_act``, for every driver).
 
 Deliberately NOT here: the primary-enable check, governance, the target policy and
 the response shaping. Those all live at the one dispatch chokepoint in
@@ -40,6 +43,7 @@ from dataclasses import replace
 from typing import Callable
 
 from kiro_crew import platform_compat
+from kiro_crew.computer_use import floors
 from kiro_crew.computer_use import index as snapshot_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
@@ -55,6 +59,10 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MIN_SCREENSHOT_MAX_PX,
+    NOTE_FOCUS_MAY_HAVE_MOVED,
+    NOTE_FOCUS_TAKEN,
+    NOTE_POINTER_MOVED,
+    OMITTED_CAPTURE_FAILED,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -76,15 +84,17 @@ from kiro_crew.computer_use.types import (
 logger = logging.getLogger(__name__)
 
 # Screenshot spool. ``tempfile.gettempdir()`` (never a hardcoded ``/tmp`` or a
-# raw ``TMPDIR`` read) is the exact idiom ``mcp_playwright_proxy`` uses and the
-# one the repo pins by source text: it honors the platform's real temp location,
-# including the per-user private dir macOS hands a sandboxed process.
+# raw ``TMPDIR`` read) is the idiom the repo pins by source text: it honors the
+# platform's real temp location, including the per-user private dir macOS hands a
+# sandboxed process.
 _SHOT_DIR_MODE = 0o700
 # Millisecond resolution in the spooled filename: two captures inside the same
 # second are routine (a get_state followed by a mutating action's re-snapshot), and
 # a second-resolution name would make the ring trim's name ordering ambiguous. The
 # name's UNIQUENESS comes from ``mkstemp``, not from this — see ``_persist_image``.
 _TIMESTAMP_SCALE = 1000
+# A driver refusal that came back with no text of its own.
+_DRIVER_REFUSED = "the computer-use driver refused the call"
 
 
 class ComputerUseService:
@@ -177,7 +187,15 @@ class ComputerUseService:
 
         No snapshot is cached here. An element index only means something relative to
         the walk that produced it, and this method produces none.
+
+        The query must be a plain application name (:func:`floors.check_launch_query`)
+        before any backend sees it. The check runs here so it holds for every driver:
+        a native resolver refuses a path only because no catalog name matches one, and
+        a driver that reads its catalog another way would otherwise have no such floor.
         """
+        refusal = floors.check_launch_query(query)
+        if refusal:
+            raise ComputerUseError(refusal)
         result = self.backend.launch_app(query, permit=permit, refuse_launched=refuse_launched)
         self._require_ok(result)
         return result.text, result.app
@@ -199,7 +217,25 @@ class ComputerUseService:
         snap = result.snapshot
         if snap is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        # The always-on floors, whatever backend produced the walk: secure values
+        # dropped, ``has_secure`` recomputed, and pixels withheld from a window
+        # holding a secure field or walked incompletely. Before the spool, so a
+        # withheld frame never reaches the disk.
+        snap = floors.harden_snapshot(snap)
         snap = self._persist_image(snap)
+        if req.want_image and not snap.image_path and not snap.image_omitted:
+            if floors.screenshot_permitted(snap):
+                # A requested, PERMITTED capture came back with no image and no
+                # reason. The backends that know why stamp a specific code; this is
+                # the seam every backend passes, so the generic reason is filled in
+                # here and no backend can hand the model a permitted capture with
+                # no screenshot and no explanation. A withheld frame is left alone:
+                # the renderer announces the secure and truncated refusals from the
+                # flags, and the no-window refusal stays unannounced as before.
+                snap = replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+        # The dashboard live view mirrors the spooled frame from here, once, for
+        # every backend; nothing captures a second time for it.
+        floors.emit_live_frame(snap)
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
@@ -292,44 +328,105 @@ class ComputerUseService:
 
     # ── mutation ──
 
-    def click(self, app: AppRef, rec: "ElementRec | None", req: ClickRequest) -> str:
+    def click(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Click *rec* or *req*'s point, by the method *req* already resolved to.
 
         *req* carries a CONCRETE method: ``auto`` is resolved upstream at the
         dispatch chokepoint, and the pointer-moving method has already cleared both
         of its permits there. This layer only forwards.
+
+        *budget* is the walk budget of the snapshot *rec* came from, forwarded so the
+        backend looks the index up in the same numbering the drift check verified.
+        Every element verb below takes it for the same reason.
         """
-        return self._act(self.backend.click(app, rec, req))
+        if req.point is not None:
+            self._confine(app, (req.point,))
+        return self._act(
+            self.backend.click(app, rec, req, budget=budget), moves_pointer=req.moves_pointer
+        )
 
     def drag(self, app: AppRef, req: DragRequest) -> str:
         """Drag between *req*'s two screen points inside *app*."""
-        return self._act(self.backend.drag(app, req))
+        self._confine(app, (req.start, req.end))
+        return self._act(self.backend.drag(app, req), moves_pointer=req.moves_pointer)
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> str:
-        """Type *text* into *rec*, or into whatever *app* has focused."""
-        return self._act(self.backend.type_text(app, rec, text))
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
+        """Type *text* into *rec* (``tools`` refuses an indexless call before this)."""
+        return self._act(self.backend.type_text(app, rec, text, budget=budget))
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> str:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Send one key spec (``"cmd+shift+a"``) to *rec* in *app*."""
-        return self._act(self.backend.press_key(app, rec, key))
+        return self._act(self.backend.press_key(app, rec, key, budget=budget))
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> str:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Set *rec*'s value directly, with no keystrokes."""
-        return self._act(self.backend.set_value(app, rec, value))
+        return self._act(self.backend.set_value(app, rec, value, budget=budget))
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> str:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Scroll *rec* by *pages* in *direction*."""
-        return self._act(self.backend.scroll(app, rec, direction, pages))
+        return self._act(self.backend.scroll(app, rec, direction, pages, budget=budget))
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> str:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Perform a named accessibility action on *rec*."""
-        return self._act(self.backend.perform_action(app, rec, action))
+        return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
     def end_turn(self, *, session_key: str) -> None:
         """Drop THIS session's cached snapshots (the explicit early release)."""
         self.index.end_turn(session_key=session_key)
 
     # ── internals ──
+
+    def _confine(self, app: AppRef, points: "tuple[tuple[float, float], ...]") -> None:
+        """Pointer confinement for a backend without a native hit test (fail closed)."""
+        backend = self.backend
+        if backend.confines_points_natively:
+            return
+        refusal = floors.check_point_in_window(app, backend.window_bounds(app), points)
+        if refusal:
+            raise ComputerUseError(refusal)
 
     @staticmethod
     def _require_ok(result: DriverResult) -> None:
@@ -341,13 +438,38 @@ class ComputerUseService:
         forget and whose omission would silently act on an empty result.
         """
         if not result.ok:
-            raise ComputerUseError(result.text or "the computer-use driver refused the call")
+            raise ComputerUseError(result.text or _DRIVER_REFUSED)
 
     @staticmethod
-    def _act(result: DriverResult) -> str:
-        """Return a mutating call's confirmation text, or raise its refusal."""
-        ComputerUseService._require_ok(result)
-        return result.text
+    def _act(result: DriverResult, *, moves_pointer: bool = False) -> str:
+        """Return a mutating call's confirmation text, or raise its refusal.
+
+        The one place, for every driver, that says the real pointer moved or keyboard
+        focus was taken. Neither is given back, so the model must pass it on.
+
+        The pointer half follows the REQUEST on an ok result: a driver serves a
+        pointer-moving method only by moving the pointer. On a refusal it follows
+        ``moved_pointer``, which a driver sets only when it can count that the part of
+        the gesture the system accepted moved the pointer (a ``SendInput`` batch cut
+        after its aiming move); a gesture refused before it was sent moved nothing.
+
+        The focus half follows ``took_focus`` on a refusal too, because a keyboard verb
+        can refuse after its focus write already moved the operator's focus (Windows
+        typing whose input queue took only part of the text), and only the driver
+        knows whether it did. ``None`` there is a focus write the driver could not
+        attribute, said as a possible take.
+        """
+        moved = result.moved_pointer or (result.ok and moves_pointer)
+        pointer = NOTE_POINTER_MOVED if moved else ""
+        focus = ""
+        if result.took_focus is None:
+            focus = NOTE_FOCUS_MAY_HAVE_MOVED
+        elif result.took_focus:
+            focus = NOTE_FOCUS_TAKEN
+        if not result.ok:
+            reason = result.text or _DRIVER_REFUSED
+            raise ComputerUseError("; ".join(part for part in (reason, pointer, focus) if part))
+        return "; ".join(part for part in (result.text, pointer, focus) if part)
 
     def _persist_image(self, snap: Snapshot) -> Snapshot:
         """Spool *snap*'s JPEG bytes to an owner-only file and record the path.
@@ -409,8 +531,16 @@ class ComputerUseService:
         except Exception:
             logger.debug("computer-use screenshot spool failed", exc_info=True)
             # Drop the bytes as well as the path: keeping them would make
-            # ``render`` report a size for an image that exists nowhere.
-            return replace(snap, image_jpeg=b"", image_width=0, image_height=0)
+            # ``render`` report a size for an image that exists nowhere. Stamp the
+            # reason, so the result says the capture failed instead of showing the
+            # tree with no image and no explanation.
+            return replace(
+                snap,
+                image_jpeg=b"",
+                image_width=0,
+                image_height=0,
+                image_omitted=OMITTED_CAPTURE_FAILED,
+            )
 
 
 def _shot_dir() -> str:

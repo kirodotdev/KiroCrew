@@ -2,9 +2,10 @@
 
 The one spelling of the alert threshold, the duplicate check, the Slack-safe fence,
 the two delivery legs and the dedup advance, and their two callers: the command,
-script and denial alert, and the single-agent turn's failure path, which also
-charges the run. Also the notice for a run the cron service's stop cut short, which
-takes the same two legs but is not a failure.
+script and denial alert, and the agent turn's failure path, which both agent arms
+(one agent, and an agent sequence) take and which also charges the run. Also the
+notice for a run the cron service's stop cut short, which takes the same two legs
+but is not a failure.
 
 Orchestrator fields read: ``dashboard_state``, ``slack``.
 Orchestrator fields written: none.
@@ -15,7 +16,7 @@ see :mod:`kiro_crew.slack.gateway_runtime`.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import socket
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
 
     from kiro_crew.slack.gateway import (
         _CRON_FAILURE_DETAIL_CAP,
+        _CRON_STEP_NOT_REPLAYED_TEXT,
+        _CRON_STEP_SESSION_IN_USE_TEXT,
         _FAILURE_REMINDER_SECS,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
@@ -36,7 +39,9 @@ if TYPE_CHECKING:
         append_fallback_story,
         channel_namespace_of,
         escape_mrkdwn,
+        inject_cron_run_ending_to_dashboard,
         logger,
+        payload_from_legacy,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
@@ -59,7 +64,9 @@ def _failure_alert_due(
     ``delete_after_run`` job is paused after a failed run
     (``auto_pause_failed_one_shot``) and a retained ``at`` job is parked
     (``run_parks_one_shot``), so it alerts too. A silent job reaches nobody
-    either way and keeps its own path. An *auth_expiry* failure never pauses the
+    either way and keeps its own path; the one silent run that is told, a run
+    waiting for the host sign-in, comes here as *denied*, since it does not
+    clear on retry either. An *auth_expiry* failure never pauses the
     job (``record_failure``), so the run at the pause limit is not its last one
     and only ``alert_after_failures`` decides.
     """
@@ -83,6 +90,20 @@ def _log_held_alert(job: CronJob) -> None:
         )
     except Exception:
         logger.debug("SEL logging failed in cron failure hold path", exc_info=True)
+
+
+def _no_sound_bell(state: Any, title: str, body: str, meta: dict[str, Any]) -> None:
+    """Record a failure in the bell without a sound.
+
+    For a failure the user does not need to hear about now: a repeat of one
+    already told, or one held below ``alert_after_failures``. The note keeps the
+    ``system.cron`` priority, so it still counts on the badge and shows its
+    banner; only the sound is dropped. The first alert keeps its sound. The flag
+    is set on the payload, the way every legacy producer sets a schema field.
+    """
+    payload = payload_from_legacy("cron", title, body, meta)
+    payload.no_sound = True
+    state.notification_bus.push(payload)
 
 
 def _failure_alert_is_duplicate(self: GatewayOrchestrator, job: CronJob, failure_hash: str) -> bool:
@@ -237,9 +258,10 @@ async def _alert_cron_failure(
     detail: str,
     *,
     denied: bool = False,
+    awaiting_sign_in: bool = False,
     exit_code: int | None = None,
     pin: tuple[str, str] | None = None,
-) -> None:
+) -> bool:
     """Tell the user WHY a script/command cron run failed or was denied.
 
     The script and command paths signal failure by mutating the job
@@ -275,28 +297,48 @@ async def _alert_cron_failure(
 
     *pin* is a script run's launch ``(channel_type, target_id)``: its reason
     carries that run's output, so it goes where the run's grant bound it.
+
+    *awaiting_sign_in* is a run that was not started because the host's sign-in
+    expired (the reason says how to sign in again). Nothing of the job runs
+    until the person acts, so this is not run noise: it is sent whatever
+    ``silent`` and the threshold say. A repeat inside the reminder window is the
+    same wait: it tells nothing, not even a bell row, and moves the window on,
+    so a one-shot retried on every timer pass, or a tick every ten minutes, is
+    told once while the sign-in stays expired. A job held again more than
+    ``_FAILURE_REMINDER_SECS`` after it was last held (a nightly job, whose
+    person may have signed in since and seen it expire again) is told again,
+    and so is the first wait after a run that succeeded (``record_success``
+    clears the anchor).
+
+    Returns whether the alert went out: False when nothing did, or only a bell
+    row for an alert held below the threshold or a repeat.
     """
     try:
-        if job.silent:
+        if job.silent and not awaiting_sign_in:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
-            return
+            return False
         text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
         # job.name is user-controlled and the reason can carry subprocess
         # output, so both are scrubbed once, ahead of either surface and
         # of either branch below.
         label = _scrubbed(job.name)
-        headline = "Blocked by policy" if denied else "Run failed"
+        if awaiting_sign_in:
+            headline, kind = "Not run", "sign-in"
+        elif denied:
+            headline, kind = "Blocked by policy", "denied"
+        else:
+            headline, kind = "Run failed", "failed"
         if exit_code is not None and not denied:
             # Said once, here, so the fenced body is only what the command wrote.
             headline = f"Run failed with exit code {exit_code}"
         # Denials and failures hash apart so a policy denial does not read
         # as a dup of a same-worded crash (and vice versa); so do exit codes.
         reason = text if exit_code is None else f"{exit_code}:{text}"
-        fh = _result_hash(f"{'denied' if denied else 'failed'}:{reason}")
+        fh = _result_hash(f"{kind}:{reason}")
         # Every call site counted the run already, so the streak is the counter.
         streak = job.consecutive_failures
-        if not _failure_alert_due(job, streak, denied=denied):
+        if not _failure_alert_due(job, streak, denied=denied or awaiting_sign_in):
             limit = job.alert_after_limit()
             logger.info(
                 "Cron '%s': failure %d of %d held below alert_after_failures",
@@ -306,11 +348,11 @@ async def _alert_cron_failure(
             )
             try:
                 if self.dashboard_state:
-                    self.dashboard_state.notify(
-                        "cron",
+                    _no_sound_bell(
+                        self.dashboard_state,
                         f"Cron: {label} (failure {streak} of {limit})",
                         f"{headline} (alert held until failure {limit}):\n{text}",
-                        meta={"job_id": job.id, "failure_hash": fh},
+                        {"job_id": job.id, "failure_hash": fh},
                     )
             except Exception:
                 logger.debug(
@@ -318,30 +360,36 @@ async def _alert_cron_failure(
                     exc_info=True,
                 )
             _log_held_alert(job)
-            return
+            return False
         if self._failure_alert_is_duplicate(job, fh):
+            if awaiting_sign_in:
+                # Still the same wait, and told: the window runs from this run on.
+                job.last_failure_at = time.time()
+                logger.info("Cron '%s': still waiting for the host sign-in; told already", job.name)
+                return False
             logger.info(
                 "Cron '%s': duplicate failure alert suppressed (%s)",
                 job.name,
                 "denied" if denied else "failed",
             )
             # Same split the message path draws: the LOCAL bell still
-            # rings (marked suppressed, so a user watching the feed sees
-            # the job is still down) and only the Slack DM is withheld.
+            # records it (marked suppressed, so a user watching the feed
+            # sees the job is still down), without a sound, and only the
+            # Slack DM is withheld.
             try:
                 if self.dashboard_state:
-                    self.dashboard_state.notify(
-                        "cron",
+                    _no_sound_bell(
+                        self.dashboard_state,
                         f"Cron: {label} (repeat)",
                         f"Still failing (suppressed — same reason):\n{text}",
-                        meta={"job_id": job.id, "failure_hash": fh},
+                        {"job_id": job.id, "failure_hash": fh},
                     )
             except Exception:
                 logger.debug(
                     "Dashboard notify failed in cron run-failure suppress path",
                     exc_info=True,
                 )
-            return
+            return False
         try:
             if self.dashboard_state:
                 self.dashboard_state.notify(
@@ -370,7 +418,8 @@ async def _alert_cron_failure(
         # channel's dialect, so a shared string would show `&lt;` and
         # stray backticks there.
         plain = f"Cron: {label} — {headline} on {host}\n{text}"
-        # Silent jobs returned above, so this leg is never suppressed here.
+        # A silent job gets here only waiting for the host sign-in, which is
+        # told whatever ``silent`` says, so this leg is never suppressed here.
         channel_delivered, slack_delivered, slack_failed = await self._deliver_failure_alert(
             job,
             mrkdwn=msg,
@@ -398,8 +447,10 @@ async def _alert_cron_failure(
             )
         except Exception:
             logger.debug("SEL logging failed in cron run-failure alert path", exc_info=True)
+        return True
     except Exception:
         logger.warning("Cron '%s': run-failure alert failed", job.name, exc_info=True)
+        return False
 
 
 async def _alert_cron_auto_paused(
@@ -407,8 +458,9 @@ async def _alert_cron_auto_paused(
 ) -> None:
     """Tell the user *job* paused ITSELF and does not run again until resumed.
 
-    The one cron notice ``silent`` does not gate. ``silent`` suppresses a run's
-    noise — results and per-run failure alerts — and this is not run noise: the
+    A cron notice ``silent`` does not gate, as the one for a run waiting for the
+    host sign-in is not (:func:`_alert_cron_failure`). ``silent`` suppresses a
+    run's noise — results and per-run failure alerts — and this is not run noise: the
     job's schedule just ended, for every future run, until someone resumes it.
     A silent job is exactly the one whose owner heard none of the failures that
     led here, so this notice is the first and only word they get; without it
@@ -566,14 +618,19 @@ async def _cron_single_failure(
     _hand_over_streak: bool,
     *,
     _auth_expiry: bool = False,
+    _rerun_exc: Exception | None = None,
 ) -> None:
-    """Alert a failed single-agent cron run, or suppress a duplicate, and charge it.
+    """Alert a failed cron agent run, or suppress a duplicate, and charge it.
 
-    Called from the turn's failure handler, which re-raises *exc* afterwards.
+    The one failure path of both agent arms, a single agent's run and an agent
+    sequence's, called from the run's failure handler, which re-raises *exc* afterwards.
     Every await precedes the charge, so a cancellation mid-alert counts nothing.
     ``_auth_expiry`` (see ``_cron_auth_expiry``) is passed on to the charge, so
     the failure counts like any other but never auto-pauses the job, and to the
     alert threshold, which then reads ``alert_after_failures`` alone.
+    ``_rerun_exc`` is the error the handler's one retry ended with, when it
+    retried the turn after a reset and that failed too. The alert then opens with
+    how the retry ended, whatever *exc*, the error that caused the retry, says.
     """
     # ── Failure dedup: suppress repeated identical crash notifications ──
     # A chain-exhaustion failure carries the fallback story on the
@@ -586,13 +643,40 @@ async def _cron_single_failure(
     # redacted+capped centrally in fallback_story_of.
     _exc_text = f"{type(exc).__name__}: {exc}"
     _snf_text = str(exc)
-    if (
+    # What the retry did, when the alert opens with it rather than with a
+    # sentence about the first attempt's error.
+    _rerun_text = ""
+    if _rerun_exc is not None:
+        from kiro_crew.llm_helpers import (
+            acp_error_needs_fresh_credentials,
+            credential_give_up_text,
+        )
+
+        # What the retry did decides the sentence. A retry that ran a tool had
+        # reconnected, so whatever ended it is named as its own failure. Before
+        # any tool, a credential failure gets the provider's remedy and a lost
+        # session means the reconnect failed. Any other retry failed for a
+        # reason of its own.
+        _rerun_ran_a_tool = acp_error_after_tool_activity(_rerun_exc)
+        if not _rerun_ran_a_tool and acp_error_needs_fresh_credentials(_rerun_exc):
+            _rerun_text = credential_give_up_text(_rerun_exc)
+        elif not _rerun_ran_a_tool and acp_error_is_session_not_found(_rerun_exc):
+            _exc_text = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_exc_text}"
+        else:
+            _rerun_text = (
+                "The run was retried and failed again: "
+                f"{type(_rerun_exc).__name__}: {_rerun_exc}"
+            )
+    elif (
         acp_error_is_session_not_found(exc)
         and SESSION_NOT_FOUND_GIVE_UP_TEXT not in _snf_text
         and SESSION_NOT_FOUND_NOT_REPLAYED_TEXT not in _snf_text
+        and _CRON_STEP_NOT_REPLAYED_TEXT not in _snf_text
+        and _CRON_STEP_SESSION_IN_USE_TEXT not in _snf_text
     ):
-        # Name the outcome, not just the backend's words: the retry
-        # was skipped after a tool ran, or it ran and failed too.
+        # Name the outcome, not just the backend's words: a lost session that
+        # was not re-run, after a tool ran so its tools do not run twice, or
+        # because no reconnect could start.
         _exc_text = (
             f"{SESSION_NOT_FOUND_NOT_REPLAYED_TEXT} {_exc_text}"
             if acp_error_after_tool_activity(exc)
@@ -605,6 +689,31 @@ async def _cron_single_failure(
     # floored at half the cap — an oversized story trims its own
     # tail past that point instead of evicting the error.
     exc_detail = append_fallback_story(_exc_text, exc, budget=_CRON_FAILURE_DETAIL_CAP)
+    if _rerun_exc is not None and _rerun_text:
+        # The retry's error ended the run, so it leads with its own walk right
+        # after it, and the first attempt's error and walk follow: the cap
+        # trims from that end.
+        _rerun_text, _ = redact_exfiltration_urls(_rerun_text)
+        _rerun_text, _ = redact_credentials(_rerun_text)
+        _rerun_detail = append_fallback_story(
+            _rerun_text, _rerun_exc, budget=_CRON_FAILURE_DETAIL_CAP
+        )
+        exc_detail = f"{_rerun_detail.rstrip('.')}. The first attempt failed with {exc_detail}"
+        exc_detail = exc_detail[:_CRON_FAILURE_DETAIL_CAP]
+        _exc_text = f"{_rerun_text.rstrip('.')}. The first attempt failed with {_exc_text}"
+    # A run ``cancel()`` took is the user's stop, not a failure: it gets no tab
+    # row, no alert and no charge (``cancel()`` leaves the failure count alone).
+    # Any other run's tab gets how it ended, whatever the alert below holds back
+    # (``silent``, a repeat); a run the reaper took says so, since the turn only
+    # sees its runtime being killed.
+    teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+    if teardown == "cancelled":
+        return
+    if self.dashboard_state is not None:
+        ending = exc_detail
+        if teardown == "reaped":
+            ending = f"it ran past its time limit and was stopped ({exc_detail})"
+        inject_cron_run_ending_to_dashboard(self.dashboard_state, job, ending)
     # Dedup hashes the STORY-FREE error text: the walk can differ
     # between two occurrences of the same backend error (a
     # candidate momentarily unadvertised changes `walked`; a
@@ -637,11 +746,11 @@ async def _cron_single_failure(
                 title = f"Cron: {job.name} (failure {streak} of {limit})"
                 title, _ = redact_exfiltration_urls(title)
                 title, _ = redact_credentials(title)
-                self.dashboard_state.notify(
-                    "cron",
+                _no_sound_bell(
+                    self.dashboard_state,
                     title,
                     f"Error: Job failed (alert held until failure {limit}):\n{exc_detail}",
-                    meta={"job_id": job.id, "failure_hash": fh},
+                    {"job_id": job.id, "failure_hash": fh},
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron failure hold path", exc_info=True)
@@ -655,7 +764,7 @@ async def _cron_single_failure(
         # case counting again would pause on arithmetic rather than
         # on five distinct failures, or the failure belonged to a
         # shared runtime rather than to this job.
-        if not _gate_counted and _job_owns_failure:
+        if _charges:
             _charge_failure(job, _hand_over_streak, auth_expiry=_auth_expiry)
         if job.auto_paused:
             logger.warning(
@@ -675,11 +784,11 @@ async def _cron_single_failure(
                 title = f"Cron: {job.name} (dup failure #{job.consecutive_failures})"
                 title, _ = redact_exfiltration_urls(title)
                 title, _ = redact_credentials(title)
-                self.dashboard_state.notify(
-                    "cron",
+                _no_sound_bell(
+                    self.dashboard_state,
                     title,
                     f"Error: Job failed (suppressed — same error):\n{exc_detail}",
-                    meta={"job_id": job.id, "failure_hash": fh},
+                    {"job_id": job.id, "failure_hash": fh},
                 )
         except Exception:
             logger.debug("Dashboard notify failed in cron failure suppress path", exc_info=True)
@@ -707,9 +816,8 @@ async def _cron_single_failure(
             alert_title = f"Cron: {job.name}"
             alert_title, _ = redact_exfiltration_urls(alert_title)
             alert_title, _ = redact_credentials(alert_title)
-            # Carry the reason, matching the suppressed-duplicate body
-            # below: without it the FIRST alert — the one the user
-            # actually reads — was the least informative of the two.
+            # Carry the reason, as the suppressed-duplicate body above
+            # does: the FIRST alert is the one the user actually reads.
             self.dashboard_state.notify(
                 "cron",
                 alert_title,
@@ -801,7 +909,7 @@ async def _cron_single_failure(
     # timeout handler. For the same reason it defers when the gate
     # verdict already counted THIS run, or when the failure belonged
     # to a runtime this job was sharing rather than to the job.
-    if not _gate_counted and _job_owns_failure:
+    if _charges:
         _charge_failure(job, _hand_over_streak, auth_expiry=_auth_expiry)
     if job.auto_paused:
         logger.warning(
@@ -815,13 +923,12 @@ async def _cron_single_failure(
     self._advance_failure_dedup(
         job, fh, channel_delivered=channel_delivered, slack_failed=slack_failed
     )
-    # The SEL record was nested INSIDE the advance condition before
-    # this refactor, so a Slack exception suppressed the audit line as
-    # well as the anchor. Preserved verbatim rather than quietly
-    # widened -- whether the audit should be unconditional (the
-    # script/command alert logs it either way) is a behaviour question,
-    # not a consolidation one. Restating the condition is what makes
-    # that gating visible instead of implied by indentation.
+    # The SEL record takes `_advance_failure_dedup`'s condition, so a
+    # Slack exception withholds the audit line as well as the anchor.
+    # Whether the audit should be unconditional (the script/command
+    # alert logs it either way) is a behaviour question, not a
+    # consolidation one. Restating the condition is what makes that
+    # gating visible.
     if channel_delivered or not slack_failed:
         # SEL logging is best-effort — never mask the original
         # exception if audit logging itself fails.

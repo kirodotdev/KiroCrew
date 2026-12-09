@@ -6,12 +6,14 @@ import { Btn, Input } from './ui'
 import { Popover, PopoverTrigger, PopoverContent } from './ui/popover'
 import InfoTip from './InfoTip'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { isTouchDevice } from '../utils/isTouchDevice'
 
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
 import ErrorNotice from './ErrorNotice'
+import { isListOnlySkill } from '../lib/skillsPayload'
 /** A row from `GET /api/skills` — only the fields this editor needs. */
 export interface CatalogSkill {
   key: string
@@ -253,6 +255,7 @@ export default function AgentSkillsEditor({ agentName, skills, unmanaged = [], o
     () => catalogFailed
       ? []
       : catalog
+        .filter(s => !isListOnlySkill(s))
         .filter(s => !skills.includes(s.key) && !(s.aliases ?? []).some(a => skills.includes(a)))
         .sort((a, b) => compareText(a.name, b.name)),
     [catalog, skills, catalogFailed],
@@ -317,25 +320,24 @@ export default function AgentSkillsEditor({ agentName, skills, unmanaged = [], o
   // isComposing already false, so the raw flags cannot identify it.
   const imeLatch = useDocumentImeLatch(open)
 
-  // Window capture, because Radix hands the Escape listener from the host dialog
-  // to this popover asynchronously: until it does, one Escape closes both and
-  // takes the editor's unsaved pane edits with it. Scoped to keys from this popup
-  // so other surfaces keep their own dismissal.
-  useEffect(() => {
-    if (!open) return
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      const t = e.target
-      const inPopup = t instanceof Node
-        && (dropdownRef.current?.contains(t) || btnRef.current?.contains(t))
-      if (!inPopup) return
-      if (!imeLatch.claimKey(e)) return
-      e.preventDefault()
-      close()
-    }
-    window.addEventListener('keydown', onEsc, { capture: true })
-    return () => window.removeEventListener('keydown', onEsc, { capture: true })
-  }, [open, close, imeLatch])
+  // An overlay layer on the Escape stack (issue #25202), asked at window
+  // capture, because Radix hands the Escape listener from the host dialog to
+  // this popover asynchronously: until it does, one Escape closes both and
+  // takes the editor's unsaved pane edits with it. As the newest overlay it
+  // also answers ahead of a tip opened before it (this editor's own InfoTip),
+  // which stays open. Scoped to keys from this popup so other surfaces keep
+  // their own dismissal. A claimed key is marked and yielded, not stopped, so
+  // the read-back stop still hears it.
+  useEscapeLayer(open, e => {
+    const t = e.target
+    const inPopup = t instanceof Node
+      && (dropdownRef.current?.contains(t) || btnRef.current?.contains(t))
+    if (!inPopup) return 'pass'
+    if (!imeLatch.claimKey(e)) return 'yield'
+    e.preventDefault()
+    close()
+    return 'yield'
+  }, ESCAPE_PRIORITY.overlay)
 
   const { onListKeyDown } = useListboxKeyboard({
     open,

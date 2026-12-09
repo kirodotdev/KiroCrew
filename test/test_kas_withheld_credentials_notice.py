@@ -22,6 +22,7 @@ from kiro_crew import agent as agent_mod
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_agents import (
     NOT_RUN_INSECURE_URL,
+    NOT_RUN_SCOPE_MUTED,
     WithheldOut,
     build_kas_custom_agents,
     to_client_custom_agent,
@@ -33,7 +34,7 @@ from kiro_crew.config import paths as paths_mod
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
 from kiro_crew.providers.acp import AcpProvider
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 #: Values that must never reach the notice. Long enough to be unique.
 _REFERENCE_VALUE = "${GITLAB_PERSONAL_ACCESS_TOKEN}"
@@ -122,20 +123,16 @@ class TestTheProjectionRecordsWhatItWithheld:
         )
         return withheld
 
-    def test_a_remote_server_the_local_bridge_carries_is_not_recorded(self, tmp_path, monkeypatch):
-        """In a session the projection hands a streamable-HTTP server's headers to
-        the local bridge, which adds them on this machine, so the notice is recorded
-        after that step and must not claim the server starts without them."""
+    @pytest.mark.parametrize("transport", ["http", "sse"])
+    def test_a_remote_server_the_local_bridge_carries_is_not_recorded(
+        self, tmp_path, monkeypatch, transport
+    ):
+        """In a session the projection hands a remote server's headers to the local
+        bridge, which adds them on this machine, so the notice is recorded after that
+        step and must not claim the server starts without them."""
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        remote = {"type": "http", "url": "https://mcp.example/v1", "headers": {"X": "y"}}
+        remote = {"type": transport, "url": "https://mcp.example/v1", "headers": {"X": "y"}}
         assert self._collect_in_session(_servers(remote=remote)) == {}
-
-    def test_an_sse_server_the_bridge_cannot_carry_is_still_recorded(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        remote = {"type": "sse", "url": "https://mcp.example/sse", "headers": {"X": "y"}}
-        assert self._collect_in_session(_servers(remote=remote)) == {
-            "remote": ((), ("headers",), False)
-        }
 
     def test_a_server_that_lost_nothing_is_not_recorded(self):
         flags = {"command": "flags-mcp", "env": {"FEATURE_X_ENABLED": "true"}}
@@ -161,10 +158,10 @@ class TestTheProjectionRecordsWhatItWithheld:
 
     def test_build_kas_custom_agents_passes_the_collector_through(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        sse = {"type": "sse", "url": "https://mcp.example/sse", "headers": {"X": "y"}}
+        insecure = {"type": "http", "url": "http://mcp.example/v1"}
         withheld: WithheldOut = {}
-        build_kas_custom_agents(tmp_path, "a", _servers(sse=sse), withheld_out=withheld)
-        assert set(withheld) == {"sse"}
+        build_kas_custom_agents(tmp_path, "a", _servers(insecure=insecure), withheld_out=withheld)
+        assert set(withheld) == {"insecure"}
 
 
 class TestTheNotice:
@@ -290,6 +287,36 @@ class TestTheNotice:
         """No key names to judge Share by, so the chat promises nothing."""
         spec = _servers(vendor={"command": "vendor-mcp", "env": ["not", "a", "map"]})
         assert withheld_credentials_notice(_collect(spec)) == ""
+
+    def test_an_app_servers_colon_name_is_named(self):
+        """An app mounts its servers as ``<app>:<server>``, so both the not-run
+        lines and the Share line name such a server instead of hiding it."""
+        withheld: WithheldOut = {
+            "notes:notes": ((), (NOT_RUN_SCOPE_MUTED,), False),
+            "notes:sync": (("GITLAB_API_URL",), ("env",), True),
+        }
+        not_run, share = withheld_credentials_notice(withheld).split("\n\n")
+        assert "• notes:notes\n" in not_run
+        assert share.startswith("ℹ notes:sync may be missing")
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "scope/name",
+            "name with space",
+            "1 unnamed",
+            "a:b:c",
+            "notes:",
+            f"notes:{github_classic(seed=407)}",
+            f"password:{synth(16, seed=408)}",
+        ],
+    )
+    def test_any_other_server_name_stays_unnamed(self, name):
+        """Another shape, a credential-shaped part, or a whole name the redactor
+        changes is never printed."""
+        notice = withheld_credentials_notice({name: ((), (NOT_RUN_SCOPE_MUTED,), False)})
+        assert "• (unnamed)\n" in notice
+        assert name not in notice
 
 
 @pytest.fixture

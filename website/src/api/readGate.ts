@@ -27,6 +27,8 @@
  * Counts this document only: a second browser tab on the same gateway has its
  * own count.
  */
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 export const READ_GATE_WIDTH = 4
 
 interface Gate {
@@ -45,6 +47,7 @@ export function __resetReadGateForTests(): void {
   gates.clear()
   frontDepth = 0
 }
+registerModuleStateReset(__resetReadGateForTests)
 
 /**
  * Run *read*, and put every gated read it starts before it returns at the front

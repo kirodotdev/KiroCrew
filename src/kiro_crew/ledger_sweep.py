@@ -226,15 +226,17 @@ def _parse_iso(value: Any) -> datetime | None:
 
     Both stores write ``datetime.now().astimezone().isoformat()``, so a stored
     stamp normally carries an offset; a naive one (hand-edited, or written by a
-    build that did not) is read as local time rather than discarded.
+    build that did not) is read as local time rather than discarded. A naive stamp
+    at the edge of the calendar has no local-time reading, so it is no stamp at all
+    and the caller falls back to the file's mtime.
     """
     if not isinstance(value, str) or not value:
         return None
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        return parsed.astimezone() if parsed.tzinfo is None else parsed
+    except (ValueError, OverflowError, OSError):
         return None
-    return parsed.astimezone() if parsed.tzinfo is None else parsed
 
 
 def _mtime(path: Path) -> datetime | None:
@@ -360,7 +362,7 @@ def _session_age_days(state: dict[str, Any], directory: Path, now: datetime) -> 
 def _read_session_state(directory: Path) -> tuple[dict[str, Any] | None, str]:
     """(state, why it is unreadable). A readable record answers ``(state, "")``.
 
-    Deliberately NOT ``session_ledger._read_state_unlocked``: that folds every
+    Deliberately NOT ``session_ledger.read_state``: that folds every
     failure into an empty record, which is the right answer for a turn that must
     keep going and the wrong one here, where "empty" and "damaged" lead to
     opposite decisions.

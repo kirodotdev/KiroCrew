@@ -25,7 +25,6 @@ import base64
 import json
 import logging
 import math
-import os
 import time
 import unicodedata
 import uuid
@@ -37,7 +36,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from kiro_crew.http_proxy import proxy_for_url
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.split import truncate_utf8 as _truncate_utf8
 
 logger = logging.getLogger(__name__)
@@ -186,9 +185,10 @@ def _is_webex_host(url: str) -> bool:
 _STILL_SCANNING = "still being scanned, re-send shortly"
 
 # Bounds on the server-supplied Retry-After for the SCAN-WAIT ladder (the 423 path
-# in ``download_content``, via ``_retry_after``): a missing header must not mean zero
-# (a hot loop) and a hostile one must not park the turn. The 429 API back-off in
-# ``_api`` is a separate policy with its own narrower bounds, and does not read these.
+# in ``head_content`` and ``download_content``, via ``_retry_after``): a missing
+# header must not mean zero (a hot loop) and a hostile one must not park the
+# turn. The 429 API back-off in ``_api`` is a separate policy with its own
+# narrower bounds, and does not read these.
 _RETRY_AFTER_MIN_S = 1.0
 _RETRY_AFTER_MAX_S = 15.0
 # Chunk size for streaming a download to disk, so a 100 MB file never lands in
@@ -335,7 +335,8 @@ class WebexClient:
         self._device_pin = pin
         self._device_base = self._device_pin or _DEVICE_BASE
         self._api_base = api_base.rstrip("/")
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -561,32 +562,43 @@ class WebexClient:
         """``(filename, mimetype, size)`` for a content URL, without downloading.
 
         A HEAD returns Content-Disposition / Type / Length, so an oversized or
-        unwanted file can be refused before any bytes move. Returns empty/zero
-        values on failure; the caller decides what to do with an unknown file.
+        unwanted file can be refused before any bytes move. A 423 (still being
+        scanned) is waited out within the same budget ``download_content`` uses,
+        since a message is dispatched before its files are scanned. Returns
+        empty/zero values on failure; the caller decides what to do with an
+        unknown file.
         """
         session = await self._ensure_session()
         if not self._is_content_url(url):
             return "", "", 0
-        try:
-            async with session.head(
-                url,
-                headers=self._headers(),
-                proxy=self._proxy_for(url),
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=30),
-            ) as resp:
-                if not 200 <= resp.status < 300:
-                    return "", "", 0
-                name = _disposition_filename(resp.headers.get("Content-Disposition", ""))
-                mimetype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
-                try:
-                    size = int(resp.headers.get("Content-Length") or 0)
-                except ValueError:
-                    size = 0
-                return name, mimetype, size
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            logger.warning("Webex content HEAD error: %s", type(exc).__name__)
-            return "", "", 0
+        deadline = time.monotonic() + _SCAN_WAIT_BUDGET_S
+        while True:
+            try:
+                async with session.head(
+                    url,
+                    headers=self._headers(),
+                    proxy=self._proxy_for(url),
+                    allow_redirects=False,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                ) as resp:
+                    if resp.status == 423:
+                        delay = _retry_after(resp.headers)
+                        if time.monotonic() + delay >= deadline:
+                            return "", "", 0
+                        await asyncio.sleep(delay)
+                        continue
+                    if not 200 <= resp.status < 300:
+                        return "", "", 0
+                    name = _disposition_filename(resp.headers.get("Content-Disposition", ""))
+                    mimetype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+                    try:
+                        size = int(resp.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        size = 0
+                    return name, mimetype, size
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                logger.warning("Webex content HEAD error: %s", type(exc).__name__)
+                return "", "", 0
 
     async def download_content(self, url: str, dest: str) -> None:
         """Download a ``/v1/contents/{id}`` file to *dest*.
@@ -722,7 +734,10 @@ class WebexClient:
                 reason = "server closed connection immediately"
 
             attempt += 1
-            delay = min(1.0 * (2 ** (attempt - 1)), 60.0)
+            # The exponent is capped before the power is taken: past 1,024 failures
+            # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+            # would end this loop.
+            delay = min(1.0 * (2 ** min(attempt - 1, 16)), 60.0)
             self.last_error = str(reason)[:120]
             self._notify_state(False, self.last_error)
             logger.warning("Webex WS disconnected (%s), reconnect in %.1fs", reason, delay)
@@ -1336,9 +1351,5 @@ async def _write_stream(resp: Any, dest: str) -> None:
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve an outbound proxy from the environment, if set."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()

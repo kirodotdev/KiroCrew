@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,8 +30,8 @@ from kiro_crew.dashboard.source_providers.contract import SourceProviderError
 # owned by the shared hardened runner (kiro_crew.github_runner) so every
 # gh/glab-spawning surface applies exactly the same trust policy and never
 # drifts. Bound under the historical private names because the source-provider
-# handler is their long-standing import location (issue_radar's glab resolution
-# and the provider tests reach them there).
+# handler is their long-standing import location (the provider tests reach them
+# there).
 from kiro_crew.github_runner import GH_ENV_PASSTHROUGH as _GH_ENV_PASSTHROUGH
 from kiro_crew.github_runner import (
     PROVIDER_EXECUTABLE_CANDIDATES as _PROVIDER_EXECUTABLE_CANDIDATES,
@@ -233,6 +233,41 @@ def _provider_setup_message(executable: str, override_name: str, last_error: str
         "\n"
         f"Alternative: point {override_name} at an absolute {executable} path."
     )
+
+
+def _provider_needed_message(executable: str, feature: str) -> str:
+    """Short guidance for an optional view that only a missing gh/glab blocks."""
+    provider = "GitHub" if executable == "gh" else "GitLab"
+    if sys.platform == "win32":
+        install = f"winget install --id {_PROVIDER_WINGET_ID[executable]}"
+    elif sys.platform == "darwin":
+        install = f"brew install {executable}"
+    else:
+        install = f"sudo apt install {executable}  # or your distro's package manager"
+    return (
+        f"Showing {feature} needs the {provider} CLI ({executable}). "
+        "Install it and sign in, then click Retry:\n"
+        "\n"
+        f"  {install}\n"
+        f"  {executable} auth login"
+    )
+
+
+@contextlib.contextmanager
+def _cli_needed_notice(provider: str, feature: str) -> Iterator[None]:
+    """Answer a missing gh/glab with *feature*'s short notice, not the pull-request guide.
+
+    Strict mode keeps that guide: only a root-owned or machine-wide CLI passes it.
+    """
+    try:
+        yield
+    except SourceProviderError as exc:
+        executable = {"github": "gh", "gitlab": "glab"}.get(provider)
+        if executable is None or exc.reason != "executable_not_found" or _strict_provider_bins():
+            raise
+        raise SourceProviderError(
+            _provider_needed_message(executable, feature), reason=exc.reason
+        ) from exc
 
 
 def _resolve_provider_executable(executable: str) -> str:
@@ -518,6 +553,13 @@ _AUTH_FAILURE_MARKERS = (
 _GLAB_AUTH_FAILURE_MARKERS = _AUTH_FAILURE_MARKERS + ("401 unauthorized", "http 401")
 
 
+#: ``SourceProviderError.reason`` when GitHub answered that the number is not a
+#: pull request (an issue, or not used yet). ``gh`` says so only once the
+#: repository itself resolved, so it is never an access failure.
+NOT_A_CHANGE = "not_a_change"
+_GH_NOT_A_CHANGE_MARKER = "could not resolve to a pullrequest"
+
+
 def _provider_failure(executable: str, stderr: bytes, host: str = "") -> SourceProviderError:
     """The error for a failed provider call: redacted stderr plus a sign-in hint.
 
@@ -530,6 +572,8 @@ def _provider_failure(executable: str, stderr: bytes, host: str = "") -> SourceP
     """
     message = sanitize._safe_error(stderr)
     lowered = message.lower()
+    if executable == "gh" and _GH_NOT_A_CHANGE_MARKER in lowered:
+        return SourceProviderError(message, reason=NOT_A_CHANGE)
     markers = _GLAB_AUTH_FAILURE_MARKERS if executable == "glab" else _AUTH_FAILURE_MARKERS
     if not any(marker in lowered for marker in markers):
         return SourceProviderError(message)

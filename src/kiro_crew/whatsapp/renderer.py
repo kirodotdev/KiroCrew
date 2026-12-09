@@ -76,7 +76,9 @@ from kiro_crew.messaging.split import (
     FENCE_CLOSE,
     FENCE_OPEN,
     bounded_for_delivery,
+    close_open_fence,
     iter_fence_lines,
+    iter_fence_spans,
     split_markdown_safe,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -174,6 +176,20 @@ def _fence_info(opener: str) -> str:
     """The lowercased info string of a fence *opener* line, or ``""``."""
     match = _FENCE_INFO_RE.match(opener)
     return match.group(1).lower() if match else ""
+
+
+def open_diagram_start(text: str) -> int | None:
+    """Where a ``mermaid`` fence still open at the end of *text* begins, else ``None``.
+
+    :func:`to_whatsapp_text` converts an open block as far as it goes: its source
+    as code while no line reads as an edge, flattened arrows once one does, so
+    every line in it can still change. A closed block, and any other open fence,
+    converts the same whatever follows.
+    """
+    if close_open_fence(text) == text:
+        return None
+    start = list(iter_fence_spans(text))[-1][0]
+    return start if _fence_info(text[start:].split("\n", 1)[0]) == MERMAID_INFO else None
 
 
 def _sub_outside_code(
@@ -289,7 +305,13 @@ def to_whatsapp_text(content: str) -> str:
         if not prose:
             return
         for line in flatten_pipe_tables("\n".join(prose)).split("\n"):
-            out.append(_convert_line(line))
+            converted = _convert_line(line)
+            # A run of blank prose lines shows as one. The entry before a prose
+            # line is never a code line, because a block always ends in its
+            # closing delimiter, so a block's own blank lines are not capped.
+            if not converted and out and not out[-1]:
+                continue
+            out.append(converted)
         prose.clear()
 
     def flush_fence() -> None:
@@ -325,7 +347,7 @@ def to_whatsapp_text(content: str) -> str:
     flush_prose()
     if open_fence:
         flush_fence()  # an unterminated fence would swallow the rest
-    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out))
+    text = "\n".join(out)
     # THE screen. Every reduction above deletes a span, and deleting a span joins
     # what sat on either side of it, so this is the only scan whose result does not
     # depend on which reductions ran -- and it reads the form the client renders.

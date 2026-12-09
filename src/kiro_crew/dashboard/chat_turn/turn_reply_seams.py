@@ -10,9 +10,12 @@ import time
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
-from kiro_crew.constants import reflow_and_label_glued_option_marker
+from kiro_crew.constants import reflow_and_label_glued_option_marker, strip_control_comments
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generation, slot_history_key
+from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
+from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
 from kiro_crew.security.text_redaction import ends_plain_sentence as _ends_plain_sentence
@@ -32,12 +35,12 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _note_reply_row
     from kiro_crew.dashboard.chat_turn.segment_flush import (
-        _cleared_segment_text,
         _flush_segment,
         _give_back_run,
         _hold_segment_tail,
         _open_segment_with,
         _redact_segment,
+        _reset_segment_text,
         _segment_row_meta,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -271,6 +274,7 @@ def _stamp_abnormal_turn_footer(turn) -> tuple[bool, tuple[TurnUsage, int] | Non
             turn._turn_elapsed_ms,
             model=turn._turn_model,
             ttft_ms=_ttft_visible.ms,
+            first_event_ms=turn._first_event.ms,
             cache_rewrite=turn._turn_cache_rewrite,
             cache_likely=turn._turn_cache_likely,
         )
@@ -303,6 +307,7 @@ def _attach_abnormal_turn_stats(
     *,
     model: str | None = None,
     ttft_ms: int = 0,
+    first_event_ms: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
 ) -> bool:
@@ -321,7 +326,8 @@ def _attach_abnormal_turn_stats(
     ``ttft_ms`` and ``cache_rewrite`` are the served model, the first-output
     latency and the prompt-cache rewrite flag EVENT_COMPLETE already read, when
     it did: a cut after the completion keeps the footer the completion would
-    have written, all three included. A turn the seam bills itself reads the
+    have written, all three included, with ``first_event_ms`` beside
+    ``ttft_ms``. A turn the seam bills itself reads the
     model here and, as before, records no ``ttft_ms``; it was never judged
     against the previous turn's cache, so it carries no rewrite flag either.
     ``cache_likely``, the estimated flag, is carried the same way as ``cache_rewrite``.
@@ -357,7 +363,14 @@ def _attach_abnormal_turn_stats(
             return False
         if ttft_ms > 0:
             stats["ttft_ms"] = int(ttft_ms)
+        if first_event_ms > 0:
+            stats["first_event_ms"] = int(first_event_ms)
         row.setdefault("meta", {})["turn_stats"] = stats
+        # Imported here: this body runs on the chat runner module's globals.
+        from kiro_crew.dashboard.engine_subagent_record import attach_engine_record
+
+        # The turn's engine sub-agents, recorded on the row its footer went on.
+        attach_engine_record(slot, row)
         slot._dirty = True
     except Exception:
         logger.debug(
@@ -454,7 +467,14 @@ def _settle_held(turn, wire: str, *, continued: bool) -> str:
         _give_back_run(state, slot, row, wire, variant_idx)
         _log_given_back(turn, wire, step)
         return ""
-    turn.assistant_text = _open_segment_with(slot, turn.assistant_text, run)
+    pending = turn.assistant_text
+    turn.assistant_text = _open_segment_with(slot, pending, run)
+    if turn._deferred_cut_text:
+        # The run stands in front of the pending text, so it stands in front of
+        # the deferred segment's record too: a compaction terminal keeps the
+        # pending text only while it starts with that record.
+        head = turn.assistant_text[: len(turn.assistant_text) - len(pending)]
+        turn._deferred_cut_text = head + turn._deferred_cut_text
     return wire
 
 
@@ -511,7 +531,10 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
     else:
         row = _flush_segment(state, slot, kept, broadcast=broadcast)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
-    turn.assistant_text = _cleared_segment_text(slot)
+    # This cut saved the segment an earlier cut was deferred over, so the
+    # deferral ends here: a compaction terminal finalizes the pending text only
+    # when it starts with the deferred segment (_on_compaction_status).
+    _reset_segment_text(turn)
 
 
 def _drop_wire_tail(turn) -> bool:
@@ -541,6 +564,8 @@ def _flush_thinking_stream(turn) -> None:
     if wire:
         _ttft_visible.mark(wire)
         state.broadcast_ws("chat_thinking", {"slot": slot.key, "content": wire})
+        note_live_thinking(slot, wire)
+    flush_live_thinking(slot)
 
 
 def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
@@ -610,8 +635,9 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
         # the empty-response branch and requeue the ORIGINAL prompt —
         # re-running its side effects.
         turn._produced_visible_output = True
-    # The flush consumes the raw copy; a blank segment does not.
-    turn.assistant_text = _cleared_segment_text(slot)
+    # The flush consumes the raw copy; a blank segment does not. This cut saved
+    # the segment an earlier cut was deferred over, so the deferral ends here too.
+    _reset_segment_text(turn)
 
 
 def _emit_stale(
@@ -696,14 +722,18 @@ def _turn_full_reply_text(turn: "_ChatTurn") -> tuple[str, str]:
     single segment has not been flushed into the window.
     """
     trailing = turn.assistant_text
-    non_empty = _turn_reply_segments(turn)
-    if not non_empty:
+    segments = _turn_reply_segments(turn)
+    if not segments:
         return trailing, trailing
-    return "\n\n".join(non_empty), non_empty[-1]
+    return "\n\n".join(s for s in segments if s), segments[-1]
 
 
 def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
-    """THIS turn's non-empty reply rows, in window order; ``[]`` when none is named.
+    """THIS turn's reply rows that had text, in window order; ``[]`` when none is named.
+
+    Each row is read through :func:`_mirror_row_text`, so a row that held only a
+    tag is an empty segment. It stays in the list: it is still the turn's newest
+    row, and an earlier row's ``[OPTIONS:]`` ask must not become the final segment.
 
     The row ids and why they come from the snapshot: :func:`_turn_full_reply_text`.
     """
@@ -713,12 +743,26 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
     if not isinstance(mids, list) or not mids:
         return []
     wanted = set(mids)
+    # A saved row names the session's stored copy of each picture. The mirror may
+    # send a picture only from where the agent works, so it reads the paths the
+    # agent wrote; its gates then judge those.
     parts = [
-        row.get("content", "")
+        text_as_written(row_mid(row), row.get("content", ""))
         for row in slot.messages
         if row_mid(row) in wanted and row.get("role") == "assistant"
     ]
-    return [p for p in parts if p]
+    return [_mirror_row_text(p) for p in parts if p]
+
+
+def _mirror_row_text(text: str) -> str:
+    """*text* without kiro-cli's steering acks, then without the control tags ending it.
+
+    The strip is tail-anchored, so it runs on each row before the rows are joined:
+    after the join a mid-turn row's ``<!-- keep-visible -->`` sits mid-body. The ack
+    goes first because kiro-cli writes it after the text it follows, so a tag the
+    ack trails ends the row only once the ack is gone.
+    """
+    return strip_control_comments(strip_steering_acks(text))
 
 
 #: Channel for the bell entry a dying turn raises (notifications/bus.py).
@@ -843,6 +887,8 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
+            # A chat that failed still interrupts under Do Not Disturb.
+            dnd_exempt=True,
         )
         # One stacked bell row per session, not one per death.
         if session_key:

@@ -39,12 +39,20 @@ sessionPath
 sessionSubscribers
 sessionTtl
 
+# KAS engine sub-agent option the host can declare (mcp-apps.md)
+subagentSessions
+
 # kiro-cli and the Kiro agent protocol
 acp_client_name
 afterFileEdit
+authorizationEndpoint
 builder_id_callback_token
+mcpSandboxing
 registryBaseUrl
-triggeringResource
+requestTimeout
+
+# KAS engine MCP OAuth provider (kiro-team/kiro-agent), cited by acp-client.md
+invalidateTokens
 
 # Other agent harnesses' plugin APIs (Codex, openclaw, hermes, grok-build),
 # cited by harness-plugin-mapping.md
@@ -63,6 +71,7 @@ beforeToolCall
 cliCommands
 definePluginEntry
 diffDeclaredSurfaceWidening
+enabledByDefault
 onCapabilities
 onCommands
 onStartup
@@ -95,7 +104,6 @@ thread_history_1
 apiKeyHelper
 initialPermissionMode
 permissionMode
-rate_limit_error
 supportsFastMode
 wslInheritsWindowsSettings
 
@@ -108,7 +116,6 @@ remove_session_if_loaded
 # llama.cpp and whisper.cpp
 has_logits
 init_batch
-kv_unified
 llama_context
 llama_kv_cache
 output_all
@@ -178,11 +185,11 @@ get_spreadsheet
 label_message
 label_thread
 list_drafts
-list_events
 read_file_content
 read_slide_page
 read_slide_page_thumbnail
 redirect_uri_mismatch
+create_label
 search_events
 suggest_time
 toolUser
@@ -236,9 +243,6 @@ PermissionOption
 # The separate KiroCrewApps repository (app-kit-platform.md)
 EditorialAssets
 
-# Browser File System Access API (md-notebook.md)
-showDirectoryPicker
-
 # neonize, the WhatsApp client library (messaging.md)
 build_audio_message
 build_poll_vote_creation
@@ -278,12 +282,6 @@ zero_count
 # Antigravity settings file (onboarding-import.md)
 userSettings
 
-# Prometheus Alertmanager config (ops-mission-control.md)
-webhook_config
-
-# macOS dyld `@loader_path` (pptx-maker.md)
-loader_path
-
 # electron-updater (build/release.md)
 DebUpdater
 RpmUpdater
@@ -302,7 +300,6 @@ ActionBar
 collectFiles
 
 # Kiro CLI (Node) model methods (agent-host-contract.md)
-listModels
 restartModel
 
 # mimocode ACP `_meta` field, seen only in captured frames under
@@ -314,3 +311,24 @@ supportedModels
 
 # mimo fork permission routing (harness-onboarding.md)
 decideAskRouting
+
+# nginx proxy module directive (guides/remote-and-mobile.md)
+proxy_cookie_path
+
+# AWS CLI config file key (security.md)
+web_identity_token_file
+
+# KAS session log tombstone kind (providers.md)
+checkpoint_revert
+
+# KAS session-level turn profiling declaration, `_meta.kiro` (metrics.md)
+automaticTurnProfiling
+
+# The external Crew Tunnel app's package name (dashboard-token-auth.md)
+PdebieKiroCrewTunnelDist
+
+# A2UI web renderer, @a2ui/web_core (guides/a2ui-sample-mcp-server.md)
+MessageProcessor
+
+# Rust toolchain crate (build/desktop-app.md)
+compiler_builtins

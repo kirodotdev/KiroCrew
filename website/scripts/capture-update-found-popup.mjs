@@ -30,6 +30,8 @@ const MODAL_SCENES = [
   { scene: 'required', lang: 'en', theme: 'dark', expect: 'no longer supported' },
   { scene: 'required', lang: 'zh-CN', theme: 'dark', expect: '不再受支持' },
   { scene: 'required-command', lang: 'en', theme: 'dark', expect: 'cli.sh' },
+  { scene: 'required-image', lang: 'en', theme: 'dark', expect: 'docker pull' },
+  { scene: 'required-image', lang: 'en', theme: 'light', expect: 'docker pull' },
 ]
 
 const PILL_SCENES = [
@@ -39,16 +41,29 @@ const PILL_SCENES = [
   { scene: 'pill', lang: 'zh-CN', theme: 'dark', expect: '有可用更新' },
 ]
 
+/** The "update ready" dialog below the minimum version, one scene per dialog
+ *  state. click = the button pressed first, for the two refused requests. */
+const READY_SCENES = [
+  { scene: 'ready', expect: 'Update required' },
+  { scene: 'ready-armed', expect: 'Later' },
+  { scene: 'ready-armed-norestart', expect: 'Later' },
+  { scene: 'ready-noarm', expect: 'Later' },
+  { scene: 'ready-fail', click: 'Install when I quit', expect: 'Ask the agent' },
+  { scene: 'ready-armed-fail', click: 'Restart and install now', expect: 'Ask the agent' },
+  { scene: 'ready-low', expect: 'Update ready' },
+].map(s => ({ ...s, lang: 'en', theme: 'dark' }))
+
 const run = async () => {
   const browser = await chromium.launch()
   let failed = 0
-  const shoot = async ({ scene, lang, theme, expect }, viewport, selector) => {
+  const shoot = async ({ scene, lang, theme, expect, click }, viewport, selector) => {
     const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 })
     const page = await ctx.newPage()
     await page.goto(`${BASE}/capture/update-found-popup.html?scene=${scene}&theme=${theme}&lang=${lang}`)
     let ok = false
     try {
       await page.waitForSelector(selector, { timeout: 8000 })
+      if (click) await page.getByRole('button', { name: click }).click({ timeout: 8000 })
       await page.waitForFunction(
         ([sel, want]) => (document.querySelector(sel)?.textContent || '').includes(want),
         [selector, expect],
@@ -64,7 +79,7 @@ const run = async () => {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${scene}-${lang}-${theme}.png — expect "${expect}"`)
     await ctx.close()
   }
-  for (const s of MODAL_SCENES) await shoot(s, { width: 900, height: 560 }, '[role="dialog"]')
+  for (const s of [...MODAL_SCENES, ...READY_SCENES]) await shoot(s, { width: 900, height: 560 }, '[role="dialog"]')
   for (const s of PILL_SCENES) await shoot(s, { width: 360, height: 56 }, '[data-testid="update-pill"]')
   await browser.close()
   if (failed) process.exit(1)

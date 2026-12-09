@@ -1,11 +1,11 @@
 """The KAS engine's model catalog, read off the ``model`` select it advertises.
 
-Measured on the bundled engine (KAS 0.66.117, run from Kiro Crew's own install
-with no kiro-cli on the host; the frame is
+Measured on the bundled engine (KAS 0.66.117, and again on 0.66.157, run from
+Kiro Crew's own install with no kiro-cli on the host; the frame is
 ``test/fixtures/acp_frames/kas/bundle-session-live.jsonl``): neither the
 ``session/new`` response nor the ``config_option_update`` that follows it carries
-a ``models`` object, and from 0.66.117 the ``model`` select comes only in that
-update, not in the response. The model list is the ``configOptions``
+a ``models`` object. On 0.66.117 and 0.66.127 the ``model`` select came only in
+that update; 0.66.157 sends it in the response as well. The model list is the ``configOptions``
 ``model`` select alone, one option per served model --
 ``{value, name, description, _meta.kiro.{rateMultiplier, rateUnit, hasEffort,
 ...}}`` -- and no option carries a structured context-window field.
@@ -46,9 +46,11 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import model_registry
+from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
 logger = logging.getLogger(__name__)
@@ -66,7 +68,21 @@ _recorded: list[dict[str, Any]] | None = None
 #: read as the recording's request went out: WHICH account the rows are. Under
 #: ``_LOCK`` with the rows, as one state.
 _recorded_identity = ""
+#: The account's hidden models as the engine's connection view last stated them
+#: (``acp.kas_shared_model_picker``), with the vault identity they were read
+#: under; ``None`` until an engine states the row. Under ``_LOCK`` like the rows:
+#: the chat picker reads both together.
+_recorded_hidden: list[str] | None = None
+_recorded_hidden_identity = ""
+#: Receive order of the view the recording came from (:func:`next_hidden_models_seq`),
+#: so a view whose vault read finished late cannot overwrite a newer one.
+_recorded_hidden_seq = 0
+_hidden_models_seq = 0
 _LOCK = threading.Lock()
+#: Told, outside ``_LOCK``, each time the recorded hidden models change, so a
+#: picker that already holds a list reads again (the dashboard registers its
+#: ``models_changed`` broadcast). ``None`` until a consumer registers one.
+_hidden_models_changed: Callable[[], None] | None = None
 
 
 def _clamp(value: object) -> str:
@@ -149,40 +165,44 @@ def catalog_rows_from_session(resp: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-#: :func:`vault_identity`'s default: the machine mode a NEW spawn would get.
-_CONFIGURED: Any = object()
-
-
-def vault_identity(machine: object = _CONFIGURED) -> str:
-    """The vault identity fingerprint now; ``""`` when empty or unreadable.
+def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
+    """The account key of the engine's sign-in now; ``""`` when there is none or it cannot be read.
 
     Blocking (reads the vault); call off the loop. Never raises. The one read
-    both the KAS harness's stamp (``acp/harness/kas.py``, ``SessionExtras.vault_identity``)
-    and the picker's match go through. On a workload-identity host it is the
-    workload's own key, and the vault is not read.
+    both the KAS harness's stamp (:func:`spawn_identity`) and the picker's match go
+    through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
+    gives the vault identity fingerprint; on a workload-identity host it is the
+    workload's own key, and the vault is not read. A pod with no sign-in of its own
+    uses its host socket's key (``pod_host_sign_in.catalog_identity``).
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
     file, first, as the spawn gives machine mode precedence on any host. The
     harness's stamp passes *machine*, the settings its process was started with
     (``None`` for Crew's own sign-in), so a retained engine keeps recording under the
     file it still reads after the configuration changes; the picker leaves it out
-    and matches the configured file.
+    and matches the configured file, or the ``KIRO_API_KEY`` a new chat signs in with.
     """
-    from kiro_crew import workload_identity
-    from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
-
-    if machine is _CONFIGURED:
-        machine = configured_machine_auth()
-    key = getattr(machine, "catalog_identity", "")
-    if isinstance(key, str) and key:
-        return key
-    if workload_identity.active():
-        return workload_identity.catalog_identity()
+    identity = engine_sign_in.engine_sign_in(machine, warn=False).identity
+    if identity:
+        return identity
     # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must not
     # load on the session drivers' import path (see kiro_crew.acp.kas_host_auth).
-    from kiro_crew.auth.bridge import vault_identity_fingerprint
+    from kiro_crew import pod_host_sign_in
 
-    return vault_identity_fingerprint()
+    return pod_host_sign_in.catalog_identity()
+
+
+def spawn_identity(harness: object) -> str:
+    """The account key a request on *harness*'s process goes out under.
+
+    The key the launch handed that process when it signs in with ``KIRO_API_KEY``
+    (``KasHarness.spawn_api_key_identity``), else :func:`vault_identity` under the
+    machine settings of the same launch. Blocking; never raises.
+    """
+    keyed = getattr(harness, "spawn_api_key_identity", "")
+    if isinstance(keyed, str) and keyed:
+        return keyed
+    return vault_identity(getattr(harness, "spawn_machine_auth", None))
 
 
 def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> bool:
@@ -195,6 +215,12 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
     not wipe a catalog a ``session/new`` recorded a moment ago, and neither must
     one whose select names only the session's current model (a KAS
     ``session/load`` from kiro-cli 3.4; ``select_lists_only_its_current_model``).
+    Nor does a select that names ``auto`` alone replace rows recorded for the
+    same account that name a concrete model: an engine whose model list has not
+    landed yet answers ``session/load`` with that one entry (measured on the
+    bundled 0.66.117 behind a slow list call) and sends the full list only in a
+    later ``config_option_update``. On a cold recording, or one for another
+    account, it records as before.
 
     *identity* is the vault fingerprint read as the producing session's request
     went out (``AcpSessionHandle.request_vault_identity``), kept with the rows.
@@ -224,13 +250,31 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                 )
                 return False
             with _LOCK:
-                _recorded = rows
-                _recorded_identity = identity
+                kept = (
+                    not rows_name_a_model(rows)
+                    and _recorded is not None
+                    and _recorded_identity == identity
+                    and rows_name_a_model(_recorded)
+                )
+                if not kept:
+                    _recorded = rows
+                    _recorded_identity = identity
+            if kept:
+                logger.debug(
+                    "KAS model catalog not recorded: an auto-only select does not replace "
+                    "the models recorded for this account"
+                )
+                return False
             logger.debug(
                 "KAS model catalog recorded from the session's model select (%d rows)", len(rows)
             )
             return True
     return False
+
+
+def rows_name_a_model(rows: list[dict[str, Any]]) -> bool:
+    """Whether catalog *rows* name a model besides ``auto`` (see :func:`record_catalog`)."""
+    return any(row.get("model_name") != "auto" for row in rows)
 
 
 def config_options_refuse_auto(config_options: Any) -> bool:
@@ -290,3 +334,76 @@ def recorded_catalog_snapshot(identity: str) -> list[dict[str, Any]] | None:
         if _recorded is None or not identity or identity != _recorded_identity:
             return None
         return [dict(row) for row in _recorded]
+
+
+def next_hidden_models_seq() -> int:
+    """The receive-order stamp for a view about to be recorded.
+
+    Taken on the loop when the view arrives, before the vault read that precedes
+    :func:`record_hidden_models`; a recording stamped lower than the one held is
+    refused, so two views whose reads finish out of order land in receive order.
+    """
+    global _hidden_models_seq
+    with _LOCK:
+        _hidden_models_seq += 1
+        return _hidden_models_seq
+
+
+def record_hidden_models(hidden: list[str] | None, *, identity: object, seq: int = 0) -> bool:
+    """Remember the account's hidden models the engine stated; ``True`` when recorded.
+
+    *hidden* is the ``modelPickerHidden`` row's ids, ``[]`` for an account that hid
+    nothing, or ``None`` for a view that states no row, which records nothing: the
+    chat picker then keeps whatever an earlier view stated. *identity* is the vault
+    fingerprint the engine's request went out under, refused when empty for the same
+    reason :func:`record_catalog` refuses one. *seq* is the view's
+    :func:`next_hidden_models_seq` stamp; a view older than the recorded one is
+    refused, and ``0`` (no stamp) always records.
+    """
+    global _recorded_hidden, _recorded_hidden_identity, _recorded_hidden_seq
+    if hidden is None or not (isinstance(identity, str) and identity):
+        return False
+    with _LOCK:
+        if seq and seq < _recorded_hidden_seq:
+            logger.debug(
+                "KAS account hidden models: view %d is older than recorded %d",
+                seq,
+                _recorded_hidden_seq,
+            )
+            return False
+        changed = _recorded_hidden != list(hidden) or _recorded_hidden_identity != identity
+        _recorded_hidden = list(hidden)
+        _recorded_hidden_identity = identity
+        _recorded_hidden_seq = max(_recorded_hidden_seq, seq)
+    logger.debug("KAS account hidden models recorded (%d ids)", len(hidden))
+    listener = _hidden_models_changed
+    if changed and listener is not None:
+        try:
+            listener()
+        except Exception:  # noqa: BLE001 - a consumer's failure does not unrecord the row
+            logger.debug("hidden-models listener failed", exc_info=True)
+    return True
+
+
+def on_hidden_models_changed(listener: Callable[[], None] | None) -> None:
+    """Register the one consumer told when the recorded hidden models change.
+
+    The dashboard registers its ``models_changed`` broadcast at install, so an
+    open picker reads again when the account hides or shows a model on another
+    client, or when the first read lands after the picker's own. ``None``
+    unregisters.
+    """
+    global _hidden_models_changed
+    _hidden_models_changed = listener
+
+
+def recorded_hidden_models_snapshot(identity: str) -> list[str] | None:
+    """A copy of the account's hidden models, if they were stated for *identity*.
+
+    ``None`` when no engine stated the row for that account (nothing to hide from
+    the account), as :func:`recorded_catalog_snapshot` answers for the rows.
+    """
+    with _LOCK:
+        if _recorded_hidden is None or not identity or identity != _recorded_hidden_identity:
+            return None
+        return list(_recorded_hidden)

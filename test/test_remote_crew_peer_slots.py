@@ -109,6 +109,7 @@ def _manager(
     raises: Exception | None = None,
     interrupt: Exception | None = None,
     interrupt_after: int = -1,
+    restarting: bool = False,
 ):
     """A manager whose ``proxy_request`` is an async CM, as the real one is.
 
@@ -129,7 +130,12 @@ def _manager(
             status, _Content(body, interrupt=interrupt, interrupt_after=interrupt_after)
         )
 
-    return SimpleNamespace(proxy_request=_proxy_request, calls=calls, params=params)
+    return SimpleNamespace(
+        proxy_request=_proxy_request,
+        calls=calls,
+        params=params,
+        restart_in_progress=lambda _instance_id: restarting,
+    )
 
 
 def _state(mgr, slots: dict[str, _ChatSlot] | None = None, registered=("nobita",)):
@@ -185,14 +191,12 @@ class TestRelayArchivesHideNoPeerRow:
                 "running": False,
                 "pending_approval": False,
                 "needs_input": False,
-                "needs_full_chat": False,
             },
             {
                 "key": "peer-chat-9",
                 "running": False,
                 "pending_approval": False,
                 "needs_input": False,
-                "needs_full_chat": False,
                 "row_identity": "nobita:peer-chat-9",
             },
         ]
@@ -287,6 +291,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
             "workspace": "/Users/someone/secret-project",
             "source_links": [{"url": "https://internal.example"}],
             "messages": 42,
+            "needs_full_chat": True,
             "unknown_future_field": "surprise",
             # A citation is forwarded, but only its two keys: a peer cannot ride
             # extra content in on the parent object either.
@@ -303,7 +308,6 @@ class TestPeerTextIsRedactedAndAllowlisted:
             "running",
             "pending_approval",
             "needs_input",
-            "needs_full_chat",
             "last_turn_ts",
             "last_ts",
             "created",
@@ -334,7 +338,6 @@ class TestPeerTextIsRedactedAndAllowlisted:
             "running": True,
             "pending_approval": True,
             "needs_input": True,
-            "needs_full_chat": True,
             "last_turn_ts": "2026-01-01T00:00:00Z",
             "last_ts": "2026-01-01T00:00:01Z",
             "created": "2025-12-31T00:00:00Z",
@@ -490,7 +493,7 @@ class TestPeerTextIsRedactedAndAllowlisted:
 
     @pytest.mark.asyncio
     async def test_a_truthy_non_boolean_raises_no_badge_it_never_claimed(self, monkeypatch):
-        """``running``, ``pending_approval``, ``needs_input`` and ``needs_full_chat`` are coerced.
+        """``running``, ``pending_approval`` and ``needs_input`` are coerced.
 
         Truth-testing would let ``"running": "no"`` spin the activity indicator.
         """
@@ -503,7 +506,6 @@ class TestPeerTextIsRedactedAndAllowlisted:
                         "running": "no",
                         "pending_approval": 1,
                         "needs_input": "yes",
-                        "needs_full_chat": "yes",
                     }
                 ]
             ).encode()
@@ -514,7 +516,6 @@ class TestPeerTextIsRedactedAndAllowlisted:
         assert data[0]["running"] is False
         assert data[0]["pending_approval"] is False
         assert data[0]["needs_input"] is False
-        assert data[0]["needs_full_chat"] is False
 
 
 @pytest.mark.asyncio
@@ -842,6 +843,33 @@ class TestCarrierFailures:
 
         assert resp.status == 502
         assert (await _body(resp))["code"] == "proxy_request_failed"
+
+    async def test_a_crew_this_hub_is_restarting_that_does_not_answer_is_503_restarting(
+        self, monkeypatch
+    ):
+        """The hub's own Update or Restart is not a fault the sidebar should journal.
+
+        Both ways the crew fails to answer get the one code; a refusal during the
+        same window keeps its own.
+        """
+        _enable_instances(monkeypatch)
+        unreachable = ProxyRequestError(
+            "proxy_peer_unreachable", "peer did not answer (ClientOSError)", http_status=502
+        )
+        no_token = ProxyRequestError("proxy_no_credential", "no token", http_status=503)
+        cut = aiohttp.ClientPayloadError()
+        for mgr, expected in (
+            (_manager(raises=unreachable, restarting=True), (503, "proxy_peer_restarting")),
+            (
+                _manager(body=_rows("peer-1"), interrupt=cut, restarting=True),
+                (503, "proxy_peer_restarting"),
+            ),
+            (_manager(raises=unreachable), (502, "proxy_peer_unreachable")),
+            (_manager(raises=no_token, restarting=True), (503, "proxy_no_credential")),
+        ):
+            resp = await hi.api_instances_chat_slots(_request(_state(mgr)))
+
+            assert (resp.status, (await _body(resp))["code"]) == expected
 
     async def test_no_instances_manager_is_a_503(self, monkeypatch):
         """A gateway built without the feature answers "unavailable", not 500."""

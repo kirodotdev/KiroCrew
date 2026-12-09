@@ -32,8 +32,8 @@ def _init_repo(path) -> None:
 def _pin_probe_git(monkeypatch, tmp_path):
     """Resolve the worktree probe's git to a fake under ``tmp_path``.
 
-    ``update_capability._git_toplevel`` finds git through ``trusted_system_bin``
-    (fixed system directories, never PATH) and asks ``rev-parse --show-toplevel``
+    ``update_capability._git_toplevel`` finds git through ``trusted_git_bin``
+    (fixed install directories, never PATH) and asks ``rev-parse --show-toplevel``
     about the install root. Left alone, that is the HOST's git running from the
     test process -- and on a host that keeps git outside those directories the
     probe silently degrades to the on-disk fallback, so which branch a test
@@ -80,9 +80,7 @@ def _pin_probe_git(monkeypatch, tmp_path):
             encoding="utf-8",
         )
         fake.chmod(0o755)
-    monkeypatch.setattr(
-        "kiro_crew.platform.update_capability.trusted_system_bin", lambda _name: str(fake)
-    )
+    monkeypatch.setattr("kiro_crew.platform.update_capability.trusted_git_bin", lambda: str(fake))
     return fake
 
 
@@ -170,50 +168,42 @@ class TestDetectInstallLayout:
         assert layout.kind == "git"
         assert layout.is_git is True
 
-    def test_no_project_dir_falls_to_distribution(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            pytest.param("wheel", id="no_project_dir_falls_to_distribution"),
+            # unstamped builds (no _build_info) report 'source' and stay feed-checkable
+            pytest.param("source", id="source_distribution_treated_as_wheel"),
+        ],
+    )
+    def test_distribution_is_not_git(self, monkeypatch, kind) -> None:
         monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
-        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: "wheel")
+        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: kind)
 
         from kiro_crew.platform.update_layout import detect_install_layout
 
         layout = detect_install_layout()
-        assert layout.kind == "wheel"
+        assert layout.kind == kind
         assert layout.is_git is False
         assert layout.is_externally_managed is False
 
-    def test_dmg_is_externally_managed(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        "kind, guidance",
+        [
+            pytest.param("dmg", "desktop app", id="dmg"),
+            pytest.param("docker", "docker pull", id="docker"),
+        ],
+    )
+    def test_is_externally_managed(self, monkeypatch, kind, guidance) -> None:
         monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
-        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: "dmg")
+        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: kind)
 
         from kiro_crew.platform.update_layout import detect_install_layout
 
         layout = detect_install_layout()
-        assert layout.kind == "dmg"
+        assert layout.kind == kind
         assert layout.is_externally_managed is True
-        assert "desktop app" in layout.guidance.lower()
-
-    def test_docker_is_externally_managed(self, monkeypatch) -> None:
-        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
-        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: "docker")
-
-        from kiro_crew.platform.update_layout import detect_install_layout
-
-        layout = detect_install_layout()
-        assert layout.kind == "docker"
-        assert layout.is_externally_managed is True
-        assert "docker pull" in layout.guidance.lower()
-
-    def test_source_distribution_treated_as_wheel(self, monkeypatch) -> None:
-        """Unstamped builds (no _build_info) report 'source' — still feed-checkable."""
-        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
-        monkeypatch.setattr("kiro_crew.platform.update_layout.distribution", lambda: "source")
-
-        from kiro_crew.platform.update_layout import detect_install_layout
-
-        layout = detect_install_layout()
-        assert layout.kind == "source"
-        assert layout.is_git is False
-        assert layout.is_externally_managed is False
+        assert guidance in layout.guidance.lower()
 
 
 class TestReleaseChannel:
@@ -227,23 +217,22 @@ class TestReleaseChannel:
     side; patch whichever name that module actually uses.
     """
 
-    def test_reads_channel_file(self, monkeypatch, tmp_path) -> None:
-        (tmp_path / "channel").write_text("insider\n")
+    @pytest.mark.parametrize(
+        "content, channel",
+        [
+            pytest.param("insider\n", "insider", id="reads_channel_file"),
+            pytest.param("bogus-channel\n", "stable", id="invalid_channel_falls_to_stable"),
+        ],
+    )
+    def test_channel_file(self, monkeypatch, tmp_path, content, channel) -> None:
+        (tmp_path / "channel").write_text(content)
         monkeypatch.setattr("kiro_crew.platform.update_layout.data_home", lambda: tmp_path)
 
         from kiro_crew.platform.update_layout import release_channel
 
-        assert release_channel() == "insider"
+        assert release_channel() == channel
 
     def test_defaults_to_stable(self, monkeypatch, tmp_path) -> None:
-        monkeypatch.setattr("kiro_crew.platform.update_layout.data_home", lambda: tmp_path)
-
-        from kiro_crew.platform.update_layout import release_channel
-
-        assert release_channel() == "stable"
-
-    def test_invalid_channel_falls_to_stable(self, monkeypatch, tmp_path) -> None:
-        (tmp_path / "channel").write_text("bogus-channel\n")
         monkeypatch.setattr("kiro_crew.platform.update_layout.data_home", lambda: tmp_path)
 
         from kiro_crew.platform.update_layout import release_channel

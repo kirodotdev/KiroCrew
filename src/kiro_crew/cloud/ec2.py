@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from kiro_crew import __version__, code_fingerprint, platform_compat, release_channel
-from kiro_crew.cloud import aws, ec2_failure, github_tag_probe, sizes
+from kiro_crew.cloud import aws, ec2_failure, github_tag_probe, release_dashboard, sizes
 from kiro_crew.deploy import profiles as profiles_mod
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.validation import FieldSpec, ValidationError, validate_field
@@ -682,7 +682,7 @@ def _subnet_egress_kinds(vpc_id: str, profile: str, region: str) -> tuple[dict, 
     return result, dead
 
 
-def release_tag_exists(ref: str, repo: str = "") -> bool:
+def release_tag_exists(ref: str, repo: str = "") -> Optional[bool]:
     """Whether ``repo`` (default: the public repo) carries the tag ``ref``.
 
     One ``git ls-remote --exit-code`` against the remote, with a short timeout,
@@ -701,10 +701,11 @@ def release_tag_exists(ref: str, repo: str = "") -> bool:
     gateway's ``PATH`` can lead with an agent-writable directory, and a shim
     there would run with the gateway's privileges on every packaged launch.
     With no trusted ``git`` the default public repo is asked over HTTPS instead
-    (:func:`github_tag_probe.public_tag_exists`, no spawn); a fork cannot be. Any other
-    way of not getting a definite "yes" (no network, a 128 from the remote, a timeout)
-    answers ``False``: the caller then keeps the template default rather than asking the
-    instance to clone a tag that may not be there, which would fail the boot in the stack.
+    (:func:`github_tag_probe.public_tag_exists`, no spawn); a fork cannot be, and
+    answers ``False``. A definite "no" (exit 2, HTTP 404) answers ``False``; a probe
+    that could not tell (no network, a refused certificate, a 128 from the remote, a
+    timeout) answers ``None``. Neither asks the instance to clone a tag that may not
+    be there, which would fail the boot in the stack.
     """
     git = platform_compat.trusted_git_bin()
     if git is None:
@@ -735,7 +736,7 @@ def release_tag_exists(ref: str, repo: str = "") -> bool:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning("could not probe %s for tag %s: %s", repo or PUBLIC_REPO_URL, ref, exc)
-        return False
+        return None
     if proc.returncode != 0:
         logger.warning(
             "tag %s not found on %s (git ls-remote exit %d)",
@@ -743,7 +744,8 @@ def release_tag_exists(ref: str, repo: str = "") -> bool:
             repo or PUBLIC_REPO_URL,
             proc.returncode,
         )
-        return False
+        # --exit-code makes 2 "the remote has no such ref"; anything else is an error.
+        return False if proc.returncode == 2 else None
     return True
 
 
@@ -759,8 +761,10 @@ def resolve_public_ref(repo: str = "") -> str:
     first) that the remote confirms it has. Returns ``""`` — "let the template
     default stand" — when no tag maps onto the version (a nightly) or the
     remote carries none of them (a fork, a build stamped before its tag was
-    pushed, no network from here); the WARNING says which, and the launch
-    proceeds exactly as it does today.
+    pushed); the WARNING says which, and the launch proceeds. When a probe could
+    not tell (no network, a refused certificate) and no tag was confirmed, raises
+    :class:`aws.AWSError` naming the fix, before anything is created: installing
+    ``main`` there would be a guess the user never made.
     """
     refs = release_channel.release_refs()
     if not refs:
@@ -768,9 +772,21 @@ def resolve_public_ref(repo: str = "") -> str:
             "no release tag maps onto Kiro Crew %s; the instance will run main", __version__
         )
         return ""
+    undecided = False
     for ref in refs:
-        if release_tag_exists(ref, repo):
+        found = release_tag_exists(ref, repo)
+        if found:
             return ref
+        undecided = undecided or found is None
+    if undecided:
+        raise aws.AWSError(
+            # The dashboard's launch job keeps 400 characters of this.
+            f"Could not check GitHub for release tag {' / '.join(refs)}. The launch stopped"
+            " before creating anything: the cloud crew would install main instead, which may"
+            f" not pair with Kiro Crew {__version__}. Let this machine reach api.github.com"
+            " over HTTPS (add your proxy's certificate to the system certificate store, or"
+            " set HTTPS_PROXY), or install git, then launch again."
+        )
     logger.warning(
         "could not confirm release tag %s for this Kiro Crew %s, so the cloud crew will install"
         " the development build from main, which this Kiro Crew may refuse to pair with",
@@ -808,6 +824,8 @@ def build_deploy_argv(
     extra_packages: str = "",
     ssm_kms_key_arn: str = "",
     extra_managed_policy_arns: tuple[str, ...] = (),
+    dashboard_wheel_url: str = "",
+    dashboard_wheel_sha256: str = "",
 ) -> list[str]:
     """Assemble the exact ``aws cloudformation deploy`` argv (also the dry-run output).
 
@@ -822,6 +840,8 @@ def build_deploy_argv(
     and the caller passes the KMS-session boundary ARN; unset, nothing changes.
     ``extra_managed_policy_arns`` (the edition's ``cloud_instance_policy``) fills
     ``ExtraManagedPolicyArns`` only when non-empty, for the same reason.
+    ``dashboard_wheel_url`` / ``dashboard_wheel_sha256`` (``release_dashboard.signed_wheel``)
+    fill ``DashboardWheelUrl`` / ``DashboardWheelSha256`` only when both are set.
     """
     overrides = [
         f"InstanceType={tier.instance_type}",
@@ -851,6 +871,9 @@ def build_deploy_argv(
         overrides.append(f"SsmKmsKeyArn={ssm_kms_key_arn}")
     if extra_managed_policy_arns:
         overrides.append(f"ExtraManagedPolicyArns={','.join(extra_managed_policy_arns)}")
+    if dashboard_wheel_url and dashboard_wheel_sha256:
+        overrides.append(f"DashboardWheelUrl={dashboard_wheel_url}")
+        overrides.append(f"DashboardWheelSha256={dashboard_wheel_sha256}")
     return [
         "cloudformation",
         "deploy",
@@ -916,6 +939,7 @@ def deploy(
     ssm_kms_key_arn: str = "",
     on_network_fallback: Optional[Callable[[str], None]] = None,
     cancelled: Optional[Callable[[], bool]] = None,
+    on_main_fallback: Optional[Callable[[str], None]] = None,
 ) -> DeployResult:
     """Provision (or update) the KiroCrew stack. Idempotent by stack name.
 
@@ -935,6 +959,8 @@ def deploy(
     boundary and no KMS grant, byte-identical to a launch before the flag existed.
     ``on_network_fallback`` is handed to :func:`discover_network`, so a caller can
     show which network a launch with no default VPC picked before the stack exists.
+    ``on_main_fallback`` gets one sentence when the public-repo clone keeps the
+    template's ``main`` because no release tag was confirmed.
     ``cancelled`` is asked before a capacity refusal is retried in another zone,
     and again after the refused stack is deleted: once it answers True, no new
     stack is created and the refusal is raised.
@@ -975,10 +1001,27 @@ def deploy(
     # `main`; pin this build's release tag instead so the instance can talk to
     # this machine. The dry run stays offline (the probe is a network round
     # trip), so its argv shows the ref only when the caller passed one.
+    # The same clone of a confirmed release tag of the public repository takes that
+    # release's signed prebuilt dashboard instead of building it on the instance.
+    dashboard_wheel_url = dashboard_wheel_sha256 = ""
     if not ship_source and not ref and not dry_run:
         ref = resolve_public_ref(repo)
         if ref:
             logger.info("the instance will install release tag %s", ref)
+            if repo in ("", PUBLIC_REPO_URL):
+                dashboard_wheel_url, dashboard_wheel_sha256 = release_dashboard.signed_wheel(
+                    _REF_PROBE_TIMEOUT_SECONDS
+                )
+            if dashboard_wheel_sha256:
+                logger.info("the instance will install the release's signed prebuilt dashboard")
+            else:
+                logger.info("the instance will build the dashboard")
+        elif on_main_fallback is not None:
+            on_main_fallback(
+                f"No release tag of Kiro Crew {__version__} was confirmed, so the cloud crew "
+                "installs the development build from main, which may not pair with this "
+                "Kiro Crew."
+            )
 
     if dry_run:
         # For the dry run we can't hit AWS for the VPC or account id, so show
@@ -1093,6 +1136,8 @@ def deploy(
             extra_packages=extra_packages,
             ssm_kms_key_arn=ssm_kms_key_arn,
             extra_managed_policy_arns=extra_managed_policy_arns,
+            dashboard_wheel_url=dashboard_wheel_url,
+            dashboard_wheel_sha256=dashboard_wheel_sha256,
         )
         # `cloudformation deploy` blocks until the stack settles (WaitCondition gates
         # on the gateway being healthy). "No changes" exits 0 with a message on reuse.
@@ -1172,15 +1217,21 @@ def find_stack(tag: str, profile: str = "", region: str = "") -> Optional[dict[s
         if "does not exist" in err:
             return None
         missing = aws.map_missing_action(err)
+        lead = f"could not query stack {stack_name(tag)}"
+        summary = (
+            f"{lead}: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            if missing
+            else ""
+        )
         cause = err.strip()[:300]
-        if missing:
-            cause = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry — {cause}"
         raise aws.AWSError(
-            f"could not query stack {stack_name(tag)}: {cause}",
+            f"{summary} — {cause}" if summary else f"{lead}: {cause}",
             action="cloudformation:DescribeStacks",
             missing_action=missing,
             returncode=rc,
             stderr=err,
+            summary=summary,
+            detail=err.strip() if summary else "",
         )
     import json
 
@@ -1604,4 +1655,15 @@ def wait_for_delete(tag: str, profile: str = "", region: str = "") -> bool:
         timeout=_DEPLOY_TIMEOUT,
     )
     # `wait` exits 0 when the stack reaches DELETE_COMPLETE (including "not found").
+    return rc == 0
+
+
+def wait_for_create(tag: str, profile: str = "", region: str = "") -> bool:
+    """Block until a stack being created settles. Returns True on CREATE_COMPLETE."""
+    rc, _out, _err = aws.run_aws(
+        ["cloudformation", "wait", "stack-create-complete", "--stack-name", stack_name(tag)],
+        profile,
+        region,
+        timeout=_DEPLOY_TIMEOUT,
+    )
     return rc == 0

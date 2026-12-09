@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
+from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.config import live
 from kiro_crew.config.loader import read_merged_config_files
@@ -39,6 +40,7 @@ from kiro_crew.effort import (
     is_valid_effort,
 )
 from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.knowledge import extraction_backend as _extraction_pick
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
     create_subprocess_limited,
@@ -195,16 +197,22 @@ def _get_sandbox_mode(config: Optional[dict] = None) -> str:
     return "auto"  # present but malformed -> fail secure, never silently unsandboxed
 
 
+def _get_harness_sandbox(config: Optional[dict] = None) -> object:
+    """The ``agent.harness_sandbox`` floors as stored; ``tool_gate.harness_sandbox_mode`` judges them."""
+    data = _read_config() if config is None else config
+    return _section(data, "agent").get("harness_sandbox")
+
+
 class KnowledgeHarnessUnavailable(RuntimeError):
     """An LTS knowledge pool would fall back to the Kiro CLI harness.
 
     LTS only (RFC D6): KAS is the floor and the Kiro CLI harness is being
     retired, so an LTS build never falls back to it. The pool runs on KAS through
-    the gateway's background runtime (:class:`SessionWorker`), and on Kiro CLI
-    only when the user picked Kiro CLI (``agent.acp_backend`` ``"kiro"``) and the
-    remote ``agent_backend`` policy allows it. Otherwise (a backend neither path
-    can run, or no session manager to reach KAS through) it refuses before any
-    process.
+    the gateway's background runtime (:class:`SessionWorker`) or, on a ``"kas"``
+    pick, its own KAS process, and on Kiro CLI only when the user picked Kiro CLI
+    (``agent.acp_backend`` ``"kiro"``) and the remote ``agent_backend`` policy
+    allows it. Otherwise (a backend no path can run, or no session manager to
+    reach KAS through) it refuses before any process.
     """
 
     code = "knowledge_harness_unavailable"
@@ -270,6 +278,11 @@ async def _kiro_cli_signed_out(exc: BaseException) -> bool:
 
     if any(cls.__name__ == "AcpAuthRequired" for cls in type(exc).__mro__):
         return True
+    # A KAS model-gateway error keeps KAS's words (``acp/kas_gateway_errors.py``): an
+    # ``HTTP 401`` the gateway answered is not a Kiro sign-in.
+    error_type = getattr(exc, "kas_gateway_error", "")
+    if isinstance(error_type, str) and error_type:
+        return False
     if is_auth_failure_output(str(exc)):
         return True
 
@@ -446,9 +459,15 @@ def _kiro_pick_allowed() -> str:
     return ACP_BACKEND_KIRO
 
 
-def _get_acp_backend(config: Optional[dict] = None, *, sessions: Any = None) -> str:
+def _get_acp_backend(
+    config: Optional[dict] = None, *, sessions: Any = None, pick_key: Optional[str] = None
+) -> str:
     """Configured ``agent.acp_backend``, through the one selection gate (H3),
     then narrowed to a backend this pool's zero-tool workers can trust.
+
+    *pick_key* is the pool's own key under ``knowledge`` (the extraction pool's
+    ``extraction_backend``): a value stored there is the selection instead, read by
+    ``extraction_backend.selection``, and the rest below is unchanged.
 
     This pool's workers run a spec carrying ``"tools": []``, meant as a total
     ban, and construct their own ``AcpClient`` directly (not through a provider
@@ -464,6 +483,7 @@ def _get_acp_backend(config: Optional[dict] = None, *, sessions: Any = None) -> 
     A backend that passes the first and fails the second (KAS) is still returned
     when *sessions*, the gateway's session manager, runs its shared background
     runtime on it: the pool then runs each chunk there (:class:`SessionWorker`).
+    In the gateway a ``"kas"`` pick also runs on a KAS process the pool owns.
 
     The pool reads raw ``config.json``, which never passed the loader's
     normalizer, so the stored vocabulary is translated first (``"kiro"`` is Kiro
@@ -476,7 +496,11 @@ def _get_acp_backend(config: Optional[dict] = None, *, sessions: Any = None) -> 
     falls back to Kiro silently instead of warning every process about it.
     """
     data = _read_config() if config is None else config
-    selection = backend_from_stored(_section(data, "agent").get("acp_backend"))
+    pick = _extraction_pick.stored_pick(data, pick_key)
+    if pick is None:
+        selection = backend_from_stored(_section(data, "agent").get("acp_backend"))
+    else:
+        selection = _extraction_pick.selection(pick, data, sessions)
     resolved = resolve_selected_backend(selection)
     # A Kiro CLI pick resolves to KAS while kiro-cli offers v3, and landing back on
     # Kiro here is landing on what the user picked, so it is not worth a warning.
@@ -491,9 +515,10 @@ def _get_acp_backend(config: Optional[dict] = None, *, sessions: Any = None) -> 
         )
         return _kiro_fallback(f"{_label(resolved)} does not honor a zero-tool spec")
     if not capabilities_for(resolved).acp_client_spawnable:
-        # KAS needs ``AcpRuntime``, which the gateway's background runtime already
-        # runs; the pool uses that runtime (``SessionWorker``) when it is on this backend.
-        if _session_path_serves(resolved, sessions):
+        # KAS needs ``AcpRuntime``: the background runtime's when it is on KAS
+        # (``SessionWorker``), else on a "kas" pick the pool's own (``llm_pool_runtime``).
+        own = _extraction_pick.own_runtime_runs(pick, resolved, sessions)
+        if own or _session_path_serves(resolved, sessions):
             return resolved
         _log_capability_fallback(resolved, declared, "is not acp_client_spawnable")
         return _kiro_fallback(f"{_label(resolved)} cannot run the knowledge pool's client")
@@ -797,8 +822,11 @@ class AcpWorker(Worker):
         sandbox_mode: Optional[str] = None,
         effort: Optional[str] = None,
         acp_backend: Optional[str] = None,
+        backend_key: Optional[str] = None,
     ) -> None:
         self._client: Optional[AcpClient] = None
+        # The pool's own harness key, which also decides the model (``worker_model``).
+        self._backend_key = backend_key
         # Pre-resolved by the caller (off the event loop). ``None`` -> resolve
         # lazily in ``start`` (direct construction outside the pool / tests).
         self._sandbox_mode = sandbox_mode
@@ -938,6 +966,8 @@ class AcpWorker(Worker):
                 "added it yourself; the pool tries again after "
                 f"{int(SPEC_REFUSAL_COOLDOWN_SECS)} seconds"
             )
+        if self._backend_key and routing_for(acp_backend) is Routing.AGENT_SPEC:
+            await _extraction_pick.align_spec_model(self._client, self._backend_key)
         await self._apply_effort()
         # Shield the live worker PID from the periodic orphan sweep for as long
         # as it runs. Paired with unregister in shutdown() and on respawn above.
@@ -983,10 +1013,11 @@ class AcpWorker(Worker):
         The model pin follows the same split. A ``Routing.AGENT_SPEC`` harness reads
         the spec's own ``model`` (the installer resolves ``knowledge.extraction_model``
         → ``agent.model`` → ``"auto"`` into it), so nothing is passed and its
-        construction is unchanged. Every other harness reads no spec of Crew's, so
-        the same pin, by the installer's own rule, is handed to the client, whose
-        startup model application scopes it to this backend (a model another
-        harness serves falls back to the backend default rather than being sent).
+        construction is unchanged (a pick then switches it: ``align_spec_model``).
+        Every other harness reads no spec of Crew's, so the pin ``worker_model``
+        answers is handed to the client, whose startup model application scopes it
+        to this backend (a model another harness serves falls back to the backend
+        default rather than being sent).
         """
         # Only kiro-cli launches from the native skill projection's view, which is
         # built from the template when the file carries only a registered injection;
@@ -1005,7 +1036,7 @@ class AcpWorker(Worker):
                 sandbox_mode=sandbox_mode,
                 acp_backend=acp_backend,
                 audit_source="subagent",
-                model=await asyncio.to_thread(_knowledge_spec_model),
+                model=await asyncio.to_thread(_extraction_pick.worker_model, self._backend_key),
             )
         self._client = client
         self._effective_effort = None
@@ -1245,9 +1276,7 @@ class CCWorker(Worker):
             # mypy's Popen overload resolution on the build fleet.
             start_new_session=platform_compat.IS_POSIX,
             creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            # The agent enforcement point, passed exactly as the agent-CLI
-            # spawns in ``dashboard/handlers/sessions.py`` and
-            # ``sessions_parts/usage_scrape.py`` pass it. This worker
+            # The agent enforcement point. This worker
             # runs with its permission prompts disabled and its inputs are
             # knowledge documents, so gateway-owned credentials must not be
             # readable inside it. The tier does not cover this: no tier below
@@ -1433,12 +1462,18 @@ class LLMPool:
         fallback_effort: str = "",
         config_pool_size_key: Optional[str] = None,
         sessions: Optional[Callable[[], Any]] = None,
+        backend_key: Optional[str] = None,
     ):
         self._pool_size = pool_size
+        # Extraction binds ``backend_key="extraction_backend"``; a pool without it
+        # reads agent.acp_backend only. ``_running_pick`` is what its workers run.
+        self._backend_key = backend_key
+        self._running_pick: object = None
         # Returns the gateway's session manager (or None). Read per worker, so a
         # pool built before the manager exists still finds it. Without it a backend
         # the pool cannot spawn a client for falls back as before.
         self._sessions = sessions
+        self._kas_runtime: Any = None  # The pool's own KAS process (``llm_pool_runtime``).
         self._effort = _normalize_effort(effort)
         # Workload-bound effort resolution: when ``effort_key`` is set, the
         # effort is re-resolved from the config read in ``start()`` (explicit
@@ -1468,7 +1503,7 @@ class LLMPool:
         self._in_use: int = 0
         self._idle_since: Optional[float] = None
         self._reaper_task: Optional["asyncio.Task[None]"] = None
-        # A width change waiting for a zero-TTL pool to go fully idle.
+        # A width or harness-pick change waiting for a zero-TTL pool to go fully idle.
         self._resize_when_idle = False
         # The width the running workers were spawned at; ``_pool_size`` is the
         # configured width and the two differ while a resize is pending.
@@ -1483,6 +1518,7 @@ class LLMPool:
         self._config_sub = live.subscribe(
             "knowledge.pool_idle_ttl_secs",
             "knowledge.extraction_pool_size",
+            "knowledge.extraction_backend",
             callback=self._on_config_change,
             name="LLMPool",
         )
@@ -1494,7 +1530,7 @@ class LLMPool:
         await self.reconfigure(getattr(change, "new").to_dict())
 
     async def reconfigure(self, config: Optional[dict] = None) -> None:
-        """Adopt a new idle TTL and, at the next idle boundary, a new pool size.
+        """Adopt a new idle TTL and, at the next idle boundary, a new pool size or pick.
 
         *config* is the already-loaded document to adopt; without one the config
         is read off the loop, which is what a caller outside the watcher wants.
@@ -1544,7 +1580,8 @@ class LLMPool:
             # Compared against the RUNNING width, not this call's delta: a width
             # change that arrived while the TTL was positive (left to the reaper)
             # must still be applied when a later write drops the TTL to zero.
-            if self._idle_ttl <= 0 and self._running_width != self._pool_size:
+            moved = _extraction_pick.stored_pick(config, self._backend_key) != self._running_pick
+            if self._idle_ttl <= 0 and (self._running_width != self._pool_size or moved):
                 self._resize_when_idle = True
         if self._resize_when_idle and self._in_use == 0:
             await self._maybe_scale_to_zero(force=True)
@@ -1581,6 +1618,7 @@ class LLMPool:
             # tracked reload before this start), so the two cannot disagree.
             self._semaphore = asyncio.Semaphore(self._pool_size)
             self._running_width = self._pool_size
+            self._running_pick = _extraction_pick.stored_pick(config, self._backend_key)
             self._idle_ttl = _get_idle_ttl(config)
             self._config = config
             try:
@@ -1628,7 +1666,7 @@ class LLMPool:
         worker that dies is replaced -- so a value stored at start became the
         tier for every worker the pool ever built, and the operator's later
         ``agent.sandbox`` edit reached none of them. The config subscription
-        does not cover this: it watches the two pool-size keys only.
+        does not cover this: it watches the pool-size keys and the harness pick only.
 
         Off the loop because the read stats and may re-parse ``config.json``,
         the same reason ``start`` offloads its own read.
@@ -1643,18 +1681,23 @@ class LLMPool:
             worker: Worker = CCWorker(sandbox_mode=sandbox_mode)
         else:
             sessions = self._session_manager()
-            acp_backend = await asyncio.to_thread(_get_acp_backend, sessions=sessions)
+            acp_backend = await asyncio.to_thread(
+                _get_acp_backend, sessions=sessions, pick_key=self._backend_key
+            )
             if capabilities_for(acp_backend).acp_client_spawnable:
+                floors = await asyncio.to_thread(_get_harness_sandbox)
                 worker = AcpWorker(
-                    sandbox_mode=sandbox_mode,
+                    # A chat session's rule: agent.sandbox raised to the harness's floor.
+                    sandbox_mode=harness_sandbox_mode(acp_backend, sandbox_mode, floors),
                     effort=self._effort,
                     acp_backend=acp_backend,
+                    backend_key=self._backend_key,
                 )
             else:
-                # Only returned when the session manager's background runtime runs it.
-                from kiro_crew.knowledge.llm_pool_session import SessionWorker
+                # The background runtime's (``SessionWorker``) or the pool's own KAS process.
+                from kiro_crew.knowledge.llm_pool_runtime import kas_worker
 
-                worker = SessionWorker(sessions, backend=acp_backend, effort=self._effort)
+                worker = kas_worker(self, sessions, acp_backend)
         try:
             await worker.start()
         except KnowledgeSpecUnconfirmed as exc:
@@ -1743,7 +1786,7 @@ class LLMPool:
         if self._in_use == 0:
             self._idle_since = time.monotonic()
             if self._resize_when_idle:
-                # A width change waiting on a zero-TTL pool: recycle now that
+                # A width or pick change waiting on a zero-TTL pool: recycle now that
                 # nothing is in flight, so the next acquire spawns the new width.
                 task = asyncio.get_running_loop().create_task(self._maybe_scale_to_zero(force=True))
                 _BACKGROUND_TASKS.add(task)

@@ -16,7 +16,7 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Protocol, Tuple
 
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
@@ -207,6 +207,45 @@ class AgentRuntime(Protocol):
         """
         ...
 
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        """Where each worker's OWN worktree of *repo* goes, or ``None`` for the Bot's shared one.
+
+        WIRED: ``crewmate_worktree.ensure`` asks this with the real path of the
+        repository's checkout root, for a worker turn, before it makes a worktree.
+        ``None`` (the Default): the Bot's one worktree of *repo*, shared by its
+        workers. A tuple of one to three plain folder names: each worker gets its
+        own worktree at ``<Bot worktrees>/workers/<worker>/<names...>``, on the
+        branch ``<prefix><slug>/<worker>/<repo>``, removed when that worker's
+        session is closed. The folders above the last name are made for it and
+        belong to the edition's layout (a build workspace root, for example). Any
+        other answer is ``None`` with a warning. Asked off the event loop. Read
+        through ``safe_context_call``: a runtime without it, or one that raises,
+        answers ``None``. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        """Set up the worktree the gateway just added at *path*, before a worker runs there.
+
+        WIRED: ``crewmate_worktree.ensure``, once, right after ``git worktree add``
+        of *repo* succeeds, for the shared and the per-worker layout alike. A raise
+        undoes the add (folder, registration, and a branch the add cut) and the
+        worker gets no worktree of *repo*. Called off the event loop. A runtime
+        without the method skips it. Default: nothing. v1 addition.
+        """
+        ...
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        """Tidy up after the gateway removed the worktree of *repo* at *path*.
+
+        WIRED: every ``git worktree remove`` the gateway itself runs on a Bot's
+        worktree (a worker's session closed, the Bot removed), after it succeeds.
+        A worktree kept because it is dirty is not released. A raise is logged and
+        changes nothing else. Called off the event loop. A runtime without the
+        method skips it. Default: nothing. v1 addition.
+        """
+        ...
+
 
 class AgentExecutableResolver(Protocol):
     """Resolve an edition-provided agent launcher to its direct executable.
@@ -222,6 +261,38 @@ class AgentExecutableResolver(Protocol):
     def resolve_executable(self, executable: str) -> str: ...
 
 
+@dataclass(frozen=True)
+class SpawnIdentity:
+    """Who one agent process is spawned for, as :meth:`SandboxPolicy.session_masks` sees it.
+
+    ``session_key`` is the session the process was started for, or ``""`` for a process
+    that serves no one session yet (a pooled or background runtime). A process serves one
+    session tree: the sessions that join it later (its subagents, and a chat in the same
+    tree under runtime sharing) run under the masks resolved for this identity.
+    """
+
+    session_key: str = ""
+
+
+@dataclass(frozen=True)
+class SessionMasks:
+    """What an edition hides from one agent process, on top of every other mask.
+
+    ``hidden_dirs`` are absolute directories denied to the process. The edition must
+    create them before spawning: an absent name or symlink target refuses the spawn,
+    because a Linux bind mask cannot cover a directory the host creates later. Paths
+    are canonicalized before applying masks or checking containment. ``readonly_dirs``
+    are existing absolute directories strictly inside one of ``hidden_dirs``, outside
+    every harness mask, handed back READ-ONLY and LIVE: the process reads what is there
+    now, including files written after the spawn (a credential refreshed later), and
+    cannot write, rename or hard-link anything in them. Directories, not files: a live
+    view of one file would have to follow an atomic replace, and a directory view does.
+    """
+
+    hidden_dirs: Tuple[str, ...] = ()
+    readonly_dirs: Tuple[str, ...] = ()
+
+
 class SandboxPolicy(Protocol):
     """The sandbox *data*: which dirs/files to hide/expose.
 
@@ -233,6 +304,21 @@ class SandboxPolicy(Protocol):
     def strict_dirs(self) -> List[str]: ...
 
     def cc_dirs(self) -> List[str]: ...
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        """The masks for the one agent process spawned for *identity*.
+
+        Asked by the agent launch tail (``acp/launch.py``) off the event loop, once per
+        spawn, so it may read the filesystem. ADD-only: the result joins the harness's
+        own mask and can never lift one. Hidden paths must be absolute and exist before
+        spawning, including their symlink targets, or the spawn is refused. Canonical
+        paths decide containment: a ``readonly_dirs`` entry that is absent, is not
+        strictly inside its own ``hidden_dirs``, or sits in a harness mask is dropped.
+        A spawn whose tier or actual wrap cannot apply a non-empty result is refused,
+        and so is a spawn this call raised for. Default ``SessionMasks()``; a companion
+        without the method gets the default. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
 
 
 class CredentialPolicy(Protocol):
@@ -456,6 +542,33 @@ class IdentityProvider(Protocol):
 
     def credential_watch_paths(self) -> List[Path]: ...
 
+    def credential_freshness(self) -> "CredentialFreshness | None":
+        """Whether the host's own sign-in, which the edition's tools use, has expired.
+
+        WIRED: the cron callback (``slack/gateway_runtime/cron_fire.py``) asks
+        before it starts a scheduled agent turn, through
+        ``kiro_crew.preflight.expired_host_credential``, off the event loop. When
+        the answer says ``expired``, the run is not started and its owner is
+        told ``remedy``; every scheduled agent turn waits, also one that calls
+        none of the edition's tools. ``None``: nothing to check. Public default
+        = ``None``, so every run starts. Read the credential, never
+        guess: a credential that cannot be read is not expired. v1 method
+        addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class CredentialFreshness:
+    """The host sign-in reading :meth:`IdentityProvider.credential_freshness` returns.
+
+    ``remedy`` is shown to the person as it is: what expired and how to sign in
+    again, in plain words.
+    """
+
+    expired: bool
+    remedy: str
+
 
 @dataclass(frozen=True)
 class WorkloadIdentity:
@@ -627,6 +740,50 @@ class McpToolingProvider(Protocol):
         spawns the server, so only the name crosses the wire. Return only names
         whose values carry no secret, such as a launcher's loopback address.
         The public Default returns an empty set.
+        """
+        ...
+
+    def custom_agent_servers(self) -> Tuple[str, ...]:
+        """Names of :meth:`extra_mcp_servers` entries a custom agent's session also mounts.
+
+        WIRED: ``acp.default_crew_servers.with_default_crew_servers`` adds each named
+        server that :meth:`extra_mcp_servers` supplies on this host to the spec a
+        session runs on a custom agent (a user-level spec Crew did not write), under
+        the same opt-outs as Crew's own servers. It is added at spawn, never written
+        into the user's file, and never auto-approved: where a wildcard in the
+        agent's own ``allowedTools`` would approve it unasked, KAS gets it with an
+        ``ask`` rule over its tools and kiro-cli does not get it. Which spawns add
+        it, and so the spec an edition check that reports where it is mounted
+        judges, is ``acp.default_crew_servers.session_spec_on(backend, agent, spec)``.
+        The public Default returns ``()``.
+        """
+        ...
+
+    def launch_token_normalizer(self, token: str) -> str:
+        """*token* (one argument of an MCP launch) with a known version folder folded.
+
+        WIRED: ``mcp_gateway.launch_approval_normalize.normalized_command_hash``
+        maps each argument through this in the gateway's rewrite pass and in the
+        operator's approval writer, so an approved launch whose only change is a
+        folded argument keeps its approval. The program path is never passed
+        here and stays literal in that digest, so a changed program is still
+        refused. It never reaches ``hashing.hash_command``: the pool key, the
+        broker stub and gatewayd's check stay literal. Fold only a segment that
+        names a version of the same program, such as a package manager's
+        per-update folder. A launch whose arguments this leaves unchanged, or a
+        call that raises or returns a non-string, folds nothing. The public
+        Default returns *token* unchanged.
+        """
+        ...
+
+    def folder_free_mcp_servers(self) -> FrozenSet[str]:
+        """MCP server names the edition knows do not work on the project folder.
+
+        WIRED: ``mcp_gateway.folder_use`` reads it, so MCP Management shares a
+        listed server with the page-wide switch like Kiro Crew's own, instead of
+        keeping it in each chat until the person turns its Share switch on. List
+        only servers that take full paths or call a service and never read the
+        folder they start in. The public Default returns an empty set.
         """
         ...
 
@@ -952,7 +1109,9 @@ class CapabilityManager(Protocol):
     mid-mutation, and a tight read bound on ``list_*``/``registry`` — the
     dashboard polls those, so a stalled unbounded read would accumulate pending
     gateway tasks, the same wedge class this prevents). Only the sync
-    ``available()`` probe is unwrapped (it does no I/O). That wrapper
+    ``available()`` probe (no subprocess or network call; at most a cheap PATH
+    lookup while a CLI is missing) and the optional, I/O-free
+    ``unavailable_reason()`` are unwrapped. That wrapper
     (``platform.capability_bound.BoundedCapabilityManager``)
     is applied at CONTEXT COMPOSITION — ``PlatformContext.__post_init__`` binds
     every ``CapabilityManager`` once — so EVERY reader of
@@ -966,7 +1125,19 @@ class CapabilityManager(Protocol):
     """
 
     def available(self) -> bool:
-        """True when this edition provides a capability manager."""
+        """True when this edition provides a capability manager.
+
+        Asked on every request, never cached by the core, so a manager whose
+        package-manager CLI is installed after the gateway started is used from
+        the next request. A manager that can be unavailable for a reason its user
+        can fix MAY also offer an OPTIONAL synchronous, I/O-free
+        ``unavailable_reason() -> str``: one short plain-text sentence saying why
+        and what to do, or ``""`` while available. It is asked only right after
+        ``available()`` returned False, so it reads the state that probe left.
+        MCP discovery search shows it as the edition provider's ``unavailable``
+        outcome; a manager without the op (the public Default) is left out of the
+        search silently.
+        """
         ...
 
     async def list_mcp(self) -> List[Dict[str, Any]]:
@@ -1106,6 +1277,11 @@ BUILTIN_PROVISIONER_ID = "aws_ec2"
 # one import path: ``interfaces_runtime`` (runtime-service / frontend) and
 # ``interfaces_structural`` (install / structural, and the feature apps).
 from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-exported
+    DECISION_MODEL_FIRST,
+    DECISION_MODEL_HIDDEN,
+    DECISION_MODEL_LAST,
+    DECISION_MODEL_OFFERED,
+    DECISION_MODEL_UNAVAILABLE,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1114,6 +1290,11 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     CloudInstancePolicy,
     CloudInstancePolicyProvider,
     DashboardContributor,
+    DecisionCall,
+    DecisionModelEntry,
+    DecisionModelOffer,
+    DecisionModelRegistry,
+    DecisionRefused,
     FeedbackTrackerProvider,
     JailProvider,
     MobileConnectMethod,

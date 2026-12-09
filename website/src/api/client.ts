@@ -26,11 +26,13 @@ import {
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
+import { announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
 import { withDeadline } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
-import { isDeadlineError, queryClient, invalidateAcrossQueryClients } from './queryClient'
+import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
+import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import { createElement } from 'react'
@@ -38,6 +40,7 @@ import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
+import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
@@ -90,10 +93,10 @@ export type {
 import { createBrowserHarnessEndpoints } from './client/browserHarness'
 import { createDecisionsEndpoints } from './client/decisions'
 import { createMessagingEndpoints } from './client/messaging'
-import { createAutoResearchEndpoints } from './client/autoResearch'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
 export type { WakaTimeStatsEntry, WakaTimeStats, WakaTimeOauthStatus } from './client/telemetry'
@@ -113,6 +116,9 @@ export type {
   KasLoginSources,
   KasLoginDeviceSession,
   KasLoginPollResult,
+  KasLoginRefusal,
+  KasLoginProfile,
+  KasLoginProfileChoice,
   KasLoginLoopbackSession,
   AgentImportCategory,
   AgentImportSource,
@@ -143,6 +149,7 @@ export type {
   GovernancePolicyData,
   PostureItem,
   PostureControl,
+  SandboxPosture,
   SecurityPostureData,
   TrustedAppsData,
   TrustedAppsRevokeResult,
@@ -166,6 +173,7 @@ export type {
   TailnetMobileMutation,
   MobileConnectMethodsData,
   TailnetMobileConfigure,
+  TailnetMobileOverride,
   TailnetMobileQr,
 } from './client/remoteAccess'
 export type {
@@ -202,6 +210,7 @@ export type {
 export type { MemoryCarveQuery, MemoryCarveResult, RecurringFailure } from './client/memory'
 export { SEARCH_MIN_CHARS } from './client/sessions'
 export type { ArchiveEntry, MessageSearchHit, MessageSearchParams, MessageSearchResponse, MessageSearchResult } from './client/sessions'
+export type { ChatHistoryAroundResponse, ChatHistoryCountsResponse, ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams, ChatHistorySearchResponse } from './client/chat'
 export type {
   McpShareReason,
   McpShareRecommendation,
@@ -214,9 +223,13 @@ export type {
   CrewmateExportChoices,
   CrewmateExportPreview,
   MemberRosterRow,
+  MemberHeldLimit,
   MemberActivityEntry,
   MemberGoals,
   MemberGoal,
+  MemberUsage,
+  MemberUsageAnswer,
+  UsagePeriod,
   GoalKeyResult,
   GoalSchedules,
   GoalReport,
@@ -271,6 +284,10 @@ export type {
   ComputerUsePermissions,
   ComputerUseConfigData,
   ComputerUseConfigSave,
+  ComputerUseSetupAction,
+  ComputerUseSetupDoc,
+  ComputerUseSetupState,
+  ComputerUseSetupStep,
 } from './client/browserAndComputerUse'
 export type {
   DecisionsConsentData,
@@ -339,8 +356,8 @@ export function isAuthBannerShown(): boolean {
  * Two events, and the difference is load-bearing. `mc-auth-cleared` means
  * only THE BANNER IS GONE, which includes the reader dismissing it with its
  * X while the session is still broken. `mc-auth-recovered` means
- * AUTHENTICATION WORKS AGAIN, and is emitted from `removeAuthBanner` alone --
- * every one of whose callers is gated on a 2xx or on an accepted token
+ * AUTHENTICATION WORKS AGAIN, and is emitted from `removeAuthBanner` and the
+ * desktop sign-in recovery alone -- each gated on a 2xx or on an accepted token
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
@@ -366,6 +383,7 @@ export function removeAuthBanner(): void {
   // A 2xx means auth works again — clear the terminal-refresh latch so a later
   // lapse retries silently instead of going straight to the banner.
   _silentRefreshExhausted = false
+  rearmDesktopSignIn()
   // The stale-owner banner is exempt from the 2xx self-dismissal: that session
   // still authenticates for everything the owner gate does not front, so a
   // success proves nothing about the stale-subject denial.
@@ -437,10 +455,12 @@ export function __resetAuthRecoveryStateForTests(): void {
   _staleOwnerBanner = false
   callerMayHaveChanged()
   __resetRefreshOnceForTests()
+  __resetDesktopSignInForTests()
   if (typeof document !== 'undefined') {
     document.getElementById('mc-session-expired')?.remove()
   }
 }
+registerModuleStateReset(__resetAuthRecoveryStateForTests)
 
 /**
  * Exchange a pasted token for a session cookie WITHOUT leaving the page.
@@ -480,12 +500,16 @@ export function __resetAuthRecoveryStateForTests(): void {
  * still denied; resolving an owner denial needs both. A gateway that predates
  * either field leaves it false, which keeps the prompt up rather than dismissing
  * one it cannot vouch for.
+ *
+ * `code` is the refusal body's machine-readable code on a non-2xx, `''` when the
+ * body is not JSON or carries none.
  */
 type PasteExchange = {
   reached: boolean
   ok: boolean
   tokenAccepted: boolean
   ownerOk: boolean
+  code?: string
 }
 
 const EXCHANGE_UNREACHABLE: PasteExchange = {
@@ -495,12 +519,16 @@ const EXCHANGE_UNREACHABLE: PasteExchange = {
   ownerOk: false,
 }
 
-async function exchangePastedToken(token: string): Promise<PasteExchange> {
+export async function exchangePastedToken(token: string): Promise<PasteExchange> {
   try {
     const r = await fetch('/api/auth/me?token=' + encodeURIComponent(token), {
       credentials: 'include',
     })
-    if (!r.ok) return { reached: true, ok: false, tokenAccepted: false, ownerOk: false }
+    if (!r.ok) {
+      const body = (await r.json().catch(() => null)) as { code?: unknown } | null
+      const code = typeof body?.code === 'string' ? body.code : ''
+      return { reached: true, ok: false, tokenAccepted: false, ownerOk: false, code }
+    }
     try {
       const body = (await r.json()) as
         | { token_accepted?: unknown; owner_ok?: unknown }
@@ -606,7 +634,7 @@ function showSessionExpiredBanner(lead?: string): void {
     // Drop the previous attempt's refusal now, so the next one is visibly a
     // new answer rather than text that was already on screen.
     failure.textContent = ''
-    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk }) => {
+    exchange = exchangePastedToken(t).then(({ reached, ok, tokenAccepted, ownerOk, code }) => {
       input.disabled = false
       if (!reached) {
         // The request never got an answer, so nothing judged the token. Saying
@@ -617,7 +645,10 @@ function showSessionExpiredBanner(lead?: string): void {
         return
       }
       if (!ok) {
-        failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
+        // A link this gateway cannot verify may belong to another Kiro Crew this
+        // address reaches, which minting another link here cannot fix.
+        if (code === 'invalid_signature') showNotVerifiedHere(failure)
+        else failure.textContent = signInSentence(i18nT('api.client.token_not_accepted'))
         input.focus()
         return
       }
@@ -651,32 +682,13 @@ function showSessionExpiredBanner(lead?: string): void {
       // terminal-refresh latch, so a LATER lapse in this document retries the
       // silent path instead of going straight back to the banner.
       removeAuthBanner()
-      // Only queries that failed AND are holding nothing get refetched.
-      //
-      // `status === 'error'` alone is not enough, and the earlier version of
-      // this comment was wrong to say an error-state query has no data to sync
-      // from. React Query KEEPS the last successful `data` when a later
-      // refetch fails: measured against `@tanstack/query-core`, a query that
-      // succeeds and then fails a refetch reports `status: 'error'` with its
-      // `data` still defined and unchanged. Refetching one of those
-      // re-delivers data to whatever watches it, and
-      // `McpCustomServerModal`'s effect runs
-      // `setText(JSON.stringify(specQuery.data.spec, ...))` on every change of
-      // `specQuery.data` -- so an unsaved spec draft would be silently
-      // overwritten by the server's copy. A no-argument
-      // `invalidateQueries()` does that to every panel at once, which is the
-      // wider version of the same bug.
-      //
-      // `data === undefined` narrows it to queries that never carried a
-      // successful value: exactly the ones the lapse broke, and the only ones
-      // with nothing to overwrite a draft with. The token may name another
-      // caller, so the refusals kept for the old one go first, here and in
-      // every other tab that shares the cookie.
+      // Only queries that failed AND are holding nothing get refetched; why the
+      // `data` half matters is on `refetchQueriesThatNeverLoaded`. The token may
+      // name another caller, so the refusals kept for the old one go first, here
+      // and in every other tab that shares the cookie.
       callerMayHaveChanged()
       callerChanged?.postMessage(null)
-      invalidateAcrossQueryClients({
-        predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
-      })
+      refetchQueriesThatNeverLoaded()
     }).finally(() => {
       exchange = null
     })
@@ -766,12 +778,14 @@ function showSessionExpiredBanner(lead?: string): void {
   dismiss.addEventListener('click', () => {
     el.remove()
     _sessionExpiredShown = false
+    rearmDesktopSignIn()
     _staleOwnerBanner = false
     _emitAuthEvent('mc-auth-cleared')
   })
   el.append(dismiss)
   document.body.prepend(el)
-  requestAnimationFrame(() => input.focus())
+  // A banner a 2xx or the dismiss removed before this frame takes no focus.
+  requestAnimationFrame(() => { if (input.isConnected) input.focus() })
 }
 
 /**
@@ -859,11 +873,11 @@ export function checkSessionExpired(r: Response): Response {
     if (!_silentRefreshExhausted) {
       void attemptSilentRefresh().then((ok) => {
         if (ok) removeAuthBanner()
-        else if (_silentRefreshExhausted) showSessionExpiredBanner()
+        else if (_silentRefreshExhausted) signInOrElse(showSessionExpiredBanner)
       })
       return r
     }
-    showSessionExpiredBanner()
+    signInOrElse(showSessionExpiredBanner)
   }
   return r
 }
@@ -906,6 +920,8 @@ function handleStaleOwnerSession(): void {
 // it supplies the prompt those detections raise. Re-exported so consumers of
 // the blessed transport can reference the wire contract from one place.
 installStaleOwnerHandler(handleStaleOwnerSession)
+// An accepted desktop sign-in does what an accepted paste does, minus the banner it never raised.
+installDesktopSignInRecovery(() => { callerMayHaveChanged(); callerChanged?.postMessage(null); refetchQueriesThatNeverLoaded(); _emitAuthEvent('mc-auth-recovered') })
 installSessionExpiryHandler(checkSessionExpired)
 export { STALE_OWNER_SESSION_CODE }
 
@@ -1055,8 +1071,6 @@ export interface SessionEnvironmentProfile {
   workdir: string
   /** Template name, what tells two profiles apart; older gateways omit it. */
   template?: string
-  /** Kiro Cloud profiles only: the repositories its cloud sandbox opens. */
-  repositories?: string[]
 }
 
 export interface RemoteDirListing {
@@ -1360,6 +1374,27 @@ const jConfigPending = (r: Response) => parseJson(r, CONFIG_PENDING_NOT_OWNER)
 const KAS_LOGIN_READ_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_only' }
 const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
 
+/**
+ * The eleventh: the hub's routine answers to the sidebar's two polls of a crew it still calls
+ * connected, the folder poll (`GET /api/instances/{id}/proxy/api/chat/folders`, every minute)
+ * and the session poll (`GET /api/instances/{id}/chat-slots`, every 15 seconds):
+ * `proxy_peer_not_connected` for a crew whose host or tunnel just went down, until the hub's
+ * status catches up, and `proxy_peer_restarting` while the hub itself restarts that crew (its
+ * Update or Restart). The hook keeps the `ApiError` and shows the failure in that crew's own
+ * group, so journaling them filed a dashboard-wide error report on whatever route was open.
+ * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
+ * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
+ * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
+ * `proxy_no_credential` and `proxy_unauthorized` need a person, and `proxy_peer_unreachable`
+ * is a crew failing to answer outside a restart the hub runs.
+ */
+const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
+  { status: 503, code: 'proxy_peer_not_connected' },
+  { status: 503, code: 'proxy_peer_restarting' },
+]
+const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
+const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1469,10 +1504,9 @@ function callerMayHaveChanged(): void {
  * document listens from load, announces itself as it loads and after a banner
  * exchange, and treats every announcement it hears as a possible caller change.
  */
-const callerChanged: BroadcastChannel | null =
-  typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('kirocrew-caller-changed')
+const callerChanged = openCallerChannel() // null in an opaque-origin relayed pane (callerChannel.ts)
 if (callerChanged) callerChanged.onmessage = callerMayHaveChanged
-callerChanged?.postMessage(null)
+announceCallerChange(callerChanged)
 
 /** Hands back *r* once a permission refusal in it is kept, so the next ask sees it. */
 async function keepIfRefused(input: string, r: Response, generation: number): Promise<Response> {
@@ -1714,6 +1748,8 @@ const transport: ClientTransport = {
   jRelayViewer,
   jConfigPending,
   jKasLoginRead,
+  jCrewPeerFolders,
+  jInstanceChatSlots,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,
@@ -1761,7 +1797,6 @@ const browserAndComputerUse = createBrowserAndComputerUseEndpoints(transport)
 const browserHarness = createBrowserHarnessEndpoints(transport)
 const decisions = createDecisionsEndpoints(transport)
 const messaging = createMessagingEndpoints(transport)
-const autoResearch = createAutoResearchEndpoints(transport)
 const browserLive = createBrowserLiveEndpoints(transport)
 const sharedCrew = createSharedCrewEndpoints(transport)
 
@@ -1941,10 +1976,9 @@ export const api = {
         : { enabled }).then(j) as Promise<DecisionsConsentData>,
   ...decisions.scopesAndFeedback,
   ...messaging.channelConfigs,
-  ...autoResearch.drafts,
   ...apps.sessionStatus,
-  ...autoResearch.campaigns,
   ...apps.fileMenu,
+  ...apps.sessionCreate,
   ...artifacts.publishing,
   ...featureDiscovery.tips,
   ...browserLive.browserLive,

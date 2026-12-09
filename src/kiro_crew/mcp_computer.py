@@ -30,8 +30,8 @@ auditing happen IN THE GATEWAY (``computer_use/tools.py`` →
   The ceiling, the profile store and the SEL trust root are all gateway state.
 * **No native code in this process.** This module imports no ctypes, loads no
   framework, and touches no accessibility API — so a driver fault can never take
-  down the process kiro-cli is talking to, and this file is byte-identical in
-  behavior on macOS, Linux and Windows.
+  down the process kiro-cli is talking to, and this file behaves the same on
+  macOS, Linux and Windows except for the ``app`` examples its tool text gives.
 
 Identity is resolved with :func:`mcp_core._resolve_session_key_strict` — the
 gateway-injected per-call caller block first (this server advertises
@@ -86,6 +86,7 @@ import urllib.request
 from typing import Any
 
 from kiro_crew.computer_use import enable_state
+from kiro_crew.computer_use.backend import platform_id_for_current_os
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -113,6 +114,7 @@ from kiro_crew.computer_use.types import (
     MIN_SCREEN_COORD,
     MIN_SCROLL_PAGES,
     MOUSE_BUTTONS,
+    PLATFORM_WINDOWS,
     REFUSAL_DISABLED,
     SCROLL_DIRECTIONS,
     TOOL_CLICK,
@@ -129,15 +131,15 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_tenant_nonce
-from kiro_crew.mcp_core import (
+from kiro_crew.mcp_core_parts.gateway import (
     _http_error_body,
     _internal_secret,
     _replay_target,
     _resolve_api_target,
     _session_key_header_error,
     _session_token_header,
-    require_strict_session_key,
 )
+from kiro_crew.mcp_core_parts.identity import require_strict_session_key
 from kiro_crew.mcp_instructions import COMPUTER as _INSTRUCTIONS
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError, validate_tool_args
@@ -299,11 +301,17 @@ def _tool_definitions() -> list[dict[str, Any]]:
     ``computer_get_state`` first, address by ``element_index``, read the
     screenshot only if the tree is insufficient.
     """
+    # Windows has no bundle id: its resolver matches an app name or an image name.
+    if platform_id_for_current_os() == PLATFORM_WINDOWS:
+        app_examples = "an app name ('Notepad') or an image name ('notepad.exe')"
+        app_id_field = "image name"
+    else:
+        app_examples = "a display name ('Finder', 'Preview') or a bundle id ('com.apple.finder')"
+        app_id_field = "bundle id"
     app_prop = {
         "type": "string",
         "description": (
-            "Application to target: a display name ('Finder', 'Preview') or a "
-            f"bundle id ('com.apple.finder'). Call {TOOL_LIST_APPS} to see what "
+            f"Application to target: {app_examples}. Call {TOOL_LIST_APPS} to see what "
             "is on screen."
         ),
     }
@@ -327,7 +335,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "name": TOOL_LIST_APPS,
             "description": (
                 "List desktop applications that currently have an on-screen "
-                "window, with their bundle id and window title. Start here when "
+                f"window, with their {app_id_field} and window title. Start here when "
                 "you do not already know how the user names the app."
             ),
             "inputSchema": {"type": "object", "properties": {}},

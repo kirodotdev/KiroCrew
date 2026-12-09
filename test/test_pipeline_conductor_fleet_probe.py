@@ -28,6 +28,8 @@ entries, classification, the sticky report, the delivery counters and the handle
 The rest of the suite sits beside it, one file per area:
 
 * ``test_pipeline_conductor_fleet_probe_ownership.py`` -- paths, process ownership and age;
+* ``test_pipeline_conductor_fleet_probe_argv_sites.py`` -- every whitespace join and split
+  in the probe, so an argv is never cut back into words;
 * ``test_pipeline_conductor_fleet_probe_host_lines.py`` -- host posture and the BANNED line;
 * ``test_pipeline_conductor_fleet_probe_cycle.py`` -- one probe cycle, dispositions, config
   and ``main``;
@@ -51,9 +53,7 @@ from pipeline_conductor_fleet_probe_helpers import mod_fixture  # noqa: F401 - f
 from pipeline_conductor_fleet_probe_helpers import sessions_fixture  # noqa: F401 - fixture
 from pipeline_conductor_fleet_probe_helpers import KEY, err_res, row, transcript
 
-# --------------------------------------------------------------------------
 # A report is a protocol form, not a word that appears first
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -86,9 +86,7 @@ def test_proto_tag_refuses_prose_that_merely_mentions_a_report(mod, text):
     assert mod._proto_tag(text) is None
 
 
-# --------------------------------------------------------------------------
 # The index counts what the session produced, and nothing sent to it
-# --------------------------------------------------------------------------
 
 
 def test_own_rows_count_excludes_inbound_rows(mod):
@@ -116,9 +114,7 @@ def test_own_rows_needle_matches_the_real_writer_spelling(mod):
     assert mod._count_own_rows(raw) == 1
 
 
-# --------------------------------------------------------------------------
 # Run scope: severity without echoing an argument
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -143,9 +139,7 @@ def test_run_scope_ranks_without_quoting(mod, argv, scope):
     assert mod._run_scope(argv) == scope
 
 
-# --------------------------------------------------------------------------
 # Reading one transcript
-# --------------------------------------------------------------------------
 
 
 def test_text_of_reads_both_content_shapes(mod):
@@ -246,9 +240,7 @@ def test_classify_on_an_empty_window(mod):
     assert mod._classify([], err_res(mod)) == ("-", "")
 
 
-# --------------------------------------------------------------------------
 # The sticky report behind a suppressed error
-# --------------------------------------------------------------------------
 
 
 def test_sticky_pending_reaches_past_an_error_row(mod):
@@ -280,9 +272,7 @@ def test_sticky_pending_walks_past_blank_rows(mod):
     assert mod._sticky_pending(entries) == ("BLOCKED", "BLOCKED: a ruling is owed")
 
 
-# --------------------------------------------------------------------------
 # Delivery counters
-# --------------------------------------------------------------------------
 
 
 def watchdog_res(mod):
@@ -320,9 +310,7 @@ def test_tail_matches_without_a_match(mod):
     assert mod._tail_matches([json.loads(row("assistant", "calm"))], watchdog_res(mod)) is False
 
 
-# --------------------------------------------------------------------------
 # What the handled set remembers
-# --------------------------------------------------------------------------
 
 
 def test_recorded_proto_prefers_the_settled_record(mod):

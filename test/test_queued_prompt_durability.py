@@ -1378,7 +1378,7 @@ class TestAnAcceptedButUnpersistedPromptIsReported:
         queue = [{"id": "q1", "content": "hello", "kind": ""}]
         with caplog.at_level(logging.WARNING, logger=_QUEUE_LOGGER):
             assert warn_if_not_durable(queue, "q1", "s1") is True
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == _QUEUE_LOGGER] == []
 
     def test_a_prompt_past_the_count_cap_warns_and_names_the_cap(self, caplog) -> None:
         queue = [
@@ -1389,8 +1389,8 @@ class TestAnAcceptedButUnpersistedPromptIsReported:
         with caplog.at_level(logging.WARNING, logger=_QUEUE_LOGGER):
             assert warn_if_not_durable(queue, queue[0]["id"], "s1") is True
             assert warn_if_not_durable(queue, last, "s1") is False
-        assert len(caplog.records) == 1
-        msg = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == _QUEUE_LOGGER]
+        msg = record.getMessage()
         assert "s1" in msg and last in msg
         assert "NOT persisted" in msg
         assert str(MAX_DURABLE_QUEUE_ENTRIES) in msg
@@ -1407,8 +1407,8 @@ class TestAnAcceptedButUnpersistedPromptIsReported:
         with caplog.at_level(logging.WARNING, logger=_QUEUE_LOGGER):
             assert warn_if_not_durable(queue, "q1", "s1") is True
             assert warn_if_not_durable(queue, "q2", "s1") is False
-        assert len(caplog.records) == 1
-        msg = caplog.records[0].getMessage()
+        (record,) = [r for r in caplog.records if r.name == _QUEUE_LOGGER]
+        msg = record.getMessage()
         assert "durable budget" in msg
         assert str(MAX_DURABLE_QUEUE_BYTES) in msg
 
@@ -1423,7 +1423,7 @@ class TestAnAcceptedButUnpersistedPromptIsReported:
             assert warn_if_not_durable(queue, "nope", "s1") is False
             # An empty id names no entry, so there is nothing to report on.
             assert warn_if_not_durable(queue, "", "s1") is False
-        assert len(caplog.records) == 1
+        assert len([r for r in caplog.records if r.name == _QUEUE_LOGGER]) == 1
 
     def test_neither_receipt_carries_a_durable_field(self) -> None:
         # The HTTP receipts have no reader for the verdict; the card reads it off

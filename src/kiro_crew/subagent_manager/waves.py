@@ -219,6 +219,9 @@ class WaveDigestCoordinator(ManagerComponent):
         self._manager._batch_owner.pop(batch_id, None)
         self._manager._batch_progress_ts.pop(batch_id, None)
         self._manager._reports_in_flight.pop(batch_id, None)
+        held = self._manager._dismissed_held_infos
+        for _id in [i for i, info in held.items() if info.batch_id == batch_id]:
+            held.pop(_id, None)
 
     def record_lost_submission_impl(
         self,
@@ -423,17 +426,83 @@ class WaveDigestCoordinator(ManagerComponent):
                 # hold aged with no report in flight: force the flush below
             self._force_digest_flush_for(hold)
 
+    def arm_digest_hold_deadline_impl(self, info: SubagentInfo) -> None:
+        """Run the hold-deadline sweep once the hold on *info* reaches its deadline.
+
+        The completion consumer calls this when it holds a finished member and has
+        stamped its ``_digest_held_at``. The reaper sweeps once every
+        ``_REAPER_INTERVAL``, so on its own a held result waited for the deadline
+        plus up to one interval, and more when a tick ran long. This one-shot timer
+        runs the same sweep at the deadline; the reaper's stays the backstop, as it
+        is for the task queue's wait deadlines. A member whose chunk already fired
+        has its stamp cleared, so its timer sweeps nothing. Each pending timer sits
+        in ``_digest_hold_timers`` until it fires, so ``cancel_all`` can cancel it.
+
+        The sweep ages the stamp with ``time.monotonic``, but a loop timer may run
+        up to one clock tick EARLY (15.6 ms on Windows), and a sweep that finds the
+        hold still young forces nothing. So the timer is armed one tick past the
+        deadline, and one that still finds the deadline ahead re-arms for the rest,
+        as the memory wait's ``arm_memory_wait`` does.
+        """
+        from kiro_crew import subagent as _facade
+
+        hold = _facade.DIGEST_HOLD_SECS
+        manager = self._manager
+        if hold <= 0 or manager._on_done is None or manager._shutting_down:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no running loop (sync/test context): the reaper sweeps it
+        timers = manager._digest_hold_timers
+        tick = time.get_clock_info("monotonic").resolution
+
+        def _remaining() -> float:
+            return info._digest_held_at + hold - time.monotonic()
+
+        def _arm(delay: float) -> None:
+            handle: asyncio.TimerHandle
+
+            def _at_deadline() -> None:
+                timers.discard(handle)
+                if info._digest_held_at <= 0.0:
+                    return  # released by its chunk before the deadline
+                remaining = _remaining()
+                if remaining > 0:
+                    _arm(remaining + tick)
+                    return
+                sweep = asyncio.ensure_future(manager._sweep_digest_holds_async(time.monotonic()))
+                self._hold_announce_task(f"hold-deadline-{id(sweep)}", sweep)
+
+            handle = loop.call_later(delay, _at_deadline)
+            timers.add(handle)
+
+        _arm(max(0.0, _remaining()) + tick)
+
+    def _cancel_digest_hold_timers_impl(self) -> None:
+        """Cancel every hold-deadline timer still pending (shutdown)."""
+        timers = self._manager._digest_hold_timers
+        for handle in timers:
+            self._manager._cancel_task_intentionally(handle, reason="shutdown digest hold deadline")
+        timers.clear()
+
     def _expired_digest_holds(self, now: float) -> list[tuple[str, float, str, int]]:
         """``(batch id, hold age, parent session key, batch total)`` for every
         wave whose OLDEST hold is past the deadline."""
         from .. import subagent as _facade
 
+        held = self._manager._dismissed_held_infos
+        for _id, _info in list(held.items()):
+            if _info._digest_held_at <= 0.0 or _id in self._manager._teardown_cancelled_ids:
+                held.pop(_id, None)  # released by its chunk, or skipped below for good
         if _facade.DIGEST_HOLD_SECS <= 0 or self._manager._on_done is None:
             return []  # deadline disabled — count-trigger-only
         oldest: dict[str, float] = {}
         parents: dict[str, str] = {}
         totals: dict[str, int] = {}
-        for info in list(self._manager._agents.values()):
+        # A dismissed card's record left ``_agents`` (operator-mutable), but its
+        # result still waits for a chunk, so its hold still ages here.
+        for info in [*held.values(), *self._manager._agents.values()]:
             _bid = info.batch_id
             if not _bid or info._digest_held_at <= 0.0:
                 continue
@@ -596,9 +665,14 @@ class WaveDigestCoordinator(ManagerComponent):
                     await asyncio.to_thread(write_tombstone, agent_id, **delivery.tombstone)
                 else:
                     # Through the batch settle, so a leaked completed run's
-                    # tombstone keeps ``leaked_process`` the way a digest's does.
-                    await asyncio.to_thread(
-                        settle_delivered_batch, (delivery,), writer=mark_delivered
+                    # tombstone keeps ``leaked_process`` the way a digest's does,
+                    # and behind the run's own record write when it is still live.
+                    run = self._manager._agents.get(agent_id)
+                    await self._manager._write_record_in_order(
+                        () if run is None else (run,),
+                        settle_delivered_batch,
+                        (delivery,),
+                        writer=mark_delivered,
                     )
             except Exception:
                 logger.debug(
@@ -646,8 +720,14 @@ class WaveDigestCoordinator(ManagerComponent):
             # above detached them irrevocably, and a CancelledError (not an
             # ``Exception``) between per-delivery awaits would drop the rest,
             # each replaying on restart as a duplicate completion.
-            await asyncio.to_thread(
-                settle_delivered_batch, tuple(deliveries), writer=mark_delivered
+            # Behind the record write of each member that is still live, so a
+            # member's ending tombstone cannot land over its delivered one.
+            agents = self._manager._agents
+            await self._manager._write_record_in_order(
+                [agents[d.agent_id] for d in deliveries if d.agent_id in agents],
+                settle_delivered_batch,
+                tuple(deliveries),
+                writer=mark_delivered,
             )
         except Exception:
             logger.debug("Failed to settle held subagents %s", deliveries, exc_info=True)

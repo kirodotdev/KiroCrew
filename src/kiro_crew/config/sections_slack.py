@@ -101,15 +101,15 @@ class CodeChannelDefaultsConfig:
     conductor_mode: bool | None = field(
         default=None,
         metadata=_meta(
-            "Always use conductor mode",
-            "Run every new code channel in conductor mode, on the conductor mode agent "
-            "(agent.crew_mode_agent). It overrides the code-channel default agent "
-            "and the folder's agent for new code channels; a session already "
-            "running keeps its agent. Applies only where conductor mode is "
-            "offered (every build but LTS). A conductor hands work to helper agents, so "
-            "slack.code_channel_dispatch should be on too. Off when unset; a "
-            "missing or malformed value reads as off.",
+            "Conductor Mode For New Code Channels (Earlier Key)",
+            "The earlier key of Always use conductor mode, which covered new code "
+            "channels only. Read only while slack.conductor_mode is unset, so an "
+            "install that turned it on keeps conductor mode for new code channels; "
+            "it never opens a Slack thread as a Conductor thread. Set "
+            "slack.conductor_mode instead. Off when unset; a missing or malformed "
+            "value reads as off.",
             tags=["slack"],
+            deprecated=True,
         ),
     )
 
@@ -168,8 +168,19 @@ class SlackSharedAccessConfig:
         metadata=_meta(
             "Shared Slack Users",
             "Slack member IDs (U... or W...) allowed to use the bot while shared access "
-            "is on. Each is checked with Slack before it is used: same workspace as the "
-            "bot, a person, not deactivated, not the owner.",
+            "is on. The owner's own ID is never shared. By default a listed ID is used "
+            "as written: Slack is not asked whether it is a bot, deactivated or in "
+            "another workspace (see verify_with_slack).",
+            tags=["slack"],
+        ),
+    )
+    verify_with_slack: bool = field(
+        default=False,
+        metadata=_meta(
+            "Verify Shared Users With Slack",
+            "Check each listed ID with Slack before it is used: same workspace as the "
+            "bot, a person, not deactivated. Needs the users:read bot scope. Off by "
+            "default: you keep the list right yourself.",
             tags=["slack"],
         ),
     )
@@ -436,6 +447,61 @@ class SlackConfig:
             tags=["slack"],
         ),
     )
+    thread_conductor: bool = field(
+        default=False,
+        metadata=_meta(
+            "Conductor Threads",
+            "Let the owner turn one Slack thread into a Conductor thread: the "
+            "thread's own session may hand work to worker sessions, as a code "
+            "channel's does, without the code-channel scopes. Only turns the owner "
+            "drove, only workers it created itself, one level deep, filed beside it, "
+            "never above its approval mode. By default only the owner's DM with the "
+            "app and private channels; see thread_conductor_public_channels. Off by "
+            "default. Turning it on also shows the thread's worker approval cards, "
+            "its Stop button (`!stop`) and its restart resume in Slack. The cards and "
+            "the resume are owner-only; the shared user who started the thread may "
+            "also stop it. "
+            "A missing, unreadable or malformed value reads as off. Takes effect on "
+            "the next call; no restart.",
+            tags=["slack"],
+        ),
+    )
+    thread_conductor_public_channels: bool = field(
+        default=False,
+        metadata=_meta(
+            "Conductor Threads In Public Channels",
+            "Also admit Conductor threads in public channels. Every member of such a "
+            "channel can read what the thread shows: the workers' titles, states, "
+            "PRs and CI, and their approval cards. Off by default, which keeps "
+            "Conductor threads to the owner's DM with the app and private channels "
+            "(a channel made public later stops dispatching). Has no effect while "
+            "slack.thread_conductor is off. A missing or malformed value reads as "
+            "off; no restart.",
+            tags=["slack"],
+        ),
+    )
+    conductor_mode: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Always use conductor mode",
+            "Start every new Slack thread as a Conductor thread, as `!conductor` sent "
+            "there does, and run every new code channel in conductor mode, on the "
+            "conductor mode agent (agent.crew_mode_agent). A thread opens as one only "
+            "where `!conductor` works for its sender: slack.thread_conductor must be "
+            "on, and a public channel also needs "
+            "slack.thread_conductor_public_channels. Anywhere else, and for a thread "
+            "that already has a chat, the thread starts or stays a normal chat. For "
+            "new code channels it overrides the code-channel default agent and the "
+            "folder's agent, and a conductor hands work to helper agents, so "
+            "slack.code_channel_dispatch should be on too. A thread or channel "
+            "already running keeps what it has. Applies only where conductor mode is "
+            "offered (every build but LTS). While unset, new threads start as normal "
+            "chats and new code channels follow the earlier "
+            "slack.code_channel_defaults.conductor_mode; a malformed value reads as "
+            "unset. Takes effect on the next new thread or code channel; no restart.",
+            tags=["slack"],
+        ),
+    )
     code_channels: bool = field(
         default=False,
         metadata=_meta(
@@ -518,11 +584,38 @@ class ChannelConfig:
         default="",
         metadata=_meta("Agent", "Agent override for this channel (empty = default)."),
     )
+    bot: str = field(
+        default="",
+        metadata=_meta(
+            "Channel Bot",
+            "Crew Bot (a config.agents key) whose own chat answers every thread in this "
+            "channel (empty = none). Set with !channel bot <name>.",
+        ),
+    )
     thread_follow: bool = field(
         default=True,
         metadata=_meta(
             "Thread Follow",
             "Respond to all messages in threads where bot was previously @mentioned.",
+        ),
+    )
+    shared_agent: str = field(
+        default="",
+        metadata=_meta(
+            "Agent Set By A Shared User",
+            "Written by Crew, not by hand: the Crew Bot a shared user put this channel "
+            "on with !channel agent. While it equals agent, a shared user may replace "
+            "or clear that agent; otherwise only the owner may. Empty when the owner "
+            "chose the agent. To make a shared user's agent yours, send !channel agent "
+            "<name> or empty this key.",
+        ),
+    )
+    show_thinking: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Show Thinking",
+            "Post the model's thinking as a thread reply in this channel. true or false "
+            "wins over slack.show_thinking here; unset follows it.",
         ),
     )
 
@@ -534,11 +627,43 @@ class ChannelConfig:
             # Narrows to mention whatever the default is: a typo must not widen who
             # the channel answers.
             activation = ACTIVATION_MENTION
+        agent = section.get("agent")
+        shared_agent = section.get("shared_agent")
         return cls(
             activation=activation,
-            agent=section.get("agent"),
+            agent=agent,
+            bot=section.get("bot"),
             thread_follow=section.get("thread_follow"),
+            # A mark that names another agent is stale (the agent was changed by
+            # another writer since): the agent is the owner's, so the mark is dropped.
+            shared_agent=shared_agent if shared_agent and shared_agent == agent else "",
+            # Not a boolean reads as unset, so the channel follows slack.show_thinking.
+            show_thinking=show if isinstance(show := section.get("show_thinking"), bool) else None,
         )
+
+
+def drop_stale_shared_agents(data: dict) -> bool:
+    """Remove each ``slack.channels.<id>.shared_agent`` that names another agent.
+
+    The mark counts only beside the agent a shared user set. A raw edit that changes
+    ``agent`` leaves the mark behind, and the owner naming that Bot again later would
+    make it count again. Dropping it in the write that changes ``agent`` keeps the
+    owner's agent the owner's. Changes *data* in place; returns whether a mark was removed.
+    """
+    slack = data.get("slack")
+    channels = slack.get("channels") if isinstance(slack, dict) else None
+    if not isinstance(channels, dict):
+        return False
+    changed = False
+    for entry in channels.values():
+        if (
+            isinstance(entry, dict)
+            and "shared_agent" in entry
+            and entry["shared_agent"] != entry.get("agent")
+        ):
+            del entry["shared_agent"]
+            changed = True
+    return changed
 
 
 _VALID_CHANNEL_PREFIXES = ("C", "D", "G")

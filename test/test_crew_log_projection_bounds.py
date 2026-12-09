@@ -26,9 +26,7 @@ from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import store
 
-# --------------------------------------------------------------------------- #
 # bounded state (a-bound-bounds-every-field-it-retains)
-# --------------------------------------------------------------------------- #
 
 
 def test_tools_open_map_is_bounded_when_calls_are_never_completed():
@@ -169,9 +167,7 @@ def test_servers_omitted_counts_distinct_servers_not_repeated_calls():
     assert row["servers_omitted"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # bounds on what a fold RETAINS, and on what one pass holds
-# --------------------------------------------------------------------------- #
 
 
 def test_a_cold_fold_streams_the_log_rather_than_holding_it(monkeypatch):

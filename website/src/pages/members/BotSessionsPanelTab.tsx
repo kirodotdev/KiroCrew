@@ -22,6 +22,8 @@ import { RunInTerminalScope } from '../../components/runInTerminalScope'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { useRunInTerminalBridge, useRunInTerminalRefs } from '../../hooks/useRunInTerminalBridge'
 import { anotherEscapeOwnerIsOpen } from '../../components/chat-input/escapeOwners'
+import { ESCAPE_PRIORITY } from '../../hooks/useEscapeLayer'
+import { useEscapeLayerAfterHandlers } from '../../hooks/useEscapeLayerAfterHandlers'
 import { escapeStoppedSpeech } from '../../utils/speechStopKey'
 import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector } from '../../store'
@@ -50,9 +52,14 @@ export interface BotSessionsPanelTabProps {
   /** The side panel is mounted but hidden (`display:none`): a pane nobody can
    *  see gives the dictation key back. */
   panelHidden?: boolean
+  /** Shown above the list (its switches). */
+  header?: ReactNode
+  /** A row whose session is browsing now offers Live, which opens that live
+   *  view big in the panel's Preview tab. */
+  onWatchBrowser?: (key: string) => void
 }
 
-export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false }: BotSessionsPanelTabProps) {
+export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser }: BotSessionsPanelTabProps) {
   const { t } = useTranslation()
   if (openKey) {
     return (
@@ -63,7 +70,8 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   return (
     <div className="h-full min-h-0 overflow-y-auto p-3" data-testid="bot-sessions-panel">
       <MateSessionsList root={root} mateName={mateName} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
-        onOpen={w => onOpenKey(w.key)}
+        onOpen={w => onOpenKey(w.key)} header={header}
+        onWatch={onWatchBrowser ? w => onWatchBrowser(w.key) : undefined}
         empty={<p className="m-0 text-[13px] text-muted" data-testid="bot-sessions-panel-empty">{t('pages.membersPage.sessions_panel_empty')}</p>} />
     </div>
   )
@@ -121,25 +129,22 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
     else setReopenFailed(true)
   }
   // Escape inside the open session is Back, unless an owner inside took the
-  // press first (the composer stops a running turn or closes a picker). Read on
-  // document bubble, after React's root-delegated handlers have run, so their
-  // `preventDefault` is visible here; a press outside the view is not ours.
+  // press first (the composer cancels an optimize or discards a dictation, a
+  // picker closes). The view answers through the Escape stack (issue #25202),
+  // so a menu, flyout or dialog layer above it closes first and a layer below
+  // it (a docked panel) never sees a press aimed inside the session. Back acts
+  // only after the key handlers on the press's way have run and none claimed
+  // it (useEscapeLayerAfterHandlers), dictation's included. The layer sits
+  // just below the composer's own layer, so the composer's optimize cancel is
+  // always asked first, whichever layer registered last. A press outside the
+  // view is not ours; one that cancels an IME composition, silences
+  // read-back, or belongs to an open dialog is not Back.
   const viewRef = useRef<HTMLDivElement>(null)
-  const backRef = useRef(onBack)
-  backRef.current = onBack
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      // A press that cancels an IME composition, silences read-back, or belongs
-      // to an open dialog is not Back.
-      if (e.isComposing || e.keyCode === 229 || escapeStoppedSpeech(e) || anotherEscapeOwnerIsOpen()) return
-      if (!(e.target instanceof Node) || !viewRef.current?.contains(e.target)) return
-      e.preventDefault()
-      backRef.current()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [])
+  useEscapeLayerAfterHandlers(true, e => {
+    if (!(e.target instanceof Node) || !viewRef.current?.contains(e.target)) return 'pass'
+    if (e.isComposing || e.keyCode === 229 || escapeStoppedSpeech(e) || anotherEscapeOwnerIsOpen()) return 'yield'
+    return 'act'
+  }, () => onBack(), { priority: ESCAPE_PRIORITY.composer - 1 })
   // "Run in terminal" from this session's code blocks answers here, not on the
   // page's bridge: the shell starts in the worker's own project and is bound to
   // the worker's slot and placement, never the Bot thread's.
@@ -195,6 +200,7 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
     body = (
       <RunInTerminalScope.Provider value={terminalScope}>
         <ChatPane slotKey={sessionKey} frameless focused={claimsKeys || undefined} pushToTalk={claimsKeys}
+          historyKnown={slot.messages > 0}
           onFocus={() => setPaneFocused(true)} />
       </RunInTerminalScope.Provider>
     )

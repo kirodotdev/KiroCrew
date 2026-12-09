@@ -126,6 +126,14 @@ def _read_store(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _proposal(kind: str, params: dict[str, Any]) -> dict[str, Any]:
+    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce``
+    is minted afresh for every proposal, so it never tells two of them apart."""
+    if kind == catalog.KIND_MEMORY_SEND:
+        return {k: v for k, v in params.items() if k != "nonce"}
+    return params
+
+
 class CardStore:
     """Every change card this gateway holds, bounded and persisted."""
 
@@ -390,6 +398,28 @@ class CardStore:
             rec["slot_key"] == slot_key and self._is_open(rec, now) for rec in self._cards.values()
         )
 
+    def next_close_in(self) -> float | None:
+        """Seconds until an open card may close with nobody acting, else ``None``.
+
+        That is a card's expiry, or the moment its running step goes stale. Either
+        can leave the card open (a step still running, a plan between two writes),
+        so the caller reads :meth:`holds_open_card` again when it comes. Changes
+        nothing and never reads disk.
+        """
+        if not self._loaded:
+            return None
+        now = self._clock()
+        ends = []
+        for rec in self._cards.values():
+            if not self._is_open(rec, now):
+                continue
+            ends.append(float(rec["expires_at"]))
+            inflight = rec.get("inflight")
+            if inflight:
+                ends.append(float(inflight.get("started_at", 0)) + INFLIGHT_STALE_SECONDS)
+        ahead = [end - now for end in ends if end > now]
+        return min(ahead) if ahead else None
+
     def slots_with_open_cards(self) -> frozenset[str]:
         """Every slot :meth:`holds_open_card` answers ``True`` for, in one pass."""
         if not self._loaded:
@@ -483,7 +513,13 @@ class CardStore:
         rec["inflight"] = None
         rec["progress"] = None
         error = rec.get("error") or {}
+        # Data a background step added (``add_result_data``) can land before the
+        # plan's last step settles the card: keep it.
+        kept = {
+            k: v for k, v in (rec.get("result") or {}).items() if k not in ("summary", "details")
+        }
         rec["result"] = {
+            **kept,
             "summary": catalog.result_summary(
                 rec["kind"],
                 rec["params"],
@@ -700,7 +736,7 @@ class CardStore:
                 and rec["kind"] == kind
                 and rec["status"] in (STATUS_PENDING, STATUS_APPLYING)
                 and rec["expires_at"] > self._clock()
-                and rec["params"] == params
+                and _proposal(kind, rec["params"]) == _proposal(kind, params)
             ):
                 return rec
         return None
@@ -973,12 +1009,109 @@ class CardStore:
         rec["after"] = copy.deepcopy(after)
         rec["plan"]["undo"] = undo
         rec["undo_unavailable_reason"] = undo_reason if undo is None else None
+        if any(
+            isinstance(e, dict) and e.get("gateway_restart_required") is True
+            for e in rec.get("evidence") or []
+        ):
+            # A step's write is saved but the gateway serves it only after a
+            # restart (a Bot's new gateway-routed MCP server); the card says so.
+            rec["gateway_restart_required"] = True
         rec["undo_evidence"] = []
         self._dirty()
 
     def complete_undo(self, rec: dict[str, Any]) -> None:
         self._finish(rec, STATUS_UNDONE)
         rec["error"] = None
+        # A send's short copy is history once Undo runs; its undo's own end is
+        # settled from the job (``settle_send_end``).
+        rec["result"].pop("copy_outcome", None)
+
+    def fence_undo_run(self, card_id: str, run: int) -> None:
+        """Bind a ``memory.send`` card's Undo to *run*: an undo end of that run or an
+        earlier one leaves the card as it is (``settle_send_end``)."""
+        rec = self.get(card_id)
+        undo = (rec.get("plan") or {}).get("undo") or []
+        if undo and isinstance(undo[0], dict) and isinstance(undo[0].get("body"), dict):
+            rec["plan"]["undo"] = [{**undo[0], "body": {**undo[0]["body"], "run": run}}]
+            self._dirty()
+
+    def add_result_data(self, card_id: str, key: str, value: dict[str, Any]) -> None:
+        """Set *key* under a finished card's ``result``: what happened after its plan ran.
+
+        For an outcome a later background step reaches (a memory.send card's
+        copy, then its receiver's notice). Raises ``CardError`` for no such card.
+        """
+        rec = self.get(card_id)
+        rec["result"] = {**(rec.get("result") or {}), key: copy.deepcopy(value)}
+        self._dirty()
+
+    def settle_send_end(self, card_id: object, end: dict[str, Any]) -> dict[str, Any] | None:
+        """Settle a ``memory.send`` card from the END of its copy job, copy or undo.
+
+        The card settles when a job starts (``applied`` when Start answers,
+        ``undone`` when the undo route accepts); the job ends later, in the
+        scheduler. *end* is ``memory_send_notice.send_end``'s reading of that end:
+        ``edge`` (``copy`` or ``undo``), ``outcome`` (``None`` for a clean end, else
+        the data stored under ``result.copy_outcome``), and ``rearm`` (the job's
+        ``run`` and store ``epoch`` the card's Undo is bound to next, or ``None`` to
+        withdraw Undo). A short end settles the card ``partial`` with
+        ``result.summary`` cleared, so the dashboard words the header; a clean undo
+        end settles it ``undone``. A copy end moves only an ``applied`` card. An undo
+        end moves the card only when the job's run is newer than the run its Undo
+        names: every undo starts a new run, so a stale read of an earlier end
+        never undoes a later press. A second report of one end changes nothing, and
+        no end moves a card while its own press is in flight. Returns the card's
+        public record when it moved, else ``None``.
+        """
+        self._ensure_loaded()
+        rec = self._cards.get(str(card_id)) if valid_card_id(card_id) else None
+        if rec is None or rec["kind"] != catalog.KIND_MEMORY_SEND:
+            return None
+        if rec.get("inflight"):
+            # The card's own press is still on its way: its accepted write would
+            # land over this end, so that request settles the end itself after it
+            # (``memory_send_notice.settle_own_end``).
+            return None
+        undo_plan = (rec.get("plan") or {}).get("undo") or []
+        body = undo_plan[0].get("body") if undo_plan and isinstance(undo_plan[0], dict) else None
+        outcome = end.get("outcome")
+        if end.get("edge") == "copy":
+            if rec["status"] != STATUS_APPLIED or outcome is None:
+                return None
+        else:
+            if not isinstance(body, dict) or rec["status"] not in (
+                STATUS_APPLIED,
+                STATUS_PARTIAL,
+                STATUS_UNDONE,
+            ):
+                return None
+            if not isinstance(end.get("run"), int) or end["run"] <= body.get("run", 0):
+                return None
+            if outcome is None:
+                if rec["status"] == STATUS_UNDONE:
+                    return None
+                self._finish(rec, STATUS_UNDONE)
+                rec["error"] = None
+                rec["result"].pop("copy_outcome", None)
+                self._dirty()
+                return self.public(rec)
+        rec["status"] = STATUS_PARTIAL
+        rec["inflight"] = None
+        rec["progress"] = None
+        rec["error"] = None
+        kept = {k: v for k, v in (rec.get("result") or {}).items() if k != "summary"}
+        rec["result"] = {**kept, "copy_outcome": copy.deepcopy(outcome)}
+        rearm = end.get("rearm")
+        if isinstance(body, dict) and isinstance(rearm, dict):
+            rec["plan"]["undo"] = [
+                {**undo_plan[0], "body": {**body, "run": rearm["run"], "epoch": rearm["epoch"]}}
+            ]
+            rec["undo_evidence"] = []
+        elif rearm is None:
+            rec["plan"]["undo"] = None
+            rec["undo_unavailable_reason"] = "copy_target_deleted"
+        self._dirty()
+        return self.public(rec)
 
     def mark_needs_review(self, rec: dict[str, Any], code: str, message: str) -> None:
         """A step whose outcome is unknown or unrecorded: settle it for a person to check.
@@ -1001,9 +1134,15 @@ class CardStore:
         for rec in self._cards.values():
             if rec["slot_key"] != slot_key or rec["status"] not in REPORTED_STATUSES:
                 continue
-            if rec.get("reported_status") == rec["status"]:
+            # A memory.send card can move partial -> undone -> partial in one press
+            # with a different end each time: the end is part of what was heard.
+            outcome = (rec.get("result") or {}).get("copy_outcome")
+            if rec.get("reported_status") == rec["status"] and rec.get("reported_outcome") == (
+                outcome if isinstance(outcome, dict) else None
+            ):
                 continue
             rec["reported_status"] = rec["status"]
+            rec["reported_outcome"] = copy.deepcopy(outcome) if isinstance(outcome, dict) else None
             out.append(
                 {
                     "id": rec["id"],
@@ -1012,6 +1151,12 @@ class CardStore:
                     "status": rec["status"],
                     "summary": (rec.get("result") or {}).get("summary", ""),
                     "error": (rec.get("error") or {}).get("message", ""),
+                    # How a memory.send card's copy ended short (``mark_copy_short``).
+                    **(
+                        {"copy_outcome": (rec.get("result") or {})["copy_outcome"]}
+                        if isinstance((rec.get("result") or {}).get("copy_outcome"), dict)
+                        else {}
+                    ),
                 }
             )
         if out:
@@ -1090,7 +1235,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_offer_snapshot,
         _revision_digest,
         _secret_revision,
-        _server_reach,
         _sync_read_state,
         _template_server_state,
         _template_state_with_skills,
@@ -1114,7 +1258,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         read_state,
         resolve_params,
         resumed_undo_is_stale,
-        template_auto_approved_servers,
         undo_snapshot_changed,
         undo_survivors,
         workflow_source_diff,
@@ -1186,15 +1329,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from kiro_crew.change_card_mcp_server import (  # noqa: F401
-        KIND_MCP_SERVER,
-    )
-    from kiro_crew.config.schema import (  # noqa: F401
-        requires_restart,
-    )
-    from kiro_crew.update_deferral import (  # noqa: F401
-        with_skip_list,
-    )
+    from kiro_crew.change_card_mcp_server import KIND_MCP_SERVER  # noqa: F401
+    from kiro_crew.config.schema import requires_restart  # noqa: F401
+    from kiro_crew.update_deferral import with_skip_list  # noqa: F401
 
 # This module is the facade of the change cards: every name is reached through it as
 # ``kiro_crew.dashboard.change_cards.<name>``. A read is served by the owner that binds the name,

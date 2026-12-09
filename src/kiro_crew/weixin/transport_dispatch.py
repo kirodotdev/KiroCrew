@@ -38,6 +38,7 @@ from kiro_crew.agent_switch_command import LiveDefaultAgent
 from kiro_crew.config import live
 from kiro_crew.config.sections import _normalize_threshold_pair
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
+from kiro_crew.messaging import privacy_mode
 from kiro_crew.messaging.attachments import append_attachment_context
 from kiro_crew.messaging.attachments import cleanup as cleanup_attachments
 from kiro_crew.messaging.commands import (
@@ -50,9 +51,11 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
+    TOOLLESS_TURN_AGENT,
     ChannelTurn,
     build_directive_consumer,
     drive_turn,
@@ -61,9 +64,15 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
-from kiro_crew.messaging.link import build_dm_session_key, seed_generation
+from kiro_crew.messaging.link import (
+    DM_SCOPE_PER_CHANNEL_PEER,
+    ChannelLink,
+    build_dm_session_key,
+    seed_generation,
+)
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
 from kiro_crew.messaging.transport import InboundMessage
+from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.session_lifecycle import (
     STOP_DECLINED_COMPACTING_TEXT,
@@ -79,6 +88,8 @@ from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
 from kiro_crew.weixin.turn_renderer import WeixinRenderer
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
     from kiro_crew.history import ConversationLog
@@ -195,9 +206,10 @@ class WeixinDispatcher:
             attachments_dropped=len(inbound.attachments or ()),
             attachment_names=attachment_names(inbound.attachments or []),
         )
-        # Weixin dispatches inline on its long-lived poll task. A task-done lease
-        # would therefore stay held until disconnect and defer every later update;
-        # this scope releases exactly when this one callback returns.
+        # The transport's receive() awaits this inline on its caller's task, which
+        # may be long-lived. A task-done lease could therefore stay held until
+        # disconnect and defer every later update; this scope releases exactly
+        # when this one callback returns.
         async with hold_inbound_callback(
             self.sessions,
             channel_type="weixin",
@@ -267,6 +279,7 @@ class WeixinDispatcher:
         # sender is told to resend once the turn ends, and any accompanying text
         # still reaches the turn via steer.
         attachment_temp_paths: list[str] = []
+        images: list[str] = []
         # Captured BEFORE ingestion, which clears ``inbound.attachments`` and
         # inlines the temp paths into the text. The durable inbound spool needs
         # both originals: the attachment names tell the restart notice which
@@ -276,7 +289,9 @@ class WeixinDispatcher:
         original_text = text
         original_attachments = attachment_names(inbound.attachments or [])
         if inbound.attachments:
-            ingested, attachment_temp_paths = await self._ingest_or_refuse(inbound, user_id, text)
+            ingested, attachment_temp_paths, images = await self._ingest_or_refuse(
+                inbound, user_id, text
+            )
             if ingested is None:
                 return
             text = ingested
@@ -289,6 +304,7 @@ class WeixinDispatcher:
                 text,
                 original_text=original_text,
                 original_attachments=original_attachments,
+                images=images,
             )
         finally:
             if attachment_temp_paths:
@@ -296,11 +312,12 @@ class WeixinDispatcher:
 
     async def _ingest_or_refuse(
         self, inbound: InboundMessage, user_id: str, text: str
-    ) -> tuple[str | None, list[str]]:
+    ) -> tuple[str | None, list[str], list[str]]:
         """Ingest the message's attachments, or refuse them for a live turn.
 
-        Returns ``(text, temp_paths)``, where ``text`` is ``None`` when there is
-        nothing left to run -- a refused media-only message. ``inbound`` is
+        Returns ``(text, temp_paths, image_paths)``, where ``text`` is ``None`` when
+        there is nothing left to run -- a refused media-only message -- and
+        ``image_paths`` are the pictures among ``temp_paths``. ``inbound`` is
         mutated so a refused attachment cannot be ingested again on re-entry.
 
         The busy check is made twice on purpose. A CDN download takes real time,
@@ -315,7 +332,7 @@ class WeixinDispatcher:
         if self.sessions.is_busy(self._session_key(user_id)):
             inbound.attachments = []
             await self._say_resend_after_turn(user_id)
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
 
         try:
             result = await process_weixin_attachments(inbound.attachments)
@@ -324,11 +341,8 @@ class WeixinDispatcher:
             # told, because silence here is the exact bug this replaced.
             logger.exception("weixin: attachment ingestion failed for %s", user_id)
             inbound.attachments = []
-            return (
-                f"{text}\n\n[Attachment could not be read]"
-                if text
-                else "[Attachment could not be read]"
-            ), []
+            note = "[Attachment could not be read]"
+            return (f"{text}\n\n{note}" if text else note), [], []
 
         inbound.attachments = []
         temp_paths = list(result.temp_paths)
@@ -336,9 +350,9 @@ class WeixinDispatcher:
             if temp_paths:
                 await asyncio.to_thread(cleanup_attachments, temp_paths)
             await self._say_resend_after_turn(user_id)
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
 
-        return append_attachment_context(text, result), temp_paths
+        return append_attachment_context(text, result), temp_paths, list(result.image_paths)
 
     async def _say_resend_after_turn(self, user_id: str) -> None:
         """Tell a mid-turn sender their attachment needs resending."""
@@ -352,13 +366,15 @@ class WeixinDispatcher:
         *,
         original_text: str = "",
         original_attachments: tuple[str, ...] = (),
+        images: Sequence[str] = (),
     ) -> None:
         """Session acquisition + turn dispatch for one already-ingested message.
 
         ``original_text`` / ``original_attachments`` (one name per attachment) are
         the pre-ingestion values, which this frame cannot recover: ingestion clears
         ``inbound.attachments`` and rewrites the text with temp paths that are gone
-        after a restart. They exist for the durable inbound spool.
+        after a restart. They exist for the durable inbound spool. ``images`` are
+        the pictures ingestion downloaded, which the persisted row keeps a copy of.
         """
         assert self.client is not None
         # ── Mid-turn concurrency: check the CURRENT-generation key for an
@@ -379,6 +395,15 @@ class WeixinDispatcher:
         session_key = self._session_key(user_id)
         conversation_id = f"weixin:{user_id}"
         agent = self._resolve_agent(user_id)
+        # A sender admitted only by dm_policy="open" may CHAT, not act: the guest
+        # posture the shared dispatcher gives an untrusted sender (Audience.GUEST).
+        # The configured mode would let `auto` approve their tool calls, YOLO would
+        # too, and the owner's memory would reach their prompt.
+        guest = self._is_guest(user_id)
+        # The guest's turn runs on the tool-less agent, so its transcript and the
+        # slot surfaced from it must name that agent, not the operator's.
+        if guest:
+            agent = TOOLLESS_TURN_AGENT
 
         renderer = WeixinRenderer(
             self.client,
@@ -388,6 +413,9 @@ class WeixinDispatcher:
             account_id=self.account_id,
             typing_cache=self.typing_cache,
             session_key=session_key,
+            # An incognito or temporary session keeps printing a picture's path,
+            # the same ceiling every other channel's inline upload applies.
+            uploads_allowed=not await self._uploads_restricted(session_key),
         )
 
         # The turn skeleton (acquire -> identity -> context -> TurnDriver ->
@@ -397,6 +425,8 @@ class WeixinDispatcher:
             ChannelTurn(
                 start_priority=person_priority(inbound.person_origin),
                 channel_type="weixin",
+                # The token ``/stop`` names this sender by.
+                owner=owner_token("weixin", (user_id,)),
                 session_key=session_key,
                 # Durable inbound spool: the peer id IS the reply
                 # target on this DM-only channel, and the reply's context_token
@@ -419,10 +449,14 @@ class WeixinDispatcher:
                     session_key=session_key, sessions=self.sessions, dispatcher=self
                 ),
                 conversation_id=conversation_id,
+                # The peer's DM, spelled as the dashboard's ``user:<id>`` target
+                # resolves: this chat becomes its session's origin and mirror, so a
+                # file_send or a dashboard-side turn on the session comes back here.
+                origin_conversation=ChannelLink("weixin", channel_id=user_id),
                 agent=agent,
                 user_text=text,
                 renderer=renderer,
-                approval_mode=self.approval_mode,
+                approval_mode=APPROVAL_INTERACTIVE if guest else self.approval_mode,
                 decider=None,  # iLink can't render approve/deny buttons
                 # No buttons means no way to approve a tool in band, so without
                 # an out-of-band grant the INTERACTIVE ladder denies every tool
@@ -436,9 +470,18 @@ class WeixinDispatcher:
                 # governance ceiling and the deny-list ahead of this rung, so a
                 # hard deny still wins. With no grant the predicate is False and
                 # every tool still needs an approval this channel cannot give.
-                auto_approve_session=lambda: safety_override().is_active(),
+                auto_approve_session=None if guest else lambda: safety_override().is_active(),
+                minimal_context=guest,
+                deny_all_tools=guest,
+                # Pictures upload only from the provider's OWN resolved cwd and its
+                # `$KIROCREW_SCRATCH`, read when the provider binds: on a session's
+                # first turn there is no provider before this point.
+                bind_provider=lambda p: renderer.authorize_upload_root(
+                    getattr(p, "cwd", "") or "",
+                    scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
+                ),
                 persist=lambda user_text, reply, is_new: self._persist_turn(
-                    session_key, user_text, reply, is_new, agent
+                    session_key, user_text, reply, is_new, agent, images
                 ),
                 after_persist=self._surface_own_session,
                 notice=lambda sk, provider: self._maybe_notice(user_id, sk, provider),
@@ -446,6 +489,30 @@ class WeixinDispatcher:
             ),
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
+        )
+        self._conv.record_turn_end(user_id, time.time())
+
+    async def _uploads_restricted(self, session_key: str) -> bool:
+        """True when this session must not ship local file bytes to Weixin.
+
+        The shared ceiling (:func:`kiro_crew.messaging.upload_gate.uploads_restricted`):
+        an incognito or temporary conversation never uploads. No dashboard state is
+        wired into this dispatcher, so the durable privacy flags are restored here
+        first. The persisted-transcript probe is passed in because ``messaging`` may
+        not import ``dashboard``.
+        """
+        # circular import: the dashboard gateway imports the channel transports.
+        from kiro_crew.dashboard.handlers._shared import _probe_persisted_session
+
+        # This dispatcher has no dashboard state, so restore the durable flags (a
+        # mode saved before a restart, e.g. under a unified dm_scope) from its own
+        # session manager before the ceiling reads them.
+        await privacy_mode.hydrate_inbound(self.sessions, session_key)
+        return await uploads_restricted(
+            None,
+            session_key,
+            channel_type="weixin",
+            persisted_probe=_probe_persisted_session,
         )
 
     async def _handle_busy(self, inbound: InboundMessage, session_key: str) -> None:
@@ -491,6 +558,7 @@ class WeixinDispatcher:
         the session while its turn is still unwinding.
         """
         session_key = self._session_key(user_id)
+        owner = owner_token("weixin", (user_id,))
         # Before the Stop record and the queue clear: a Stop the session's own
         # automatic compaction declines ends nothing and must destroy nothing.
         if compaction_in_flight(self.sessions, session_key):
@@ -508,7 +576,7 @@ class WeixinDispatcher:
                     lambda: self._say(user_id, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Through the queue-keeping helper: this channel queues nothing
                 # itself, but under a unified ``dm_scope`` the key is shared
@@ -518,7 +586,7 @@ class WeixinDispatcher:
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("weixin", (user_id,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning("weixin /stop: force stop failed for %s", session_key, exc_info=True)
@@ -528,7 +596,7 @@ class WeixinDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         # Three states. A busy session whose cancel could not run must NOT be told
         # nothing was running -- that is the wedged turn /stop exists for, and the
         # is_busy check one line up already proved otherwise.
@@ -593,24 +661,40 @@ class WeixinDispatcher:
             self._conv, user_id, self.cfg, self._live_cfg
         )
 
+    def _is_guest(self, user_id: str) -> bool:
+        return self.transport is not None and self.transport.is_guest(user_id)
+
     def _session_key(self, user_id: str) -> str:
+        # A guest's bucket is per-peer and under the tool-less agent, as on
+        # WhatsApp: never the operator's unified bucket (its history), and never a
+        # key bound to a tooled session (`get_or_create` keeps a session's agent).
         gen = self._conv.current_gen(user_id)
+        guest = self._is_guest(user_id)
         return build_dm_session_key(
             "weixin",
-            self._resolve_agent(user_id),
+            TOOLLESS_TURN_AGENT if guest else self._resolve_agent(user_id),
             user_id,
             gen=gen,
-            dm_scope=str(self.cfg.messaging.dm_scope),
+            dm_scope=DM_SCOPE_PER_CHANNEL_PEER if guest else str(self.cfg.messaging.dm_scope),
         )
 
     def _seed_gen(self, user_id: str) -> int:
-        return seed_generation(
+        # Both buckets share this peer's generation counter, so seed from the max.
+        operator_gen = seed_generation(
             self.sessions,
             channel="weixin",
             agent=self._resolve_agent(user_id),
             user_id=user_id,
             dm_scope=str(self.cfg.messaging.dm_scope),
         )
+        guest_gen = seed_generation(
+            self.sessions,
+            channel="weixin",
+            agent=TOOLLESS_TURN_AGENT,
+            user_id=user_id,
+            dm_scope=DM_SCOPE_PER_CHANNEL_PEER,
+        )
+        return max(operator_gen, guest_gen)
 
     def _persist_turn(
         self,
@@ -619,8 +703,12 @@ class WeixinDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
         """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
 
         Each row is stamped with a durable ``mid``. A channel turn runs on the
         dispatcher's own session, so unlike the dashboard dual-writers there is no
@@ -628,10 +716,15 @@ class WeixinDispatcher:
         first and only place the row exists, so it mints its own. See
         :func:`kiro_crew.history.mint_row_mid` for why the identity has to be
         durable rather than re-derived per materialization.
+
+        An incognito or temporary session writes no row and no title: the mode
+        ``_uploads_restricted`` restored before the turn holds here too.
         """
-        if self.conv_log is None:
+        if self.conv_log is None or privacy_mode.is_restricted(session_key):
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
@@ -675,7 +768,7 @@ class WeixinDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(user_id)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -718,7 +811,7 @@ class WeixinDispatcher:
                 logger.debug("weixin: manual /compact declined — %s compacts itself", unsupported)
                 await self._say(user_id, compact_unsupported_reply_zh(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

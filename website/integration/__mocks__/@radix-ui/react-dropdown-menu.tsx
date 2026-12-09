@@ -18,26 +18,43 @@
  * onSelect preventDefault fidelity: real Radix keeps the menu open when an
  * Item's onSelect calls event.preventDefault(); the mock honors that too.
  */
-import React, { useState, useContext, useRef, createContext } from 'react'
+import React, { useState, useContext, useEffect, useRef, createContext } from 'react'
 
 interface CtxValue {
   open: boolean
   setOpen: (v: boolean) => void
   triggerRef: React.MutableRefObject<HTMLElement | null>
   closeAutoFocusRef: React.MutableRefObject<((e: Event) => void) | undefined>
+  restoreFrames: Set<number>
 }
 const Ctx = createContext<CtxValue>({
   open: false, setOpen: () => {},
   triggerRef: { current: null }, closeAutoFocusRef: { current: undefined },
+  restoreFrames: new Set(),
 })
+
+/**
+ * The frames of a pending focus restore. The restore belongs to the menu that
+ * scheduled it: unmounting the menu cancels it, because its trigger is gone and
+ * the frame would otherwise move focus in whatever mounts next.
+ */
+function useRestoreFrames(): Set<number> {
+  const frames = useRef(new Set<number>()).current
+  useEffect(() => () => {
+    for (const frame of frames) cancelAnimationFrame(frame)
+    frames.clear()
+  }, [frames])
+  return frames
+}
 
 export const Root: React.FC<any> = ({ children, open: controlledOpen, onOpenChange }) => {
   const [internal, setInternal] = useState(false)
   const open = controlledOpen ?? internal
   const triggerRef = useRef<HTMLElement | null>(null)
   const closeAutoFocusRef = useRef<((e: Event) => void) | undefined>(undefined)
+  const restoreFrames = useRestoreFrames()
   const setOpen = (v: boolean) => { setInternal(v); onOpenChange?.(v) }
-  return <Ctx.Provider value={{ open, setOpen, triggerRef, closeAutoFocusRef }}>{children}</Ctx.Provider>
+  return <Ctx.Provider value={{ open, setOpen, triggerRef, closeAutoFocusRef, restoreFrames }}>{children}</Ctx.Provider>
 }
 
 export const Trigger = React.forwardRef<HTMLButtonElement, any>(({ children, asChild, ...props }, ref) => {
@@ -47,7 +64,10 @@ export const Trigger = React.forwardRef<HTMLButtonElement, any>(({ children, asC
     if (typeof ref === 'function') ref(node)
     else if (ref) (ref as React.MutableRefObject<HTMLElement | null>).current = node
   }
-  const handleClick = (e: any) => { setOpen(!open); props.onClick?.(e) }
+  // Real Radix never toggles on `click`; this mock does. It marks the click as
+  // taken, so the shared `DropdownMenuTrigger` does not toggle a second time
+  // for a click with no pointer event.
+  const handleClick = (e: any) => { setOpen(!open); e.preventDefault?.(); props.onClick?.(e) }
   if (asChild && React.isValidElement(children)) {
     return React.cloneElement(children as React.ReactElement<any>, { ...props, ref: setRefs, onClick: handleClick, 'data-state': open ? 'open' : 'closed' })
   }
@@ -73,7 +93,7 @@ export const Content = React.forwardRef<HTMLDivElement, any>(({ children, classN
  * rename-guard tests depend on lives in one place.
  */
 function useRowClick(props: any, onSelect?: (e: any) => void) {
-  const { setOpen, triggerRef, closeAutoFocusRef } = useContext(Ctx)
+  const { setOpen, triggerRef, closeAutoFocusRef, restoreFrames } = useContext(Ctx)
   return (e: any) => {
     props.onClick?.(e)
     onSelect?.(e)
@@ -84,7 +104,7 @@ function useRowClick(props: any, onSelect?: (e: any) => void) {
     setOpen(false)
     const trigger = triggerRef.current
     const handler = closeAutoFocusRef.current
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    const restoreFocus = () => {
       const evt = new CustomEvent('closeAutoFocus', { cancelable: true })
       handler?.(evt)
       if (evt.defaultPrevented) return
@@ -95,7 +115,12 @@ function useRowClick(props: any, onSelect?: (e: any) => void) {
       // trigger. preventDefault above (the rename guard) skips both.
       ;(document.activeElement as HTMLElement | null)?.blur()
       trigger?.focus()
-    }))
+    }
+    const onFrame = (next: () => void) => {
+      const frame = requestAnimationFrame(() => { restoreFrames.delete(frame); next() })
+      restoreFrames.add(frame)
+    }
+    onFrame(() => onFrame(restoreFocus))
   }
 }
 
@@ -112,7 +137,8 @@ export const Sub: React.FC<any> = ({ children }) => {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLElement | null>(null)
   const closeAutoFocusRef = useRef<((e: Event) => void) | undefined>(undefined)
-  return <Ctx.Provider value={{ open, setOpen, triggerRef, closeAutoFocusRef }}>{children}</Ctx.Provider>
+  const restoreFrames = useRestoreFrames()
+  return <Ctx.Provider value={{ open, setOpen, triggerRef, closeAutoFocusRef, restoreFrames }}>{children}</Ctx.Provider>
 }
 export const SubTrigger = React.forwardRef<HTMLDivElement, any>(({ children, className, ...props }, ref) => {
   const { setOpen } = useContext(Ctx)

@@ -20,7 +20,8 @@ latched value can be arbitrarily stale. That splits the callers in two:
   while their turn runs on a harness that signs in via kiro-cli
   (:func:`rerun_signs_in_via_kiro_cli`). The callers that only start a session
   turn are also authorized by Crew's own sign-in when that turn runs on the KAS
-  engine bundle, which needs no kiro-cli (:func:`kas_crew_signin_ready`).
+  engine bundle or a relay entered through ``kiro-cli-chat`` on Crew's vault,
+  neither of which needs kiro-cli's sign-in (:func:`kas_crew_signin_ready`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
@@ -39,8 +41,10 @@ from kiro_crew.kiro_prerequisite import (
     KiroPrerequisiteService,
     _combine_identity_fingerprints,
     _identity_components,
+    identity_component_dropped,
     identity_stamp_mismatch,
     spawn_identity_of,
+    spawned_under,
 )
 
 if TYPE_CHECKING:
@@ -176,9 +180,10 @@ async def kiro_verified_ready(
 
 
 def _kas_bundle_turn_sync(session_key: str | None, config: object = None) -> bool:
-    """True when the turn on *session_key* runs on Crew's own installed KAS engine bundle.
+    """True when the turn on *session_key* runs on Crew's installed KAS engine bundle,
+    or on a relay that Crew's sign-in alone starts.
 
-    That route spawns no kiro-cli at all (``acp/harness/kas.py``
+    The bundle route spawns no kiro-cli at all (``acp/harness/kas.py``
     ``KasHarness.resolve_spawn``): the engine is the bundle's Node build and its
     credential is Crew's own sign-in, never kiro-cli's store. The harness takes
     that route when it is KAS and either ``agent.kas_bundle`` is on or kiro-cli's
@@ -204,6 +209,11 @@ def _kas_bundle_turn_sync(session_key: str | None, config: object = None) -> boo
       which the provider factory hands to the spawn;
     * an engine is installed, since a bundle spawn with nothing installed refuses.
 
+    Off the bundle, the relay passes only when ``kas_route()`` marks it
+    ``crew_auth``: the vault holds an identity and the spawn enters through
+    ``kiro-cli-chat``, skipping the launcher's own sign-in check. A launcher
+    relay, a Kiro CLI pin and ``KIROCREW_KIRO_BIN`` keep the kiro-cli gate.
+
     Blocking (config reads and a stat of the engine record); never raises.
     """
     try:
@@ -227,10 +237,12 @@ def _kas_bundle_turn_sync(session_key: str | None, config: object = None) -> boo
             # rule 2 judged on the session's own Bot pin as the spawn judges it.
             # The pin comes from the applied config, as the provider factory hands
             # it to the spawn; only the flag is read off disk.
-            if not kas_bundle.kas_spawn_takes_bundle(
-                on_disk.agent, route_pin(config, session_key, pick)
-            ):
-                return False
+            pin = route_pin(config, session_key, pick)
+            # ``kas_spawn_takes_bundle`` inlined, so the relay's route is read once.
+            if not getattr(on_disk.agent, "kas_bundle", False):
+                route = kas_bundle.kas_route(pin)
+                if not route.bundle:
+                    return route.crew_auth is True
             return kas_bundle.installed_bundle() is not None  # type: ignore[misc]
         return False
     except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the kiro-cli gate
@@ -358,21 +370,48 @@ def live_machine_auth(state: object, session_key: str | None) -> object:
         return None
 
 
+def live_key_sign_in(state: object, session_key: str | None) -> bool | None:
+    """How the LIVE session's process on Crew's KAS engine bundle signs in, as its launch
+    planned: True when the launch handed it ``KIRO_API_KEY`` (``agent.kas_api_key_sign_in``:
+    ``AcpRuntime._kas_host_auth`` False with no machine mode), False when Crew's vault
+    answers its credential callback, None for no live bundle process, a machine-mode one,
+    or one this cannot read. Reads only in-memory state. Never raises."""
+    try:
+        sessions = getattr(state, "sessions", None)
+        if sessions is None or session_key is None:
+            return None
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+        runtime = _provider_runtime(sessions.get_provider(session_key))
+        if (
+            getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
+            and getattr(runtime, "_kas_engine_bundle", False) is True
+            and getattr(runtime, "_kas_machine_auth", None) is None
+        ):
+            return getattr(runtime, "_kas_host_auth", None) is False
+        return None
+    except Exception as exc:  # noqa: BLE001 - unreadable reads as no live bundle process
+        logger.debug("Kiro readiness: live sign-in plan unreadable (%s)", type(exc).__name__)
+        return None
+
+
 def live_turn_route(state: object, session_key: str | None) -> bool | None:
-    """Whether the LIVE session on *session_key* is Crew's KAS engine bundle.
+    """Whether the LIVE session on *session_key* is served by Crew's sign-in.
 
     A session that already has a provider runs its next turn on that provider:
     ``SessionManager.get_or_create`` reuses it with no backend check, and
     changing ``agent.acp_backend`` retires only the background runtime. So the
     configured backend does not name the route of a live session's turn; the
     running process does, and this reads it from the spawn plan it recorded
-    (``AcpRuntime._kas_engine_bundle``).
+    (``AcpRuntime._kas_engine_bundle`` and ``AcpRuntime._kas_host_auth``).
 
     * ``None``: no live session (no session map, no key, no provider). The turn
       cold-starts, and the configured selection decides its route.
     * ``True``: the live process is the engine bundle, so its turn spawns no
-      kiro-cli; or, on a workload host, any KAS runtime, whose token Crew answers
-      with the Crew's JWT-SVID.
+      kiro-cli; or a KAS relay spawned with ``host_auth`` and not through
+      kiro-cli's launcher, whose credential callback Crew answers from the vault
+      (the reader loop answers it only then); or, on a workload host, any KAS
+      runtime, whose token Crew answers with the Crew's JWT-SVID.
     * ``False``: a live session on any other route, or one whose route cannot be
       read (another provider type, a runtime not spawned yet). It keeps the
       kiro-cli gate: a retained kiro-cli session would fail auth after the
@@ -397,14 +436,27 @@ def live_turn_route(state: object, session_key: str | None) -> bool | None:
             # On a workload host every KAS runtime, relay included, asks Crew for
             # its token, which is the Crew's JWT-SVID (``kiro_crew.workload_identity``).
             return True
-        return on_kas and getattr(runtime, "_kas_engine_bundle", False) is True
+        # A relay spawned with ``host_auth`` asks Crew's vault for its credential, not
+        # kiro-cli; one entered through kiro-cli's launcher started on kiro-cli's sign-in.
+        route = getattr(runtime, "kas_spawn_route", None)
+        crew_served = getattr(runtime, "_kas_engine_bundle", False) is True or (
+            getattr(runtime, "_kas_host_auth", False) is True
+            and getattr(route, "reason", "") != "kiro_cli_launcher"  # REASON_KIRO_CLI_LAUNCHER
+        )
+        return on_kas and crew_served
     except Exception as exc:  # noqa: BLE001 - an unreadable live session keeps the gate
         logger.debug("Kiro readiness: live session route unreadable (%s)", type(exc).__name__)
         return False
 
 
 async def kas_crew_signin_ready(
-    session_key: str | None, live_route: bool | None = None, *, config: object = None
+    session_key: str | None,
+    live_route: bool | None = None,
+    *,
+    config: object = None,
+    live_keyed: bool | None = None,
+    fresh: bool = True,
+    pod_refusal: list[str] | None = None,
 ) -> bool:
     """True when the turn on *session_key* needs no kiro-cli and Crew's sign-in can serve it.
 
@@ -415,15 +467,27 @@ async def kas_crew_signin_ready(
     manager's applied configuration) when given.
 
     The turn-starting gate's counterpart of :func:`kiro_verified_ready` for a
-    session that runs on the KAS engine bundle. There the kiro-cli probe answers
+    session that runs on the KAS engine bundle or a Crew-owned relay
+    (:func:`_kas_bundle_turn_sync`). There the kiro-cli probe answers
     a question the turn never asks (on a host with no kiro-cli it is never
     ready), so the authority is what the engine will ask Crew for:
     :class:`~kiro_crew.auth.provider.KasAuthProvider` resolves it from the vault
     and refreshes it under the identity's lock, the same call that answers the
-    engine's ``_kiro/auth/getAccessToken``. A rejected or unattemptable refresh,
-    or no stored identity, answers False, so a destructive rerun is still
-    refused before history is rewritten. Fresh on every call: there is no latch
-    to go stale. Never raises.
+    engine's ``_kiro/auth/getAccessToken``. With no stored identity, a bundle pod
+    given its host's socket asks the host for a token instead. A rejected or
+    unattemptable refresh, or no stored identity and no host lend, answers False,
+    so a destructive rerun is still refused before history is rewritten -- unless
+    the engine signs in with ``KIRO_API_KEY`` instead (``agent.kas_api_key_sign_in``).
+    A cold start reads that from the setting
+    (:func:`kiro_crew.auth.bridge.api_key_sign_in_applies`); a live process the turn
+    keeps from its own launch, *live_keyed* (:func:`live_key_sign_in`; ``None`` for
+    one of either owner the turn replaces), which also binds a live process a rerun
+    may keep (*live_route* ``None``): ``False`` there needs the vault. Fresh on every
+    call; only a caller that rewrites no history passes ``fresh=False``, which lets a
+    recent host lend answer (``pod_host_sign_in.READY_CACHE_SECS``) instead of asking
+    the host for a token each turn. When that host refuses, the reason is appended to
+    *pod_refusal*: the turn is on the bundle and needs the host's sign-in, so no
+    kiro-cli sign-in can serve it either. Never raises.
     """
     from kiro_crew import workload_identity
 
@@ -443,10 +507,32 @@ async def kas_crew_signin_ready(
     try:
         # Deferred: kiro_crew.auth pulls the ``cryptography`` wheel, which must
         # not load on the handlers' import path (see kiro_crew.acp.kas_host_auth).
-        from kiro_crew.auth.bridge import default_token_store
-        from kiro_crew.auth.provider import KasAuthProvider
+        from kiro_crew.auth.bridge import api_key_sign_in_applies, default_token_store
+        from kiro_crew.auth.provider import KasAuthProvider, NotAuthenticated
 
-        await KasAuthProvider(default_token_store(), allow_env_api_key=False).current()
+        if live_route or live_keyed is False:
+            # A live process signs in as its launch planned, whatever the setting is now.
+            keyed = live_keyed is True
+        else:
+            keyed = await asyncio.to_thread(api_key_sign_in_applies, os.environ)
+        if keyed:
+            # The engine signs in with KIRO_API_KEY itself.
+            return True
+        try:
+            await KasAuthProvider(default_token_store(), allow_env_api_key=False).current()
+        except NotAuthenticated:
+            from kiro_crew import pod_host_sign_in
+
+            # An empty vault spawns no Crew-owned relay, and a sign-out retires a
+            # live one, so this turn is on the bundle: a pod given its host's
+            # socket asks the host.
+            if not pod_host_sign_in.active():
+                raise
+            if await asyncio.to_thread(pod_host_sign_in.ready, fresh=fresh):
+                return True
+            if pod_refusal is not None:
+                pod_refusal.append(pod_host_sign_in.last_refusal())
+            return False
     except Exception as exc:  # noqa: BLE001 - an unusable sign-in is not ready
         # Type only: a refresh error's message can carry response bytes.
         logger.debug("Kiro readiness: Crew sign-in cannot serve the turn (%s)", type(exc).__name__)
@@ -582,14 +668,17 @@ async def kas_turn_verdict(
     may_replace: bool = True,
     live_dead: Callable[[], Awaitable[bool]] | None = None,
     live_machine: object = None,
+    live_keyed: bool | None = None,
+    fresh: bool = True,
 ) -> tuple[str, str]:
     """Who authorizes the turn on *session_key*, and whether it may start, with the
     text a refusal answers (``""`` for the other verdicts).
 
     * :data:`KAS_TURN_REFUSED`: the turn runs on KAS while the stored sign-in is on
       an edition's own start URL, or under a KAS machine mode the spawn refuses
-      (``crew_client`` preview). The caller answers 503 before any history is cut;
-      kiro-cli is never asked.
+      (``crew_client`` preview), or a pod's bundle turn whose host refused to lend
+      its sign-in. The caller answers 503 before any history is cut; kiro-cli is
+      never asked.
     * :data:`KAS_TURN_READY`: machine mode serves the turn, or
       :func:`kas_crew_signin_ready`.
     * :data:`KAS_TURN_NOT_KAS_ROUTE`: every other turn, which the kiro-cli gate
@@ -601,7 +690,8 @@ async def kas_turn_verdict(
     *live_machine*, the machine settings the live process was started with, and
     *live_dead*, asked only under an edition sign-in or machine mode: a dead provider
     is replaced from the config (``SessionManager.get_or_create``), so its route,
-    backend and settings do not name the turn. Never raises.
+    backend and settings do not name the turn. *fresh* goes to
+    :func:`kas_crew_signin_ready`. Never raises.
     """
     # Asked whatever the live process is: a live relay session (``live_route`` False)
     # can still be replaced by a rerun's new spawn, which refuses this sign-in.
@@ -627,8 +717,20 @@ async def kas_turn_verdict(
             )
             if verdict is not None:
                 return verdict
-    if await kas_crew_signin_ready(session_key, live_route, config=config):
+    pod_refusal: list[str] = []
+    if await kas_crew_signin_ready(
+        session_key,
+        live_route,
+        config=config,
+        live_keyed=live_keyed,
+        fresh=fresh,
+        pod_refusal=pod_refusal,
+    ):
         return KAS_TURN_READY, ""
+    if pod_refusal:
+        # A pod's bundle turn on its host's lent sign-in: the host refused, and
+        # the engine asks nothing else, so kiro-cli's sign-in must not pass it.
+        return KAS_TURN_REFUSED, pod_refusal[0]
     return KAS_TURN_NOT_KAS_ROUTE, ""
 
 
@@ -770,19 +872,20 @@ def _service(request: web.Request) -> object:
     return service
 
 
-async def live_kiro_identity(request: web.Request) -> str:
+async def live_kiro_identity(request: web.Request, *, fresh: bool = False) -> str:
     """The signed-in account's identity fingerprint, or ``""`` when it cannot be read.
 
     :meth:`KiroPrerequisiteService.current_identity_fingerprint` with its short
-    cache: a local read of the stable claims in kiro-cli's store and Crew's vault,
-    no spawn and no API call, so a poll may ask it every time. Token refreshes and
-    chat traffic do not move it; a sign-in to another account does. Never raises.
+    cache (*fresh* reads past it, as the turn's identity sweep does): a local read of
+    the stable claims in kiro-cli's store and Crew's vault, no spawn and no API call,
+    so a poll may ask it every time. Token refreshes and chat traffic do not move it;
+    a sign-in to another account does. Never raises.
     """
     reader = getattr(_service(request), "current_identity_fingerprint", None)
     if reader is None:
         return ""
     try:
-        return str(await reader() or "")
+        return str(await (reader(allow_cached=False) if fresh else reader()) or "")
     except Exception:  # noqa: BLE001 - an unreadable identity is "unknown", never an error
         logger.debug("Kiro identity fingerprint read failed", exc_info=True)
         return ""
@@ -818,6 +921,32 @@ async def providers_for_live_account(request: web.Request, providers: list) -> l
     return [p for p in providers if not identity_stamp_mismatch(spawn_identity_of(p), live)]
 
 
+async def _live_process_serves_turn(
+    request: web.Request, state: object, session_key: str | None, keyed: bool
+) -> bool:
+    """Whether the live bundle process runs the turn, or is replaced by a cold start.
+
+    An exited one never does. A *keyed* one does only when the turn's identity sweep
+    spares it (:func:`spawned_under`, on the same fresh read); a vault-owned one unless
+    a sign-in its own stamp names is gone from a readable identity (a ``kirocrew kas
+    logout``) and the sweep does not spare it. Each owner's unknown falls to its own
+    refusing side: a keyed process to its cold start, a vault one to the vault. Never
+    raises."""
+    try:
+        if await _live_provider_dead(state, session_key):
+            return False
+        sessions = getattr(state, "sessions", None)
+        provider = None if sessions is None else sessions.get_provider(session_key)
+        live = await live_kiro_identity(request, fresh=True)
+        if keyed:
+            return spawned_under(provider, live)
+        dropped = bool(live) and identity_component_dropped(spawn_identity_of(provider), live)
+        return not dropped or spawned_under(provider, live)
+    except Exception as exc:  # noqa: BLE001 - unknown is judged on its refusing side
+        logger.debug("Kiro readiness: live process unreadable (%s)", type(exc).__name__)
+        return not keyed
+
+
 async def reject_if_kiro_unverified(
     request: web.Request,
     *,
@@ -826,6 +955,7 @@ async def reject_if_kiro_unverified(
     session_key: str | None = None,
     turn_reuses_session: bool = True,
     may_keep_live_process: bool = False,
+    rewrites_history: bool = True,
 ) -> web.Response | None:
     """Return 503 for the endpoints that must fail closed on a stale latch.
 
@@ -871,7 +1001,8 @@ async def reject_if_kiro_unverified(
     *session_key* names the session that turn runs on (``None`` for a slot that
     does not exist yet). Such a caller is also authorized by
     :func:`kas_crew_signin_ready`: when that session runs on the KAS engine
-    bundle, its turn spawns no kiro-cli and is served by Crew's sign-in, so the
+    bundle or a Crew-owned relay, its turn needs no kiro-cli sign-in and is
+    served by Crew's, so the
     kiro-cli probe is not its authority. It is checked
     first because it reads only local state unless the vault token needs a
     refresh, and it spares a host that never runs kiro-cli the probe. A caller
@@ -888,19 +1019,35 @@ async def reject_if_kiro_unverified(
     *may_keep_live_process* is for a rerun that may instead keep the live
     process: a rewind with sub-agents attached swaps the conversation on it
     (``swap_conversation``), and which path runs is decided later, under the
-    slot lock. Both routes must then serve the turn, so a live process not on
-    the bundle keeps the kiro-cli gate, and otherwise the configured route is
-    judged.
+    slot lock. Both routes must then serve the turn, so a live process Crew's
+    sign-in does not serve keeps the kiro-cli gate, and otherwise the configured route is
+    judged together with the sign-in the live process was launched with
+    (:func:`live_key_sign_in`). A live bundle process the turn will not keep (exited,
+    or retired by the identity sweep on a key or sign-in change) is judged as its
+    cold start.
+
+    *rewrites_history* is False only for a turn that cuts no persisted history
+    (``/v1/chat/completions``, ``/v1/responses``): a pod's borrowed host sign-in
+    may then be answered from a recent lend, so a turn per request does not spend
+    the host's rate budget the engine's own token requests need. A destructive
+    rerun keeps the default and asks the host fresh before its mutation.
     """
 
     state = request.app.get("state")
     live_route = None
     live_backend = None
     live_machine = None
+    live_keyed = None
     if turn_reuses_session or may_keep_live_process:
         live_route = live_turn_route(state, session_key)
         live_backend = live_turn_backend(state, session_key)
         live_machine = live_machine_auth(state, session_key)
+        live_keyed = live_key_sign_in(state, session_key)
+        if live_keyed is not None and not await _live_process_serves_turn(
+            request, state, session_key, live_keyed
+        ):
+            # Replaced by a cold start, so the configuration names its route and key.
+            live_route = live_backend = live_keyed = None
     if not turn_reuses_session and live_route:
         live_route = None
     # The configuration the provider factory allocates the turn's session from.
@@ -915,6 +1062,8 @@ async def reject_if_kiro_unverified(
             may_replace=not turn_reuses_session or may_keep_live_process,
             live_dead=lambda: _live_provider_dead(state, session_key),
             live_machine=live_machine,
+            live_keyed=live_keyed,
+            fresh=rewrites_history,
         )
         if verdict == KAS_TURN_READY:
             _clear_refusal_warning()

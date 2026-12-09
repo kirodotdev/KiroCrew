@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.state import row_mid
+
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         HOOK_EVENT_POST_TOOL_USE,
@@ -18,26 +20,33 @@ if TYPE_CHECKING:
         directive_queue,
         effective_session_key,
         logger,
+        mcp_apps_kas,
         mcp_apps_render,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
         session_directive,
     )
-    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_repeat_loop_notice
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+        _redact_display_text,
+        _steer_repeat_loop_notice,
+    )
     from kiro_crew.dashboard.chat_turn.directives import (
         unverified_directive_notice,
         unverified_directive_outcome,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
-        _forget_entries,
-        _settle_failed_write,
+        _settle_unwritten,
     )
-    from kiro_crew.dashboard.chat_turn.native_cards import _append_native_output
+    from kiro_crew.dashboard.chat_turn.native_cards import (
+        _append_native_output,
+        _first_native_result,
+    )
     from kiro_crew.dashboard.chat_turn.recovery import _notice_compaction_after_turn
     from kiro_crew.dashboard.chat_turn.tool_rows import (
         _persist_tool_result_rows,
+        _rows_of_other_sessions,
         _tcid_identity_key,
         _withdraw_read_path_arg,
     )
@@ -55,7 +64,6 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     _compact_after_turn_noticed = turn._compact_after_turn_noticed
     _crew_log_sid = turn._crew_log_sid
     _crew_log_turn_no = turn._crew_log_turn_no
-    _deferred_cut_text = turn._deferred_cut_text
     _dir_consumed_out = turn._dir_consumed_out
     _directive_loop_id = turn._directive_loop_id
     _directive_self_wake = turn._directive_self_wake
@@ -124,9 +132,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # down. Both fail towards silence, which a later render repairs; a
     # flag persisted onto an unrelated row does not, because it is
     # never written False and the client draws its notice on the first
-    # flagged row it finds for the id. `done` and `output` keep the
-    # id-wide walk they already had: they describe the CALL, not a
-    # claim about which row once held an app.
+    # flagged row it finds for the id. `done` and `output` are not
+    # withheld here: they describe the CALL, not a claim about which
+    # row once held an app.
     #
     # Evaluated at the moment of the write, which is sound because a
     # row can only be wrongly selected if it already exists, and a row
@@ -215,12 +223,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # arrive, instead of reading the silence as a stall.
         if turn._undelivered_watch is not None:
             await turn._undelivered_watch.on_result(event)
-        _digest_backed = [held for held in _not_written if held.get("pre_call_digest")]
-        if _digest_backed:
-            _same, _changed = await asyncio.to_thread(_settle_failed_write, _digest_backed)
-            _forget_entries(slot, _same)
-            for _held in _changed:
-                _held.pop("unverified_write", None)
+        await _settle_unwritten(slot, _not_written)
     # MCP Apps (flag-independent on this side): if gatewayd spooled a
     # UI payload it injected an opaque marker into the result text.
     # Load it, push an mcp_app_render event to this slot, and strip
@@ -270,11 +273,28 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # compared as a set rather than for order.
     _owned_row_ts: list[str] = [str(m.get("ts") or "") for m in _owned_rows]
     _owned_row_ids: list[str] = [str(m.get("meta", {}).get("mid") or "") for m in _owned_rows]
+    # An app the KAS engine names for a server it connects itself has no
+    # marker: its record is written here, and the seam below renders it by
+    # id exactly as it renders a gateway record (`mcp_apps_kas`).
+    _kas_app_spool = (
+        await mcp_apps_kas.spool_kas_app(
+            client,
+            mcp_app=event.mcp_app,
+            tool_input=event.mcp_app_input,
+            text=_out,
+            tool_call_id=event.tool_call_id,
+            producing_session_key=effective_session_key(slot),
+            agent=str(getattr(slot, "agent", "") or ""),
+        )
+        if event.mcp_app is not None and _tcid_identifies
+        else None
+    )
     _render = await mcp_apps_render.handle_tool_result(
         state,
         slot_key=slot.key,
         tool_call_id=_tcid,
         text=_out,
+        spool_id=_kas_app_spool,
         # WS routes on the bare slot.key, but the gateway recorded
         # the CANONICAL producing session on the spool. Pass it for
         # the binding check or every real render is refused as a
@@ -743,8 +763,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # keeps the full-text cost single.
     _redacted_out, _ = redact_exfiltration_urls(_out)
     _redacted_out, _ = redact_credentials(_redacted_out)
-    if _nat_card_r and event.tool_output and event.tool_call_id not in _native_result_seen:
-        _native_result_seen.add(event.tool_call_id)
+    if (
+        _nat_card_r
+        and event.tool_output
+        and _first_native_result(_native_result_seen, event.tool_call_id)
+    ):
         _native_card_output_len[_nat_card_r] = _append_native_output(
             _native_card_output.setdefault(_nat_card_r, []),
             f"{_redacted_out[:4000]}\n",
@@ -766,15 +789,22 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # tool entries (🔧 pre-approval + ✅ post-approval) with the same
     # tool_call_id, and both pills should reflect the same output.
     if _tcid:
+        # A later backend session can reissue an id an earlier session's row
+        # holds (see `_note_turn_tool_rows`). Once a row of this result's own
+        # session holds the id, a row another session appended keeps its own
+        # `done`, `output` and read mark. Otherwise nothing tells the result's
+        # own row apart, so the walk stays id-wide, as it always was.
+        _other_call_rows = _rows_of_other_sessions(turn, _tcid)
         # A read that ended without completing read no file: its rows preview none.
         if _tool_terminal and (event.refusal is not None or not event.tool_final):
-            _withdraw_read_path_arg(state, slot, _tcid)
+            _withdraw_read_path_arg(state, slot, _tcid, keep_mids=_other_call_rows)
         for m in slot.messages:
             if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == _tcid:
                 _meta = m.setdefault("meta", {})
+                _of_this_call = row_mid(m) not in _other_call_rows
                 # Only a returned call: a reload reads `done` as that, and a
                 # shell's streamed stdout must leave its row running.
-                if _tool_terminal:
+                if _tool_terminal and _of_this_call:
                     _meta["done"] = True
                 if (
                     _tcid in _terminal_directive_tcids
@@ -829,10 +859,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # the client draws the notice on the FIRST flagged
                 # row for the id, the stale row would answer for the
                 # app while the row that actually has it is passed
-                # over. `done` and `output` keep the id-wide walk
-                # they have always had: both describe the CALL, and
-                # a row replaying that call is not made wrong by
-                # them, where a claim of "an app was here" is.
+                # over. `done` and `output` are gated by
+                # `_of_this_call` instead: both describe the CALL, so
+                # an earlier turn's row still takes them unless another
+                # backend session appended it, where a claim of "an
+                # app was here" is only ever this turn's.
                 #
                 # Gated on the id identifying one call for the same
                 # reason: credential redaction collapses the whole
@@ -880,7 +911,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 # persisted -- the panel would then show nothing for a tool
                 # whose output this process did see. Absent stays absent, so
                 # a first terminal frame with no output still reads as one.
-                if _out or "output" not in _meta:
+                if _of_this_call and (_out or "output" not in _meta):
                     _meta["output"] = _out
         # Tell open clients about the app flag as well as storing it.
         # `chat.mcpApps` is a BOUNDED cache, so a session that opens
@@ -947,13 +978,27 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
         try:
-            from kiro_crew.hook_output import bounded_hook_output
+            from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
+            # The spec's hooks get the longer copy of a result the ACP hold cut,
+            # unless a session directive replaced this frame's text.
+            _spec_out, _spec_cut = _redacted_out, bool(event.hook_tool_output)
+            if (
+                event.hook_tool_output
+                and not _dir_tool
+                and event.tool_call_id not in _dir_consumed_out
+            ):
+                _spec_out, _ = redact_exfiltration_urls(
+                    mcp_apps_render.strip_marker(_redact_tool_field(event.hook_tool_output))
+                )
+                _spec_out, _ = redact_credentials(_spec_out)
+                _spec_cut = event.hook_tool_output_cut
             await _fire(
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
                 tool_response=bounded_hook_output(_redacted_out),
+                extra_hooks_tool_response=spec_hook_output(_spec_out, _spec_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
                 tool_identity=_post_identity.tool_identity if _post_identity else "",
                 mcp_server=_post_identity.mcp_server if _post_identity else "",
@@ -965,7 +1010,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         and not _compact_after_turn_noticed
         and not is_slash
         and not turn.assistant_text
-        and not _deferred_cut_text
+        and not turn._deferred_cut_text
     ):
         # The context crossed the threshold while this turn is still
         # working. Compaction waits for the turn to end, so say so to
@@ -974,3 +1019,168 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
             state, slot, client, session_key
         )
         turn._compact_after_turn_noticed = _compact_after_turn_noticed
+
+
+async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
+    """Audit a native sub-agent's FINISHED call and fire PostToolUse for it, as for the turn's own.
+
+    Only an activity event the session marked finished (``acp.kas_child_finished``)
+    carries the call's outcome, once per call. The same redaction, output cut and
+    names as :func:`_on_tool_result`'s fire; the hooks' output is dropped in both,
+    so it never reaches the model.
+
+    The audit row is the one a call of the turn's own gets at its ``tool_call``
+    frame (``tool_rows``): a child's frames reach the turn as activity only, so a
+    call the engine ran without a permission request would otherwise leave none.
+    It holds the redacted title and the kind, as that row does, and no argument.
+    """
+    from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
+    from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
+    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
+    from kiro_crew.platform.context import redact_log_via_context
+
+    if not is_finished_child_call(event, turn.client):
+        return
+    _raw = getattr(event, "hook_subject", "") or ""
+    if _raw.startswith("Running: "):
+        _raw = _raw[9:]
+    try:
+        sel().log_tool_invocation(
+            session_key=getattr(turn, "session_key", "") or "",
+            agent=getattr(getattr(turn, "slot", None), "agent", "") or "kirocrew",
+            source="dashboard",
+            # Scanned in full, then cut to the row's bound: the handle keeps the title
+            # past it, and a cut before a scan could split a credential.
+            tool_name=redact_log_via_context(_redact_display_text(event.title or ""))[:512],
+            tool_kind=getattr(event, "tool_kind", "") or "",
+            outcome="invoked",
+            metadata={"sub_agent": True, "status": str(event.tool_status or "")},
+        )
+    except Exception:
+        logger.debug("SEL audit failed for a sub-agent call", exc_info=True)
+    # The id the call's permission request named it by, when it raised one.
+    _named = post_tool_identity(
+        turn.client,
+        event,
+        is_shell=bool(event.is_shell),
+        earlier=turn._pending_tool_ids.pop(event.tool_call_id, None),
+    )
+    try:
+        _output = _redact_tool_field(event.tool_output)
+        _spec_output = _redact_tool_field(event.hook_tool_output) or _output
+        await _fire(
+            turn,
+            HOOK_EVENT_POST_TOOL_USE,
+            tool_name=_raw,
+            tool_response=bounded_hook_output(_output),
+            extra_hooks_tool_response=spec_hook_output(_spec_output, event.hook_tool_output_cut),
+            tool_id=(_named.tool_id or None) if _named else None,
+            tool_identity=_named.tool_identity if _named else "",
+            mcp_server=_named.mcp_server if _named else "",
+        )
+    except Exception:
+        logger.debug("PostToolUse hook error on a sub-agent call", exc_info=True)
+
+
+async def _render_subagent_app(turn: _ChatTurn, event) -> None:
+    """Draw the MCP App a KAS sub-agent's finished call has as a row of the parent chat, once.
+
+    A sub-agent's calls reach the turn only as activity on its card
+    (``native_cards._on_subagent_activity``), never as tool rows, so its app has
+    no row to mount on. It gets a tool row of its own, appended when the call
+    finishes, so among the turn's steps above the reply, and labelled with the
+    sub-agent's name. The record is either path's, by the rule a call of the
+    turn's own follows: gatewayd's marker in the result when the call went through
+    a gateway stub, else the ``_meta.kiro.mcpApp`` the engine names, copied onto
+    the activity by ``acp.kas_child_finished`` (``mcp_apps_kas.spool_kas_app``). The
+    engine runs the sub-agent in its parent's session and keeps the call there, so
+    a KAS record names the parent's session and the child's call id, and the view's
+    calls and asks reach the child's server through it. A call with no app, a
+    stubbed call with no marker, a view that cannot be read and a marker naming
+    no record bound to this chat get no row: the output is already on the card.
+    """
+    from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
+    from kiro_crew.tool_row_prefix import tool_row
+
+    if not is_finished_child_call(event, turn.client):
+        return
+    sid = event.sub_session_id or ""
+    info = turn._native_tracker.get(sid)
+    if not isinstance(info, dict) or not info.get("engine"):
+        return
+    output, _ = redact_exfiltration_urls(_redact_tool_field(event.tool_output or ""))
+    output, _ = redact_credentials(output)
+    marker = mcp_apps_render.find_marker(output)
+    if getattr(event, "mcp_app", None) is None and marker is None:
+        return
+    tcid = event.tool_call_id or ""
+    # The test `_on_tool_result` makes before it claims a row for an app: the
+    # redacted id must still name one call this turn.
+    key = _tcid_identity_key(tcid)
+    if not (
+        tcid
+        and key
+        and key in turn._tcid_first_source
+        and key not in turn._tcid_collapsed
+        and _first_native_result(turn._native_result_seen, f"app\x00{sid}\x00{tcid}")
+    ):
+        return
+    slot = turn.slot
+    state = turn.state
+    spool_id = (
+        await mcp_apps_kas.spool_kas_app(
+            turn.client,
+            mcp_app=event.mcp_app,
+            tool_input=event.mcp_app_input,
+            text=output,
+            tool_call_id=tcid,
+            producing_session_key=effective_session_key(slot),
+            agent=str(getattr(slot, "agent", "") or ""),
+        )
+        if event.mcp_app is not None
+        else None
+    )
+    if spool_id is None and (
+        marker is None
+        # A marker-shaped string naming no record bound to this chat (a fetched
+        # page can carry one) renders nothing, so it draws no row either.
+        or await asyncio.to_thread(mcp_apps_render._load_bound, marker, effective_session_key(slot))
+        is None
+    ):
+        return
+    agent = _redact_tool_field(str(info.get("agent") or ""), limit=256) or "Sub-agent"
+    title = _redact_tool_field(event.title or "", limit=512) or "MCP App"
+    meta: dict[str, Any] = {"tool_call_id": tcid, "sub_agent": agent, "done": True}
+    if event.mcp_server_name:
+        meta["mcp_server"] = _redact_tool_field(event.mcp_server_name, limit=256)
+    if event.tool_name:
+        meta["tool_name"] = _redact_tool_field(event.tool_name, limit=256)
+    row = slot.append("tool", tool_row("call", f"{agent} · {title}"), "msg msg-tool", meta=meta)
+    render = await mcp_apps_render.handle_tool_result(
+        state,
+        slot_key=slot.key,
+        tool_call_id=tcid,
+        text=output,
+        spool_id=spool_id,
+        producing_session_key=effective_session_key(slot),
+        row_ts=[str(row.get("ts") or "")],
+        row_ids=[str((row.get("meta") or {}).get("mid") or "")],
+        persist_rows=lambda: _persist_tool_result_rows(state, slot),
+        sub_agent=agent,
+    )
+    flags: dict[str, Any] = {"output": render.text}
+    if render.app_on_row:
+        # Both flags in one update, as `_on_tool_result` writes its row's: a flush
+        # snapshot never holds one without the other.
+        flags.update({"mcp_app": True, "mcp_app_lead": True})
+    else:
+        # shortcut: a record whose render this row does not get (a claim another
+        # call spent, as for a marker the sub-agent read back, or a claim error)
+        # keeps this row, holding only the card's output; remove it once the
+        # transcript has a row-removal frame.
+        logger.info("mcp-apps: a sub-agent's app was not rendered for %s", tcid[:64])
+    row.setdefault("meta", {}).update(flags)
+    slot._dirty = True
+    ts = str(row.get("ts") or "")
+    if ts:
+        state.broadcast_ws("chat_message_update", {"slot": slot.key, "ts": ts, "meta": flags})

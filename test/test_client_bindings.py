@@ -17,7 +17,9 @@ port see the same object they always did. This file pins the binding contract:
   every name the test trees patch there (the facade's mirror, ``_facade_mirror``);
 * the class statement lives in ``client_class`` and still names the facade as its module,
   for reprs, pickles and type hints;
-* the facade fills the session start's ``_resolve_spawn_env``, which stays defined there.
+* the session start binds ``_resolve_spawn_env`` from ``client_spawn_env``, which defines
+  it, and no owner declares a name for the facade to fill, so each owner is complete in a
+  process that never imports the facade.
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_agent_turn_pending": ("function", False, "a6632a57e602", "client_transport"),
     "_agent_turn_start": ("data", False, "", ""),
     "_antigravity_session_mcp_servers": ("function", False, "f5423acdeebc", "client_mcp_array"),
-    "_append_member_dispatch_server": ("function", False, "94c1c94e7642", "client_mcp_array"),
+    "_append_member_dispatch_server": ("function", False, "e22253e379eb", "client_mcp_array"),
     "_append_member_panel_server": ("function", False, "94c1c94e7642", "client_mcp_array"),
     "_apply_session_identity_env": ("function", False, "1b5cd29daa82", "client_spawn_env"),
     "_apply_session_permission_routing": ("function", True, "b60c5fea256e", "client_permissions"),
@@ -84,6 +86,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_cancel_idle_reader": ("function", False, "b60c5fea256e", "client_transport"),
     "_capture_available_models": ("function", False, "8e047a255b27", "client_model_selection"),
     "_claim_stdout": ("function", True, "b60c5fea256e", "client_transport"),
+    "_claim_stubs_before_session": ("function", True, "b60c5fea256e", "client_mcp_array"),
     "_claiming_stdout": ("function", False, "202eff0259ef", "client_transport"),
     "_claims_native_compaction": ("function", False, "c19e582b2edc", "client_class"),
     "_classify_failed_start": ("function", True, "05bb8f207290", "client_lifecycle"),
@@ -109,7 +112,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_discard_settings_seed": ("function", True, "b60c5fea256e", "client_class"),
     "_dispatch_events": ("function", "agen", "f222467c1516", "client_turn"),
     "_dispatch_prompt_events": ("function", "agen", "69109bbc58c2", "client_turn_control"),
-    "_drain_notifications": ("function", True, "23967cf3fb9c", "client_transport"),
+    "_dispatch_turn_events": ("function", "agen", "f222467c1516", "client_turn"),
+    "_drain_notifications": ("function", True, "cb5be0fb2dc6", "client_transport"),
     "_drain_post_compaction_metadata": ("function", True, "65fe4b4d1210", "client_usage"),
     "_drain_stderr": ("function", True, "550410b8da31", "client_lifecycle"),
     "_drop_superseded_config_frames": ("function", False, "b60c5fea256e", "client_permissions"),
@@ -129,7 +133,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_guard_unresolved_mcp_refs": ("function", False, "779b51571c73", "client_mcp_array"),
     "_gate_tripwire_remedy": ("data", False, "", ""),
     "_handle_compaction_status": ("function", False, "50405edf7b6a", "client_usage"),
-    "_handle_config_option_update": ("function", False, "87459833bc5c", "client_model_selection"),
+    "_handle_config_option_update": ("function", False, "50405edf7b6a", "client_model_selection"),
     "_handle_elicitation_request": ("function", True, "e64128661dfa", "client_elicitation"),
     "_handle_permission": ("function", True, "87459833bc5c", "client_permissions"),
     "_harness_compaction_event": ("function", False, "0d6b4eecc1f2", "client_class"),
@@ -161,7 +165,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_jsonl_tool_results": ("staticmethod", False, "db2ae4946f1c", "client_tool_events"),
     "_judge_activated_model": ("function", True, "b60c5fea256e", "client_model_selection"),
     "_judges_permission_requests": ("property", False, "a6632a57e602", "client_class"),
-    "_kill_process": ("function", True, "6134da811033", "client_lifecycle"),
+    "_kill_process": ("function", True, "7a2f4fb450af", "client_lifecycle"),
+    "_kill_process_ending_leftovers": ("function", True, "2f17f8f4d73a", "client_lifecycle"),
     "_last_steer_monotonic": ("data", False, "", ""),
     "_local_settings_exclusion": ("function", False, "9b2f6da70957", "client_class"),
     "_maybe_audit_tool_call": ("function", True, "7518800ca3bd", "client_tool_events"),
@@ -230,6 +235,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_recover_copilot_mcp_identity": ("function", False, "14fbb2bb120a", "client_tool_events"),
     "_redact_native_child_events": ("function", False, "4ae22451457c", "client_turn"),
     "_refuse_identity_drift": ("function", True, "2dfacffa6279", "client_permissions"),
+    "_refuse_reused_call_id": ("function", True, "2dfacffa6279", "client_permissions"),
     "_refuse_session_config_drift": ("function", True, "b60c5fea256e", "client_permissions"),
     "_refuse_unverified_antigravity_version": (
         "function",
@@ -310,6 +316,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_tripwire_spec_disabled_tool": ("function", False, "42c6e584f488", "client_permissions"),
     "_unanswered_steering_id_set": ("annotation", False, "", ""),
     "_unanswered_steering_ids": ("function", False, "6e67e49bb5fd", "client_turn_control"),
+    "_unasked_call_attribution": ("function", False, "556f55260dba", "client_class"),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
     "_unclassified_tool_call": ("function", False, "2dfacffa6279", "client_permissions"),
     "_uses_advertised_model_selection": ("property", False, "a6632a57e602", "client_class"),
     "_verify_session_mode": ("function", False, "4d0ed6879afd", "client_class"),
@@ -352,6 +360,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "is_responsive": ("function", False, "4b2fc7c136b8", "client_lifecycle"),
     "last_steer_monotonic": ("property", False, "59162e39f6f1", "client_class"),
     "loaded_capability_template": ("property", False, "bb418bb7ece8", "client_class"),
+    "loads_project_memory": ("property", False, "a6632a57e602", "client_class"),
     "mcp_session_report": ("function", False, "ac691973b9b4", "client_mcp_array"),
     "member_dispatch_mounted": ("property", False, "16180c63d5e6", "client_class"),
     "native_child_resume_refusal": ("function", False, "61b23cbd0173", "client_native_children"),
@@ -378,6 +387,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_model": ("function", True, "bcd0cd3aa159", "client_model_selection"),
     "set_resume_session_id": ("function", False, "df97aaea4e38", "client_lifecycle"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "client_class"),
+    "settings_withheld_reason": ("function", False, "e5abe83e2f2f", "client_class"),
     "shutdown": ("function", True, "b60c5fea256e", "client_lifecycle"),
     "spec_zero_tools": ("property", False, "a6632a57e602", "client_class"),
     "steer": ("function", True, "19314a5fce4a", "client_turn_control"),
@@ -389,19 +399,21 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "supports_refusal_steer": ("property", False, "a6632a57e602", "client_class"),
     "supports_steer": ("property", False, "a6632a57e602", "client_class"),
     "take_batch_refusal": ("function", False, "85a6851f62f8", "client_class"),
+    "take_floor_refusal": ("function", False, "85a6851f62f8", "client_class"),
     "touch_activity": ("function", False, "b60c5fea256e", "client_lifecycle"),
     "turn_finished_cleanly": ("function", False, "a6632a57e602", "client_turn_control"),
     "wait_for_compaction": ("function", True, "1d8ef804d52e", "client_usage"),
-    "wait_for_declared_mcp": ("function", True, "921c3727b83c", "client_mcp_array"),
+    "wait_for_declared_mcp": ("function", True, "e0719edb9cf3", "client_mcp_array"),
     "wait_turn_done": ("function", True, "48da118c69ff", "client_turn_control"),
     "work_scratch_dir": ("property", False, "d921fd8d443d", "client_class"),
 }
 
 #: ``ClaudeAcpClient``'s own members: what only a claude-agent-acp session does,
-#: bound from the claude owners, and the ``AcpClient`` hooks it fills.
+#: bound from the Claude owners, including its overrides of existing client seams.
 _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "79ccca4df994", "client_claude"),
     "_adopted_substitute_model": ("annotation", False, "", ""),
+    "_apply_claude_requested_mode": ("function", True, "4d0ed6879afd", "client_claude_mode"),
     "_claim_pathname_if_ours": ("staticmethod", False, "af30c5c7e262", "client_claude"),
     "_claims_native_compaction": ("function", False, "c19e582b2edc", "client_claude_turn"),
     "_claude_adapter_argv": ("annotation", False, "", ""),
@@ -421,7 +433,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_claude_set_mode": ("function", True, "7dc70e359c70", "client_claude_session"),
     "_claude_settings_is_still_ours": ("function", False, "a6632a57e602", "client_seed_ownership"),
     "_claude_shipped_restrictions": ("annotation", False, "", ""),
-    "_claude_stop_session": ("function", True, "b60c5fea256e", "client_claude_session"),
+    "_claude_stop_session": ("function", True, "d2a52214c6f8", "client_claude_session"),
     "_copy_aside_back_without_clobber": (
         "staticmethod",
         False,
@@ -430,30 +442,63 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     ),
     "_discard_claude_settings_seed": ("function", True, "b60c5fea256e", "client_seed_ownership"),
     "_discard_settings_seed": ("function", True, "b60c5fea256e", "client_seed_ownership"),
+    "_drain_notifications": (
+        "function",
+        True,
+        "cb5be0fb2dc6",
+        "client_claude_mode_seams",
+    ),
     "_ends_background_only_turns": ("data", False, "", ""),
     "_ensure_served_default": ("function", True, "b60c5fea256e", "client_claude_session"),
     "_exclude_foreign_local_settings": ("function", False, "0b50a902117a", "client_claude_session"),
     "_expected_settings_fingerprint": ("function", False, "77be1e224b87", "client_seed_ownership"),
+    "_follows_requested_mode": ("property", False, "a6632a57e602", "client_claude"),
     "_foreign_settings_is_crew_seed": ("function", False, "a6fc7539bdf3", "client_seed_ownership"),
     "_foreign_settings_owner": ("function", False, "0d96e8ab9b17", "client_seed_ownership"),
+    "_forget_confirmed_mode": (
+        "function",
+        False,
+        "b60c5fea256e",
+        "client_claude_mode_seams",
+    ),
     "_fork_session": ("function", True, "bca802976336", "client_claude_session"),
     "_hand_back_unrevoked_claim": ("function", False, "d12bff1e2bd1", "client_seed_ownership"),
     "_harness_compaction_event": ("function", False, "0d6b4eecc1f2", "client_claude_turn"),
     "_harness_session_mcp_servers": ("function", False, "f5423acdeebc", "client_claude_session"),
     "_harness_session_meta": ("function", False, "fc8c60fdad4c", "client_claude_session"),
+    "_initialize_params": (
+        "function",
+        False,
+        "16d9fe32838b",
+        "client_claude_mode_seams",
+    ),
+    "_leave_claude_approving_mode_for_model_switch": (
+        "function",
+        True,
+        "b60c5fea256e",
+        "client_claude_mode",
+    ),
     "_local_settings_exclusion": ("function", False, "9b2f6da70957", "client_claude_session"),
     "_log_claude_adapter_below_floor": ("function", False, "0453b971e505", "client_claude_session"),
     "_log_declined_share": ("function", False, "276d416344a7", "client_claude_seed"),
     "_note_claude_adapter_version": ("function", False, "b60c5fea256e", "client_claude_session"),
+    "_note_claude_mode_report": ("function", False, "35455f4e469f", "client_claude_mode"),
     "_note_harness_adapter_version": ("function", False, "b60c5fea256e", "client_claude_session"),
     "_note_unhandled_session_update": ("function", False, "20ec496728df", "client_claude_turn"),
     "_note_worker_builtin_tools": ("function", False, "84f60ad5a315", "client_claude_session"),
     "_permission_surface_governed": ("property", False, "a6632a57e602", "client_claude"),
-    "_pin_claude_starting_mode": ("function", True, "4d0ed6879afd", "client_claude_session"),
+    "_pin_claude_starting_mode": ("function", True, "ed68e4a96d0c", "client_claude_session"),
     "_pin_starting_mode": ("function", True, "4d0ed6879afd", "client_claude_session"),
     "_pins_starting_mode": ("data", False, "", ""),
     "_prepare_claude_held_asks": ("function", True, "b60c5fea256e", "client_claude_session"),
     "_prepare_claude_side_read_denies": ("function", True, "b60c5fea256e", "client_claude_session"),
+    "_push_model_config_option": (
+        "function",
+        True,
+        "e60b4fb0cbfc",
+        "client_claude_mode_seams",
+    ),
+    "_read_message": ("function", True, "1159757afded", "client_claude_mode_seams"),
     "_reassert_adapter_resolved_model": ("function", True, "b60c5fea256e", "client_claude_session"),
     "_refuse_claude_session_below_floor_before_spawn": (
         "function",
@@ -468,6 +513,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_reset_harness_compaction": ("function", False, "b60c5fea256e", "client_claude_turn"),
     "_reset_settings_seed_state": ("function", False, "b60c5fea256e", "client_seed_ownership"),
     "_restore_aside_without_clobber": ("staticmethod", False, "276fb30edb8b", "client_claude"),
+    "_restore_claude_asking_mode_if_due": ("function", True, "b60c5fea256e", "client_claude_mode"),
     "_retract_reseed": ("function", False, "a76c82664804", "client_claude_seed"),
     "_retry_after_model_substitution": ("function", True, "56a9ed3b2989", "client_claude_session"),
     "_seed_session_settings": ("function", True, "b60c5fea256e", "client_claude_seed"),
@@ -494,6 +540,8 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_share_sibling_settings_seed": ("function", False, "0b50a902117a", "client_claude_seed"),
     "_steering_adapter_floor_met": ("function", False, "a6632a57e602", "client_claude_turn"),
     "_substitution_retry_model": ("function", False, "674cac39be17", "client_claude_seed"),
+    "_track_claude_starting_mode": ("function", False, "8a6769d658b8", "client_claude_mode"),
+    "_unasked_call_attribution": ("function", False, "556f55260dba", "client_claude_mode"),
     "_verify_claude_project_denies_unchanged": (
         "function",
         True,
@@ -504,9 +552,15 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_worker_settings_lag": ("function", False, "61b6ef5a7c97", "client_seed_ownership"),
     "_write_claude_local_settings": ("function", False, "b60c5fea256e", "client_claude_seed"),
     "_write_settings_seed": ("function", False, "b60c5fea256e", "client_claude_seed"),
+    "claude_auto_mode_confirmed": ("function", False, "a6632a57e602", "client_claude_mode"),
+    "claude_auto_mode_turned_off": ("function", False, "a6632a57e602", "client_claude_mode"),
+    "ensure_ready": ("function", True, "b60c5fea256e", "client_claude_mode_seams"),
+    "leave_claude_auto_mode": ("function", True, "b60c5fea256e", "client_claude_mode"),
+    "loads_project_memory": ("property", False, "a6632a57e602", "client_claude"),
     "new_conversation": ("function", True, "b60c5fea256e", "client_new_conversation"),
     "release_settings_seed_claim": ("function", False, "b60c5fea256e", "client_seed_ownership"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "client_seed_ownership"),
+    "settings_withheld_reason": ("function", False, "e5abe83e2f2f", "client_seed_ownership"),
 }
 
 #: ``GooseAcpClient``'s own members: what only a goose session does, bound from the goose
@@ -568,7 +622,7 @@ _DEEPSEEK_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_tool_call_ids_repeat_in_turn": ("data", False, "", ""),
 }
 
-#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hook it fills, bound from the
+#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hooks it fills, bound from the
 #: MiMo Code owner.
 _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_refuse_harness_default_model": (
@@ -577,6 +631,7 @@ _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_mimocode_session",
     ),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
 }
 
 #: Class-level annotations the split adds: fields first set by a member an owner defines,
@@ -933,9 +988,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 #: Names the launch capture patches through the facade from a table, which the patch scan
 #: reads as ``<dynamic>`` (``test/acp_launch_capture.py``).
@@ -1095,9 +1148,7 @@ def test_a_patch_through_the_facade_lands_on_the_owner_and_is_undone(
     assert acp_client._READ_TIMEOUT is before
 
 
-# --------------------------------------------------------------------------- #
 # The class lives in ``client_class``; callers, pickles and reprs still name the facade.
-# --------------------------------------------------------------------------- #
 
 #: ``typing.get_type_hints(AcpClient.__init__)`` before the class left ``client.py``.
 _INIT_HINTS = {
@@ -1203,16 +1254,18 @@ def test_a_facade_patch_of_the_class_reaches_its_class_resident_statics(
     assert calls == [(aside, path)]
 
 
-# --------------------------------------------------------------------------- #
-# The session start reads ``_resolve_spawn_env``, which the facade defines and fills in.
-# --------------------------------------------------------------------------- #
+# The session start reads ``_resolve_spawn_env`` from the owner that defines it, and no
+# owner waits for the facade to fill a name.
 
 
-def test_the_facade_fills_the_session_starts_spawn_env_resolver() -> None:
-    from kiro_crew.acp import client_start
+def test_the_session_start_binds_the_spawn_env_resolver_its_owner_defines() -> None:
+    from kiro_crew.acp import client_spawn_env, client_start
 
-    assert client_start._resolve_spawn_env is vars(acp_client)["_resolve_spawn_env"]
-    assert client_start._resolve_spawn_env.__module__ == acp_client.__name__
+    resolver = vars(client_spawn_env)["_resolve_spawn_env"]
+    assert resolver.__module__ == client_spawn_env.__name__
+    assert client_start._resolve_spawn_env is resolver
+    assert vars(acp_client)["_resolve_spawn_env"] is resolver
+    assert vars(acp_client)["_resolve_ssh_auth_sock"] is client_spawn_env._resolve_ssh_auth_sock
     spawn = inspect.unwrap(client_start._spawn)
     codes, names = [spawn.__code__], set()
     while codes:  # the read sits in a nested function of the spawn
@@ -1238,13 +1291,69 @@ def test_a_facade_patch_of_the_spawn_env_resolver_reaches_the_session_start(
     assert client_start._resolve_spawn_env is before
 
 
+def _names_left_for_another_module(tree: ast.Module) -> list[str]:
+    """Module-level names *tree* annotates and never binds: a slot another module fills."""
+    bound: set[str] = set()
+    declared: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bound.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            bound.update(a.asname or a.name for a in node.names)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.Assign):
+            bound.update(n.id for t in node.targets for n in ast.walk(t) if isinstance(n, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            (declared if node.value is None else bound).add(node.target.id)
+    return sorted(declared - bound)
+
+
+def _writes_onto_a_module(tree: ast.Module) -> list[int]:
+    """Lines where *tree*, at module level, assigns an attribute of a module it imported."""
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module == _PACKAGE:
+            modules.update(a.asname or a.name for a in node.names)
+    lines: list[int] = []
+    for node in tree.body:
+        for target in node.targets if isinstance(node, ast.Assign) else []:
+            if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+                if target.value.id in modules and not target.attr.startswith("__"):
+                    lines.append(node.lineno)
+    return lines
+
+
+def test_the_slot_scans_can_fail() -> None:
+    tree = ast.parse(
+        "from kiro_crew.acp import client_start as _start\n"
+        "import os\n"
+        "_hook: int\n"
+        "_bound: int = 1\n"
+        "_start._hook = 2\n"
+        "os.environ = {}\n"
+    )
+    assert _names_left_for_another_module(tree) == ["_hook"]
+    assert _writes_onto_a_module(tree) == [5, 6]
+
+
+@pytest.mark.parametrize("owner", acp_client._CLIENT_OWNERS)
+def test_no_owner_leaves_a_name_for_the_facade_to_fill(owner: str) -> None:
+    assert _names_left_for_another_module(_tree(sys.modules[owner])) == []
+
+
+def test_the_facade_writes_no_name_onto_another_module() -> None:
+    assert _writes_onto_a_module(_tree(acp_client)) == []
+
+
 def _imports_the_session_start(tree: ast.Module) -> bool:
     return f"{_PACKAGE}.client_start" in _owner_imports(tree)
 
 
-def test_only_the_facade_and_the_class_import_the_session_start() -> None:
-    """Nothing reaches ``client_start`` before the facade has filled it: the package
-    imports the facade first, and the class module is the only other importer."""
+def test_only_the_facade_class_and_late_claude_seam_import_session_start() -> None:
     src = Path(acp_client.__file__ or "").resolve().parents[1]
     importers = sorted(
         path.relative_to(src).as_posix()
@@ -1252,10 +1361,11 @@ def test_only_the_facade_and_the_class_import_the_session_start() -> None:
         if "client_start" in path.read_text(encoding="utf-8")
         and _imports_the_session_start(ast.parse(path.read_text(encoding="utf-8")))
     )
-    assert importers == ["acp/client.py", "acp/client_class.py"]
-    package = ast.parse((src / "acp" / "__init__.py").read_text(encoding="utf-8"))
-    first = next(n for n in package.body if isinstance(n, (ast.Import, ast.ImportFrom)))
-    assert isinstance(first, ast.ImportFrom) and first.module == acp_client.__name__
+    assert importers == [
+        "acp/client.py",
+        "acp/client_class.py",
+        "acp/client_claude_mode_seams.py",
+    ]
 
 
 def test_the_session_start_import_scan_can_fail() -> None:

@@ -2,14 +2,16 @@
 
 The Bot's chat can hold a model and effort of its own that outrank the Bot's profile
 on every turn, and that chat shows no control for them. A save of the Bot's
-``model`` or ``reasoning_effort`` through ``PUT /api/agents/{name}`` (the editor and
-the Bot's ``set_model`` card) clears that field's own value in the Bot's own chat,
+``model`` or ``reasoning_effort`` through ``PUT /api/agents/{name}`` (the editor, the
+Profile card and the Bot's ``set_model`` card) that changes the stored value clears
+that field's own value in the Bot's own chat,
 so the turn's selection (``slot.model or <Bot's model>``, and the effort override
 ``slot.reasoning_effort or None``) lands on the Bot's value.
 """
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -23,6 +25,7 @@ BOT = "atlas"
 KEY = "member-atlas-0123456789ab"
 BOT_MODEL = "claude-opus-5.5"
 OLD_MODEL = "claude-opus-4.8"
+NEW_MODEL = "claude-sonnet-5"
 
 
 def _turn_selection(slot, cfg: KiroCrewConfig) -> tuple[str, str | None]:
@@ -81,10 +84,10 @@ async def _put(app, body) -> None:
 class TestTheEditorSave:
     @pytest.mark.asyncio
     async def test_saving_the_bots_effort_moves_the_chat_onto_it(self, bot):
-        await _put(bot.app, {"reasoning_effort": "medium"})
+        await _put(bot.app, {"reasoning_effort": "high"})
 
         assert bot.chat.reasoning_effort == ""
-        assert _turn_selection(bot.chat, KiroCrewConfig.load())[1] == "medium"
+        assert _turn_selection(bot.chat, KiroCrewConfig.load())[1] == "high"
         # The live session started on "max" is restarted at the next turn, not now.
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
         bot.state.sessions.reset.assert_not_called()
@@ -93,10 +96,10 @@ class TestTheEditorSave:
 
     @pytest.mark.asyncio
     async def test_saving_the_bots_model_moves_the_chat_onto_it(self, bot):
-        await _put(bot.app, {"model": BOT_MODEL})
+        await _put(bot.app, {"model": NEW_MODEL})
 
         assert bot.chat.model == ""
-        assert _turn_selection(bot.chat, KiroCrewConfig.load())[0] == BOT_MODEL
+        assert _turn_selection(bot.chat, KiroCrewConfig.load())[0] == NEW_MODEL
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
         bot.state.sessions.reset.assert_not_called()
         assert bot.chat.reasoning_effort == "max"
@@ -110,18 +113,36 @@ class TestTheEditorSave:
         bot.chat.model = own_model
         setattr(bot.chat, record, OLD_MODEL)
 
-        await _put(bot.app, {"model": BOT_MODEL})
+        await _put(bot.app, {"model": NEW_MODEL})
 
         assert bot.chat.model == ""
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
 
     @pytest.mark.asyncio
-    async def test_a_resave_with_unchanged_values_still_clears(self, bot):
-        # The editor sends both fields on every save; these equal the stored ones.
-        await _put(bot.app, {"model": BOT_MODEL, "reasoning_effort": "medium", "display_name": ""})
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # A rename or description edit that still carries the stored values.
+            {"model": BOT_MODEL, "reasoning_effort": "medium", "display_name": "Atlas"},
+            {"description": "unrelated"},
+            # A card or a Profile row naming the value the Bot already has.
+            {"model": BOT_MODEL},
+            {"reasoning_effort": "medium"},
+        ],
+    )
+    async def test_a_save_that_changes_neither_keeps_the_chats_picks(self, bot, body):
+        await _put(bot.app, body)
 
-        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "")
-        assert _turn_selection(bot.chat, KiroCrewConfig.load()) == (BOT_MODEL, "medium")
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
+        assert _turn_selection(bot.chat, KiroCrewConfig.load()) == (OLD_MODEL, "max")
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_model_change_with_the_stored_effort_clears_only_the_model(self, bot):
+        # The effort in the body equals the Bot's, so the chat's own effort stays.
+        await _put(bot.app, {"model": NEW_MODEL, "reasoning_effort": "medium"})
+
+        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "max")
 
     @pytest.mark.asyncio
     async def test_an_auto_bot_model_leaves_the_chat_inheriting(self, bot):
@@ -132,7 +153,7 @@ class TestTheEditorSave:
 
     @pytest.mark.asyncio
     async def test_a_model_pick_made_after_the_save_wins_until_the_next_save(self, bot):
-        await _put(bot.app, {"model": BOT_MODEL})
+        await _put(bot.app, {"model": NEW_MODEL})
         assert bot.chat.model == ""
         # `/model` typed in the chat afterwards.
         bot.chat.model = OLD_MODEL
@@ -154,8 +175,8 @@ class TestTheEditorSave:
         await _put(
             bot.app,
             {
-                "model": BOT_MODEL,
-                "reasoning_effort": "medium",
+                "model": NEW_MODEL,
+                "reasoning_effort": "high",
                 "worker_model": "auto",
                 "worker_reasoning_effort": "low",
             },
@@ -186,7 +207,7 @@ class TestTheEditorSave:
         )
         bot.chat._pending_model_pick = pick
 
-        await _put(bot.app, {saved: BOT_MODEL if saved == "model" else "medium"})
+        await _put(bot.app, {saved: NEW_MODEL if saved == "model" else "high"})
 
         # The pick stays queued; apply_pending_model_pick drops the half whose
         # generation moved and keeps the other.
@@ -235,7 +256,7 @@ class TestTheEditorSave:
         await _put(bot.app, {"model": BOT_MODEL, "reasoning_effort": "medium"})
 
         bot.state.sessions.refresh_defaults.assert_not_awaited()
-        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "")
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
 
     @pytest.mark.asyncio
     async def test_a_worker_pair_save_alone_leaves_the_bots_chat_alone(self, bot):
@@ -274,10 +295,217 @@ class TestAClosedBotChat:
         )
         bot.state._slots.clear()
 
-        await _put(bot.app, {"reasoning_effort": "medium"})
+        await _put(bot.app, {"reasoning_effort": "high"})
 
         meta = await asyncio.to_thread(log.get_metadata, history_key)
         assert (meta["model"], meta["reasoning_effort"]) == (OLD_MODEL, "")
         restored = await rehydrate_slot_from_history_async(bot.state, key, adopt_closed=True)
         assert restored is not None
         assert restored.reasoning_effort == ""
+
+
+@pytest.fixture()
+def watcher(bot):
+    """The dashboard's config-watcher applier for the Bot's chat, on *bot*'s state."""
+    from kiro_crew.config import live
+    from kiro_crew.config.live import ConfigChange, diff_config_docs, watch_document
+    from kiro_crew.dashboard.server import _register_config_watch
+
+    live.reset_for_tests()
+    app = web.Application()
+    _register_config_watch(app, bot.state, None)
+    subs = {s.name: s for s in app["config_watch_subscriptions"]}
+    # No such applier means the watcher leaves the Bot's chat as it was.
+    follow = subs.get("bot_chat.follow")
+    apply = follow.callback() if follow is not None else (lambda change: None)
+
+    async def observe(old: KiroCrewConfig, degraded: frozenset[str] = frozenset()) -> None:
+        # What one watcher cycle hands the applier for the write on disk now.
+        new = KiroCrewConfig.load()
+        new._degraded_sections = new.degraded_sections | degraded
+        changed = diff_config_docs(watch_document(old), watch_document(new))
+        apply(ConfigChange(old=old, new=new, changed=changed))
+        # The applier hands the clear to a tracked task; wait for exactly those.
+        follows = [t for t in bot.state._background_tasks if t.get_name() == "bot-chat-follow"]
+        await asyncio.wait_for(asyncio.gather(*follows), timeout=30)
+
+    yield observe
+    live.reset_for_tests()
+
+
+def _edit(**fields) -> KiroCrewConfig:
+    """A write from outside the dashboard; returns the config before it."""
+    before = KiroCrewConfig.load()
+    cfg = KiroCrewConfig.load()
+    for field, value in fields.items():
+        setattr(cfg.agents[BOT], field, value)
+    cfg.save()
+    return before
+
+
+class TestAnEditOutsideTheDashboard:
+    """``kirocrew agent update --model``, ``kirocrew config set`` or a hand edit."""
+
+    @pytest.mark.asyncio
+    async def test_a_cli_model_change_moves_the_chat_onto_it(self, bot, watcher):
+        await watcher(_edit(model=NEW_MODEL))
+
+        assert bot.chat.model == ""
+        assert _turn_selection(bot.chat, KiroCrewConfig.load())[0] == NEW_MODEL
+        assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
+        bot.state.sessions.reset.assert_not_called()
+        assert bot.chat.reasoning_effort == "max"
+
+    @pytest.mark.asyncio
+    async def test_a_hand_edited_auto_spelling_keeps_the_chats_model(self, bot, watcher):
+        _edit(model="auto")
+
+        await watcher(_edit(model=""))
+
+        assert bot.chat.model == OLD_MODEL
+        assert bot.chat.reasoning_effort == "max"
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_an_auto_save_and_its_watcher_keep_the_chats_model(self, bot, watcher):
+        _edit(model="auto")
+        before = KiroCrewConfig.load()
+        assert before.agents[BOT].model == "auto"
+
+        await _put(bot.app, {"model": "auto"})
+        assert KiroCrewConfig.load().agents[BOT].model == ""
+        assert bot.chat.model == OLD_MODEL
+
+        await watcher(before)
+
+        assert bot.chat.model == OLD_MODEL
+        assert bot.chat.reasoning_effort == "max"
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_hand_edited_effort_moves_the_chat_onto_it(self, bot, watcher):
+        await watcher(_edit(reasoning_effort="high"))
+
+        assert bot.chat.reasoning_effort == ""
+        assert _turn_selection(bot.chat, KiroCrewConfig.load())[1] == "high"
+        assert bot.chat.model == OLD_MODEL
+
+    @pytest.mark.asyncio
+    async def test_a_repaired_config_tear_does_not_stop_the_chat_following(self, bot, watcher):
+        from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+
+        # The loader keeps the whole-config flag for the process's life once one
+        # read tore; a dispatched change can only carry it after the repair.
+        torn = frozenset({DEGRADED_WHOLE_CONFIG, f"{DEGRADED_WHOLE_CONFIG}config.json"})
+        await watcher(_edit(model=NEW_MODEL), degraded=torn)
+
+        assert bot.chat.model == ""
+
+    @pytest.mark.asyncio
+    async def test_a_degraded_agents_section_defers_and_clears_nothing(self, bot, watcher):
+        from kiro_crew.config.live import ConfigDeferred
+
+        with pytest.raises(ConfigDeferred):
+            await watcher(_edit(model=NEW_MODEL), degraded=frozenset({"agents"}))
+
+        assert bot.chat.model == OLD_MODEL
+
+    @pytest.mark.asyncio
+    async def test_a_degraded_workspaces_section_defers_and_clears_nothing(self, bot, watcher):
+        from kiro_crew.config.live import ConfigDeferred
+        from kiro_crew.config.resolution import DEGRADED_WORKSPACES
+
+        # The session manager defers on it too, so its factory still holds the old
+        # values, and the loader drops the flag once the table reads again.
+        with pytest.raises(ConfigDeferred):
+            await watcher(_edit(reasoning_effort="high"), degraded=frozenset({DEGRADED_WORKSPACES}))
+
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
+        assert bot.chat._pending_reset_history_key != f"dashboard:{KEY}"
+
+    @pytest.mark.asyncio
+    async def test_a_section_degraded_until_restart_does_not_hold_the_chat(self, bot, watcher):
+        from kiro_crew.config.resolution import _coerced_section
+
+        # One malformed read keeps ``session`` degraded until a restart, the repair
+        # included; waiting on it would hold the follow past the restart.
+        _coerced_section({"session": []}, "session", set())
+        await watcher(_edit(model=NEW_MODEL), degraded=frozenset({"session"}))
+
+        assert bot.chat.model == ""
+
+    @pytest.mark.asyncio
+    async def test_an_unrelated_edit_leaves_the_chat_alone(self, bot, watcher):
+        await watcher(_edit(description="unrelated"))
+
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
+
+    @pytest.mark.asyncio
+    async def test_the_watcher_does_not_clear_a_dashboard_save_again(self, bot, watcher):
+        before = KiroCrewConfig.load()
+        await _put(bot.app, {"model": NEW_MODEL})
+        assert bot.chat.model == ""
+        # `/model` typed in the chat before the watcher's cycle saw the save.
+        bot.chat.model = OLD_MODEL
+
+        await watcher(before)
+
+        assert bot.chat.model == OLD_MODEL
+
+    @pytest.mark.asyncio
+    async def test_a_save_does_not_clear_again_after_the_watcher_saw_its_write(self, bot, watcher):
+        before = KiroCrewConfig.load()
+
+        async def refresh(*_a, **_kw):
+            # The watcher's cycle lands between the save's write and its own clear,
+            # and a `/model` pick follows it.
+            await watcher(before)
+            assert bot.chat.model == ""
+            bot.chat.model = OLD_MODEL
+
+        bot.state.sessions.refresh_defaults = AsyncMock(side_effect=refresh)
+
+        await _put(bot.app, {"model": NEW_MODEL})
+
+        bot.state.sessions.refresh_defaults.assert_awaited()
+        assert bot.chat.model == OLD_MODEL
+
+    @pytest.mark.asyncio
+    async def test_a_cli_change_after_a_dashboard_save_still_clears(self, bot, watcher):
+        before = KiroCrewConfig.load()
+        await _put(bot.app, {"model": NEW_MODEL})
+        await watcher(before)
+        bot.chat.model = OLD_MODEL
+
+        await watcher(_edit(model=BOT_MODEL))
+
+        assert bot.chat.model == ""
+
+
+@pytest.mark.asyncio
+async def test_an_effort_edited_outside_the_editor_rebuilds_the_factory():
+    # The factory reads a Bot's effort from the config it was built with, so the
+    # chat's reset must not restart before the session manager rebuilds it.
+    from kiro_crew.session_parts import config_apply
+
+    refreshed: list[object] = []
+
+    class _Manager:
+        _CONFIG_SECTIONS = config_apply._CONFIG_SECTIONS
+        _FACTORY_CONFIG_PATHS = config_apply._FACTORY_CONFIG_PATHS
+        # Adopting the config without a rebuild takes the manager's lock.
+        _lock = asyncio.Lock()
+
+        async def refresh_defaults(self, cfg=None):
+            refreshed.append(cfg)
+
+    new = SimpleNamespace(degraded_sections=frozenset())
+    path = f"agents.{BOT}.reasoning_effort"
+    change = SimpleNamespace(
+        new=new,
+        changed=frozenset({path}),
+        touched=lambda *prefixes: False,
+        under=lambda prefix: frozenset({path}),
+    )
+    await config_apply._on_config_change(_Manager(), change)
+    assert refreshed == [new]

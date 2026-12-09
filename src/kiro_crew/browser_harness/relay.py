@@ -20,7 +20,12 @@ Why a tab ledger: the relay records a target the moment the daemon's
 ``Target.createTarget`` returns, whether or not the page then loads, so session end
 can close exactly the tabs the agent opened and never the person's. Each such target
 also gets a relay-owned session with focus emulation on: without it a tab behind
-another tab paints no frames and Harness's input calls on it hang.
+another tab paints no frames and Harness's input calls on it hang. The
+``set_appearance`` and ``resize`` ops send their overrides on that same session
+(:meth:`CdpRelay.emulate`), so a reset reaches the session that set them. The
+sign-in guard (``browser_harness.sign_in_guard``) intercepts on it too, through
+:attr:`CdpRelay.on_tab_adopted` and :attr:`CdpRelay.on_tab_event`; while it is on,
+the daemon hears of a new tab only once that session holds the interception.
 
 Why a create context: under ``browser.isolation: per_session`` each chat browses in
 its own browser context (``browser_harness.session_contexts``), and the relay puts
@@ -68,6 +73,7 @@ import logging
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -80,6 +86,17 @@ RELAY_ID_BASE = 1_000_000_000
 
 #: How long one relay-owned CDP request may wait for its reply.
 SEND_TIMEOUT_SECS = 15.0
+#: Most hosts one tab's document remote addresses are kept for; the oldest go first.
+DOC_REMOTE_HOSTS_MAX = 64
+
+#: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
+EMULATE_METHODS = frozenset(
+    {
+        "Emulation.setEmulatedMedia",
+        "Emulation.setDeviceMetricsOverride",
+        "Emulation.clearDeviceMetricsOverride",
+    }
+)
 
 #: The websocket path prefix the relay serves to the daemon, followed by the per-start
 #: secret. Chrome's own path shape, so a client that pattern-matches on
@@ -256,11 +273,23 @@ class CdpRelay:
         self.on_target_created: Callable[[str], Awaitable[None]] | None = None
         #: Called once when the upstream connection closes for any reason.
         self.on_upstream_closed: Callable[[], Awaitable[None]] | None = None
+        #: Called with ``(target_id, session_id)`` once the relay holds its own
+        #: session on an agent tab, and with ``(target_id, session_id, msg)`` for each
+        #: event on it: the sign-in guard (``browser_harness.sign_in_guard``).
+        self.on_tab_adopted: Callable[[str, str], Awaitable[None]] | None = None
+        self.on_tab_event: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
+        #: Called with each ``Fetch.requestPaused`` on the browser target itself (no
+        #: session): the guard answers those sign-in-host requests (each goes on,
+        #: never signed). Never forwarded.
+        self.on_browser_paused: EventCallback | None = None
         self._secret = secrets.token_urlsafe(_SECRET_BYTES)
         self._up: Upstream | None = None
         self._up_lock: asyncio.Lock | None = None
         self._runner: web.AppRunner | None = None
         self._reader: asyncio.Task[None] | None = None
+        #: Callback tasks started off the reader, held until done (the loop keeps
+        #: only a weak reference) and cancelled by :meth:`close`.
+        self._callbacks: set[asyncio.Task[None]] = set()
         self._clients: set[web.WebSocketResponse] = set()
         self._down_ids = itertools.count(1)
         self._routes: dict[int, tuple[web.WebSocketResponse, Any]] = {}
@@ -276,6 +305,13 @@ class CdpRelay:
         #: them are swallowed, never broadcast to a daemon client.
         self._closing: set[str] = set()
         self._adopted: dict[str, str] = {}
+        #: The one adopting task per ledgered target, so two callers never attach two
+        #: sessions (an override set on one could not be cleared from the other).
+        self._adopting: dict[str, asyncio.Task[None]] = {}
+        #: Agent tab -> host -> ``(remote address, remote port)`` of the tab's last
+        #: document response from that host (any frame), from ``Network.responseReceived``
+        #: on the relay's own session.
+        self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
         self._agent_targets: list[str] = []
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
@@ -370,15 +406,26 @@ class CdpRelay:
                 await self._reader
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 - teardown
                 pass
-        if self._up is not None:
-            try:
-                await self._up.close()
-            except Exception:  # noqa: BLE001 - teardown of a connection already failing
-                pass
-        if self._runner is not None:
-            await self._runner.cleanup()
-        self._up = None
-        self._runner = None
+        # Cancel every callback and in-flight adoption: callbacks log their own
+        # outcome (``_callback_done``); a tab's adoption logs its own failures.
+        tasks = [*self._callbacks, *self._adopting.values()]
+        tasks = [t for t in tasks if t is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            # A close cut while it waits still releases the connection and listener:
+            # the next close returns at ``_torn_down``.
+            if self._up is not None:
+                try:
+                    await self._up.close()
+                except Exception:  # noqa: BLE001 - teardown of a connection already failing
+                    pass
+            if self._runner is not None:
+                await self._runner.cleanup()
+            self._up = None
+            self._runner = None
 
     # ── the relay's own requests ──
 
@@ -410,6 +457,10 @@ class CdpRelay:
             reply = await asyncio.wait_for(fut, SEND_TIMEOUT_SECS)
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                # A hang-up or close() can fail the request while its send is still in
+                # flight; read that failure, or asyncio logs it as never retrieved.
+                fut.exception()
         if "error" in reply:
             if quiet:
                 return {}
@@ -420,10 +471,13 @@ class CdpRelay:
     async def attach(self, target_id: str, on_event: EventCallback) -> str:
         """Attach a relay-owned flat session to *target_id*; events go to *on_event*.
 
-        The session id is returned. Nothing on it ever reaches a daemon client.
+        The session id is returned. Nothing on it ever reaches a daemon client. A
+        reply that names no session raises :class:`CdpError` and registers nothing.
         """
         res = await self.send("Target.attachToTarget", {"targetId": target_id, "flatten": True})
-        sid = str(res["sessionId"])
+        sid = res.get("sessionId")
+        if not isinstance(sid, str) or not sid:
+            raise CdpError("Target.attachToTarget", {"message": "the reply named no session"})
         self._own_sessions[sid] = on_event
         return sid
 
@@ -487,6 +541,8 @@ class CdpRelay:
         if target_id in self._agent_targets:
             self._agent_targets.remove(target_id)
         self._adopted.pop(target_id, None)
+        self._adopting.pop(target_id, None)
+        self._doc_remote.pop(target_id, None)
         self._target_contexts.pop(target_id, None)
 
     # ── per-chat browser contexts ──
@@ -544,11 +600,92 @@ class CdpRelay:
         if target_id in self._adopted or self._closed:
             return
         try:
-            sid = await self.attach(target_id, _ignore_event)
+            sid = await self.attach(target_id, self._tab_events(target_id))
             self._adopted[target_id] = sid
             await self.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, sid)
+            # The address each document came from, for the landing check
+            # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
+            with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                await self.send("Network.enable", {}, sid)
+            if self.on_tab_adopted is not None:
+                await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
+            if target_id not in self._adopted:
+                # Not attached: a later :meth:`emulate` tries again.
+                self._adopting.pop(target_id, None)
             logger.debug("relay: focus emulation on %s not enabled: %s", target_id, exc)
+
+    def _tab_events(self, target_id: str) -> EventCallback:
+        async def deliver(msg: dict[str, Any]) -> None:
+            if msg.get("method") == "Network.responseReceived":
+                self._note_document(target_id, msg.get("params"))
+                return
+            sid, hook = self._adopted.get(target_id), self.on_tab_event
+            if sid is not None and hook is not None:
+                await hook(target_id, sid, msg)
+
+        return deliver
+
+    def _note_document(self, target_id: str, params: Any) -> None:
+        """Keep, per host, the remote address of *target_id*'s document responses."""
+        if not isinstance(params, dict) or params.get("type") != "Document":
+            return
+        response = params.get("response")
+        if not isinstance(response, dict):
+            return
+        try:
+            host = (urlsplit(str(response.get("url") or "")).hostname or "").rstrip(".")
+        except ValueError:
+            return
+        if not host:
+            return
+        port = response.get("remotePort")
+        hosts = self._doc_remote.setdefault(target_id, {})
+        if host not in hosts and len(hosts) >= DOC_REMOTE_HOSTS_MAX:
+            hosts.pop(next(iter(hosts)))
+        hosts.pop(host, None)
+        hosts[host] = (
+            str(response.get("remoteIPAddress") or ""),
+            port if isinstance(port, int) and not isinstance(port, bool) else 0,
+        )
+
+    def document_remote(self, target_id: str, host: str) -> tuple[str, int] | None:
+        """``(remote address, remote port)`` of the tab's last document from *host*, or ``None``."""
+        return self._doc_remote.get(target_id, {}).get(host.lower().rstrip("."))
+
+    def adopted_sessions(self) -> dict[str, str]:
+        """Agent tab -> the relay's own session on it."""
+        return dict(self._adopted)
+
+    def _adopt_once(self, target_id: str) -> asyncio.Task[None]:
+        task = self._adopting.get(target_id)
+        if task is None:
+            task = asyncio.create_task(self._adopt(target_id))
+            self._adopting[target_id] = task
+        return task
+
+    async def emulate(self, target_id: str, method: str, params: dict[str, Any]) -> None:
+        """Send one :data:`EMULATE_METHODS` command on the relay's own session of an agent tab.
+
+        Chrome keeps an Emulation override per session and a reset from another
+        session leaves it, so every set and reset of a tab goes on this one session,
+        which lives as long as the tab. A tab outside the ledger (one the person
+        opened) is refused.
+        """
+        if method not in EMULATE_METHODS:
+            raise ValueError(f"relay: {method} is not an emulation command")
+        if target_id not in self._agent_targets:
+            raise CdpError(method, {"message": "not a tab the agent opened"})
+        adopting = self._adopt_once(target_id)
+        # Not ``shield``: a close cancels the adoption, and that is a closed relay.
+        await asyncio.wait([adopting])
+        if adopting.cancelled():
+            raise RelayClosed("relay closed")
+        adopting.result()
+        sid = self._adopted.get(target_id)
+        if sid is None:
+            raise CdpError(method, {"message": "the relay holds no session on that tab"})
+        await self.send(method, params, sid)
 
     # ── the daemon side ──
 
@@ -609,7 +746,12 @@ class CdpRelay:
             raw = json.dumps(msg)
         if self._up is None or self._closed:
             return
-        await self._send_upstream(raw)
+        try:
+            await self._send_upstream(raw)
+        except RelayClosed:
+            # The browser hung up mid-send or the relay is closing; either way the reader
+            # or close() closes every client.
+            return
         self.forwarded_up += 1
 
     # ── the browser side ──
@@ -618,7 +760,17 @@ class CdpRelay:
         if self._up is None or self._up_lock is None:
             raise RelayClosed("relay is not connected")
         async with self._up_lock:
-            await self._up.send(raw)
+            if self._closed or self._up is None:
+                # A send queued on the lock can outlast the relay: close() marks it closed,
+                # fails the waiting replies and only later clears the upstream, all without
+                # the lock. A send that went out now would run in a browser its caller was
+                # told never got it.
+                raise RelayClosed("relay is not connected")
+            try:
+                await self._up.send(raw)
+            except OSError as exc:
+                # A browser that hung up mid-send, before the reader saw it go.
+                raise RelayClosed("browser connection closed") from exc
 
     async def _read_upstream(self) -> None:
         assert self._up is not None
@@ -641,6 +793,22 @@ class CdpRelay:
                     except Exception:  # noqa: BLE001 - a listener must not kill the reader
                         logger.debug("relay: on_upstream_closed failed", exc_info=True)
 
+    def _spawn_callback(self, coro: Coroutine[Any, Any, None], name: str) -> None:
+        """Run *coro* off the reader task, held in ``_callbacks`` until it ends."""
+        task = asyncio.create_task(coro, name=name)
+        self._callbacks.add(task)
+        task.add_done_callback(self._callback_done)
+
+    def _callback_done(self, task: asyncio.Task[None]) -> None:
+        self._callbacks.discard(task)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if isinstance(exc, RelayClosed):
+            logger.debug("relay: %s ended with the relay closed", task.get_name())
+        elif exc is not None:
+            logger.warning("relay: %s failed", task.get_name(), exc_info=exc)
+
     async def _dispatch_upstream(self, raw: str) -> None:
         try:
             msg = json.loads(raw)
@@ -658,7 +826,7 @@ class CdpRelay:
         if isinstance(sid, str) and sid in self._own_sessions:
             if "method" in msg:
                 self._track_child(sid, msg)
-                asyncio.create_task(self._own_sessions[sid](msg))
+                self._spawn_callback(self._own_sessions[sid](msg), "cdp-relay-session-event")
             return
         if isinstance(mid, int):
             await self._route_reply(mid, msg)
@@ -670,6 +838,9 @@ class CdpRelay:
                 if msg.get("method") == "Target.detachedFromTarget" and isinstance(closed, str):
                     self._closing.discard(closed)
                 return
+        if not sid and msg.get("method") == "Fetch.requestPaused" and self.on_browser_paused:
+            self._spawn_callback(self.on_browser_paused(msg), "cdp-relay-browser-paused")
+            return
         await self._observe_event(msg)
         if msg.get("method") in _DISCOVERY_EVENTS and not sid and not self._client_discovers:
             return
@@ -687,6 +858,28 @@ class CdpRelay:
             tid = (msg.get("result") or {}).get("targetId")
             if isinstance(tid, str) and tid:
                 await self._record_agent_target(tid, context)
+                if self.on_tab_adopted is not None:
+                    # Off the reader task: the adoption's own replies come through it.
+                    self._spawn_callback(
+                        self._reply_once_adopted(tid, route, msg), "cdp-relay-adopted-reply"
+                    )
+                    return
+        await self._deliver_reply(route, msg)
+
+    async def _reply_once_adopted(
+        self, target_id: str, route: tuple[web.WebSocketResponse, Any] | None, msg: dict[str, Any]
+    ) -> None:
+        """The sign-in guard is on: the tab's interception lands before the daemon
+        hears of the tab, so its first navigate is covered."""
+        task = self._adopting.get(target_id)
+        if task is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(task)
+        await self._deliver_reply(route, msg)
+
+    async def _deliver_reply(
+        self, route: tuple[web.WebSocketResponse, Any] | None, msg: dict[str, Any]
+    ) -> None:
         if route is None:
             return
         ws, original = route
@@ -702,7 +895,7 @@ class CdpRelay:
             self._agent_targets.append(target_id)
         if context:
             self._target_contexts[target_id] = context
-        asyncio.create_task(self._adopt(target_id))
+        self._adopt_once(target_id)
         if self.on_target_created is not None:
             try:
                 await self.on_target_created(target_id)
@@ -717,6 +910,14 @@ class CdpRelay:
             tid = params.get("targetId")
             if isinstance(tid, str):
                 self.forget_target(tid)
+            return
+        if method == "Target.detachedFromTarget":
+            # The browser detaches a relay-owned session when its tab closes; the
+            # session's callback and its children leave the table with it.
+            sid = params.get("sessionId")
+            if isinstance(sid, str) and sid in self._own_sessions:
+                self._own_sessions.pop(sid, None)
+                self._drop_children(sid)
             return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})
@@ -741,10 +942,6 @@ class CdpRelay:
             if not fut.done():
                 fut.set_exception(exc)
         self._pending.clear()
-
-
-async def _ignore_event(_msg: dict[str, Any]) -> None:
-    return None
 
 
 async def _connect_ws(upstream_ws_url: str) -> _WsUpstream:
@@ -773,6 +970,33 @@ async def request_browser_close(upstream_ws_url: str) -> None:
     upstream = await _connect_ws(upstream_ws_url)
     try:
         await upstream.send(json.dumps({"id": 1, "method": "Browser.close"}))
+    finally:
+        await upstream.close()
+
+
+async def request_chromium_close(upstream_ws_url: str, sent: asyncio.Event | None = None) -> bool:
+    """:func:`request_browser_close`, sent only to an endpoint that answers as Chromium.
+
+    ``Browser.getVersion`` goes first, and ``Browser.close`` follows only when its
+    reply carries the request's id and a ``Chrome/`` product. ``False`` means nothing
+    was asked to close. A reply that is not JSON raises, as a refused handshake does.
+    *sent* is set once ``Browser.close`` went out, before the close handshake.
+    """
+    upstream = await _connect_ws(upstream_ws_url)
+    try:
+        await upstream.send(json.dumps({"id": 1, "method": "Browser.getVersion"}))
+        async for raw in upstream.messages():
+            reply = json.loads(raw)
+            if isinstance(reply, dict) and reply.get("id") == 1:
+                result = reply.get("result")
+                product = result.get("product") if isinstance(result, dict) else None
+                if not (isinstance(product, str) and "Chrome/" in product):
+                    return False
+                await upstream.send(json.dumps({"id": 2, "method": "Browser.close"}))
+                if sent is not None:
+                    sent.set()
+                return True
+        return False
     finally:
         await upstream.close()
 

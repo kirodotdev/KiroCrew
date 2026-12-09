@@ -200,6 +200,10 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
   const storedIdRef = useRef(client.client_id ?? '')
   const secretPendingRef = useRef(false)
   secretPendingRef.current = secret.length > 0 || secretClear
+  // The save's onSuccess reads the secret field as it is when the save lands,
+  // not as it was when the request started.
+  const secretRef = useRef({ secret, secretClear })
+  secretRef.current = { secret, secretClear }
   useEffect(() => {
     const next = client.client_id ?? ''
     // Read both refs now: React may run the updater after the ref moves on.
@@ -247,11 +251,17 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
       }
       return result
     },
-    onSuccess: (r) => {
+    onSuccess: (r, body) => {
       setNotApplied(agentSpecNotRewritten(r))
-      setSecret('')
-      setSecretClear(false)
-      setFormKey(k => k + 1)
+      // Only the secret just sent is cleared, and only while the field still
+      // holds it: a secret typed or pasted during the save stays pending.
+      const s = secretRef.current
+      const nextSecret = body.client_secret && s.secret === body.client_secret ? '' : s.secret
+      setSecret(nextSecret)
+      if (body.client_secret_clear) setSecretClear(false)
+      // Remount the field back to its stored state only when no newer edit is
+      // pending in it; a remount would hide it.
+      if (!nextSecret && !(s.secretClear && !body.client_secret_clear)) setFormKey(k => k + 1)
       setError(null)
       setPartialFailed(null)
       setRetryShared(false)
@@ -387,14 +397,15 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
               : i18nT('pages.settings.connectionsPanel.not_configured')}
           </span>
         </div>
-        <p className="m-0 text-[12.5px] text-muted">
-          {i18nT('pages.settings.connectionsPanel.card_intro', { provider: name })}{' '}
+        {/* The guide links are the next step; the heading already says what
+            this part holds. */}
+        <p className="m-0 flex flex-wrap gap-x-3 text-[12.5px] text-muted">
           {google ? (
             <>
               <a href={GOOGLE_PRIVATE_APP_GUIDE} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
                 <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                 {i18nT('pages.connectionsPage.google_private_app_guide')}
-              </a>{' '}
+              </a>
               {/* The PowerShell twin on Windows, the shell script elsewhere. */}
               <a
                 href={`${GOOGLE_SETUP_SCRIPT}${typeof navigator !== 'undefined' && /Win/.test(navigator.platform) ? '.ps1' : '.sh'}`}
@@ -436,7 +447,8 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
           label={clientIdLabel}
           description={envId
             ? i18nT('pages.settings.connectionsPanel.set_by_environment', { name: envName(client.slug, 'CLIENT_ID') })
-            : i18nT('pages.settings.connectionsPanel.client_id_help')}
+            : undefined}
+          hint={envId ? undefined : i18nT('pages.settings.connectionsPanel.client_id_help')}
           value={clientId}
           onChange={setClientId}
           placeholder={i18nT('pages.settings.connectionsPanel.client_id_placeholder')}
@@ -463,6 +475,9 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
             isSet={client.client_secret_set}
             preview="••••••••"
             readOnly={readOnly}
+            // A secret still pending (typed during a save) stays in the editor,
+            // even once the refetch reports a stored secret.
+            editing={secret ? true : undefined}
             value={secret}
             onChange={setSecret}
             cleared={secretClear}
@@ -473,7 +488,7 @@ function ClientCard({ client, readOnly, shareWith, settingSlug, redirects, onUnr
         {!readOnly && shareWith.length > 0 && (
           <SettingsToggle
             label={i18nT('pages.settings.connectionsPanel.share_google', { products: fmtList(shareWith.map(p => CONNECTION_PROVIDERS.find(c => c.slug === p.slug)?.name ?? p.slug), { style: 'narrow' }) })}
-            description={i18nT('pages.settings.connectionsPanel.share_google_help')}
+            hint={i18nT('pages.settings.connectionsPanel.share_google_help')}
             checked={shareAll}
             onChange={setShareAll}
           />

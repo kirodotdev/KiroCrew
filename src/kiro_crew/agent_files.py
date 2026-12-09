@@ -1,9 +1,8 @@
 """Canonical filenames of the agent configs KiroCrew generates.
 
 Single source of truth for the names Kiro Crew writes into ``~/.kiro/agents/``.
-A **leaf module** (no intra-package imports): ``agent.py`` imports
-``converge_playwright_servers`` from ``browser/setup.py``, so ``browser/setup.py``
-cannot import ``agent.py`` and reads the names from here instead.
+A **leaf module** (no intra-package imports), so a module that cannot import
+``agent.py`` without a cycle still reads the names from here.
 
 A new managed spec is added to ``OWNED_KIRO_AGENT_FILES`` and every consumer
 (including the boot-time self-heal sweep) picks it up.
@@ -70,9 +69,10 @@ HEARTBEAT_AGENT_FILENAME = "kirocrew-heartbeat.json"
 DASHBOARD_MANAGER_AGENT_FILENAME = "kirocrew-dashboard-manager.json"
 
 # The dashboard manager's agent NAME, derived from its filename: kiro-cli resolves
-# ``<agents dir>/<name>.json``, and the member base prompt routes page work to this
-# name, so a drifted name would fail the turn. It lives here because
-# ``context_assembly.member`` needs it and importing ``agent.py`` would be a cycle.
+# ``<agents dir>/<name>.json``, so a spec whose ``name`` drifted from it cannot be
+# reached. No Bot prompt routes page work to this name: the gateway refuses a
+# subagent's dashboard calls (``no_dashboard_slot``). It lives here, beside the
+# filename, so a reader that cannot import ``agent.py`` can still import it.
 DASHBOARD_MANAGER_AGENT_NAME = DASHBOARD_MANAGER_AGENT_FILENAME[: -len(".json")]
 # The config key of the first crewmate every install creates once (shown as
 # Mate). An ordinary crewmate on the ordinary crewmate template: renameable,
@@ -158,6 +158,16 @@ OWNED_KIRO_AGENT_FILES = (
     HEARTBEAT_AGENT_FILENAME,
     DASHBOARD_MANAGER_AGENT_FILENAME,
 )
+
+#: The agent names Kiro Crew writes those specs under: its service agents and the
+#: ones it derives from the default spec.
+OWNED_KIRO_AGENT_NAMES = frozenset(f[: -len(".json")] for f in OWNED_KIRO_AGENT_FILES)
+
+
+def is_owned_agent_name(name: object) -> bool:
+    """Whether *name* is one of Kiro Crew's own agents (case-folded)."""
+    return isinstance(name, str) and name.casefold() in OWNED_KIRO_AGENT_NAMES
+
 
 # The specs that MUST exist for the product to work at all. kiro-cli resolves an
 # agent by reading ``<agents dir>/<name>.json``; with the file absent it answers

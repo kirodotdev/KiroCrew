@@ -18,7 +18,10 @@ import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
-from service_helpers import _clear_sudo_user  # noqa: F401 -- an autouse fixture, found by name
+from service_helpers import (  # noqa: F401 -- autouse fixtures, found by name
+    _clear_sudo_user,
+    _posix_installer_path,
+)
 
 from kiro_crew.service import common, controller
 from kiro_crew.service.common import Platform, service_environment
@@ -92,6 +95,8 @@ def _install(plat: Platform) -> int:
         patch.object(controller.linux, "enable_service_account_linger", return_value=None),
         patch.object(controller.macos, "install", MagicMock(return_value=None)),
         patch.object(controller, "headless_auth_warning", return_value=""),
+        # The mode an install keeps is read from the host's own service.
+        patch.object(controller, "installed_headless", return_value=False),
     ):
         return controller.install_service()
 
@@ -506,3 +511,23 @@ class TestMissingLauncherDirsNote:
         note = mod.missing_launcher_dirs_warning({}, Platform.SYSTEMD)
         assert f"PATH=~/bin:{target}" in note, "~ kept as written, local overlay wins"
         assert "write the file as svc" in note, "names the account to write it as"
+
+    def test_the_service_accounts_config_is_read_past_a_byte_order_mark(
+        self, monkeypatch, tmp_path
+    ):
+        from kiro_crew import env as crew_env
+
+        target = tmp_path / "svc" / "launchers"
+        target.mkdir(parents=True)
+        crew = tmp_path / "svc" / ".kiro" / "crew"
+        crew.mkdir(parents=True)
+        bom = chr(0xFEFF)
+        (crew / "config.json").write_text(
+            bom + json.dumps({"mcp": {"extra_path_dirs": ["~/launchers"]}}), encoding="utf-8"
+        )
+        (crew / "config.local.json").write_text(bom + "[1]", encoding="utf-8")
+        monkeypatch.setattr(crew_env, "_registered_path_dirs", [])
+        dirs = _inherited_env()._configured_launcher_dirs(
+            crew / ".env", "svc", str(tmp_path / "svc")
+        )
+        assert dirs == [str(target)], "the marked config is read; a non-object overlay skipped"

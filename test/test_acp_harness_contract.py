@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from kas_agents_helpers import without_own_agents_deny
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import sandbox as sandbox_mod
@@ -279,6 +280,24 @@ async def test_kiro_spawn_refuses_a_workspace_overlapping_the_agents_tree(
 
 
 @pytest.mark.asyncio
+async def test_kiro_spawn_refuses_a_managed_spec_kiro_cli_cannot_load(
+    found_binary, kiro_gates_pass, monkeypatch, tmp_path
+):
+    """A ``kirocrew.json`` the self-heal left damaged is refused before kiro-cli runs,
+    naming Kiro CLI and a remedy. Red before: kiro-cli started and the chat got no reply."""
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "kirocrew.json").write_text("{ this is not json", encoding="utf-8")
+    monkeypatch.setattr(agent_mod, "kiro_agents_dir_path", lambda: agents)
+    monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda agent: True)
+    monkeypatch.setattr(agent_mod, "_decline_shared_agent_home", lambda audit=True: None)
+    with pytest.raises(AcpRuntimeError, match="cannot start agent 'kirocrew' on Kiro CLI: "):
+        await harness_for(ACP_BACKEND_KIRO).resolve_spawn(_ctx(tmp_path, agent="kirocrew"))
+
+
+@pytest.mark.asyncio
 async def test_kiro_spawn_survives_a_failed_materialization(
     found_binary, kiro_gates_pass, monkeypatch, tmp_path
 ):
@@ -345,11 +364,11 @@ async def test_a_missing_binary_aborts_the_spawn(monkeypatch, tmp_path, backend)
 
     monkeypatch.setattr(claude_harness, "_resolve_claude_acp_bin", lambda: (None, "/nowhere"))
     monkeypatch.setattr(claude_harness, "_claude_acp_argv_cache", launch_mod._UNRESOLVED)
-    # goose resolves through the shared self-served ladder and its per-backend
-    # cache; emptied too, so a developer machine with goose installed still sees
-    # the refusal instead of a plan.
+    # goose's self-served ladder and cache are emptied too (an installed goose must
+    # still be refused), and the floor passes: DeepSeek checks it before its lookup.
     monkeypatch.setattr(launch_mod, "_resolve_self_served_bin", lambda b: (None, "/nowhere"))
     monkeypatch.setattr(launch_mod, "_self_served_bin_caches", {})
+    monkeypatch.setattr(launch_mod, "_sandbox_preflight", lambda backend, mode: ())
     with pytest.raises(AcpRuntimeError, match="not found") as raised:
         await harness_for(backend).resolve_spawn(_ctx(tmp_path))
     # The two kiro-cli hosts tag the refusal so the chat row can offer the
@@ -438,13 +457,17 @@ def test_client_capabilities_are_the_shared_constants():
 
 def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
     """KAS's extra capabilities are the settings channel, ``openExternalUrl``,
-    ``userInput`` and ``approveForMeOption``.
+    ``userInput``, ``approveForMeOption`` and ``sessionScopedMcpStatus``.
 
     Any other ``_meta.kiro`` capability would invite a request with no handler
     (``secretStorage`` would make Crew the MCP token store). ``userInput`` is served
     by ``acp/elicitation.py``; ``approveForMeOption`` only lists a session option,
-    which ``acp/kas_approve_for_me.py`` sets. The settings channel carries only
-    ``codeIntelligence`` here; the runtime adds the rest at spawn.
+    which ``acp/kas_approve_for_me.py`` sets. ``sessionScopedMcpStatus`` invites no
+    request: it makes each session's ``_kiro/mcp/status`` list only that session's
+    servers, where KAS otherwise merges every session's on the process and a
+    sub-agent's readiness wait reads a sibling's "connecting" as its own. The
+    settings channel carries only ``codeIntelligence`` here; the runtime adds the
+    rest at spawn.
     """
     kas = harness_for(ACP_BACKEND_KAS).client_capabilities
     assert kas["_meta"] == {
@@ -453,6 +476,7 @@ def test_kas_capabilities_open_only_settings_external_urls_and_user_input():
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,
+            "sessionScopedMcpStatus": True,
         }
     }
     assert harness_for(ACP_BACKEND_KAS).opens_external_urls is True
@@ -488,7 +512,33 @@ async def test_kas_projects_the_agent_spec(kas_projection_stubbed, monkeypatch, 
         lambda d, a, spec, *, stub_server_names, member_dispatch, crew_panel=False, session_key="", **_kw: projected,
     )
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
-    assert extras.custom_agents == projected
+    assert [without_own_agents_deny(a) for a in extras.custom_agents] == projected
+
+
+@pytest.mark.asyncio
+async def test_kas_gives_a_bots_own_chat_on_a_user_agent_the_goal_tools(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """A Bot bound to a user agent sets goals in its chat, so that chat gains
+    ``kirocrew-mate``; the file on disk and a plain chat on the agent do not."""
+    monkeypatch.setattr(
+        agent_mod, "managed_mcp_spec_entry", lambda name, **_k: {"command": "kirocrew"}
+    )
+    seen: list[dict] = []
+
+    def build(_d, _a, spec, **_kw):
+        seen.append(spec)
+        return [{"id": "a"}]
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", build)
+    harness = harness_for(ACP_BACKEND_KAS)
+    await harness.session_extras("a", work_dir=str(tmp_path), session_key="dashboard:member-bot")
+    await harness.session_extras("a", work_dir=str(tmp_path), session_key="dashboard:chat-1")
+    bot_chat, plain_chat = seen
+    assert "@kirocrew-mate" in bot_chat["tools"]
+    assert "kirocrew-mate" in bot_chat["mcpServers"]
+    assert "kirocrew-mate" not in (plain_chat.get("mcpServers") or {})
+    assert json.loads((tmp_path / "a.json").read_text())["tools"] == []
 
 
 @pytest.mark.asyncio
@@ -674,6 +724,31 @@ async def test_kas_says_nothing_of_a_muted_servers_glob(
 
 
 @pytest.mark.asyncio
+async def test_kas_leaves_its_own_servers_out_of_the_registry_notice_where_they_are_pointers(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """Marked as registry pointers, Crew's own servers run once the catalog lists
+    them, so the start says nothing of them; a gateway that does not serve the
+    loopback site keeps the conditional line."""
+    from kiro_crew import kas_registry_loopback
+
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "absent.json")
+
+    def build(*_a, withheld_out, **_kw):
+        withheld_out["kirocrew-core"] = ((), (kas_agents_mod.NOT_RUN_REGISTRY_IF_GOVERNED,), True)
+        return [{"id": "a"}]
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", build)
+    harness = harness_for(ACP_BACKEND_KAS)
+    monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117", raising=False)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert "• kirocrew-core" in extras.withheld_credentials_notice
+    kas_registry_loopback.set_listening(True)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert not extras.withheld_credentials_notice
+
+
+@pytest.mark.asyncio
 async def test_kas_projects_nothing_without_an_agent(tmp_path):
     """No agent means nothing to register, not an empty registration."""
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("", work_dir=str(tmp_path))
@@ -717,6 +792,25 @@ async def test_kas_projection_refuses_an_untranslatable_spec(
 
 
 @pytest.mark.asyncio
+async def test_kas_projection_of_an_unreadable_spec_file_says_what_to_do(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """A spec file that cannot be read names the harness and a remedy. Red before:
+    ``cannot project agent 'a' onto KAS: ...`` and nothing to act on."""
+    from kiro_crew.acp.kas_agents import AgentSpecFileError
+    from kiro_crew.acp.session_handle import AcpRuntimeError
+
+    def _boom(d, a, spec, **_kw):
+        raise AgentSpecFileError("agent spec a.json is unreadable: denied", unreadable=True)
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _boom)
+    with pytest.raises(AcpRuntimeError) as caught:
+        await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
+    assert str(caught.value).startswith("cannot start agent 'a' on Kiro Agent: ")
+    assert "Fix the file's permissions" in str(caught.value)
+
+
+@pytest.mark.asyncio
 async def test_kas_projection_survives_an_unreadable_overlay(
     kas_projection_stubbed, monkeypatch, tmp_path
 ):
@@ -740,7 +834,7 @@ async def test_kas_projection_survives_an_unreadable_overlay(
     monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", _build)
 
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("a", work_dir=str(tmp_path))
-    assert extras.custom_agents == [{"name": "a"}]
+    assert [without_own_agents_deny(a) for a in extras.custom_agents] == [{"name": "a"}]
     assert seen == [frozenset()]
 
 
@@ -822,7 +916,7 @@ def test_kas_host_answered_methods_track_the_membership_set(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_kas_answers_the_token_callback_from_the_vault(monkeypatch):
-    async def _answer():
+    async def _answer(*, bundle=False):
         return {"expiresAt": "pinned"}
 
     monkeypatch.setattr(kas_mod, "answer_get_access_token", _answer)

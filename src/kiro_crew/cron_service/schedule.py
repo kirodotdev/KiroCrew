@@ -154,20 +154,42 @@ def never_fires_warning(schedule: CronSchedule) -> str:
     edit and save -- and the add and update surfaces show this caveat beside
     their success answer, so the caller learns the job never runs.
     """
+    if not never_fires(schedule):
+        return ""
+    return (
+        f"cron expression {schedule.cron_expr!r} matches no calendar date, "
+        "so this job never runs; it is saved as given"
+    )
+
+
+def never_fires(schedule: CronSchedule) -> bool:
+    """True for a cron schedule that matches no calendar date (``0 0 31 2 *``).
+
+    The one test every listing asks before it marks a job as never running;
+    :func:`never_fires_warning` is its wording. Anything but a cron expression,
+    and any other croniter failure, answers False: those are not this defect.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if schedule.kind != "cron" or not schedule.cron_expr:
-        return ""
+        return False
     try:
         croniter(schedule.cron_expr, seams.datetime.now(timezone.utc)).get_next(float)
     except CroniterBadDateError:
-        return (
-            f"cron expression {schedule.cron_expr!r} matches no calendar date, "
-            "so this job never runs; it is saved as given"
-        )
+        return True
     except Exception:
-        return ""
-    return ""
+        return False
+    return False
+
+
+def never_fires_fix_hint(job_id: str) -> str:
+    """How to give the job *job_id*, whose cron matches no date, a schedule that runs."""
+    return f"change it with: kirocrew cron update {job_id} --cron <expression>"
+
+
+#: What a create answers when a one-shot time (``at``, ``delay`` or ``at_time``)
+#: arrives beside ``cron`` or ``every``: the repeating schedule is the one stored.
+ONE_SHOT_TIME_IGNORED_WARNING = "at/delay/at_time is not used; the job repeats"
 
 
 def raised_interval_warning(requested: object, schedule: CronSchedule) -> str:
@@ -482,6 +504,11 @@ _UNIT_DAYS = {
     "week": 7,
     "weeks": 7,
 }
+_ISO_ZONED_FORMATS = tuple(
+    f"%Y-%m-%d{sep}{clock}%z"
+    for sep in ("T", " ")
+    for clock in ("%H:%M", "%H:%M:%S", "%H:%M:%S.%f")
+)
 
 
 def _wall_clock_resolution_error(value: datetime, tz: tzinfo, tz_name: str) -> str | None:
@@ -600,7 +627,19 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         except ValueError:
             continue
 
-    return f"Error: could not parse time '{s}'. Examples: '5pm', 'in 30 minutes', 'tomorrow 9am'"
+    # ISO 8601 with a zone ("Z" or "+02:00"), as scripts write it: already an instant
+    if not tomorrow:
+        for fmt in _ISO_ZONED_FORMATS:
+            try:
+                return seams.datetime.strptime(text, fmt).timestamp()
+            except ValueError:
+                continue
+
+    return (
+        f"Error: could not parse time '{s}'. Examples: '5pm', 'in 30 minutes', "
+        "'tomorrow 9am', '2026-11-22 09:00', '2026-11-22T05:20:00Z', "
+        "'2026-11-22T07:20:00+02:00'"
+    )
 
 
 def _job_tz(job: CronJob) -> tzinfo:
@@ -780,7 +819,15 @@ def _next_cron_boundary_ts(job: CronJob, now: float) -> float | None:
         if key in _BAD_CRON_WARNED or len(_BAD_CRON_WARNED) < _BAD_CRON_WARNED_MAX:
             if _BAD_CRON_WARNED.get(key) != val:
                 _BAD_CRON_WARNED[key] = val
-                logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
+                if isinstance(exc, CroniterBadDateError):
+                    logger.warning(
+                        "Bad cron %r for job %s: it matches no calendar date, so the job never runs; %s",
+                        sched.cron_expr,
+                        job.id,
+                        never_fires_fix_hint(job.id),
+                    )
+                else:
+                    logger.warning("Bad cron %r for job %s: %r", sched.cron_expr, job.id, exc)
         else:
             if not _BAD_CRON_REFUSED[0]:
                 logger.warning("Bad cron warn-once memo is full; further jobs are not logged")
@@ -889,14 +936,16 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
 def jitter_bound(job: CronJob) -> float:
     """The longest jitter wait *job* can get, in seconds: the band :func:`compute_jitter` draws from.
 
-    - strict_schedule=True or one-shot 'at' jobs: no jitter
+    - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
+      jitter. Jitter spreads agent turns; a reminder runs none, so a wait
+      would only deliver it late.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
     - Daily (every >= 86400s or cron firing daily): 0–59 min
     - Unrecognized cron patterns (fallback): 0–5 min
     """
-    if job.strict_schedule:
+    if job.strict_schedule or job.notify_only is True:
         return 0.0
     sched = job.schedule
     if sched.kind == "at":

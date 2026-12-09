@@ -11,7 +11,11 @@ no file-change chip. The shapes read here are the live ones:
 * claude ``Write`` ``{file_path, content}``, ``Edit``
   ``{file_path, old_string, new_string, replace_all}`` and ``MultiEdit``
   ``{file_path, edits}``; deepseek's ``write`` sends claude's ``Write`` shape;
-* Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself.
+* claude ``NotebookEdit`` ``{notebook_path, cell_id, new_source, cell_type, edit_mode}``
+  and MiMo Code ``notebook_edit`` ``{notebook_path, cell_id, new_source}``;
+* Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself;
+* opencode ``apply_patch`` ``{patchText}`` and MiMo Code's ``{patch_text}``, the
+  same patch text as the call's only argument.
 
 Each of these frames arrives before the call's permission request, so the write
 has not run and the before is read from disk (``_disk_before_snapshot``). A path
@@ -46,14 +50,27 @@ _HARNESS_WRITE_SHAPES: tuple[tuple[str, frozenset[str]], ...] = (
     ("file_path", frozenset({"file_path", "content"})),
     ("file_path", frozenset({"file_path", "old_string", "new_string", "replace_all"})),
     ("file_path", frozenset({"file_path", "edits"})),
+    (
+        "notebook_path",
+        frozenset({"notebook_path", "cell_id", "new_source", "cell_type", "edit_mode"}),
+    ),
 )
 
 _PATCH_FILE_HEADERS = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
 
+#: The argument an ``apply_patch`` call sends its patch text in, when that text
+#: is the call's only argument (opencode's spelling, then MiMo Code's).
+_PATCH_PARAM_KEYS = frozenset({"patchText", "patch_text"})
+
+
+def _argument_keys(raw_params: dict) -> set[Any]:
+    """*raw_params*' keys, the reserved ``__`` arguments (the tool purpose) aside."""
+    return {key for key in raw_params if not (isinstance(key, str) and key.startswith("__"))}
+
 
 def _harness_write_path(raw_params: dict) -> str | None:
     """The file a non-kiro write tool's arguments name, or None for any other shape."""
-    keys = {key for key in raw_params if not (isinstance(key, str) and key.startswith("__"))}
+    keys = _argument_keys(raw_params)
     for path_key, shape in _HARNESS_WRITE_SHAPES:
         if path_key in keys and len(keys) > 1 and keys <= shape:
             path = raw_params[path_key]
@@ -77,6 +94,15 @@ def _patch_file_paths(patch: str) -> list[str]:
     return paths
 
 
+def _patch_param_paths(raw_params: dict) -> list[str]:
+    """The files an ``apply_patch`` call whose only argument is its patch text names."""
+    keys = _argument_keys(raw_params)
+    if len(keys) != 1 or not keys <= _PATCH_PARAM_KEYS:
+        return []
+    patch = raw_params[keys.pop()]
+    return _patch_file_paths(patch) if isinstance(patch, str) else []
+
+
 def _anchored(path: str, cwd: str) -> str | None:
     """*path* as an absolute path, joined to *cwd* when relative, else None."""
     if not path or "\x00" in path:
@@ -94,14 +120,29 @@ def _client_cwd(client: Any) -> str:
     return cwd if isinstance(cwd, str) else ""
 
 
+def _marked_if_missing(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """*snapshot*, with ``before_missing`` set to the probed path when nothing is there.
+
+    The probe is the canonical path the snapshot read, so a ``~`` spelling names the
+    same file. A failed call that leaves it empty provably changed nothing, and
+    ``_settle_failed_write`` drops its entry instead of showing an unverified write.
+    """
+    probed = snapshot.get("canonical_path") or snapshot["path"]
+    if not os.path.lexists(probed):
+        snapshot["before_missing"] = probed
+    return snapshot
+
+
 def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
     """Every pre-write snapshot one tool-call event yields, for ``_record_turn_snapshot``.
 
+    Each snapshot whose path holds nothing yet is marked (``_marked_if_missing``).
     kiro-cli's shapes go to ``_snapshot_write_target`` first and, when it takes
     the event, nothing else is read, so its behaviour is unchanged. Otherwise a
     non-kiro write shape (the module docstring) is snapshotted from disk. An MCP
-    call is never read as a builtin write, and a patch whose display text was
-    redacted is skipped, because its paths may differ from the ones written.
+    call is never read as a builtin write, and a bare patch string whose display
+    text was redacted is skipped, because its paths may differ from the ones
+    written.
     """
     raw_params = getattr(event, "raw_tool_params", None)
     snapshot = _snapshot_write_target(
@@ -110,12 +151,12 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
         diff_path=getattr(event, "diff_path", "") or "",
     )
     if snapshot:
-        return [snapshot]
+        return [_marked_if_missing(snapshot)]
     if getattr(event, "mcp_server_name", ""):
         return []
     if isinstance(raw_params, dict):
         named = _harness_write_path(raw_params)
-        paths = [named] if named else []
+        paths = [named] if named else _patch_param_paths(raw_params)
     elif (
         raw_params is None
         and getattr(event, "tool_kind", "") == "edit"
@@ -132,5 +173,5 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
             continue
         canonical = validate_file_path(anchored)
         if canonical is not None:
-            snapshots.append(_disk_before_snapshot(anchored, canonical))
+            snapshots.append(_marked_if_missing(_disk_before_snapshot(anchored, canonical)))
     return snapshots

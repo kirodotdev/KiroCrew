@@ -76,6 +76,11 @@ export interface AgentSwitchNotice {
   error?: true
 }
 
+/** Is this notice the desktop app's full screen hint (the shell raises it)? */
+export function isFullScreenExitHint(notice: AgentSwitchNotice | null): notice is AgentSwitchNotice {
+  return notice?.message === i18nT('app.fullscreen_exit_hint')
+}
+
 /** The notice for a failed agent, model, effort or setting write: the
  *  `agentSwitchFailureMessage` copy, marked as an error. */
 export function agentSwitchErrorNotice(error: unknown): AgentSwitchNotice {

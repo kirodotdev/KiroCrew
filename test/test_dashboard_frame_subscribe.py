@@ -20,20 +20,14 @@ has to prove first that it can see one.
 from __future__ import annotations
 
 import json
-import os
-import queue
 import shutil
-import signal
-import subprocess
-import sys
-import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 
 from kiro_crew import dashboard_frame
-from kiro_crew.testing.wait import default_timeout
 
 # One ``node`` serves every case in this module, so the module stays on one worker.
 pytestmark = pytest.mark.xdist_group(name="node_child_frame_subscribe")
@@ -79,106 +73,16 @@ def _island(read: dict[str, Any]) -> str:
     return json.dumps(read, ensure_ascii=False)
 
 
-#: Runs each case in a NEW ``vm`` context, so every case starts from empty globals as it
-#: did in its own process. ``"use strict"`` keeps the strict-mode semantics the module
-#: entry point gave. Only ``console`` is handed in; any other host global the bootstrap
-#: reaches is a ReferenceError, so a case cannot quietly depend on one.
-_DRIVER = r"""
-const vm = require('node:vm');
-const rl = require('node:readline').createInterface({ input: process.stdin });
-rl.on('line', (line) => {
-  const req = JSON.parse(line);
-  const out = [];
-  const context = vm.createContext({ console: { log: (...a) => out.push(a.join(' ')) } });
-  let reply;
-  try {
-    vm.runInContext('"use strict";\n' + req.program, context, { timeout: req.timeout_ms });
-    reply = { id: req.id, ok: true, out };
-  } catch (err) {
-    reply = { id: req.id, ok: false, err: String((err && err.stack) || err), out };
-  }
-  process.stdout.write(JSON.stringify(reply) + '\n');
-});
-"""
-
-
-class _NodeChild:
-    """One ``node`` for the whole module; it keeps no state between cases."""
-
-    def __init__(self, node: str) -> None:
-        self._node = node
-        self._next_id = 0
-        self._start()
-
-    def _start(self) -> None:
-        kwargs: dict[str, Any] = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        else:
-            kwargs["start_new_session"] = True
-        self._proc = subprocess.Popen(
-            [self._node, "-e", _DRIVER],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            **kwargs,
-        )
-        self._lines: queue.Queue[str] = queue.Queue()
-        stdout = self._proc.stdout
-        threading.Thread(target=lambda: [self._lines.put(x) for x in stdout], daemon=True).start()
-
-    def run(self, program: str) -> list[Any]:
-        # Lost-run ceiling: half the test's timeout (``default_timeout``), so a hung case
-        # fails here by name. A case takes ~0.03 s once node is warm on a dev host.
-        ceiling = default_timeout()
-        self._next_id += 1
-        req = {"id": self._next_id, "program": program, "timeout_ms": int(ceiling * 500)}
-        assert self._proc.stdin is not None
-        self._proc.stdin.write(json.dumps(req) + "\n")
-        self._proc.stdin.flush()
-        try:
-            reply = json.loads(self._lines.get(timeout=ceiling))
-        except queue.Empty:
-            self.close()
-            self._start()  # the next case gets a child with no stale reply queued
-            raise AssertionError(f"node gave no verdict within {ceiling}s") from None
-        assert reply["id"] == self._next_id, reply
-        assert reply["ok"], reply["err"]
-        return list(json.loads(reply["out"][-1]))
-
-    def close(self) -> None:
-        proc = self._proc
-        try:
-            if proc.stdin is not None:
-                proc.stdin.close()
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            if sys.platform == "win32":
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-            else:
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
-
-
-_CHILD: _NodeChild | None = None
+_CHILD = NodeVmChild()
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _node_child():
-    """Start the module's one ``node`` and always reap it."""
-    global _CHILD
-    node = shutil.which("node")
-    if node is None:  # pragma: no cover - CI builds the website, so node is present
-        yield
-        return
-    _CHILD = _NodeChild(node)
+    """Always reap the module's one ``node``."""
     try:
         yield
     finally:
         _CHILD.close()
-        _CHILD = None
 
 
 def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
@@ -188,10 +92,11 @@ def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
     and it pushes onto ``__calls``, so the assertion is about what the PAGE observed
     rather than about the bootstrap's internals.
     """
-    if _CHILD is None:  # pragma: no cover - CI builds the website, so node is present
+    if shutil.which("node") is None:  # pragma: no cover - CI builds the website, so node is present
         pytest.skip("node is needed to execute the frame bootstrap")
     program = "\n".join(
         (
+            '"use strict";',
             f"const ISLAND = {json.dumps(_island(read))};",
             f"const DATA_TYPE = {json.dumps(dashboard_frame.DATA_MESSAGE_TYPE)};",
             _SHIM,
@@ -200,7 +105,7 @@ def _run(bootstrap: str, read: dict[str, Any], page_js: str) -> list[Any]:
             "console.log(JSON.stringify(globalThis.__calls));",
         )
     )
-    return _CHILD.run(program)
+    return list(_CHILD.run(program))
 
 
 def _read(**over: Any) -> dict[str, Any]:
@@ -750,6 +655,30 @@ class TestSubscribeCountsAsAPageThatRefills:
         """``subscribe`` returns early for a bad name or callback, so no subscriber
         exists and nothing on the page would redraw."""
         assert self._flag_after("window.kirocrew.subscribe('boards', 'not a function');") is False
+
+
+@pytest.mark.parametrize(
+    ("page", "refills"),
+    [
+        ('<style>pre { white-space: pre }</style><pre data-dashboard-field="boards"></pre>', True),
+        ('<pre data-dashboard-field="boards"></pre><script>void 0;</script>', False),
+        ('<img src="x" onerror="void 0"><pre data-dashboard-field="boards"></pre>', False),
+    ],
+)
+def test_a_page_with_no_script_of_its_own_takes_refills(page: str, refills: bool) -> None:
+    """Every value a page with no script shows is a bound cell the refill fills, so its
+    beacon says it takes refills and a field write keeps the open document (and the
+    reader's scroll position). A page with script of its own still answers the probe.
+
+    Runs the host scripts the COMPOSED document puts before the page, so the test is
+    about what :func:`dashboard_frame.compose` chose for this page.
+    """
+    doc = dashboard_frame.compose(page, _read())
+    head = doc[: doc.index(f"</script>\n{page}\n")]
+    probe = head[head.rindex("<script>") + len("<script>") :]
+    flag = f"window[{dashboard_frame._REFILL_FLAG!r}]"
+    calls = _run(dashboard_frame._BOOTSTRAP_JS + "\n" + probe, _read(), f"__calls.push({flag});")
+    assert calls[-1] is refills
 
 
 def test_a_patch_naming_a_field_missing_dims_the_cell_it_carried_forward() -> None:

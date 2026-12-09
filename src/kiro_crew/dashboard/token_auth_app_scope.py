@@ -246,14 +246,26 @@ def _app_owns_path(app_name: str, path: str) -> bool:
 EXACT_API_ENTRY_MARK = "="
 
 
-def _api_pattern_matches(pattern: str, path: str) -> bool:
+def _api_pattern_matches(pattern: str, path: str, raw_path: str | None = None) -> bool:
     """Match a ``permissions.api`` entry against a request path.
 
     Supports trailing ``/*`` and ``*`` wildcards; a bare prefix matches the
     exact path or any child under a path boundary (``/api/chat`` matches
     ``/api/chat`` and ``/api/chat/slots`` but NOT ``/api/chatx``). An entry that
     starts with :data:`EXACT_API_ENTRY_MARK` matches the rest of it exactly, and
-    no wildcard is read inside it.
+    no wildcard is read inside it. Any other ``*`` part before the entry's last
+    one stands for exactly one non-empty segment of the path (App Kit seam level
+    23): ``/api/crons/*/enable`` admits ``/api/crons/j1/enable`` and refuses
+    ``/api/crons/j1`` and ``/api/crons/j1/run``. A host below that level reads
+    the part as a literal ``*`` segment, which no server-minted id is, so the
+    call is refused there.
+
+    *raw_path* is the request's undecoded path, when known. The router splits it
+    on its own ``/`` only, so an escaped ``/`` (``%2F``) stays inside one routed
+    segment while *path* reads it as a separator: ``/api/crons/j1%2Fenable``
+    reads as ``/api/crons/j1/enable`` here and routes as ``/api/crons/{job_id}``
+    there. So an entry with an inner ``*`` refuses a path whose raw and decoded
+    forms split into different segment counts.
     """
     pattern = pattern.strip()
     if not pattern:
@@ -261,6 +273,17 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
     if pattern.startswith(EXACT_API_ENTRY_MARK):
         exact = pattern[len(EXACT_API_ENTRY_MARK) :]
         return bool(exact) and path == exact
+    parts = pattern.split(_URL_PATH_SEP)
+    if "*" in parts[:-1]:
+        segments = path.split(_URL_PATH_SEP)
+        if raw_path is not None and raw_path.count(_URL_PATH_SEP) != len(segments) - 1:
+            return False
+        for i, part in enumerate(parts[:-1]):
+            if part == "*":
+                if i >= len(segments) or not segments[i]:
+                    return False
+                parts[i] = segments[i]
+        pattern = _URL_PATH_SEP.join(parts)
     if pattern.endswith("/*"):
         base = pattern[:-2]
         return path == base or path.startswith(base + "/")
@@ -288,7 +311,7 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
 # connect/reconnect poll that needs it is the DASHBOARD SPA
 # (``useDashboardHealthProbe``), which runs on a dashboard-user token and never
 # reaches this list. An app that genuinely wants it declares it in
-# ``permissions.api`` — the shipped ``design_critique`` manifest does.
+# ``permissions.api``, as Design Critique's manifest does.
 _APP_TOKEN_IMPLICIT_ALLOW: frozenset[str] = frozenset(
     {
         # Connecting grants no events by itself: the socket records the caller's
@@ -299,8 +322,10 @@ _APP_TOKEN_IMPLICIT_ALLOW: frozenset[str] = frozenset(
 )
 
 
-def app_token_path_allowed(app_name: str, path: str) -> bool:
+def app_token_path_allowed(app_name: str, path: str, raw_path: str | None = None) -> bool:
     """Return True if an app token for *app_name* may access *path*.
+
+    *raw_path* is the undecoded form of *path*, as :func:`_api_pattern_matches` reads it.
 
     Deny-by-default (CWE-269). Only call this for app tokens (non-empty
     ``app_name``); dashboard-user tokens must bypass it entirely.
@@ -344,7 +369,7 @@ def app_token_path_allowed(app_name: str, path: str) -> bool:
     # GET (read history) and DELETE, which app tokens must not reach.
     if path == "/api/notifications/push":
         return True
-    return any(_api_pattern_matches(p, path) for p in _app_api_allowlist(app_name))
+    return any(_api_pattern_matches(p, path, raw_path) for p in _app_api_allowlist(app_name))
 
 
 def _scope_refusal(app_name: str, path: str) -> ScopeRefusal:
@@ -376,6 +401,48 @@ def _scope_refusal(app_name: str, path: str) -> ScopeRefusal:
     )
 
 
+#: The separator of a URL path (never a filesystem path), as the router splits it.
+_URL_PATH_SEP = "/"
+
+#: The leading URL path segments after which the next segment names an app
+#: (``_app_owns_path``).
+_APP_ID_PREFIXES = (("api", "apps"), ("apps",))
+
+
+def _path_names_one_app(request: web.Request) -> bool:
+    """Whether the app id the router reads from *request*'s path is the one the scope check reads.
+
+    The scope check reads the decoded path, where an escaped ``/`` is a separator.
+    The router splits on the raw ``/`` only, so ``%2F`` stays inside one segment,
+    and hands the handler that segment decoded: ``/api/apps/a%2F..%2Fb/config``
+    reads as app ``a`` here and joins ``a/../b`` onto the apps folder there. So on
+    an app path the router's app segment must be one plain name
+    (``is_app_dir_name``), and the decoded path may hold no ``.`` or ``..``
+    segment. Any other path is left to the scope check.
+    """
+    from urllib.parse import unquote
+
+    from kiro_crew.apps.manifest_names import is_app_dir_name
+
+    # The router's segments: the raw path split on its own separators, each decoded
+    # as the router decodes ``{name}``. ``rel_url`` drops the query, and the scheme
+    # and host of an absolute-form request target, which ``raw_path`` keeps.
+    raw = request.rel_url.raw_path
+    routed = [unquote(seg) for seg in raw.split(_URL_PATH_SEP)][1:]
+    for prefix in _APP_ID_PREFIXES:
+        if tuple(routed[: len(prefix)]) == prefix and len(routed) > len(prefix):
+            name = routed[len(prefix)]
+            if name and not is_app_dir_name(name):
+                return False
+            break
+    else:
+        return True
+    decoded = request.path.replace("\\", _URL_PATH_SEP)
+    return "\x00" not in decoded and not any(
+        seg in (".", "..") for seg in decoded.split(_URL_PATH_SEP)
+    )
+
+
 def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Response | None:
     """Return a 403 response if an app token is out of scope, else None.
 
@@ -385,7 +452,8 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
     """
     if not app_name:
         return None
-    if app_token_path_allowed(app_name, path):
+    raw_path = request.rel_url.raw_path
+    if _path_names_one_app(request) and app_token_path_allowed(app_name, path, raw_path):
         return None
     # SEL audit for the permission decision (matches the sibling deny paths in
     # the middleware, which log_api_access in addition to _log_auth).
@@ -404,10 +472,16 @@ def _enforce_app_scope(request: web.Request, app_name: str, path: str) -> web.Re
         # owners, and this is not part of its surface.
         from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
         from kiro_crew.dashboard.crew_api_errors import is_owner_path
+        from kiro_crew.dashboard.crew_api_scopes import route_key
 
         # Use the Public gate's own policy too, so a known caller's permission refusal
-        # is never labelled as an invalid credential.
-        code = "owner_only" if is_owner_path(path) or path in OWNER_ONLY_PUBLIC_ROUTES else ""
+        # is never labelled as an invalid credential. The map is keyed by route pattern,
+        # so a templated route is found by the pattern the path matched; a path that
+        # matched no route has the pattern "" and is judged by the path alone.
+        public_owner_only = (
+            path in OWNER_ONLY_PUBLIC_ROUTES or route_key(request)[1] in OWNER_ONLY_PUBLIC_ROUTES
+        )
+        code = "owner_only" if is_owner_path(path) or public_owner_only else ""
         return _deny(request, "app token not permitted for this endpoint", code)
     refusal = _scope_refusal(app_name, path)
     return web.json_response(

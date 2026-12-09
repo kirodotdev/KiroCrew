@@ -104,6 +104,31 @@ def test_the_store_keeps_paths_per_chat(home):
     assert store.steering_off_for("other") == {"/b.md"}
 
 
+def test_the_store_reads_and_writes_without_the_extended_length_prefix(home):
+    """A record spelled ``\\\\?\\`` (an earlier write, or a hand edit) is the plain
+    path's switch, and a switch written through that spelling is stored plain."""
+    path = store._store_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"main": ["\\\\?\\C:\\u\\a.md"]}), encoding="utf-8")
+    assert store.steering_off_for("main") == {"C:\\u\\a.md"}
+    assert store.set_steering_off("main", "\\\\?\\C:\\u\\b.md", True) == {
+        "C:\\u\\a.md",
+        "C:\\u\\b.md",
+    }
+    assert json.loads(path.read_text(encoding="utf-8")) == {"main": ["C:\\u\\a.md", "C:\\u\\b.md"]}
+    assert store.set_steering_off("main", "C:\\u\\a.md", False) == {"C:\\u\\b.md"}
+
+
+def test_the_load_leaves_out_a_file_switched_off_under_the_other_spelling(home):
+    """The load compares its plain identity with the switched-off set folded the
+    same way, so a prefixed record (or a prefixed resolve) still drops the file."""
+    from kiro_crew import context as ctx
+
+    guide = home / ".kiro" / "steering" / "global.md"
+    assert RULE in ctx._load_steering_resources(None)
+    assert RULE not in ctx._load_steering_resources(None, excluded={"\\\\?\\" + _resolved(guide)})
+
+
 def test_a_write_keeps_the_record_on_its_inode(home):
     """A rename would detach a live sandbox's read-only bind; the rewrite does not."""
     store.set_steering_off("main", "/a.md", True)
@@ -208,6 +233,28 @@ def test_a_codex_chat_ignores_a_stored_switch_off(home):
         "hello", True, "main", provider_type="codex", steering_off=off
     )
     assert RULE in msg
+
+
+def test_the_load_follows_the_capability_not_the_label(home, monkeypatch):
+    """Give codex ``honors_chat_steering_off`` and its load leaves the file out."""
+    import dataclasses
+
+    import kiro_crew.agent_sdk.capabilities as caps_mod
+
+    real = caps_mod.capabilities_for
+
+    def _codex_honours(backend):
+        record = real(backend)
+        if backend == "codex":
+            return dataclasses.replace(record, honors_chat_steering_off=True)
+        return record
+
+    monkeypatch.setattr(caps_mod, "capabilities_for", _codex_honours)
+    off = frozenset({_resolved(home / ".kiro" / "steering" / "global.md")})
+    msg, _ = _builder(home).build_message(
+        "hello", True, "main", provider_type="codex", steering_off=off
+    )
+    assert RULE not in msg
 
 
 @pytest.mark.skipif(

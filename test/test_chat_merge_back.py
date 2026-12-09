@@ -448,7 +448,7 @@ class TestHeldMergeNote:
 
         restored = sanitize_restored_deferred_notes(serialize_deferred_notes([held]))
         slot._deferred_notes = restored
-        slot.flush_deferred_notes()
+        slot.flush_deferred_notes(markers_only=False)
 
         row = slot.messages[-1]
         assert row["role"] == "inject"
@@ -482,8 +482,8 @@ class TestHeldMergeNote:
         parent.title = "Parent"
         parent._titled = True
         _seed(parent, ("user", "pick a cache"), ("assistant", "redis?"))
-        state.flush_slot_now(parent)
-        fork = _fork_of(state, parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
+        fork = await asyncio.to_thread(_fork_of, state, parent)
         _seed(fork, ("user", "try redis"), ("assistant", "redis works"))
         await _place_merge_card(state, parent, fork, "merged summary")
         [context] = parent._pending_context
@@ -513,7 +513,7 @@ class TestHeldMergeNote:
         await chat_runner._record_consumed_merge_contexts(state, turn_context.consumed)
 
         monkeypatch.setattr(chat_persistence, "atomic_write", real_atomic_write)
-        _save_slot_to_history(state, parent)
+        await asyncio.to_thread(_save_slot_to_history, state, parent)
         held = state.conversation_log.get_metadata(slot_history_key(parent))["deferred_notes"]
         assert any(entry.get("id") == note_id for entry in held)
 
@@ -530,13 +530,13 @@ class TestHeldMergeNote:
         parent.title = "Parent"
         parent._titled = True
         _seed(parent, ("user", "pick a cache"), ("assistant", "redis?"))
-        state.flush_slot_now(parent)
-        fork = _fork_of(state, parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
+        fork = await asyncio.to_thread(_fork_of, state, parent)
         _seed(fork, ("user", "try redis"), ("assistant", "redis works"))
         await _place_merge_card(state, parent, fork, "merged summary")
         [context] = parent._pending_context
         note_id = context["noteId"]
-        state.flush_slot_now(parent)
+        await asyncio.to_thread(state.flush_slot_now, parent)
 
         monkeypatch.setattr(dashboard_state, "_MAX_SLOT_MESSAGES", 3)
         for index in range(3):
@@ -550,7 +550,7 @@ class TestHeldMergeNote:
             state, parent, transcript_identity=parent._disk_meta_created_at
         )
         await chat_runner._record_consumed_merge_contexts(state, turn_context.consumed)
-        _save_slot_to_history(state, parent)
+        await asyncio.to_thread(_save_slot_to_history, state, parent)
 
         metadata = state.conversation_log.get_metadata(slot_history_key(parent))
         assert not metadata.get("deferred_notes")
@@ -935,7 +935,9 @@ class TestDraft:
     @pytest.mark.asyncio
     async def test_an_unbound_channel_parent_is_refused_before_reads(self, chats, model):
         state = chats.state
-        parent, fork = _channel_parent_and_fork(state, _CHANNEL_STEM, linked=False)
+        parent, fork = await asyncio.to_thread(
+            _channel_parent_and_fork, state, _CHANNEL_STEM, linked=False
+        )
         parent_messages = list(parent.messages)
         fork_messages = list(fork.messages)
         through = fork.messages[-1]["meta"]["mid"]
@@ -1165,7 +1167,7 @@ class TestDraft:
 
     @pytest.mark.asyncio
     async def test_a_restricted_parent_chain_publishes_no_draft(self, chats, model, audit):
-        _restrict_parent_chain(chats)
+        await asyncio.to_thread(_restrict_parent_chain, chats)
 
         async with _client(chats.state) as client:
             status, body = await _draft(client)

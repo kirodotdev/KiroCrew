@@ -10,6 +10,7 @@ never takes down the gateway (mirrors the Telegram/WeCom paths).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ from kiro_crew.weixin.client import (
     ContextTokenStore,
     TypingTicketCache,
     WeixinClient,
+    _resolve_proxy,
 )
 from kiro_crew.weixin.transport import WeixinTransport
 from kiro_crew.weixin.transport_dispatch import WeixinDispatcher
@@ -68,7 +70,9 @@ async def maybe_start_weixin(orch: "GatewayOrchestrator") -> "WeixinClient | Non
 
         ctx_store = ContextTokenStore(home)
         typing_cache = TypingTicketCache()
-        client = WeixinClient(token=token, base_url=base_url, account_id=account_id)
+        # Reading the OS proxy settings blocks, so it runs off the loop.
+        proxy = await asyncio.to_thread(_resolve_proxy) or ""
+        client = WeixinClient(token=token, base_url=base_url, account_id=account_id, proxy=proxy)
         dispatcher = WeixinDispatcher(
             sessions=orch.sessions,
             ctx_builder=orch.ctx_builder,

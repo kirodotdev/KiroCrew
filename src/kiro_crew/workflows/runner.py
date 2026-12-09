@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
+from kiro_crew.feature_days import record_feature
 from kiro_crew.metrics.events import WORKFLOW_RUNS, emit_counter
 from kiro_crew.tracing import provider as trace_provider
 from kiro_crew.tracing import surfaces as trace_surfaces
@@ -60,6 +61,7 @@ from .registry import (
     start_background_run,
 )
 from .schema import run_with_schema
+from .step_transcripts import StepTranscript
 from .validate import CORE_CTX_SURFACE, check_ctx_surface, validate
 
 # Optional dependency (gate F1): the SEL security event log lives in the app
@@ -102,6 +104,13 @@ MAX_AGENT_ERROR_CHARS = 500
 # ``MAX_AGENT_ERROR_CHARS`` so the stored/injected error can't bloat the record.
 CEILING_MAX_NAMED_AGENTS = 5
 CEILING_MAX_LABEL_CHARS = 60
+
+# ``agent_progress`` bounds. A call reports the first tool call it starts at once,
+# then its newest one at most this often: the run record is rewritten whole every
+# few events, so the stream grows by a bounded amount per running call. Each
+# reported tool title is cut to the sub-agent cards' length.
+PROGRESS_EVERY_SECS = 30.0
+PROGRESS_MAX_TOOL_CHARS = 80
 
 
 async def _drain_cleanup(task: asyncio.Future[Any]) -> bool:
@@ -601,6 +610,7 @@ class _RunContext:
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
         backend: Optional[str] = None,
+        memory: bool = False,
     ) -> Any:
         # B6 cap + A4 ceiling are checked BEFORE the call so a script cannot run
         # past either limit. would_exceed lets us stop at the boundary cleanly.
@@ -644,7 +654,7 @@ class _RunContext:
             "label": call_label,
             "started_mono": time.monotonic(),
         }
-        opts = {
+        opts: dict[str, Any] = {
             "label": label,
             "phase": use_phase,
             "schema": schema,
@@ -658,8 +668,21 @@ class _RunContext:
         # Only when named, so a call that names no backend keeps its fingerprint.
         if backend:
             opts["backend"] = backend
+        # Same rule for memory: only an asking call names it.
+        if memory is True:
+            opts["memory"] = True
         fingerprint = _call_fingerprint(prompt, opts, position)
         replay_index = self._replay_indices.pop(fingerprint, None) if fingerprint else None
+        # The executor reports each tool call the step starts through
+        # ``_on_progress`` and hands every event to the call's ``_transcript``
+        # (the run page's read-only step view), settled with the call. Added
+        # after the fingerprint, so a replay still matches; a replayed call reports
+        # and keeps none.
+        report_progress, stop_progress = self._progress_reporter(agent_id)
+        transcript = StepTranscript(
+            self._run_id, agent_id, lambda t: _redact_then_cut(t, PROGRESS_MAX_TOOL_CHARS)
+        )
+        opts = {**opts, "_on_progress": report_progress, "_transcript": transcript}
         error = ""
         # A live call is one turn under its phase in the run's trace; a replayed one
         # streams nothing, so it emits nothing. Named by the script's own label or
@@ -722,6 +745,8 @@ class _RunContext:
             if isinstance(exc, WorkflowStepInterrupted) and not self.interrupted_error:
                 self.interrupted_error = error
         finally:
+            transcript.settle()
+            stop_progress()
             trace_workflows.release_agent(trace_root)
         # Settled: drop it from the in-flight set (only calls still running when
         # the ceiling fires should appear in the ceiling error).
@@ -839,6 +864,63 @@ class _RunContext:
         if self._failed_task_logs == self._FAILED_TASK_LOG_LIMIT:
             message += " (further failed tasks in this run are not logged)"
         self._record(self._stream.log(self.now, message=message))
+
+    def _progress_reporter(self, agent_id: str) -> tuple[Callable[..., None], Callable[[], None]]:
+        """``(report, stop)`` for one live call's ``agent_progress`` events.
+
+        ``report(title)`` is called with each tool call the step starts. The first
+        is sent at once; a later one waits until :data:`PROGRESS_EVERY_SECS` have
+        passed since the last event, on a timer, so the newest call is shown even
+        when the step then hangs in it. ``report(title, new_call=False)`` renames
+        the newest call (a refined title) through the same wait, and changes
+        nothing when the title is the one already held. ``stop()`` cancels a
+        pending send when the call settles, so no progress follows its
+        ``agent_finished``.
+        """
+        started = time.monotonic()
+        turns = 0
+        tool = ""
+        sent_at: Optional[float] = None
+        timer: Optional[asyncio.TimerHandle] = None
+
+        def send() -> None:
+            nonlocal sent_at, timer
+            timer = None
+            sent_at = time.monotonic()
+            self._record(
+                self._stream.agent_progress(
+                    self.now,
+                    agent_id=agent_id,
+                    turns=turns,
+                    last_tool=tool,
+                    elapsed_s=round(sent_at - started, 1),
+                )
+            )
+
+        def report(title: str, new_call: bool = True) -> None:
+            nonlocal turns, tool, timer
+            shown = _redact_then_cut(str(title), PROGRESS_MAX_TOOL_CHARS)
+            if new_call:
+                turns += 1
+            elif shown == tool:
+                return
+            tool = shown
+            if timer is not None:
+                return  # the pending send carries this call
+            wait = 0.0
+            if sent_at is not None:
+                # Capped: on a clock that did not tick since the send, the sum rounds past it.
+                wait = min(sent_at + PROGRESS_EVERY_SECS - time.monotonic(), PROGRESS_EVERY_SECS)
+            if wait <= 0:
+                send()
+            else:
+                timer = asyncio.get_running_loop().call_later(wait, send)
+
+        def stop() -> None:
+            if timer is not None:
+                timer.cancel()
+
+        return report, stop
 
     def _log_refusal(self, agent_id: str, label: str, refusal: str) -> None:
         # A ``schema=`` step's refused person-only directive; the SEL row the
@@ -1164,6 +1246,7 @@ class WorkflowRunner:
             WORKFLOW_RUNS,
             {"authored": bool(intent and not source), "replay": bool(replay_results)},
         )
+        record_feature("workflow_run")
 
         # 0. Author-in-run: if we were handed an intent and no source, turn
         # the intent into a validated script HERE, as a visible "Authoring" phase.

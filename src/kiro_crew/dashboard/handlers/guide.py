@@ -53,6 +53,7 @@ from kiro_crew.dashboard.guide_observe import (
     observation_hub_for,
 )
 from kiro_crew.dashboard.guide_runs import GuideError, GuideStore, guide_store_for
+from kiro_crew.dashboard.handlers.guide_link import api_guide_open
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,8 @@ _USER_TURN_OPERATIONS = frozenset(
         # ``request_server`` (handlers.template_server_request): a card in front of
         # the person, so only their own turn raises it -- never a patrol or a wake.
         "cards.request_server",
+        # ``propose_hook`` (handlers.request_hook): the same, for a hook card.
+        "cards.request_hook",
         # The crew-scoped session reads (``handlers_instances_crew_reads``) disclose
         # another crew's transcripts with the owner's credential, so they take the
         # user-turn bar here and add their own owner-sent arm on top of it.
@@ -566,19 +569,15 @@ async def _deliver_observe_request(state: Any, pending: Any) -> int:
 # ── browser half ──
 
 
-async def _require_owner(request: web.Request, operation: str) -> web.Response | None:
-    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-
-    return await require_owner_dashboard_request(request, operation)
-
-
 async def api_guide_pending(request: web.Request) -> web.Response:
     """GET /api/guide/pending[?slot=] — rehydrate guides after a reload.
 
     Live guides, plus each slot's newest recently ended one that was not
     dismissed, so the slot's chat keeps its result line across a reload.
     """
-    denied = await _require_owner(request, "guide.pending")
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, "guide.pending")
     if denied is not None:
         return denied
     slot = request.query.get("slot") or None
@@ -592,7 +591,9 @@ def _browser_route(
     operation: str, act: Callable[[GuideStore, dict[str, Any]], dict[str, Any]]
 ) -> Callable[[web.Request], Awaitable[web.Response]]:
     async def _route(request: web.Request) -> web.Response:
-        denied = await _require_owner(request, operation)
+        from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+        denied = await require_owner_dashboard_request(request, operation)
         if denied is not None:
             return denied
         try:
@@ -698,7 +699,9 @@ async def api_guide_observe(request: web.Request) -> web.Response:
     (:meth:`ObservationHub.deliver`): exactly the ids asked, enum states and
     booleans only, so no page text can ride along. Nothing is stored.
     """
-    denied = await _require_owner(request, "guide.observe_reply")
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    denied = await require_owner_dashboard_request(request, "guide.observe_reply")
     if denied is not None:
         return denied
     try:
@@ -805,3 +808,4 @@ def register_guide_routes(app: web.Application) -> None:
     app.router.add_post("/api/guide/refuse", api_guide_refuse)
     app.router.add_post("/api/guide/replan", api_guide_replan)
     app.router.add_post("/api/guide/observe", api_guide_observe)
+    app.router.add_post("/api/guide/open", api_guide_open)
