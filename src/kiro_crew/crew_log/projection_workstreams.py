@@ -64,8 +64,10 @@ from kiro_crew.work_vocab import verdict_after_report
 #: silently.
 WORKSTREAMS_BOARD_LIMIT: Final[int] = 12
 
-#: Tasks retained per board. Counted per board in ``tasks_omitted``, so a board that
-#: ran more says so instead of reading as complete at the cap.
+#: Tasks retained per board. At the cap a new task takes the place of the board's
+#: oldest closed task (:func:`_workstreams_let_go_task`), so the tasks kept are the
+#: newest. Each task let go or refused is counted once per board in ``tasks_omitted``,
+#: so a board that ran more says so instead of reading as complete at the cap.
 WORKSTREAMS_TASK_LIMIT: Final[int] = 40
 
 #: Hourly buckets kept per spender and per board: two days, which is the window the
@@ -463,6 +465,28 @@ def _workstreams_decided_after(decided: object, reported: object) -> bool:
         return False
 
 
+def _workstreams_let_go_task(state: dict[str, Any], board: dict[str, Any]) -> bool:
+    """Make room on a full *board* by letting go of its oldest closed task, counted in
+    ``tasks_omitted``. False when every task is open: the store holds fewer open items
+    than the cap, so only a log the writer did not produce gets there.
+
+    A closed task whose worker is a board this fold holds goes last, because that
+    sub-board hangs under it (:func:`_workstreams_bound_tasks`).
+    """
+    held = {other["slot"] for other in state["boards"].values()}
+    closed = [key for key in board["order"] if board["items"][key]["state"] != "open"]
+    if not closed:
+        return False
+    item_id = next(
+        (key for key in closed if board["items"][key]["worker_session_key"] not in held),
+        closed[0],
+    )
+    del board["items"][item_id]
+    board["order"].remove(item_id)
+    board["tasks_omitted"] += 1
+    return True
+
+
 def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     """Apply one work record to the board it names."""
     data = entry.data
@@ -482,8 +506,15 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     item = board["items"].get(item_id)
     if item is None:
         if len(board["items"]) >= WORKSTREAMS_TASK_LIMIT:
-            board["tasks_omitted"] += 1
-            return
+            if action != "create" and data.get("baseline") is not True:
+                # Only the record that opens a task makes room. Any other entry for a
+                # task a full board does not hold is for one it let go or refused, or
+                # one whose opener it never read; minting it would bring a let-go task
+                # back as an untitled row counted twice.
+                return
+            if not _workstreams_let_go_task(state, board):
+                board["tasks_omitted"] += 1
+                return
         # Minted by whichever action reaches the item first, not only by ``create``.
         # The units are folded conductor-first, but a worker's report can still be the
         # first record of an item this fold sees -- a board rebuilt from a baseline, or
