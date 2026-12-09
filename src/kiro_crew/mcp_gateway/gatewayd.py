@@ -154,7 +154,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_recycle_server,
     _audit_replacement_validated,
     _audit_reserved_stub_prefix_denied,
-    _audit_spawn_capacity_refused,
+    _audit_spawn_capacity,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
