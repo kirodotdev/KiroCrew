@@ -3576,11 +3576,12 @@ default install no Slack session was ever LLM-titled.
   gets the transcript title. `conv_log` may be `None`.
 - **`pin` is REQUIRED and comes from the CALLER**, which takes it with
   `pin_record(conv_log, session_key)` before the naming task is fired and, when the
-  caller holds a per-session permit, before that permit is RELEASED. It is a `RecordPin(state, identity)`: the record's existence —
+  caller holds a per-session permit, before that permit is RELEASED. It is a `RecordPin(state, identity, titled)`: the record's existence —
   `RECORD_PRESENT`, `RECORD_ABSENT` or `RECORD_UNKNOWN`, read through
   `get_metadata_status` so an unreadable record is not mistaken for a deleted one
   — paired with the record's creation stamp, because a state alone cannot tell
-  the record apart from a replacement. A channel
+  the record apart from a replacement, and whether that same read found a title
+  on it (the write guard's own `_record_is_untitled` test). A channel
   session key is derived from the THREAD rather than from the record, so a
   deletion plus a re-message landing in either window below mints a NEW record
   under the SAME key, pins the replacement, and writes the deleted conversation's
@@ -3618,7 +3619,9 @@ default install no Slack session was ever LLM-titled.
   exception, and when the durable write is refused AND
   `_key_no_longer_names_our_record` reads the key as gone or replaced. The claim
   is KEPT when a title landed, when a manual rename won while the turn streamed,
-  when the refusal was the record already carrying a name, and whenever the state
+  when the pin found a title on the record — decided before the model turn too,
+  since the write guard would refuse it — when the refusal was the record
+  already carrying a name, and whenever the state
   is UNKNOWN — pinned, or on that recheck — because a record that merely could
   not be read would otherwise bill a fresh naming turn on every following
   exchange for as long as it stays damaged.
@@ -3626,9 +3629,11 @@ default install no Slack session was ever LLM-titled.
   different windows. The in-process one (`TITLE_KIND_MANUAL` recorded on the claim)
   catches a rename that lands while the naming turn streams. The persisted one is
   `ConversationLog.update_metadata_if` with a "the record still carries no title"
-  guard, evaluated under the cross-process lock: after a restart the claim tracker
-  is empty and the claim is taken again, so without it a manual rename made in an
-  earlier process is silently replaced. When that guard refuses, the channel title
+  guard, evaluated under the cross-process lock: the claim tracker never sees a
+  rename made in another process, so without it such a name landing while the
+  turn streams is silently replaced. A name already on the record when the turn
+  is pinned — after a restart the claim tracker is empty and the claim is taken
+  again — is the pin's `titled`, and spends no turn. When that guard refuses, the channel title
   is left alone too — otherwise the two surfaces would disagree about what the
   conversation is.
 - **The turn is tool-free and bounded.** Every `EVENT_PERMISSION_REQUEST` is
