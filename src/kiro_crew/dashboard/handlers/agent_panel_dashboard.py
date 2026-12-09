@@ -1101,6 +1101,28 @@ def _template_matches(listing: Mapping[str, Any], query: str) -> bool:
     return all(word in haystack for word in query.casefold().split())
 
 
+def _template_on_screen(slug: str) -> str:
+    """The template the crewmate's tab draws, or ``""`` when no template is on screen.
+
+    The read route's rule (``member_dashboard.package_for_reader``): a pinned package (or
+    an older record's person-cut bound package) is the crewmate's own page, so no template
+    is on; an unadopted record draws the page ``default_instance`` picks.
+    """
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    record = instance_store.read(slug)
+    pinned_of = getattr(instance_store, "pinned_package", None)
+    if getattr(record, "package_slug", "") and pinned_of is not None:
+        if pinned_of(record) is not None:
+            return ""
+    elif dashboard_agentic.package_on_screen(slug):
+        return ""
+    if getattr(record, "state", None) == getattr(instance_store, "STATE_EMPTY", "empty"):
+        fallback = instance_store.default_instance(slug)
+        return str(fallback.template_id) if fallback is not None else ""
+    return str(getattr(record, "template_id", "") or "")
+
+
 def _templates_for_agent(slug: str, query: str) -> dict[str, Any]:
     """The catalog as a chooser reads it, with this crewmate's current template marked.
 
@@ -1113,10 +1135,9 @@ def _templates_for_agent(slug: str, query: str) -> dict[str, Any]:
     it is how a template somebody saved stays invisible with nothing anywhere to read.
     """
     from kiro_crew.dashboard_templates import catalog
-    from kiro_crew.dashboard_templates import instance as instance_store
 
     try:
-        current = instance_store.read(slug).template_id
+        current = _template_on_screen(slug)
     except Exception:
         logger.warning("could not read %s's current template", slug, exc_info=True)
         current = ""
