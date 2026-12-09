@@ -517,21 +517,31 @@ def _handle_slot_focused(
     speculative ``session/load`` (resume prefetch), overlapping the
     multi-second transcript replay with the user reading that history in the
     UI. ``prev_task`` is the prefetch THIS socket's previous focus armed;
-    it is cancelled on every focus change so rapid tab flipping settles into
-    at most one pending prefetch per connection (a repeat frame for the slot
-    whose prefetch is still pending keeps it) — only the task this path
+    it is cancelled on every focus change unless its runtime start has begun,
+    so rapid tab flipping leaves at most one prefetch per connection that is
+    still debouncing or waiting for a start permit (a repeat frame for the
+    slot whose prefetch is still pending keeps it) — only the task this path
     created is touched, never one armed by the slot-create/project-set
     intent signals, and a reload's respawn (a resume start that reports its
     end) is kept as it is. A prefetch whose runtime start has begun is never
     cancelled here: it finishes and the unclaimed-prefetch TTL and
-    population cap own the session, and a later focus of its slot keeps it.
+    population cap own the session, a focus prefetch or FOREGROUND start that
+    needs its room takes it back once it ends and no window has its slot
+    focused, and a later focus of its slot keeps it.
+    Starts that were kept can hold every start permit; the focused slot's
+    prefetch then waits for one instead of being skipped.
     ``slot_key`` of ``None``/empty means blur (tab hidden, no focused slot):
     cancel and do nothing else.
 
     Returns the task now pending for this socket, if any.
     """
     # circular import: ws -> chat_runner -> handlers/__init__ -> handlers/side -> ws
-    from kiro_crew.dashboard.chat_runner import eager_spawn_is_starting, schedule_eager_spawn
+    from kiro_crew.dashboard.chat_runner import (
+        eager_spawn_is_starting,
+        hold_eager_spawn,
+        release_eager_spawn,
+        schedule_eager_spawn,
+    )
 
     # deferred: keeps the embedding runtime out of this module's import
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
@@ -551,8 +561,11 @@ def _handle_slot_focused(
         # composer's compose intent) while its prefetch is still pending:
         # keep that load rather than restart it from the debounce.
         return prev_task
-    if prev_task is not None and not prev_task.done() and not eager_spawn_is_starting(prev_task):
-        prev_task.cancel()
+    if prev_task is not None and not prev_task.done():
+        if eager_spawn_is_starting(prev_task):
+            release_eager_spawn(prev_task)
+        else:
+            prev_task.cancel()
     if not isinstance(slot_key, str) or not slot_key:
         return None  # blur
     if slot is None or slot.running:
@@ -584,11 +597,15 @@ def _handle_slot_focused(
     if pending is not None and not pending.done() and reported:
         return None
     if pending is not None and not pending.done() and eager_spawn_is_starting(pending):
+        hold_eager_spawn(pending)
         return pending
     # The owner came back to this chat (``owner`` was checked above): the load
     # stays BACKGROUND in the start queues and is done as one a person is about
     # to wait on (rule: ``acp.mcp_start_wait.person_waits``).
-    return schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    task = schedule_eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+    if task is not None:
+        hold_eager_spawn(task)
+    return task
 
 
 async def _serve_ws(
