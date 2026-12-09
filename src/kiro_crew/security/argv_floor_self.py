@@ -553,7 +553,8 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
             # missed it — the underscored import name is not a console-script spelling either,
             # so the regex tier could not see it.
             if not _is_self_program(token) and not _is_self_module_invocation(tokens, i):
-                continue
+                if not _shell_normalizer._is_quoted_self_program(token):
+                    continue
             # The name is an ARGUMENT of a command that treats arguments as data
             # (``echo <name> <verb>`` prints two words) -- a mention, not a mint.
             if disqualified is None:

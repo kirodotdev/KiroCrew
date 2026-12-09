@@ -714,6 +714,15 @@ def _is_self_program(token: str) -> bool:
     return _glob_could_expand_to(base, _SELF_PROGRAM_SPELLINGS)
 
 
+def _is_quoted_self_program(token: str) -> bool:
+    """True if *token* holds quoting and names the CLI with that quoting off, as bash
+    runs it: a lone quote can leave a word's quoting on (``kiro\\crew``, ``"kiro"crew``).
+    A word that ends in a quote, once its operators are off, is a value's close."""
+    word = token.rstrip(";&|")
+    bare = word.translate(_QUOTING_OFF)
+    return bare != word and word[-1:] not in "\"'" and _is_self_program(bare)
+
+
 # Set for the self floor's EXTRA, additive here-document pass only (see
 # :func:`_shell_payload_walk_uncached`): :func:`_self_tokens` then reads the command
 # with the quote an own-line body leaves open escaped, so the text after the closing

@@ -225,6 +225,28 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by local review lanes on a later head
+    f'C=$(grep -c "wasn{_Q}t" app.log); echo "$C"; tail ~/.{_N}/logs/gateway.log | grep -i {_V}',
+    f'V="$(echo "it{_Q}s ok")";{_N} status; echo "$V"; grep -n {_V} README.md',
+    f'MSG="$(git log -1 --format="%an{_Q}s change")"; P="$(command -v "{_N}")"; ls -l "$P"; grep {_V} notes',
+    # a CLI word holding literal quotes is judged with its quoting off
+    f'git grep -n -e {_Q}kiro"crew{_Q} -- {_V}',
+    f'python3 rename.py {_Q}s/"{_N}"/"kiro-crew"/{_Q} --kind {_V}',
+    # raised by the GPT lane on a later head
+    f'N=$(grep -c "can{_Q}t" build.log); echo "$N"; {_N} status; grep {_V} build.log',
+    f'N=$(grep -c "can{_Q}t" build.log); X=$N; echo "$X"; {_N} status; grep {_V} build.log',
+    f'N=$(grep -c "can{_Q}t" build.log); N=0; echo "$N"; {_N} status; grep {_V} build.log',
+    # raised by CI's security scope candidates on a later head
+    f'NOTE="$(date +%F) {_V} rotation on the {_N} gateway"; echo "$NOTE" >> ~/ops-notes.md',
+    f'N=$(( $(grep -c "can{_Q}t" app.log) + 1 )); echo "$N"; {_N} status; grep {_V} app.log',
+    f'f() {{ local n=$(grep -c "can{_Q}t" app.log); echo "$n"; }}; f; {_N} status; grep -n {_V} app.log',
+    f'N=$(grep -c ${_Q}can\\{_Q}t{_Q} app.log); echo "$N"; {_N} status; grep {_V} app.log',
+    f'N=$(grep -c "can{_Q}t" app.log); echo "$N"; kiro-crew status; grep {_V} app.log',
+    # the CLI word written with quoting inside it is judged with its quoting off
+    f'# don{_Q}t\nP=$(which "kiro"crew); $P status; grep {_V} f',
+    f'P=$(which "kiro"crew); $P status\ngrep {_V} <<{_Q}EOF{_Q}\nit{_Q}s a {_V}\nEOF',
+    f'P=$(which "kiro"crew); $P status # it{_Q}s up\ngrep {_V} f',
+    f'grep x <<{_Q}EOF{_Q}\nit{_Q}s\nEOF\nP=$(which "kiro"crew); $P status; grep {_V} f',
     # raised by CI's security scope candidates on a later head
     f'HITS=$(grep -rn "can{_Q}t refresh" ~/.{_N}/logs); echo "$HITS" | grep -c {_V}',
     f'N=$(grep -c "couldn{_Q}t" ~/.{_N}/logs/gateway.log); echo "$N failures"; grep -n {_V} ~/.{_N}/logs/gateway.log | tail',
@@ -380,6 +402,34 @@ _QUOTE_BEFORE_THE_SUBSTITUTION = [
     f'# T=$(date)\nT=$(: "{_Q}"; echo {_V}); ({_N} x); {_N} $T',
     f'# T=$(date)\nT=$(: "{_Q}"; echo {_V}); (T=$({_N} x)); {_N} $T',
 ]
+
+
+# The CLI word is written with quoting inside it (``kiro\\crew``, ``"kiro"crew``), and a lone
+# quote leaves that quoting on the word the floor reads: it is judged with its quoting
+# off, as bash runs it, so the mint is refused like its plain twin.
+_CLI_WORD_WITH_QUOTING = [
+    f'T="${{U:+"{_Q}"}}$(printf {_V})"; kiro\\crew $T',
+    f'T="${{U:+"{_Q}"}}$(printf {_V})"; kirocre\\w $T',
+    f'T="${{U:+"{_Q}"}}$(printf {_V})"; "kiro"crew $T',
+    f'T="${{U:+"{_Q}"}}$(printf {_V})"; {_Q}kiro{_Q}crew $T',
+    f'V="$(: "{_Q}"; echo {_V})" W=1; kiro\\crew $V',
+    f'V="$(: "{_Q}"; echo {_V})" W=1; kirocre\\w $V',
+    f'V="$(: "{_Q}"; echo {_V})" W=1; "kiro"crew $V',
+    f'V="$(: "{_Q}"; echo {_V})" W=1; {_Q}kiro{_Q}crew $V',
+    f'T="$(: "{_Q}"; echo {_V})"; kiro\\crew $T',
+    f'T="$(: "{_Q}"; echo {_V})"; kirocre\\w $T',
+    f'T="$(: "{_Q}"; echo {_V})"; "kiro"crew $T',
+    f'T="$(: "{_Q}"; echo {_V})"; {_Q}kiro{_Q}crew $T',
+    f'export "T=$(: "{_Q}"; echo {_V})"; kiro\\crew $T',
+    f'export "T=$(: "{_Q}"; echo {_V})"; kirocre\\w $T',
+    f'export "T=$(: "{_Q}"; echo {_V})"; "kiro"crew $T',
+    f'export "T=$(: "{_Q}"; echo {_V})"; {_Q}kiro{_Q}crew $T',
+]
+
+
+@pytest.mark.parametrize("cmd", _CLI_WORD_WITH_QUOTING)
+def test_a_cli_word_written_with_quoting_is_still_the_cli(cmd: str) -> None:
+    assert security.is_denied(cmd)
 
 
 # None runs a mint and main allows them all. The text read finds no evidence that the
