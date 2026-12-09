@@ -157,6 +157,13 @@ _BRACKET_RANGES = (
     "shopt -s extglob\n/usr/bin/s[!A-C]@(h) -p 22 %s id" % _L,
     "shopt -s extglob\n@(s)[!a-c]h -p 22 %s id" % _L,
     "shopt -s extglob\ns@([!R-T])h %s true" % _L,
+    # Bash matches a name that ends at a * before a !(..) group, whatever follows the group.
+    "shopt -s extglob\nssh*!(x)q %s id" % _L,
+    "shopt -s extglob\n/usr/bin/ssh*!(x)q -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss)h*!(x)q %s id" % _L,
+    "shopt -s extglob\nssh*?(q)!(x)z %s id" % _L,
+    "shopt -s extglob\nscp*!(a|b).bak %s:/etc/hostname ." % _L,
+    "bash -O extglob -c 'ssh!(x)*!(x)q %s id'" % _L,
 )
 
 

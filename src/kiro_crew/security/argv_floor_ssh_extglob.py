@@ -64,7 +64,8 @@ _WORD_CAP = 64
 #: A word is a tuple of pieces, each matched against a name by :func:`_advance`:
 #: ``("L", ch)`` one literal character, ``("Q",)`` any one character, ``("S",)`` any run,
 #: ``("C", chars, negated)`` one character of a class, ``("G", alternatives, quantifier)``
-#: an extglob group, ``("N",)`` nothing (no ssh name can hold the word).
+#: an extglob group, ``("N",)`` nothing (no ssh name can hold the word), ``("X",)`` a ``!(..)``
+#: group, matched as any run.
 _Piece = Tuple[Any, ...]
 _Word = Tuple[_Piece, ...]
 _ANY: _Word = (("S",),)
@@ -269,7 +270,9 @@ def _glued_redirect_word(text: str, i: int) -> "_Word | None":
 
 def _group(view: _View, op: str, start: int, end: int) -> "_Word":
     """The group whose opener is at *start* and whose ``)`` is at *end*."""
-    if op == "!" or view.nested(start, end):
+    if op == "!":
+        return (("X",),)
+    if view.nested(start, end):
         return _ANY
     alternatives = []
     for alternative in view.text[start + 2 : end].split("|"):
@@ -329,7 +332,7 @@ def _advance(word: "_Word", name: str, at: "frozenset[int]") -> "frozenset[int]"
             cur = frozenset(p + 1 for p in cur if p < n)
         elif kind == "C":
             cur = frozenset(p + 1 for p in cur if p < n and (name[p] in piece[1]) != piece[2])
-        elif kind == "S":
+        elif kind in "SX":
             cur = frozenset(range(min(cur), n + 1))
         elif kind == "N":
             return frozenset()
@@ -354,6 +357,15 @@ def _advance(word: "_Word", name: str, at: "frozenset[int]") -> "frozenset[int]"
 
 
 def _can_name(word: "_Word") -> bool:
+    # Bash 5.2 matches a word whose name ends at a ``*`` and whose next element is a ``!(..)``
+    # group, whatever follows the group (``ssh*!(x)q`` names ssh): after a run, the rest of the
+    # word from a ``!(..)`` group is read as anything.
+    run = False
+    for k, piece in enumerate(word):
+        if piece[0] == "X" and run:
+            word = word[:k] + _ANY
+            break
+        run = run or piece[0] == "S"
     start = frozenset((0,))
     return any(len(name) in _advance(word, name, start) for name in _TARGETS)
 
