@@ -438,6 +438,7 @@ from kiro_crew.dashboard.server_runtime.tunnel import (  # noqa: F401
 )
 from kiro_crew.dashboard.server_runtime.workflow_startup import (  # noqa: F401
     _initialize_workflow_service,
+    _install_kas_workflow_hooks,
     _kick_workflow_initialization,
     _register_workflow_lifecycle,
 )

@@ -31,7 +31,7 @@ async def _turn_kas_workflows(
     *observes_run_parent* that an observe turn reads a run on the session this claim
     created (both read by ``_turn_admit``).
     """
-    # Imported by the first turn rather than at gateway start (``_turn_admit``).
+    # Not at module top, so the server import loads no router module (``_turn_admit``).
     from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
     from kiro_crew.kas_workflows.router import observe_from_turn as observe_kas_workflow_from_turn
     from kiro_crew.kas_workflows.router import (

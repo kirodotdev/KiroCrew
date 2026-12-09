@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -289,7 +290,39 @@ def test_workflow_settings_sends_explicit_enabled():
     assert off["_meta"]["kiro"]["settings"]["workflows"] == {"enabled": False}
 
 
-# ── A gateway start loads none of it before its socket binds ──
+# ── A gateway start loads none of it before it is ready ──
+
+#: The Kiro Workflows handler, trigger and router modules a gateway start must not
+#: load before ``KIROCREW_READY``.
+_FEATURE_MODULES = [
+    "kiro_crew.dashboard.handlers.kas_workflows",
+    "kiro_crew.dashboard.kas_workflow_triggers",
+    "kiro_crew.kas_workflows.router",
+]
+
+
+def _run_fresh(tmp_path, program: str):
+    """*program*'s last line of output, read as JSON, from a fresh interpreter on this tree.
+
+    The interpreter has an empty data home and runs in it, so whatever it writes stays
+    under *tmp_path*.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    src = str(Path(kiro_crew.__file__).resolve().parents[1])
+    path = os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p)
+    env = {**os.environ, "KIROCREW_HOME": str(home), "HOME": str(home), "PYTHONPATH": path}
+    done = subprocess.run(
+        [sys.executable, "-c", program],
+        capture_output=True,
+        cwd=home,
+        env=env,
+        timeout=default_timeout(),
+        check=False,
+        **UTF8_TEXT,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
 
 
 def test_registering_the_routes_loads_no_kiro_workflows_module(tmp_path):
@@ -299,34 +332,81 @@ def test_registering_the_routes_loads_no_kiro_workflows_module(tmp_path):
     In a fresh interpreter, because this test module itself imports the handlers.
     """
     # Given: a fresh interpreter on this tree with an empty data home
-    feature = [
-        "kiro_crew.dashboard.handlers.kas_workflows",
-        "kiro_crew.dashboard.kas_workflow_triggers",
-        "kiro_crew.kas_workflows.router",
-    ]
     program = (
         "import json, sys\n"
         "from aiohttp import web\n"
         "from kiro_crew.dashboard import server\n"
         "server._register_mcp_routes(web.Application())\n"
-        f"print(json.dumps([n for n in {feature!r} if n in sys.modules]))\n"
+        f"print(json.dumps([n for n in {_FEATURE_MODULES!r} if n in sys.modules]))\n"
     )
-    home = tmp_path / "home"
-    home.mkdir()
-    src = str(Path(kiro_crew.__file__).resolve().parents[1])
-    path = os.pathsep.join(p for p in (src, os.environ.get("PYTHONPATH", "")) if p)
-    env = {**os.environ, "KIROCREW_HOME": str(home), "HOME": str(home), "PYTHONPATH": path}
 
     # When: it imports the server and registers the routes as a gateway start does
-    done = subprocess.run(
-        [sys.executable, "-c", program],
-        capture_output=True,
-        env=env,
-        timeout=default_timeout(),
-        check=False,
-        **UTF8_TEXT,
-    )
+    loaded = _run_fresh(tmp_path, program)
 
     # Then: no Kiro Workflows handler, trigger or router module is loaded
-    assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+    assert loaded == []
+
+
+def test_the_kick_after_the_bind_loads_no_kiro_workflows_module(tmp_path):
+    """Both entrypoints call ``_kick_workflow_initialization`` after the bind and before
+    ``GatewayOrchestrator.run()`` prints ``KIROCREW_READY``, so it only starts tasks;
+    the router has the dashboard's hooks once the workflow startup task has ended.
+
+    In a fresh interpreter, because this test module itself imports the handlers.
+    """
+    # Given: a fresh interpreter on this tree whose workflow service restores nothing
+    program = f"FEATURE = {_FEATURE_MODULES!r}\n" + textwrap.dedent("""
+        import asyncio, json, sys
+        from types import SimpleNamespace
+        from kiro_crew.dashboard import server
+        from kiro_crew.workflows.service import WorkflowService
+
+        async def create(**kwargs):
+            registry = SimpleNamespace(notify_runs_ended_by_restart=lambda: None)
+            return SimpleNamespace(timeout_secs=1, registry=registry)
+
+        WorkflowService.create = create
+        holds = []
+
+        async def main():
+            state = SimpleNamespace(
+                sessions=SimpleNamespace(admission_closed=False, set_idle_hold=holds.append),
+                context_builder=None,
+                task_runner=None,
+                workflow_service=None,
+                workflow_startup_status="pending",
+                workflow_startup_stopping=False,
+                workflow_startup_task=None,
+                kas_workflow_hooks_task=None,
+                _background_tasks=set(),
+            )
+            server._kick_workflow_initialization(state)
+            at_return = [n for n in FEATURE if n in sys.modules]
+            await state.workflow_startup_task
+            from kiro_crew import runtime_death
+            from kiro_crew.kas_workflows import router
+            print(json.dumps({
+                "at_return": at_return,
+                "status": state.workflow_startup_status,
+                "turn_starter": router.turn_starter_installed(),
+                "hooks": router._HOOKS is not None,
+                "death_listeners": len(runtime_death._listeners),
+                "idle_hold": [callable(hold) for hold in holds],
+            }))
+
+        asyncio.run(main())
+        """)
+
+    # When: it calls the kick inside a running loop, then waits for the startup task
+    report = _run_fresh(tmp_path, program)
+
+    # Then: nothing of Kiro Workflows was loaded when the kick returned, and after the
+    # task the router has the turn starter, the hooks, the crash listener and the idle hold
+    assert report == {
+        "at_return": [],
+        "status": "ready",
+        "turn_starter": True,
+        "hooks": True,
+        "death_listeners": 1,
+        "idle_hold": [True],
+    }

@@ -140,6 +140,7 @@ _WORKTREE_NOT_READY_TEXT = (
 
 def _drives_a_run_under(client: Any) -> bool:
     """Whether *client*'s Kiro Agent process drives a run under *client*'s own session."""
+    # Not at module top, for the reason ``_turn_admit`` gives for the same module.
     from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
     from kiro_crew.kas_workflows.router import session_binding as kas_session_binding
 
@@ -1301,8 +1302,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if _refused_native_todos:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
-    # Imported by the first turn rather than at gateway start: the router belongs
-    # to the opt-in ``agent.kas_workflows`` engine, off by default.
+    # Not at module top, so the server import loads no router module (the opt-in
+    # ``agent.kas_workflows`` engine, off by default). A gateway imports it on a worker
+    # thread after the bind (``workflow_startup._install_kas_workflow_hooks``); a turn
+    # that runs first, or a process with no gateway, imports it here.
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
     from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
 

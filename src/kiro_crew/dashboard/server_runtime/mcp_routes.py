@@ -888,8 +888,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/workflows/runs/{run_id}/rerun", api_workflow_run_rerun)
 
     # KAS's own workflow engine, served only while Kiro Agent is the backend and
-    # ``agent.kas_workflows`` is on. Deferred: the handler module loads on the first
-    # request, so a gateway with the switch off never imports it.
+    # ``agent.kas_workflows`` is on. Deferred, so registering the routes imports no
+    # handler: a gateway start loads the module on a worker thread after the bind
+    # (``workflow_startup._install_kas_workflow_hooks``), else the first request does.
     #
     # ``/recipes/detail`` is a distinct path from ``/recipes``; register the
     # static detail GET before the bare recipes GET for clarity. Create (POST)

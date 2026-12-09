@@ -32,7 +32,10 @@ and `start_in_session`, `router.reconnect_from_turn`,
 helpers `chat.rewind_refusal`, `chat.has_kas_workflows` and `chat.AUTHOR_REDIRECT`
 ("The dashboard", below). Its workflow startup installs the turn starter and the
 dashboard hooks on every gateway, so the switch alone decides whether a dashboard
-chat gets the workflow surface. With the switch off, what runs is the runtime sink,
+chat gets the workflow surface. A worker thread imports their modules after the bind
+and the install runs before the workflow routes open
+(`workflow_startup._install_kas_workflow_hooks`), so the gateway prints
+`KIROCREW_READY` without waiting for it. With the switch off, what runs is the runtime sink,
 which folds run notifications into the mirror instead of fanning them out to every
 session on the process, and the reader loop's fail-closed answer to a step request
 nobody claimed.
@@ -126,7 +129,9 @@ when `session/new` or `session/load` carries
 `_meta.kiro.settings.workflows.enabled: true` (`chat.workflow_settings`). Kiro Crew
 sends it for a dashboard chat only (`chat.wants_workflows`, a `dashboard` session
 key), only on a runtime with a sink, and only while `chat_workflows_enabled()`
-holds. Sub-agents, cron turns and task-runner steps never get it: KAS's steering
+holds. A chat's session that starts while the gateway start still installs the turn
+starter waits for that install first (`chat.note_dashboard_wiring`), so it gets what
+a later one gets. Sub-agents, cron turns and task-runner steps never get it: KAS's steering
 tells the model to hand work to workflows, and a headless worker would start runs
 nobody watches.
 

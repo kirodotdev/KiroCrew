@@ -466,6 +466,7 @@ class DashboardState:
         self.workflow_startup_status = "pending"
         self.workflow_startup_stopping = False
         self.workflow_startup_task: asyncio.Task[None] | None = None
+        self.kas_workflow_hooks_task: asyncio.Task[None] | None = None
         self.context_builder = context_builder
         self.conversation_log = conversation_log
         # Set except while the startup crewmate prune is pending: the gateway
