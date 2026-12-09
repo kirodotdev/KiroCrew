@@ -2146,7 +2146,10 @@ abstraction Slack uses, so one bot serves many parallel, topic-scoped sessions
   is served in every mode, matching Slack's separate `slack_dm_activation`, since
   narrowing a noisy Topic must not silently mute the operator's own DM. A dropped
   message is SEL-audited (`denied_activation_off` / `denied_activation_mention_only`)
-  and never reaches a turn.
+  and never reaches a turn. The gate decides a message when it arrives, before it is
+  queued; the queue drain's replay (`interpret_commands=False`, no `origin_tag`) is
+  not asked again, since its envelope carries no reply target or entity list and a
+  reply to the bot would read as unaddressed there.
 - **`mention` reads Telegram's own entity classification, not the text.** Telegram
   marks a handle inside a link as a `url` / `text_link` entity and never as a
   `mention`, so `_mention_handles` (`telegram/client.py`) extracts the handles it
