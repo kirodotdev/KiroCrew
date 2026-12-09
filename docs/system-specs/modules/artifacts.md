@@ -651,7 +651,13 @@ rename-safe membership id, tolerant-loaded for legacy meta.json.
 `~/.kiro/crew/artifact_folders.json` — create/rename/reparent (cycle- and
 depth-guarded, `MAX_FOLDER_DEPTH` 20)/reorder/delete, breadcrumb, item counts,
 and id-or-path resolution with mkdir -p semantics (`resolve_path`, all-or-nothing
-rollback). `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+rollback). A folder name may hold `/` (`UI/UX`), and its breadcrumb is the path the
+folder list shows: where the name-by-name walk misses before creating anything,
+`resolve_path` carries on from the longest run of leading segments that is a listed
+folder path (compared segment by segment, case-insensitive), and the MCP folder
+tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
+same segments. The walk runs first, so a path that resolves name by name resolves
+the same way. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks

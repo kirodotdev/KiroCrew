@@ -303,6 +303,10 @@ def _artifact_ref_link(slug: str, name: str) -> str:
     return f"[{label}](/artifacts/{safe_slug})"
 
 
+#: The artifact folder store's path separator: never a filesystem one.
+_FOLDER_PATH_SEP = "/"
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -311,6 +315,14 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by the rename/move/delete MCP tools, which must address an existing folder
     (no auto-create — that only happens on save/move to an artifact folder,
     handled server-side). Returns ``(folder_id, error)``; ``""`` = root.
+
+    A folder whose own name holds ``/`` (``"UI/UX"``) is listed with that
+    ``path``, which the walk splits: where the walk misses, the folder whose
+    listed ``path`` has the same segments is taken. The listing carries every
+    folder's full path, so a whole-path match is enough here; the store's
+    ``resolve_path`` also matches a leading part because it creates the rest.
+    The walk runs first, so a path that resolved by name still resolves the same
+    way.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
@@ -322,7 +334,7 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by_id = {f.get("id"): f for f in folders if isinstance(f, dict) and f.get("id")}
     if ref in by_id:
         return ref, None
-    segments = [s.strip().lower() for s in ref.split("/") if s.strip()]
+    segments = [s.strip().lower() for s in ref.split(_FOLDER_PATH_SEP) if s.strip()]
     if not segments:
         return "", None
     parent = ""
@@ -338,6 +350,22 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
             None,
         )
         if match is None:
+            listed = next(
+                (
+                    f
+                    for f in folders
+                    if f.get("id")
+                    and [
+                        p.strip().lower()
+                        for p in str(f.get("path") or "").split(_FOLDER_PATH_SEP)
+                        if p.strip()
+                    ]
+                    == segments
+                ),
+                None,
+            )
+            if listed is not None:
+                return str(listed["id"]), None
             safe_ref, _ = redact_exfiltration_urls(ref)
             safe_ref, _ = redact_credentials(safe_ref)
             return "", f"folder not found: {safe_ref}"
