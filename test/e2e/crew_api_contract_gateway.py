@@ -118,6 +118,43 @@ class Gateway:
         )
         return str(json.loads(minted.body)["token"])
 
+    def owner_as_dashboard(
+        self,
+        method: str,
+        target: str,
+        payload: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> Reply:
+        """A call as the owner's dashboard page makes it: the session in the session cookie.
+
+        ``/api/*`` routes read no ``Authorization`` header, so a read compared across
+        an ``/api/*`` route and its Owner twin goes through the cookie on both.
+        """
+        sent = {
+            "Cookie": f"mc_token_{self._handle.port}={self._owner}",
+            "Origin": self.origin,
+            **(headers or {}),
+        }
+        if payload is not None:
+            sent["Content-Type"] = JSON
+        body = None if payload is None else json.dumps(payload).encode()
+        return self._http(method, target, headers=sent, body=body)
+
+    def send_anonymous(self, target: str) -> Reply:
+        """``GET`` *target* with no credential at all."""
+        return self._http("GET", target)
+
+    def send_as_app(self, method: str, target: str) -> Reply:
+        """*target* with the suite's app credential (``responses:write conversations:read``)."""
+        return self._http(method, target, headers={"Authorization": f"Bearer {self._app}"})
+
+    @functools.cached_property
+    def chat(self) -> str:
+        """The key of a dashboard chat the owner made, with no turn in it."""
+        made = self.owner_as_dashboard("POST", "/api/chat/slots", {})
+        assert made.status in (200, 201), f"POST /api/chat/slots answered {made.status}"
+        return str(json.loads(made.body)["key"])
+
     def _owner_call(self, method: str, target: str, payload: Any = None) -> Reply:
         headers = {"Authorization": f"Bearer {self._owner}"}
         if payload is not None:

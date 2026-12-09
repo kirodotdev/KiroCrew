@@ -2001,6 +2001,15 @@
       "guidable": true
     },
     {
+      "id": "developer.load-data-through-the-crew-api",
+      "label": "Load data through the Crew API",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.load-data-through-the-crew-api",
+      "description": "Same chats and messages, loaded a different way. Sending and live updates do not change.",
+      "hint": "The sidebar's chat list and each chat's messages are read from the Crew API's Owner endpoints instead of the dashboard's own routes. The Bot list does not change.",
+      "guidable": true
+    },
+    {
       "id": "developer.mark-out-of-date-dashboard-fields",
       "label": "Mark out-of-date Dashboard fields",
       "tab": "developer",

@@ -184,6 +184,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/slots/{slot}/history/prompts"): RouteAccess(
         "chat.history_prompts.read", UNSTABLE
     ),
+    # Owner gate (crew_api_owner.owner_route), then the handler of the /api/chat/slots
+    # twin; the body is the dashboard's own row shape, with no promise. The list and
+    # the open both start chip refreshes for the owner, so neither is a `.read`.
+    # Contract test: test_crew_api_owner.py.
+    ("GET", "/v1/crew/owner/chats"): RouteAccess("crew_api.owner_chats.list", UNSTABLE),
+    ("GET", "/v1/crew/owner/chats/{slot}"): RouteAccess("crew_api.owner_chats.open", UNSTABLE),
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
     ("GET", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.list", PREVIEW),

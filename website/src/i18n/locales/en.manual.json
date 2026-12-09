@@ -11035,7 +11035,10 @@
         "bot_chat_app_tools_desc_summary": "Lets apps you allow add their tools to a bot's chat. Each call follows the bot's own approval setting.",
         "crew_reply_status": "Worker status under the reply",
         "crew_reply_status_desc": "Under a conductor's latest finished reply, one line says how many of its workers need you, have stalled, are running or are waiting. Click it to open Workers in the side panel. Useful when the sidebar is closed, on a phone, or in split view. Older replies show nothing, and the line goes away when no worker is busy.",
-        "crew_reply_status_desc_summary": "A conductor's latest reply says what its workers are doing."
+        "crew_reply_status_desc_summary": "A conductor's latest reply says what its workers are doing.",
+        "crew_api_data": "Load data through the Crew API",
+        "crew_api_data_desc": "The sidebar's chat list and each chat's messages are read from the Crew API's Owner endpoints instead of the dashboard's own routes. The Bot list does not change.",
+        "crew_api_data_desc_summary": "Same chats and messages, loaded a different way. Sending and live updates do not change."
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

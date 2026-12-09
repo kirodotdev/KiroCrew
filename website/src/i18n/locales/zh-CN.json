@@ -12870,7 +12870,10 @@
         "bot_chat_app_tools_desc_summary": "允许你授权的应用把工具加进 Bot 的聊天里。每次调用都按这个 Bot 自己的批准设置处理。",
         "crew_reply_status": "回复下方的执行者状态",
         "crew_reply_status_desc": "在 conductor 最新一条已结束的回复下方，用一行字说明有几个执行者需要你、卡住、运行中或在等待。点一下就在侧边面板打开执行者。侧边栏收起、用手机或分屏时有用。更早的回复不显示；没有执行者在忙时这一行会消失。",
-        "crew_reply_status_desc_summary": "conductor 最新一条回复下显示它的执行者在做什么。"
+        "crew_reply_status_desc_summary": "conductor 最新一条回复下显示它的执行者在做什么。",
+        "crew_api_data": "通过 Crew API 加载数据",
+        "crew_api_data_desc": "侧边栏会话列表和各会话消息改从 Crew API 的 Owner 端点读取，不再走面板自己的路由。Bot 列表不变。",
+        "crew_api_data_desc_summary": "会话和消息还是原来的，只是换了一种方式加载。发送消息和实时更新不变。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",

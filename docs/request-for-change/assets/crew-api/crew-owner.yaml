@@ -12,8 +12,10 @@ info:
     - paths holds 11 new operations in full (7 for grants, 4 for capability bundles): 2 in phase 1a
       (list and revoke a grant) and 9 in phase 2. Manifests are written over a control channel into
       the gateway, which is Internal and not in this file.
-    - One more route wraps an existing one and is not counted in the 11: GET /v1/crew/owner/bots,
-      which wraps GET /api/members from the same handler.
+    - Three more routes wrap existing ones and are not counted in the 11: GET /v1/crew/owner/bots,
+      which wraps GET /api/members from the same handler, and GET /v1/crew/owner/chats and
+      GET /v1/crew/owner/chats/{slot}, which wrap GET /api/chat/slots and GET /api/chat/slots/{slot}
+      for the dashboard (proposed amendment, 2026-12-08).
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -48,6 +50,8 @@ tags:
   description: Capability bundles
 - name: bots
   description: Bot roster (Owner view)
+- name: chats
+  description: The dashboard's chats (Owner view, dashboard-internal shape; proposed amendment, 2026-12-08)
 - name: approvals
   description: Tool approvals without a dashboard (amendment, 2026-11-20)
 - name: connectors
@@ -104,6 +108,153 @@ paths:
         view apps get: only id, name, description, avatar, status and has_goal, only the grant''s Bot range, and never private
         chat, briefing or rules. While the gateway is still tidying the Bot roster it answers 503 prune_in_progress.
         The response keeps the members field because it wraps the body of the existing GET /api/members unchanged.'
+  /v1/crew/owner/chats:
+    get:
+      operationId: get_v1_crew_owner_chats
+      summary: The dashboard's chat list (Owner view, dashboard-internal shape)
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: crew
+        in: query
+        required: false
+        description: all keeps a conductor's workers in the list, as the dashboard asks; without it they are left
+          out, as GET /api/chat/slots does.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: One row per chat, the rows GET /api/chat/slots returns
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerChatList'
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/chat/slots
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py:53 (api_chat_slots)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'The chat list the dashboard''s sidebar reads, for the dashboard''s Feature Preview "Load data through
+        the Crew API" (crew_api_data). It returns the same body as GET /api/chat/slots, from the same handler: the
+        dashboard''s own row shape, which changes whenever the dashboard needs it to. There is no compatibility promise
+        for this shape yet, and an app never gets it: the Public GET /v1/crew/chats is the list built for apps. The
+        owner gate is the Bot roster''s; a caller it refuses gets 403 owner_only, and the dashboard then reads
+        GET /api/chat/slots instead (proposed amendment, 2026-12-08).'
+  /v1/crew/owner/chats/{slot}:
+    get:
+      operationId: get_v1_crew_owner_chats_slot
+      summary: One dashboard chat's transcript page (Owner view, dashboard-internal shape)
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slot
+        in: path
+        required: true
+        description: The chat's key, as the chat list gives it.
+        schema:
+          type: string
+      - name: limit
+        in: query
+        required: false
+        description: The most rows to return, 1 to 500. Without it and without a cursor, the whole history.
+        schema:
+          type: integer
+          minimum: 1
+      - name: before
+        in: query
+        required: false
+        description: Return the rows before this index, for an older page.
+        schema:
+          type: integer
+          minimum: 0
+      - name: If-None-Match
+        in: header
+        required: false
+        description: The ETag of an earlier answer. When the answer would be the same, it is 304 with no body.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: One page of the chat's rows, the body GET /api/chat/slots/{slot} returns
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            ETag:
+              description: A validator of this answer's body.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerChatPage'
+        '304':
+          description: Not modified. The If-None-Match header names this answer's ETag; no body.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            ETag:
+              description: The same validator.
+              schema:
+                type: string
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
+      x-crew-tier: owner
+      x-crew-scope: instance:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/chat/slots/{slot}
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/chat_api/slot_detail.py:785 (api_chat_slot_detail)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'One chat''s transcript as the dashboard''s chat page reads it, for the dashboard''s Feature Preview
+        "Load data through the Crew API" (crew_api_data). It returns the same body, ETag and status as
+        GET /api/chat/slots/{slot}, from the same handler, and takes the same query parameters, the dashboard''s
+        incremental cursor (cursor, from, since, digest, page_bytes) and prompt_above included. The body is the
+        dashboard''s own row shape, with no compatibility promise yet. An error keeps the handler''s own code in
+        error.code: slot_not_found (404) for a chat that does not exist, invalid_query_params and limit_out_of_range
+        (400) for a bad query, and a 503 when the history cannot be read; these codes are the dashboard''s and are not
+        in the error table. The owner gate is the Bot roster''s; a caller it refuses gets 403 owner_only, and the
+        dashboard then reads GET /api/chat/slots/{slot} instead (proposed amendment, 2026-12-08).'
   /v1/crew/owner/grants:
     get:
       operationId: get_v1_crew_owner_grants
@@ -1226,6 +1377,42 @@ components:
       bearerFormat: JWT
       description: The user's own first-party sign-in (owner, official app, control panel, CLI). Holds every scope.
   schemas:
+    OwnerChatList:
+      type: array
+      description: The chat list as the dashboard reads it (GET /v1/crew/owner/chats, which wraps GET /api/chat/slots).
+        Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).
+      items:
+        $ref: '#/components/schemas/OwnerChatRow'
+    OwnerChatRow:
+      type: object
+      required:
+      - key
+      additionalProperties: true
+      description: One chat as GET /api/chat/slots returns it. Only key is described here; the other fields are the
+        dashboard's and change with it.
+      properties:
+        key:
+          type: string
+          description: The chat's key; GET /v1/crew/owner/chats/{slot} takes it as slot.
+    OwnerChatPage:
+      type: object
+      required:
+      - key
+      - messages
+      additionalProperties: true
+      description: One page of a chat's rows as the dashboard reads it (GET /v1/crew/owner/chats/{slot}, which wraps
+        GET /api/chat/slots/{slot}). Dashboard-internal shape with no compatibility promise yet (proposed amendment,
+        2026-12-08).
+      properties:
+        key:
+          type: string
+          description: The chat's key.
+        messages:
+          type: array
+          description: The rows of this page, oldest first, in the dashboard's own row shape.
+          items:
+            type: object
+            additionalProperties: true
     GrantRequestStatus:
       enum:
       - pending
@@ -2329,6 +2516,7 @@ x-crew-reused-routes:
   streaming: 'no'
   x-crew-source: src/kiro_crew/dashboard/routes/chat.py:100
   x-crew-stability: experimental
+  x-crew-wrapped-by: GET /v1/crew/owner/chats
 - method: post
   path: /api/chat/slots
   summary: 'List, create and read conversations: the core of an owner client'
@@ -2343,6 +2531,7 @@ x-crew-reused-routes:
   streaming: 'no'
   x-crew-source: src/kiro_crew/dashboard/routes/chat.py:120
   x-crew-stability: experimental
+  x-crew-wrapped-by: GET /v1/crew/owner/chats/{slot}
 - method: post
   path: /api/chat/slots/{slot}/stop
   summary: 'Drive a conversation: send, stop, approve, read history'

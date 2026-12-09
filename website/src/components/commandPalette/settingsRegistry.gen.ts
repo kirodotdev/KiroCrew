@@ -2979,6 +2979,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.load-data-through-the-crew-api",
+    "label": "Load data through the Crew API",
+    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
+    "description": "Same chats and messages, loaded a different way. Sending and live updates do not change.",
+    "hint": "The sidebar's chat list and each chat's messages are read from the Crew API's Owner endpoints instead of the dashboard's own routes. The Bot list does not change.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.mark-out-of-date-dashboard-fields",
     "label": "Mark out-of-date Dashboard fields",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",

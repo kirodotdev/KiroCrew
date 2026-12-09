@@ -51,8 +51,9 @@ import logging
 import re
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from time import monotonic
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Final
 
 from aiohttp import web
 
@@ -79,6 +80,12 @@ logger = logging.getLogger(__name__)
 #: ``{name}`` on the channel-link duplicates), so a new spelling is owner-gated
 #: by default rather than slipping past the matcher.
 _SLOT_ROUTE_RE = re.compile(r"^/api/chat/slots/\{(?P<param>[^}/]+)\}(?:/|$)")
+#: Each Crew API Owner route (``routes/crew_api.py``) that serves a per-slot route's
+#: handler, and that route. The owner gate decides who calls one; the window load
+#: below treats it as the route it wraps.
+OWNER_SLOT_TWINS: Final[Mapping[str, str]] = {
+    "/v1/crew/owner/chats/{slot}": "/api/chat/slots/{slot}",
+}
 
 
 class SlotRoutePolicy(enum.Enum):
@@ -875,6 +882,8 @@ async def load_routed_slot_window(request: web.Request) -> None:
     """
     resource = request.match_info.route.resource
     canonical = resource.canonical if resource is not None else ""
+    # An Owner twin serves its /api/* route's handler, so its rows load the same way.
+    canonical = OWNER_SLOT_TWINS.get(canonical, canonical)
     param = slot_route_param(canonical)
     if param is None:
         return

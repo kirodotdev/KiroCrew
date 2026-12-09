@@ -158,6 +158,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/crew/webhooks"): _pub("webhooks:manage"),
     ("DELETE", "/v1/crew/webhooks/{webhook_id}"): _pub("webhooks:manage"),
     ("GET", "/v1/crew/owner/bots"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/chats"): _own("instance:manage"),
+    ("GET", "/v1/crew/owner/chats/{slot}"): _own("instance:manage"),
     ("GET", "/v1/crew/owner/grants"): _own("grants:manage"),
     ("PATCH", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),
     ("DELETE", "/v1/crew/owner/grants/{grant_id}"): _own("grants:manage"),

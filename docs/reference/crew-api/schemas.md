@@ -1033,6 +1033,29 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 
 Type: `pending`, `allowed`, `denied`, `expired`.
 
+## OwnerChatList
+
+The chat list as the dashboard reads it (GET /v1/crew/owner/chats, which wraps GET /api/chat/slots). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).
+
+Type: array of [OwnerChatRow](schemas.md#ownerchatrow).
+
+## OwnerChatPage
+
+One page of a chat's rows as the dashboard reads it (GET /v1/crew/owner/chats/{slot}, which wraps GET /api/chat/slots/{slot}). Dashboard-internal shape with no compatibility promise yet (proposed amendment, 2026-12-08).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `key` | string | yes | The chat's key. |
+| `messages` | array of object | yes | The rows of this page, oldest first, in the dashboard's own row shape. |
+
+## OwnerChatRow
+
+One chat as GET /api/chat/slots returns it. Only key is described here; the other fields are the dashboard's and change with it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `key` | string | yes | The chat's key; GET /v1/crew/owner/chats/{slot} takes it as slot. |
+
 ## Quota
 
 This grant's quota and usage.

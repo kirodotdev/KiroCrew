@@ -12870,7 +12870,10 @@
         "bot_chat_app_tools_desc_summary": "허용한 앱이 Bot 채팅에 도구를 추가할 수 있게 합니다. 각 호출은 해당 Bot의 승인 설정을 따릅니다.",
         "crew_reply_status": "답장 아래 작업자 상태",
         "crew_reply_status_desc": "conductor의 가장 최근에 끝난 답장 아래에 한 줄로, 당신이 필요한 작업자, 멈춘 작업자, 실행 중인 작업자, 대기 중인 작업자 수를 보여 줍니다. 누르면 사이드 패널에서 작업자를 엽니다. 사이드바를 닫았을 때, 휴대폰에서, 분할 보기에서 유용합니다. 이전 답장에는 표시되지 않고, 바쁜 작업자가 없으면 줄이 사라집니다.",
-        "crew_reply_status_desc_summary": "conductor의 최신 답장에 작업자가 무엇을 하는지 보여 줍니다."
+        "crew_reply_status_desc_summary": "conductor의 최신 답장에 작업자가 무엇을 하는지 보여 줍니다.",
+        "crew_api_data": "Crew API로 데이터 불러오기",
+        "crew_api_data_desc": "사이드바의 채팅 목록과 각 채팅의 메시지를 대시보드 자체 경로 대신 Crew API의 Owner 엔드포인트에서 읽습니다. Bot 목록은 바뀌지 않습니다.",
+        "crew_api_data_desc_summary": "채팅과 메시지는 그대로이고, 불러오는 방식만 다릅니다. 메시지 보내기와 실시간 업데이트는 바뀌지 않습니다."
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",

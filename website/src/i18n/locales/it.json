@@ -13542,7 +13542,10 @@
         "bot_chat_app_tools_desc_summary": "Consente alle app che autorizzi di aggiungere i loro strumenti alla chat di un Bot. Ogni chiamata segue l'impostazione di approvazione di quel Bot.",
         "crew_reply_status": "Stato degli esecutori sotto la risposta",
         "crew_reply_status_desc": "Sotto l'ultima risposta conclusa di un conductor, una riga dice quanti dei suoi esecutori hanno bisogno di te, sono bloccati, in corso o in attesa. Un clic apre Esecutori nel pannello laterale. Utile con la barra laterale chiusa, su un telefono o in vista divisa. Le risposte precedenti non mostrano nulla, e la riga sparisce quando nessun esecutore è occupato.",
-        "crew_reply_status_desc_summary": "L'ultima risposta di un conductor dice cosa fanno i suoi esecutori."
+        "crew_reply_status_desc_summary": "L'ultima risposta di un conductor dice cosa fanno i suoi esecutori.",
+        "crew_api_data": "Carica i dati tramite la Crew API",
+        "crew_api_data_desc": "L'elenco delle chat nella barra laterale e i messaggi di ogni chat vengono letti dagli endpoint Owner della Crew API invece che dalle route proprie della dashboard. L'elenco dei Bot non cambia.",
+        "crew_api_data_desc_summary": "Le stesse chat e gli stessi messaggi, caricati in un altro modo. L'invio dei messaggi e gli aggiornamenti in tempo reale non cambiano."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",

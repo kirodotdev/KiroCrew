@@ -282,6 +282,26 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "list_owner_chats": Operation(
+        "listOwnerChats",
+        "get_v1_crew_owner_chats",
+        "GET",
+        "/v1/crew/owner/chats",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "get_owner_chat": Operation(
+        "getOwnerChat",
+        "get_v1_crew_owner_chats_slot",
+        "GET",
+        "/v1/crew/owner/chats/{slot}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "list_owner_grant_requests": Operation(
         "listOwnerGrantRequests",
         "get_v1_crew_owner_grant_requests",
@@ -1311,6 +1331,65 @@ def list_owner_bots(
         auth=["bearer"],
         ok={200: m.BotRoster},
         errors={401: m.Error, 403: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def list_owner_chats(
+    t: Transport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    crew: str | None = None,
+) -> m.OwnerChatList:
+    """The dashboard's chat list (Owner view, dashboard-internal shape)
+
+    The chat list the dashboard's sidebar reads, for the dashboard's Feature Preview "Load data through the Crew API" (crew_api_data). It returns the same body as GET /api/chat/slots, from the same handler: the dashboard's own row shape, which changes whenever the dashboard needs it to. There is no compatibility promise for this shape yet, and an app never gets it: the Public GET /v1/crew/chats is the list built for apps. The owner gate is the Bot roster's; a caller it refuses gets 403 owner_only, and the dashboard then reads GET /api/chat/slots instead (proposed amendment, 2026-12-08).
+    """
+    result: m.OwnerChatList = t.call(
+        "GET",
+        "/v1/crew/owner/chats",
+        path_params={},
+        query={"crew": crew},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerChatList},
+        errors={401: m.Error, 403: m.Error, 500: m.Error},
+    )
+    return result
+
+
+def get_owner_chat(
+    t: Transport,
+    slot: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    limit: int | None = None,
+    before: int | None = None,
+    if_none_match: str | None = None,
+) -> m.OwnerChatPage | httpx.Response:
+    """One dashboard chat's transcript page (Owner view, dashboard-internal shape)
+
+    One chat's transcript as the dashboard's chat page reads it, for the dashboard's Feature Preview "Load data through the Crew API" (crew_api_data). It returns the same body, ETag and status as GET /api/chat/slots/{slot}, from the same handler, and takes the same query parameters, the dashboard's incremental cursor (cursor, from, since, digest, page_bytes) and prompt_above included. The body is the dashboard's own row shape, with no compatibility promise yet. An error keeps the handler's own code in error.code: slot_not_found (404) for a chat that does not exist, invalid_query_params and limit_out_of_range (400) for a bad query, and a 503 when the history cannot be read; these codes are the dashboard's and are not in the error table. The owner gate is the Bot roster's; a caller it refuses gets 403 owner_only, and the dashboard then reads GET /api/chat/slots/{slot} instead (proposed amendment, 2026-12-08).
+    """
+    result: m.OwnerChatPage | httpx.Response = t.call(
+        "GET",
+        "/v1/crew/owner/chats/{slot}",
+        path_params={"slot": slot},
+        query={"limit": limit, "before": before},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "If-None-Match": if_none_match,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerChatPage, 304: None},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

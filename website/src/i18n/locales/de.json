@@ -13206,7 +13206,10 @@
         "bot_chat_app_tools_desc_summary": "Erlaubt Apps, die du zulässt, ihre Tools zum Chat eines Bots hinzuzufügen. Jeder Aufruf folgt der Freigabe-Einstellung dieses Bots.",
         "crew_reply_status": "Worker-Status unter der Antwort",
         "crew_reply_status_desc": "Unter der neuesten fertigen Antwort eines Conductors sagt eine Zeile, wie viele seiner Worker dich brauchen, hängen, laufen oder warten. Ein Klick öffnet Worker im Seitenbereich. Hilfreich bei geschlossener Seitenleiste, auf dem Handy oder in geteilter Ansicht. Ältere Antworten zeigen nichts, und die Zeile verschwindet, wenn kein Worker beschäftigt ist.",
-        "crew_reply_status_desc_summary": "Die neueste Antwort eines Conductors zeigt, was seine Worker tun."
+        "crew_reply_status_desc_summary": "Die neueste Antwort eines Conductors zeigt, was seine Worker tun.",
+        "crew_api_data": "Daten über die Crew API laden",
+        "crew_api_data_desc": "Die Chatliste der Seitenleiste und die Nachrichten jedes Chats werden von den Owner-Endpunkten der Crew API gelesen statt von den eigenen Routen des Dashboards. Die Bot-Liste ändert sich nicht.",
+        "crew_api_data_desc_summary": "Dieselben Chats und Nachrichten, nur anders geladen. Nachrichten senden und Live-Updates ändern sich nicht."
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",

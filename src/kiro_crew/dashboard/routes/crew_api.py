@@ -2,8 +2,8 @@
 
 Each route but ``/v1/crew/grant`` is served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
-The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
-registered for the clients that still call it. The grant-request and grant routes have
+The Bot roster, the chat list and one chat's transcript wrap the handler of an existing
+``/api/*`` route, whose twin stays registered for the clients that still call it. The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
 own routes do not have (``crew_api_approvals``).
@@ -46,6 +46,7 @@ from __future__ import annotations
 from aiohttp import web
 
 from kiro_crew.dashboard import (
+    chat,
     crew_api_approvals,
     crew_api_conversations,
     crew_api_grant_changes,
@@ -93,6 +94,15 @@ def register(app: web.Application) -> None:
     # Twin of GET /api/members (routes/agents.py); the Bot prune gate holds both.
     app.router.add_get(
         "/v1/crew/owner/bots", owner_route(handlers.api_members, "crew_api.bots.list")
+    )
+    # Twins of GET /api/chat/slots and GET /api/chat/slots/{slot} (routes/chat.py), for
+    # the dashboard's crew_api_data preview. The bodies are the dashboard's own rows.
+    app.router.add_get(
+        "/v1/crew/owner/chats", owner_route(chat.api_chat_slots, "crew_api.owner_chats.list")
+    )
+    app.router.add_get(
+        "/v1/crew/owner/chats/{slot}",
+        owner_route(chat.api_chat_slot_detail, "crew_api.owner_chats.open"),
     )
     app.router.add_get(
         "/v1/crew/owner/grant-requests",

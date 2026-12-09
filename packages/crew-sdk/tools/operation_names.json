@@ -29,6 +29,8 @@
   "post_v1_crew_artifacts_artifact_id_comments": "createArtifactComment",
   "get_v1_crew_grant": "getGrant",
   "get_v1_crew_owner_bots": "listOwnerBots",
+  "get_v1_crew_owner_chats": "listOwnerChats",
+  "get_v1_crew_owner_chats_slot": "getOwnerChat",
   "get_v1_crew_owner_grants": "listOwnerGrants",
   "patch_v1_crew_owner_grants_grant_id": "updateOwnerGrant",
   "delete_v1_crew_owner_grants_grant_id": "revokeOwnerGrant",

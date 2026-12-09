@@ -42,6 +42,17 @@ setup('authenticate', async ({ page }) => {
       expect(response.ok(), await response.text()).toBeTruthy()
     }
   }
+  if (process.env.PLAYWRIGHT_CREW_API_DATA === '1') {
+    // The "Load data through the Crew API" preview, for a run of the suite with the
+    // switch on (crew-api-data.spec.ts checks which side each read went to). The
+    // gateway keeps the switch; the browser cache is set too, so the first reads of
+    // every page, sent before the server copy arrives, already go to the Crew API.
+    const response = await page.request.patch('/api/config/kirocrew', {
+      data: { path: 'dashboard.feature_previews.crew_api_data', value: true },
+    })
+    expect(response.ok(), await response.text()).toBeTruthy()
+    await page.evaluate(() => window.localStorage.setItem('mc-preview-crew-api-data', '1'))
+  }
   // Dismiss the first-run theme-onboarding overlay. shell/boot/firstRun.tsx gates the "Choose
   // your look" modal on the `mc-onboarded` localStorage flag; a fresh browser
   // context has no flag, so the modal would overlay the shell and intercept

@@ -73,6 +73,8 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/chats`](owner-chats.md#get-v1crewownerchats) | The dashboard's chat list (Owner view, dashboard-internal shape) | Available now: owner only | experimental |
+| [`GET /v1/crew/owner/chats/{slot}`](owner-chats.md#get-v1crewownerchatsslot) | One dashboard chat's transcript page (Owner view, dashboard-internal shape) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/grants`](owner-grants.md#get-v1crewownergrants) | List grants (with usage) | Available now: owner only | stable |
 | [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |
 | [`DELETE /v1/crew/owner/grants/{grant_id}`](owner-grants.md#delete-v1crewownergrantsgrant_id) | Revoke a grant | Available now: owner only | stable |
