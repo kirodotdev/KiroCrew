@@ -772,7 +772,11 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       ...b,
       shapes: b.shapes.map(s => {
         if (!selected.has(s.id) || s.kind === kind || s.kind === 'image') return s
-        return kind === 'sticky' ? { ...s, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...s, kind }
+        // A top text position belongs to the three kinds that centre their text; a sticky drops it.
+        const { valign: _top, ...rest } = s
+        void _top
+        const next = { ...rest, ...valignOf(kind, s.valign) }
+        return kind === 'sticky' ? { ...next, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...next, kind }
       }),
     })
   }

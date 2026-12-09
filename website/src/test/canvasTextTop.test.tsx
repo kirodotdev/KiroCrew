@@ -15,6 +15,7 @@ describe('text at the top of a shape', () => {
   it('is kept only on kinds that centre their text', () => {
     expect(valignOf('rect', 'top')).toEqual({ valign: 'top' })
     expect(valignOf('diamond', 'top')).toEqual({ valign: 'top' })
+    expect(valignOf('ellipse', 'top')).toEqual({ valign: 'top' })
     expect(valignOf('sticky', 'top')).toEqual({})
     expect(valignOf('text', 'top')).toEqual({})
     expect(valignOf('rect', 'middle')).toEqual({})
@@ -64,6 +65,19 @@ describe('text at the top of a shape', () => {
       act(() => { fireEvent.pointerUp(window, at(100, 60)) })
       fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
       expect(screen.queryByRole('menuitemradio', { name: 'Top' })).toBeNull()
+    })
+
+    it('turning a top-aligned shape into another kind keeps the position on a centred kind and drops it on a sticky', () => {
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0, { valign: 'top' })] }} />)
+      act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-editor'), at(100, 60)) })
+      act(() => { fireEvent.pointerUp(window, at(100, 60)) })
+      fireEvent.click(screen.getByLabelText('Shape'))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Ellipse' }))
+      expect(last.shapes[0]).toMatchObject({ kind: 'ellipse', valign: 'top' })
+      fireEvent.click(screen.getByLabelText('Shape'))
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Sticky note' }))
+      expect(last.shapes[0].kind).toBe('sticky')
+      expect(last.shapes[0]).not.toHaveProperty('valign')
     })
 
     it('a mixed selection highlights neither row, and Top sets every selected shape', () => {
