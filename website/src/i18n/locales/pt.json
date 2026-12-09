@@ -15050,6 +15050,8 @@
         "load_failed": "Não foi possível carregar o grafo de memória",
         "retry": "Tentar novamente",
         "canvas_unavailable": "Este navegador não consegue desenhar o grafo. A busca e a aba Lembranças continuam funcionando.",
+        "refresh_failed": "Pressione Tentar novamente para atualizar o grafo.",
+        "read_failed": "Pressione Tentar novamente para carregar o que falta.",
         "fit_view": "Ajustar à tela",
         "select_area": "Selecionar uma área",
         "select_drag_hint": "Arraste para selecionar uma área",

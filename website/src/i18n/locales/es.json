@@ -15050,6 +15050,8 @@
         "load_failed": "No se pudo cargar el grafo de memoria",
         "retry": "Reintentar",
         "canvas_unavailable": "Este navegador no puede dibujar el gráfico. La búsqueda y la pestaña Recuerdos siguen funcionando.",
+        "refresh_failed": "Pulsa Reintentar para actualizar el gráfico.",
+        "read_failed": "Pulsa Reintentar para cargar lo que falta.",
         "fit_view": "Ajustar a la vista",
         "select_area": "Seleccionar un área",
         "select_drag_hint": "Arrastra para seleccionar un área",
