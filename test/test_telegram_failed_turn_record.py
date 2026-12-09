@@ -125,6 +125,23 @@ def test_the_rows_go_under_the_ids_the_live_window_minted(
     assert [r["content"] for r in rows] == [text for _, text in live]
 
 
+def test_a_memory_refusal_after_acquire_writes_no_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The shared pipeline files a refused member memory as MEMORY_REFUSED and records
+    # nothing; Telegram follows it.
+    from telegram_helpers import FakeCtx
+
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    def _refuse(*_a: Any, **_kw: Any) -> Any:
+        raise UnknownMemoryStore("The member memory 'x' is unavailable")
+
+    monkeypatch.setattr(FakeCtx, "build_message", _refuse)
+    rows, _cli, _sess = _run(FakeProvider(), tmp_path)
+    assert rows == []
+
+
 def test_a_cold_start_failure_writes_no_row(tmp_path: Path) -> None:
     # No session was acquired, so no turn started: nothing to record.
     rows, _cli, sess = _run(FakeProvider(), tmp_path, cold_start_fails=True)

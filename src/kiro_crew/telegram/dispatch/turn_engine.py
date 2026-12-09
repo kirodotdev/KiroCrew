@@ -38,6 +38,7 @@ from kiro_crew.executors import (
 from kiro_crew.history import _redact_at_write_boundary, mint_row_mid
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, hook_gate_kwargs
 from kiro_crew.llm_helpers import record_interaction_event
+from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging import auto_title, privacy_mode, turn_ceiling
 from kiro_crew.messaging.attachments import IngestLimits, append_attachment_context
 from kiro_crew.messaging.commands import (
@@ -925,9 +926,10 @@ async def _run_turn(
                 channel_type="telegram",
             )
             facade.Stats().inc_message_failed()
-            if not isinstance(exc, EmbedAdmissionTimeout) and text:
+            if not isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout)) and text:
                 # The post-turn write above never ran, so record the person's
                 # message, the text the chat already showed, and the failure line.
+                # A memory refusal records nothing, as in the shared pipeline.
                 # Guarded so a write failure never masks the turn's own error.
                 try:
                     await _record_failed_turn(
