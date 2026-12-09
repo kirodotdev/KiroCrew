@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         MonitorDispatchResult,
         NudgeLoop,
         _delivery_result,
+        autonudge_perpetual,
         autonudge_selfarm,
         compose_nudge_body,
         load_window_off_loop,
@@ -890,10 +891,35 @@ async def _steer_work_ledger_wake(
     return True
 
 
+async def _perpetual_fences_wake(loop: NudgeLoop) -> bool:
+    """Whether the owner's Perpetual grant refuses this loop's wake, in any slot mode.
+
+    A grant that is only half made, or a record that cannot confirm an uncapped
+    self-armed loop, refuses the wake in EVERY slot mode: a plain chat's own loop (a
+    conductor's) can hold a grant too, so the owner's switch fails closed there as
+    well. A loop that never self-armed never held a grant, so an unreadable record
+    does not stop it.
+    """
+    # Eligibility is the switch's own test: the bit, or the self-arm record (a plain
+    # conductor's self-arm is recorded without the crew/member bit). Read only for an
+    # uncapped loop, the one shape an unreadable grant could be vouching for.
+    eligible = autonudge_perpetual.is_uncapped(loop) and (
+        getattr(loop, "self_armed", False) is True
+        or await asyncio.to_thread(autonudge_selfarm.is_recorded_self_arm, loop.id, loop.slot_key)
+    )
+    return bool(
+        await asyncio.to_thread(
+            autonudge_perpetual.blocks_wake, loop.id, loop.slot_key, uncapped=eligible
+        )
+    )
+
+
 async def _dashboard_mode_admits(loop: NudgeLoop, slot: Any) -> bool:
     """Whether *slot*'s mode admits a wake from *loop*.
 
-    Any mode but crew/member admits. A crew/member slot refuses a wake armed
+    Every mode first refuses a wake the owner's Perpetual grant fences (a half-made
+    grant, or an unreadable record for an uncapped self-armed loop). After that,
+    any mode but crew/member admits. A crew/member slot refuses a wake armed
     from OUTSIDE the session; a loop the slot's OWN turn armed is the
     member keeping itself awake and must fire. Same rule as
     ``autonudge_authz``. TWO sources must agree, because the loop store is
@@ -905,6 +931,8 @@ async def _dashboard_mode_admits(loop: NudgeLoop, slot: Any) -> bool:
     loop on this slot. A forged boolean in the store has no trust entry and
     refuses. The record read is file IO, so it is offloaded.
     """
+    if await GatewayOrchestrator._perpetual_fences_wake(loop):
+        return False
     if str(getattr(slot, "mode", "")) not in {"crew", "member"}:
         return True
     if getattr(loop, "self_armed", False) is not True:
@@ -936,13 +964,19 @@ async def _audit_fire_refused(loop: NudgeLoop, slot: Any) -> None:
     """
     mode = str(getattr(slot, "mode", ""))
     try:
+        fenced = await GatewayOrchestrator._perpetual_fences_wake(loop)
+        error = (
+            "Perpetual mode grant fence refuses a wake: the grant is pending or its record is unreadable"
+            if fenced
+            else f"{mode}-mode session refuses a wake it did not arm itself"
+        )
         await asyncio.to_thread(
             lambda: sel().log_tool_invocation(
                 session_key=loop.slot_key,
                 source="autonudge",
                 tool_name="monitor_fire",
                 outcome="denied",
-                error=f"{mode}-mode session refuses a wake it did not arm itself",
+                error=error,
                 metadata={
                     "loop_id": loop.id,
                     "self_armed_bit": getattr(loop, "self_armed", False) is True,

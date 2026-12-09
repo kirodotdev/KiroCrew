@@ -64,6 +64,7 @@ import kiro_crew
 import kiro_crew.crash_guard as crash_guard
 from kiro_crew import (
     agent_scratch,
+    autonudge_perpetual,
     autonudge_selfarm,
     beacon,
     dep_sync,
@@ -1106,6 +1107,7 @@ class GatewayOrchestrator:
     _steer_work_ledger_wake = _nudge_dash._steer_work_ledger_wake
     _dashboard_mode_admits = staticmethod(_nudge_dash._dashboard_mode_admits)
     _audit_fire_refused = staticmethod(_nudge_dash._audit_fire_refused)
+    _perpetual_fences_wake = staticmethod(_nudge_dash._perpetual_fences_wake)
     # gateway_runtime/nudge_wiring.py
     _init_autonudge = _nudge_wiring._init_autonudge
     _notify_nudge_held = _nudge_wiring._notify_nudge_held
