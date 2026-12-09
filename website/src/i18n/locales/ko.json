@@ -8101,6 +8101,8 @@
       "delete_connector": "연결선 삭제",
       "dismiss": "닫기",
       "edge_white": "흰색(기본값)",
+      "shadow": "그림자",
+      "shadow_mixed": "그림자(일부 도형): 클릭하면 모두 켭니다",
       "empty_hint": "도크에서 스티커 메모를 선택하거나 S를 누른 다음 캔버스를 클릭해 추가하세요.",
       "add_image": "이미지 추가",
       "empty_title": "빈 캔버스",

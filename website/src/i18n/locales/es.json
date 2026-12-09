@@ -8423,6 +8423,8 @@
       "delete_connector": "Eliminar conector",
       "dismiss": "Descartar",
       "edge_white": "Blanco (predeterminado)",
+      "shadow": "Sombra",
+      "shadow_mixed": "Sombra (algunas formas): haz clic para activarla en todas",
       "empty_hint": "Elige una nota adhesiva del dock o pulsa S y luego haz clic en el lienzo para agregar una.",
       "add_image": "Agregar imagen",
       "empty_title": "Un lienzo en blanco",
