@@ -314,13 +314,20 @@ def _refuse_lone_surrogates(raw: Any, path: str = "package") -> None:
                 stack.append((value, f"{where}[{index}]"))
 
 
-def _an_object(raw: Any, path: str) -> dict[str, Any]:
+def _an_object(raw: Any, path: str, *, keys_are_names: bool = False) -> dict[str, Any]:
+    """*raw* as an object with string keys, refusing a values-shaped key.
+
+    ``keys_are_names`` is for a table keyed by names the AUTHOR picks (``model.types``):
+    a field called ``items`` that binds ``work.items`` names a field, it is not a value
+    pasted into the layout, so only each field's own spec is checked for data keys.
+    """
     if not isinstance(raw, dict):
         raise _refuse(path, f"must be an object, got {type(raw).__name__}")
     for key in raw:
         if not isinstance(key, str):
             raise _refuse(path, f"keys must be strings, got {type(key).__name__}")
-    _refuse_data_keys(raw, path)
+    if not keys_are_names:
+        _refuse_data_keys(raw, path)
     return raw
 
 
@@ -540,7 +547,9 @@ def _validate_model(raw: Any) -> dict[str, Any]:
     _check_keys(model, "model", ("types",))
     if "types" not in model:
         raise _refuse("model.types", "is required")
-    raw_types = _an_object(model["types"], "model.types")
+    # Keyed by FIELD NAMES, which the shipped templates spell `items`, `series` and
+    # `entries`; each field's own spec below still refuses a values-shaped key.
+    raw_types = _an_object(model["types"], "model.types", keys_are_names=True)
     if not raw_types:
         raise _refuse("model.types", "must declare at least one field")
     if len(raw_types) > MAX_MODEL_FIELDS:
