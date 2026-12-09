@@ -785,7 +785,9 @@ interval, and read what arrived. Expect the `kirocrew.process.*` and
 recorded since start, and the resource attributes described above.
 
 Some instruments are legitimately absent and their silence is not a failure: the
-Linux-only thread and file-descriptor gauges on macOS, and the knowledge, MCP, and
+Linux-only OS thread gauge `kirocrew.process.threads.os` on macOS and Windows
+(`kirocrew.process.open_fds` is present on all three, a descriptor count on Linux
+and macOS and a handle count on Windows), and the knowledge, MCP, and
 monitor-loop gauges on an install that has never ingested a document, configured a
 server, or armed a loop. `kirocrew.inventory.probe.failures` is the series that
 distinguishes a probe that broke from a source that is simply not there.
