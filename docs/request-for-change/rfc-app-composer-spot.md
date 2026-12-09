@@ -3,10 +3,10 @@ title: A startup app may draw in its own box beside the docked composer's send b
 status: draft
 author: Wunders, with Kiro Crew
 created: 2026-12-03
-last-audited: 2026-12-03
-audited-at: c9e555fef4
+last-audited: 2026-12-11
+audited-at: 37bba52be0
 doc-pr: 46875
-implementation-prs: []
+implementation-prs: [50298]
 tracking-issues: [46334]
 supersedes: []
 superseded-by: []
@@ -21,6 +21,11 @@ the review, before it merges. This lands ahead of any code because it adds a new
 export and a new region to the composer, and the First Principles lane reads that kind
 of decision from the base branch. Code references were read on main at `c9e555fef4`,
 and this document doesn't change any code.
+
+[#50298](https://github.com/kirodotdev/KiroCrew/pull/50298) builds the hook, the region
+and the two-app cap at seam level 86. The owner setting in "Which apps get a box", its
+Settings list and the notice for an app left out come in a follow-up PR. Until then the
+first two apps that ask get the boxes, with ties broken by name.
 
 ## Summary
 
@@ -157,6 +162,8 @@ false in those last two cases. The region stays drawn in every state so the boxe
 jump around, and apps are expected to hide their content while `canSend` is false.
 
 ### Which apps get a box
+
+This part comes in a follow-up PR to #50298, which gives boxes first come, first served.
 
 The owner picks. A new setting, `dashboard.composer_spot_apps` in `DashboardConfig`,
 is an ordered list of app names, empty by default. Settings shows it as "Apps beside

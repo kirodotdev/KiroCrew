@@ -1389,6 +1389,56 @@ session's messages, the cron list or the subagent list through `useAppApi()`
 A built-in page gets every member as the dashboard has it; outside an app every member
 refuses.
 
+## Composer Spot
+
+`useComposerSpots()` gives your [startup component](manifest-reference.md) (`ui.startup`)
+its own box just right of the send button in the main chat page's docked composer, and
+tells it which session that composer shows, whether the draft is empty and whether the
+composer is offering a send. It needs `APP_SDK_LEVEL >= 86` and no `permissions.api`
+entry. It grants nothing: it cannot send, change the draft or read what is in it. To send,
+use [`useHostSessions().send`](#host-sessions), with its own declarations.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+import { createPortal } from 'react-dom'
+
+const spots = sdk.useComposerSpots?.() ?? []
+// One entry per docked composer on screen; today zero or one.
+return <>{spots.map(spot => spot.box && spot.canSend && spot.empty
+  && createPortal(<QuickPromptsMenu sessionKey={spot.sessionKey} />, spot.box))}</>
+```
+
+| Field | Meaning |
+|---|---|
+| `box` | Your own `HTMLElement`, or `null` when the cap dropped your app (and for the moment before the host has drawn it). Render into it with `createPortal`. |
+| `dropped` | `'cap'` when two other apps hold the boxes; absent otherwise. |
+| `sessionKey` | The session the composer shows: the `key` `useHostSessions` lists and `send` takes. |
+| `empty` | No text, files, session references or quote in the draft, and no IME composition open. |
+| `canSend` | The send slot offers send, Resume, Stop or steer. False while a terminal command is in the composer, another tab holds the typing lock or a compaction holds the session: hide your content then. |
+
+The hook returns `[]` everywhere but a startup component, and wherever the main chat page
+draws no dock: an embedded or pop-out chat page, Split View, a new chat with no session
+yet, and the phone layout. No other composer (a split pane, the side chat, a crew chat
+window, a Bot thread) has a box. Your component re-renders when a composer appears or
+goes, when it switches session, and when `empty` or `canSend` changes.
+
+- **At most two apps get a box**, the same cap session controls have. An app that holds
+  a box keeps it until its startup component unmounts; a box left over goes to the other
+  calling apps in the order they first called. Apps that first call in the same render
+  are taken in name order.
+- **A dropped app is told.** Its entry has `box: null` and `dropped: 'cap'`.
+- **The host owns the box.** It is 32px square and clips what you draw
+  (`overflow: hidden; contain: layout paint`), so a `position: fixed` layer or anything
+  larger stays inside it. The host names it "&lt;your app&gt; controls" for assistive
+  technology and shows your app's name on hover and focus; nothing you draw changes
+  either. Put one control in it.
+- **Keys stay in the box.** A key or IME event inside it reaches your own handlers and
+  never the editor or the composer's shortcuts. After your control acts, the host puts
+  focus back in the editor only when the editor had it before and focus would otherwise
+  be lost, so your open menu keeps its focus.
+- Turning your app off, or the owner withdrawing its startup approval, unmounts your
+  startup component and its box goes with it.
+
 ## Browser Sites
 
 `useBrowserSites()` reads the pages your app's own agent may browse and lets your page
@@ -4454,6 +4504,8 @@ and level 84 adds the `chat.turn.completed` [WebSocket](#websocket-events) frame
 once for every turn that started in a chat your app sees;
 and level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
 the gateway takes;
+and level 86 adds [`useComposerSpots`](#composer-spot), a startup component's own box
+beside the docked composer's send button;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

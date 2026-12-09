@@ -752,3 +752,6 @@ export { APP_SDK_LEVEL } from './sdkLevel'
 // Keep the routed page running, hidden, while the app is busy (level 16).
 export { useKeepAlive } from './keepAlive'
 export type { KeepAliveStatus } from './keepAlive'
+// A startup app's own box beside the docked composer's send button (level 86).
+export { useComposerSpots } from './composerSpots'
+export type { ComposerSpot } from './composerSpots'

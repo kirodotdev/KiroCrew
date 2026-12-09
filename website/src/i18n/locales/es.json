@@ -3218,7 +3218,8 @@
       "composer_action_footer_host": "{{productName}} revisó el borrador. {{app}} sigue sin poder verlo.",
       "composer_action_needs_empty": "{{app}} solo puede insertar en un mensaje vacío. Vacía primero el borrador.",
       "composer_action_would_resolve": "El texto de {{app}} empieza por /, ! o @, o contiene un $skill, un archivo o una imagen, así que se ejecutaría en vez de enviarse como texto. No se insertó.",
-      "composer_action_footer": "{{app}} no puede ver tu borrador. Su texto se inserta tal cual y tú decides si lo envías."
+      "composer_action_footer": "{{app}} no puede ver tu borrador. Su texto se inserta tal cual y tú decides si lo envías.",
+      "appSpotLabel": "Controles de {{app}}"
     },
     "chatPane": {
       "agent_list": "Lista de agentes",

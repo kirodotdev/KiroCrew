@@ -3094,7 +3094,8 @@
       "composer_action_footer_host": "{{productName}} が下書きを確認しました。{{app}} には引き続き見えません。",
       "composer_action_needs_empty": "{{app}} は空のメッセージにのみ挿入できます。先に下書きを空にしてください。",
       "composer_action_would_resolve": "{{app}} のテキストは /、! か @ で始まるか、$skill、ファイル、画像を含むため、テキストとして送られずに実行されます。挿入しませんでした。",
-      "composer_action_footer": "{{app}} は下書きを見られません。テキストはそのまま挿入され、送信するかどうかはあなたが決めます。"
+      "composer_action_footer": "{{app}} は下書きを見られません。テキストはそのまま挿入され、送信するかどうかはあなたが決めます。",
+      "appSpotLabel": "{{app}} のコントロール"
     },
     "chatPane": {
       "agent_list": "エージェントリスト",

@@ -280,5 +280,9 @@
  * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
  * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
  * row whose `content` is not a string or whose `variants` is not an array.
+ * Level 86 adds `useComposerSpots`: a startup component's own box just right of the
+ * docked composer's send button, with that composer's session, whether its draft is
+ * empty and whether it offers a send. At most two apps get a box, first come, first
+ * served; it grants nothing.
  */
-export const APP_SDK_LEVEL = 85
+export const APP_SDK_LEVEL = 86
