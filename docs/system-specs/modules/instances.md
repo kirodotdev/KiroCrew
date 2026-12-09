@@ -1095,6 +1095,20 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   `postMessage` is addressed to the pane's exact origin, never `*`. Inbound, the
   pane accepts the host model, the ready ack, `mc-open-slot` and `mc-open-member`
   only from `window.parent` (whose origin the pane's CSP `frame-ancestors` pins).
+- **Pane MessagePort (RFC `rfc-remote-crew-pane-relay`, Phase 3, partial).** Once
+  a pane has received the first host model by `postMessage` (which is how it
+  learns the host's origin), it sends `mc-pane-port-hello` and the parent answers
+  only the window it mounted for that pane (`event.source === iframe.contentWindow`)
+  with one `MessagePort` (`lib/panePort.ts`, target origin `*`: an opaque origin
+  cannot be named). A reload says hello again and gets a fresh port; the old one
+  is closed, as is the port of a pane that leaves the warm set. What the pane
+  sends over its port goes through the same handler as a window message, as that
+  pane's own; the parent's model, scroll-touch, cursor-away and clipboard replies
+  go over the port when there is one and by `postMessage` when there is not, and a
+  pane that never says hello keeps `postMessage` for everything. The pane hands each
+  port message to its listeners as a `message` event from its parent at the recorded
+  host origin. Only the unread count, drag gaps and those replies use the port so
+  far; the other senders move in later changes.
 - **Last-chat hint on reconnect.** A pane's own `mc-active-slot-<mode>`
   lives in its origin, which carries the tunnel's local port, so a reconnect on a
   new port starts the pane with empty storage. The pane therefore reports its

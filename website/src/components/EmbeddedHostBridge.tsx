@@ -25,6 +25,7 @@ import { noteChatCompleteChanged, setChatCompleteHostReader } from '../hooks/cha
 import { noteClipboardRelayHost, PANE_CLIPBOARD_VERSION } from '../lib/paneClipboardRelay'
 import { noteHostCrewPopout, noteHostOrigin, setHostElectronReader } from '../lib/hostRelay'
 import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
+import { connectParentPort, isPortEvent } from '../lib/panePort'
 import { parsePaneRelayCrews } from '../lib/paneRelayCrews'
 import { isCrewIconKey } from './crewIcons'
 
@@ -211,6 +212,9 @@ export default function EmbeddedHostBridge() {
       // Where the tab bar's switch / pin / stable-order relays go: exactly the
       // origin this model came from, never '*'.
       noteHostOrigin(e.origin)
+      // A model that came by window `postMessage` is how a document (re)bootstraps: ask the
+      // host for this document's MessagePort (RFC rfc-remote-crew-pane-relay §6.4).
+      if (!isPortEvent(e)) connectParentPort(e.origin)
       // Whether this host performs image copies for us, and where to ask. Read
       // off the raw payload: it is a pane-side capability, not header state.
       noteClipboardRelayHost(

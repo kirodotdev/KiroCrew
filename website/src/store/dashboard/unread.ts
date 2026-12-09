@@ -7,6 +7,7 @@ import { isRelayedPane } from '../../lib/basePath'
 import { relayedHostOrigin } from '../../lib/relayHubOrigin'
 import type { DashboardState } from '../dashboardSlice'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { postToParent } from '../../lib/panePort'
 
 /** The unread record behind the session badges: its Web Storage persistence,
  *  the count relayed to the Instances hub, and the drain and held-orphan
@@ -267,7 +268,7 @@ export const _relayUnreadToParent = (slotsJson: string): void => {
     else if (!isEmbeddableHubOrigin(target)) return
     if (!target) return
     const count = (JSON.parse(slotsJson) as string[]).length
-    window.parent.postMessage({ source: 'kirocrew', type: 'mc-unread-slots', count }, target)
+    postToParent({ source: 'kirocrew', type: 'mc-unread-slots', count }, target)
   } catch { /* never let the relay break a state update */ }
 }
 

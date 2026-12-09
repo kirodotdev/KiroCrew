@@ -51,7 +51,8 @@ import { useAppDispatch, useAppSelector, useAppStore } from '../store'
 import { clearPaneReady, removeWarm, setActiveId, setPaneReady, setUnread, setWarm, type RelayTab, type WarmConn } from '../store/instancesSlice'
 import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrewPin, useCrewSwitcherStableOrder, setStableOrder } from './InstanceTabBar'
 import { crewIconOf, useCrewIcons } from './crewIcons'
-import { isEmbeddableLoopbackOrigin, parseLoopbackOriginPort, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
+import { PanePorts, isPanePortHello } from '../lib/panePort'
+import { isEmbeddableLoopbackOrigin, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
 import { usePaneRelayCapability } from './usePaneRelayCapability'
 // Lazy: these cards show only for a pane the relay serves or refuses, which most
 // dashboards never open, so they stay out of the first-load chunk.
@@ -81,7 +82,7 @@ import { CREW_POPOUT_VERSION } from '../lib/crewPopout'
 import { hasGesture } from '../hooks/useFrameOpenLink'
 import { copyImageToClipboard } from '../utils/clipboard'
 import { copyImageWithText } from '../pages/chat/share/shareSupport'
-import { frameDocumentState, paneLog, safePaneUrl } from '../lib/paneLog'
+import { frameDocumentState, journalUnattributedPane, paneLog, safePaneUrl } from '../lib/paneLog'
 import { clearPaneHttpCache, paneOriginFor } from '../lib/paneCache'
 import { usePaneForwardPending } from '../lib/paneForward'
 import { connectInstanceInto, type ConnectVia } from '../lib/connectInstance'
@@ -368,9 +369,9 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         const paneId = activeIdRef.current
         const watch = paneId ? paneScrollTouchRef.current.get(paneId) : undefined
         const frame = paneId ? iframeRefs.current.get(paneId)?.contentWindow : undefined
-        if (!watch || !frame) return
+        if (!paneId || !watch || !frame) return
         try {
-          frame.postMessage({ type: SCROLL_TOUCH_PHASE_TYPE, v: SCROLL_TOUCH_VERSION, id: watch.watchId, phase }, watch.origin)
+          panePortsRef.current.send(paneId, frame, { type: SCROLL_TOUCH_PHASE_TYPE, v: SCROLL_TOUCH_VERSION, id: watch.watchId, phase }, watch.origin)
         } catch {
           /* frame mid-navigation: its reader falls back to the gap */
         }
@@ -400,6 +401,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // Live iframe elements by id, so the parent can postMessage the switcher model
   // into each embedded pane. Set/cleared by the iframe ref cb.
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map())
+  const panePortsRef = useRef(new PanePorts())
   // One STABLE ref callback per pane id. An inline `ref={el => ...}` gets a new
   // function identity on every render, and React 18 then calls the OLD callback
   // with null and the NEW one with the same, never-detached element on each
@@ -413,7 +415,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const iframeRefCallbacks = useRef<Map<string, (el: HTMLIFrameElement | null) => void>>(new Map())
   // Read-only mirrors for the long-lived message listener, kept current without
   // re-subscribing (mirrors the warmRef pattern already used here).
-  const postModelToRef = useRef<(id: string) => void>(() => {})
+  const postModelToRef = useRef<(id: string, newDocument?: boolean) => void>(() => {})
   // Distinct readiness ack, sent ONLY from the mc-embedded-ready handler (never
   // from the input-driven broadcast). It is the pane's proof that THIS parent
   // recorded its readiness, so the pane can stop re-announcing without mistaking
@@ -648,6 +650,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     for (const id of iframeRefCallbacks.current.keys()) {
       if (!warm[id]) iframeRefCallbacks.current.delete(id)
     }
+    panePortsRef.current.closeExcept(id => Boolean(warm[id]))
     // The one-shot script-error heal is per LOAD: an evicted pane that re-warms
     // is a new load and gets its budget back, otherwise its next poisoned-cache
     // failure could only be healed by a manual Retry.
@@ -656,51 +659,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     }
   }, [warm])
 
+  useEffect(() => () => panePortsRef.current.closeAll(), [])
+
   useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      const data = e.data
-      if (!data || typeof data !== 'object') return
-      const portToId = currentPortToId()
-      // Attribute by the SENDING WINDOW first (event.source === the pane iframe's
-      // contentWindow), which a different pane cannot forge. This is the only
-      // reliable key on the relay path, where every pane shares the hub origin so
-      // event.origin cannot tell two panes apart. The origin is checked as a
-      // second condition inside resolvePaneBySource (hub origin for a relay pane,
-      // loopback port for a direct one). Fall back to the loopback-origin map only
-      // when the source is not a known iframe -- it never is for a relay pane, and
-      // for a direct pane the two agree.
-      const id =
-        resolvePaneBySource(
-          e.source,
-          e.origin,
-          iframeRefs.current,
-          portToId,
-          (paneId: string) => isRelayPaneId(paneId),
-        ) ?? resolveTunnelOrigin(e.origin, portToId)
-      if (!id) {
-        // A readiness or boot announce from a loopback origin this parent does
-        // not currently map to a warm pane is the handshake being dropped on
-        // the floor: the pane's bundle ran and said so, and the parent could
-        // not tell whose voice it was (the warm entry moved to another port or
-        // was evicted). Only these two types are journaled -- the child sends
-        // ready at most six times and boot exactly three times per load, so
-        // the lines cannot flood; every other unattributed message stays
-        // silent. Journaling the boot here is what keeps "no `boot` line" a
-        // trustworthy reading of "no JavaScript of ours ran in that frame".
-        if (parseLoopbackOriginPort(e.origin) !== null) {
-          const knownPorts = [...portToId.keys()].join(',')
-          if (data.type === 'mc-embedded-ready') {
-            paneLog('ready-unattributed', { origin: e.origin, knownPorts })
-          } else if (data.type === 'mc-embedded-boot') {
-            paneLog('boot-unattributed', {
-              origin: e.origin,
-              stage: typeof data.stage === 'string' ? data.stage : 'unknown',
-              knownPorts,
-            })
-          }
-        }
-        return
-      }
+    // One reader for what a pane says, by window message or over its port.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const handlePaneMessage = (id: string, data: any, e: { source: MessageEventSource | null; origin: string }) => {
       if (data.type === 'mc-unread-slots') {
         const count = Number(data.count)
         if (!Number.isFinite(count) || count < 0) return
@@ -870,7 +834,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         const origin = replyOrigin(id, e.origin) // '*' for a relay pane, whose origin is "null"
         const reply = (msg: Record<string, unknown>) => {
           try {
-            frame.postMessage({ v: CURSOR_AWAY_VERSION, id: watchId, ...msg }, origin)
+            panePortsRef.current.send(id, frame, { v: CURSOR_AWAY_VERSION, id: watchId, ...msg }, origin)
           } catch {
             /* frame mid-navigation — nothing left to answer */
           }
@@ -925,7 +889,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         const origin = replyOrigin(id, e.origin)
         const reply = (ok: boolean) => {
           try {
-            frame.postMessage({ type: PANE_CLIPBOARD_RESULT_TYPE, v: PANE_CLIPBOARD_VERSION, id: req.id, ok }, origin)
+            panePortsRef.current.send(id, frame, { type: PANE_CLIPBOARD_RESULT_TYPE, v: PANE_CLIPBOARD_VERSION, id: req.id, ok }, origin)
           } catch {
             /* frame mid-navigation — the pane's own timeout reports "not copied" */
           }
@@ -997,7 +961,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // evidence the token works. See MAX_REACTIVE_REMINTS.
         dispatch(setPaneReady(id))
         paneLog('ready', { id })
-        postModelToRef.current(id)
+        postModelToRef.current(id, true)
         // Distinct ack so the pane can stop re-announcing. Sent only here (after
         // readiness is recorded), never from the broadcast, so a late announce
         // can't revive readiness once this pane has been given up on.
@@ -1021,6 +985,38 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         }
         setDragGaps(prev => ({ ...prev, [id]: gaps }))
       }
+    }
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data
+      if (!data || typeof data !== 'object') return
+      const portToId = currentPortToId()
+      // Attribute by the SENDING WINDOW first (event.source === the pane iframe's
+      // contentWindow), which a different pane cannot forge. This is the only
+      // reliable key on the relay path, where every pane shares the hub origin so
+      // event.origin cannot tell two panes apart. The origin is checked as a
+      // second condition inside resolvePaneBySource (hub origin for a relay pane,
+      // loopback port for a direct one). Fall back to the loopback-origin map only
+      // when the source is not a known iframe -- it never is for a relay pane, and
+      // for a direct pane the two agree.
+      const id =
+        resolvePaneBySource(
+          e.source,
+          e.origin,
+          iframeRefs.current,
+          portToId,
+          (paneId: string) => isRelayPaneId(paneId),
+        ) ?? resolveTunnelOrigin(e.origin, portToId)
+      if (!id) {
+        journalUnattributedPane(e.origin, data, portToId)
+        return
+      }
+      if (isPanePortHello(data)) {
+        // Answer only the window this parent mounted for that pane.
+        const frame = iframeRefs.current.get(id)?.contentWindow
+        if (frame && e.source === frame) panePortsRef.current.grant(id, frame, d => handlePaneMessage(id, d, { source: frame, origin: isRelayPaneId(id) ? 'null' : e.origin }))
+        return
+      }
+      handlePaneMessage(id, data, e)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
@@ -1559,7 +1555,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // '*') so it can't leak to an unexpected frame: the hub origin for a relay
   // pane, the loopback port for a direct one (paneTargetOrigin).
   const postModelTo = useCallback(
-    (id: string) => {
+    (id: string, newDocument = false) => {
       const el = iframeRefs.current.get(id)
       const w = warm[id]
       if (!el?.contentWindow || !w) return
@@ -1572,8 +1568,10 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // delivery that would have worked.
       const frame = frameDocumentState(el)
       if (frame !== 'cross-origin') paneLog('post-model-undeliverable', { id, origin, frame })
+      // The old document's port is dead; this model reaches the new one by `postMessage`.
+      if (newDocument) panePortsRef.current.close(id)
       try {
-        el.contentWindow.postMessage(buildModelFor(id), origin)
+        panePortsRef.current.send(id, el.contentWindow, buildModelFor(id), origin)
       } catch (err) {
         /* frame mid-navigation — the next broadcast / ready ping retries */
         paneLog('post-model-threw', { id, origin, frame, error: (err as Error)?.message || 'unknown' })
@@ -1821,7 +1819,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
               seq: reloadSeq[id] || 0,
               frame: frameDocumentState(e.currentTarget),
             })
-            postModelTo(id)
+            postModelTo(id, true)
           }}
           className="absolute inset-0 w-full h-full border-0"
           style={{ display: id === activeId ? 'block' : 'none' }}
