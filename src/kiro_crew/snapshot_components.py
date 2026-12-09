@@ -565,12 +565,15 @@ _STRICT_JSON_LISTS: frozenset[str] = frozenset({"recent_projects.json"})
 
 #: Those files whose stores read them through a helper that drops one leading UTF-8
 #: byte-order mark (`read_config_text`, `loads_user_json`), so a restore accepts the mark
-#: there too. `crons.json` and `ui-prefs.json` keep it refused: their file readers read such
-#: a file as empty. `hooks.json` is not listed: the restore parses it from its bytes, as the
-#: hook store does.
+#: there too. `ui-prefs.json` keeps it refused: its file reader reads such a file as empty.
 _BOM_TOLERANT_JSON_OBJECTS: frozenset[str] = frozenset(
     {"config.json", "config.local.json", "notification_settings.json"}
 )
+
+#: Those files whose stores parse their bytes with `json.loads` (the hook store, and the
+#: scheduler's `decode_store`), so a restore parses them the same way: UTF-8 with or
+#: without a byte-order mark, UTF-16 and UTF-32.
+_BYTES_PARSED_JSON_OBJECTS: frozenset[str] = frozenset({"hooks.json", "crons.json"})
 
 
 # Keys inside those files whose value must be a LIST OF OBJECTS, because a reader iterates

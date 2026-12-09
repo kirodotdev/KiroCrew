@@ -10229,6 +10229,15 @@
           "read_failed": "Could not read the safety switches.",
           "write_failed": "Could not save the change, so the switch is unchanged."
         },
+        "browserSection": {
+          "section_title": "Browser",
+          "local_network_label": "Let the agent’s browser reach your local network",
+          "local_network_desc": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+          "local_network_off": "Applies the next time the agent’s browser starts.",
+          "local_network_hint": "When on, any page the agent opens can reach devices and services on your network, including services on this computer that listen on a network address, with the browser’s cookies for them. Services that listen only on this computer’s loopback (such as {{productName}} itself) and cloud metadata services stay blocked. Your own Chrome or Edge is not changed.",
+          "read_failed": "Could not read the browser setting.",
+          "write_failed": "Could not save the browser setting."
+        },
         "credential_redaction_section": "Credential redaction",
         "credential_redaction_toggle": "Redact credentials",
         "credential_redaction_toggle_help": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs.",

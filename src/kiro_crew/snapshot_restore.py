@@ -46,6 +46,7 @@ from kiro_crew.snapshot_archive import (
 )
 from kiro_crew.snapshot_components import (
     _BOM_TOLERANT_JSON_OBJECTS,
+    _BYTES_PARSED_JSON_OBJECTS,
     _CARRIED_DOCUMENT_COMPONENTS,
     _CORE_FILE_COMPONENTS,
     _DERIVED_INDEXES,
@@ -764,11 +765,11 @@ def _refuse_unless_json_object(src: Path, label: str, *, installed: bool) -> Non
     Only structure is checked, not schema: field-level checks would duplicate each
     consumer's validation and refuse bundles those consumers accept. For the same reason
     a leading byte-order mark is accepted where the file's readers accept one, and
-    `hooks.json` is parsed from its bytes as the hook store parses it, so UTF-16 and
-    UTF-32 pass there too.
+    `hooks.json` and `crons.json` are parsed from their bytes as the hook store and the
+    scheduler parse them, so UTF-16 and UTF-32 pass there too.
     """
     try:
-        if src.name == "hooks.json":
+        if src.name in _BYTES_PARSED_JSON_OBJECTS:
             parsed = json.loads(src.read_bytes())
         else:
             text = src.read_text(encoding="utf-8")

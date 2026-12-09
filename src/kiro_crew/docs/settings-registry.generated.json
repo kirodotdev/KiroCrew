@@ -2761,6 +2761,15 @@
       "guidable": false
     },
     {
+      "id": "security.let-the-agent-s-browser-reach-your-local-network",
+      "label": "Let the agent’s browser reach your local network",
+      "tab": "security",
+      "route": "/settings/security/browser?highlight=key%3Abrowser.local_network_access",
+      "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+      "configKey": "browser.local_network_access",
+      "guidable": false
+    },
+    {
       "id": "security.live-security-posture",
       "label": "Live Security Posture",
       "tab": "security",
