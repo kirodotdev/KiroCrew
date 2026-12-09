@@ -5927,14 +5927,19 @@ things here and leaves every other git step to the worker's prompt
    add and that worktree is refused, and once the undo has removed the folder the
    edition's `release_worktree(repo, path)` runs, as after any removal, so what
    the failed prepare set up outside the folder goes too. From the add itself
-   (`worktree add --lock --reason`; on git older than 2.33, which has no
-   `--reason` there, from just after it) until `prepare_worktree` has returned
-   and the gateway unlocks it, the registration is locked with its own reason
-   (`crewmate_worktree._UNPREPARED_LOCK_REASON`). The Default's
+   (`worktree add --lock --reason`) until `prepare_worktree` has returned and the
+   gateway unlocks it, the registration is locked with its own reason
+   (`crewmate_worktree._UNPREPARED_LOCK_REASON`). Git older than 2.33 takes no
+   `--reason` there, so its add runs with a bare `--lock` and the registration
+   carries git's own `added with --lock` (written under the C locale), which
+   counts as the same mark (`_UNPREPARED_LOCK_REASONS`): no stop between the add
+   and the prepare leaves the tree unmarked. The mark is read from
+   `worktree list --porcelain`, which shows locks from git 2.31, so on an older
+   git a tree a stop left marked still reads as prepared. The Default's
    `prepare_worktree` does nothing and is not run, so a worktree the public build
-   adds gets no lock and no git step beyond the add. A lock git refuses to write, and an unlock that fails, undo the
-   add and refuse that lookup like a failed prepare, so no worker is handed a tree
-   that was unmarked while it was prepared or is still marked after. A
+   adds gets no lock and no git step beyond the add. An unlock that fails undoes the
+   add and refuses that lookup like a failed prepare, so no worker is handed a tree
+   that is still marked after its prepare. A
    registration still locked so (the gateway stopped in between) was handed to no
    worker by a lookup, but a project a person picked can still lead a turn into
    it, so it is removed only once `is_provably_disposable` (below), with that lock
