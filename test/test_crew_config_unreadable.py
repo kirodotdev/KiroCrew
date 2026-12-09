@@ -514,6 +514,36 @@ def test_the_kept_research_spec_keeps_the_operators_deny_rule(
     assert after["permissions"]["rules"][0] == _OPERATOR_DENY
 
 
+@pytest.mark.parametrize("filename", ["kirocrew-mate-conductor.json", "kirocrew-mate-worker.json"])
+def test_a_kept_user_level_mate_copy_is_not_rewritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    """A mate spec in the agents directory is an operator's kept copy, never re-filtered.
+
+    Mutation pin: re-filtering it derives its ``permissions`` block from the filtered
+    grants, which erases the operator's ``deny`` rule in a file no installer writes.
+    """
+    import kiro_crew.agent as agent_mod
+
+    _withhold_core_grants(monkeypatch)
+    with _agent_env(tmp_path, {}):
+        path = _write(
+            tmp_path / "kiro_agents" / filename,
+            {
+                "name": filename.removesuffix(".json"),
+                "description": "my own mate",
+                "prompt": "p",
+                "tools": ["fs_read"],
+                "allowedTools": ["fs_read", _WITHHELD],
+                "permissions": {"rules": [_OPERATOR_DENY]},
+            },
+        )
+        before = path.read_bytes()
+        assert agent_mod._refilter_kept_owned_specs() is True
+
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("managed", [True, False], ids=["managed", "user-file"])
 def test_the_kept_dashboard_author_spec_stays_its_installers_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool

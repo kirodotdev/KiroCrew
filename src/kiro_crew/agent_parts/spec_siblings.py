@@ -446,9 +446,18 @@ def _refilter_kept_owned_specs() -> bool:
     spec built without the file would lose the user's hooks. Their grants still owe
     the current ceiling, so each one is re-filtered in place. See
     :func:`_refilter_kept_specs`.
+
+    The mate specs are left out: Kiro Crew writes them in ``paths.mate_agents_dir()``,
+    so a ``kirocrew-mate-*.json`` in the agents directory is a copy from an earlier
+    build that ``service_agents._remove_user_level_copy`` kept because the operator
+    changed it. No installer writes that copy, so this pass leaves it as it is.
     """
+    from kiro_crew.agent_files import (  # noqa: PLC0415 - boot path
+        MATE_SERVICE_AGENT_FILENAMES,
+    )
+
     return _refilter_kept_specs(
-        OWNED_KIRO_AGENT_FILES,
+        tuple(name for name in OWNED_KIRO_AGENT_FILES if name not in MATE_SERVICE_AGENT_FILENAMES),
         source="_refilter_kept_owned_specs",
         reason="the crew config could not be read, so it was not rebuilt",
     )
@@ -492,7 +501,7 @@ def _refilter_kept_specs(names: "tuple[str, ...]", *, source: str, reason: str) 
     # The kept specs in the agents directory whose installer writes them with
     # ``kas_policy="inherit_narrowing"`` (``service_agents._install_research_agent``).
     # The mate specs, written that way too, live in ``paths.mate_agents_dir()``, which
-    # this pass does not read.
+    # this pass does not read; ``_refilter_kept_owned_specs`` leaves their names out.
     keeps_kas_rules = {RESEARCH_AGENT_FILENAME}
     agents_dir = kiro_agents_dir_path()
     ok = True
