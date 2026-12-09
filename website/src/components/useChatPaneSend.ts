@@ -676,9 +676,9 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
     const steerLive = (busy || (!!crewmate && (running || !!paneSlot?.running))) && pendingQuestion?.native === true
     const sendId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
     // Drain the per-frame chunk buffer before the append, as `doSteer`
-    // does: a pre-steer chunk still buffered means the finalize-on-steer
-    // finds no streaming row, so the bubble would flush BELOW it and
-    // post-steer chunks would corrupt transcript order (#6075 class).
+    // does: a pre-steer chunk still buffered has no streaming row yet, so
+    // it would flush BELOW the bubble and post-steer chunks would corrupt
+    // transcript order (#6075 class).
     // Only a live steer injects into a streaming turn, so only it drains.
     if (steerLive || crewmate) drainPendingChunks()
     if (crewmate) markCrewmateSent(sendId)

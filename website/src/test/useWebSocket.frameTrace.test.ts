@@ -404,6 +404,9 @@ const FRAME_CASES: Array<[string, Frame[], Frame[]]> = [
     type: 'steer_push', data: { slot: ACTIVE, content: 'steer', ts: TS, steerState: 'written', mid: 'm-10', steerRetract: true },
   }]],
   ['steer_push without a slot', [], [{ type: 'steer_push', data: { content: 'steer' } }]],
+  ['steer_push with a held cut', [], [{
+    type: 'steer_push', data: { slot: ACTIVE, content: 'steer', ts: TS, steerState: 'written', held: true },
+  }]],
   ['chat_chunk', [], [
     { type: 'chat_chunk', data: { slot: ACTIVE, seq: 1, content: 'Hello', gen: 'g-1' } },
     { type: 'chat_chunk', data: { slot: ACTIVE, seq: 1, content: 'Hello' } },
@@ -1337,6 +1340,12 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
   ],
   "steer_push without a slot": [
     'action chat/appendSlotMessage {"slot":"slot-a","message":{"role":"user","content":"steer","cls":"msg msg-u","meta":{"steer":true}}}',
+  ],
+  "steer_push with a held cut": [
+    'action chat/appendSlotMessage {"slot":"slot-a","held":true,"message":{"role":"user","content":"steer","cls":"msg msg-u","meta":{"steer":true,"steerState":"written"},"ts":"2026-09-01T00:00:00.000Z"}}',
+    'frame',
+    'cancel-frame 1',
+    'action stream/flush {"slots":[],"subagents":[],"recency":[{"key":"slot-a","ts":"2026-09-01T00:00:00.000Z","settled":true}]}',
   ],
   "chat_chunk": [
     'frame',

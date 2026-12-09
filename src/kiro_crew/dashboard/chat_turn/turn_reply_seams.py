@@ -580,8 +580,10 @@ def _flush_thinking_stream(turn) -> None:
     flush_live_thinking(slot)
 
 
-def _steer_segment_cut(turn, *, interrupted: bool = True, steer: bool = False) -> None:
+def _steer_segment_cut(turn, *, interrupted: bool = True, steer: bool = False) -> bool:
     """Finalize the accumulated text as a segment at a mid-turn steer.
+
+    Returns True when the cut is held instead of made (``steer=True`` below).
 
     ``interrupted=False`` is the crewmate send that waits behind this turn
     (``responsive_chat.accept``): the segment is cut so the person's row
@@ -598,11 +600,9 @@ def _steer_segment_cut(turn, *, interrupted: bool = True, steer: bool = False) -
     entries are stranded above the bubble forever (the trailing-run walk in
     ``_flush_segment`` stops at the first non-chunk message).
 
-    ``broadcast=False``: the initiating tab already froze its streaming
-    message when it pushed the optimistic bubble, and other tabs freeze on
-    the ``steer_push`` echo (appendSlotMessage finalize-on-steer). A
-    chat_segment broadcast here could instead finalize a NEWER post-steer
-    streaming message that raced ahead on the initiating tab.
+    ``broadcast=False``: a steer's tabs freeze their streaming message at the
+    ``steer_push`` echo after this cut unless it says ``held``; a crewmate
+    send's tab froze it at its bubble.
 
     Sync on purpose — the handler and this turn share the event loop, so
     the flush cannot interleave with chunk processing.
@@ -612,15 +612,16 @@ def _steer_segment_cut(turn, *, interrupted: bool = True, steer: bool = False) -
     persist as two rows and neither would parse. The cut is held
     (``_hold_steer_cut``) and paid by ``_pay_held_steer_cut`` once the
     construct closes, or by the turn-end flush. The steer's row lands now and
-    that flush moves it below the reply; the clients keep the open message
-    live above the bubble. Other callers cut at once: a responsive cancel
-    reads the cut text into its recovery rows next.
+    that flush moves it below the reply; ``steer_push`` carries ``held`` so
+    the clients keep the open message live above the bubble. Other callers
+    cut at once: a responsive cancel reads the cut text into its recovery
+    rows next.
     """
     slot = turn.slot
     state = turn.state
     if steer and open_construct_at_end(turn.assistant_text):
         _hold_steer_cut(turn)
-        return
+        return True
     # Drop the wire redactor's withheld tail instead of emitting it: a
     # chat_chunk broadcast here would arrive AFTER the clients froze their
     # streaming message at the steer boundary, opening a phantom streaming
@@ -662,6 +663,7 @@ def _steer_segment_cut(turn, *, interrupted: bool = True, steer: bool = False) -
     # The flush consumes the raw copy; a blank segment does not. This cut saved
     # the segment an earlier cut was deferred over, so the deferral ends here too.
     _reset_segment_text(turn)
+    return False
 
 
 def _hold_steer_cut(turn) -> None:

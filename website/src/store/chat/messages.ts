@@ -11,7 +11,7 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { ensureMsgId, finalizeHeldAboveSteer, finalizeTrailingStreaming, finalizeTrailingStreamingAtSteer, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
+import { ensureMsgId, finalizeStreamingAboveSteer, finalizeTrailingStreaming, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
 import { evictMcpApps } from './mcpApps'
@@ -21,13 +21,11 @@ import { isPendingCoordinatorApproval } from './coordinatorApprovals'
 
 export const messageReducers = {
   appendMessage(state: ChatState, action: PayloadAction<ChatMessage>) {
-    // Finalize-on-steer: a mid-turn steer bubble (ChatPage steer(), meta.steer)
-    // must freeze the live streaming message BEFORE it is pushed, or the
-    // chunk reducer keeps appending the rest of the segment into the stranded
-    // streaming message ABOVE the bubble (stuck streaming marker at the steer
-    // point). The backend cuts the segment at the same boundary (see
-    // _run_chat's steer segment cut), so the frozen order matches the
-    // persisted transcript and the chat_done refresh doesn't reorder it.
+    // An optimistic steer bubble (ChatPage steer(), meta.steer) freezes
+    // nothing: the streaming message above it keeps growing until the
+    // `steer_push` echo, because the gateway cuts the segment when it handles
+    // the steer, not when the bubble is drawn, and it may hold the cut inside
+    // an open construct. The echo says which (appendSlotMessage).
     const m = action.payload
     // Retiring the slot's stateless question card on this OPTIMISTIC append
     // is deliberately NOT done here: the send can still fail (offline, 5xx),
@@ -35,7 +33,6 @@ export const messageReducers = {
     // when the user row actually lands and announces it with
     // `question_card_resolved`, which every window — this one included —
     // applies through resolveQuestionCard.
-    if (m.role === 'user' && m.meta?.steer) finalizeTrailingStreamingAtSteer(state.messages)
     // Non-steer user bubbles carry a `sendId` in meta (set by ChatPage at
     // send time) that serves as both the optimistic marker and the correlation
     // ID for reconciliation. The `optimistic` flag is kept as a simple boolean
@@ -48,8 +45,8 @@ export const messageReducers = {
   /** Optimistically append a message to a specific slot's store — global
    *  `messages` when it's the active slot, else `slotMessages[slot]`. Lets a
    *  grid pane show a just-sent user message immediately in the right place. */
-  appendSlotMessage(state: ChatState, action: PayloadAction<{ slot: string; message: ChatMessage }>) {
-    const { slot, message } = action.payload
+  appendSlotMessage(state: ChatState, action: PayloadAction<{ slot: string; message: ChatMessage; held?: boolean }>) {
+    const { slot, message, held } = action.payload
     if (isUnsafeKey(slot)) return
     // Same reasoning as appendMessage: no card retirement on an optimistic
     // append — the server announces the retirement once the user row lands.
@@ -123,25 +120,23 @@ export const messageReducers = {
         if (message.ts) bubble.ts = message.ts
         bubble.meta = { ...(bubble.meta || {}), ...(message.meta || {}) }
         delete (bubble.meta as Record<string, unknown>).optimistic
-        if (bubble.meta?.steer) finalizeHeldAboveSteer(msgs, bubble)
+        // The gateway cut the segment as it handled this steer, so the
+        // streaming message above the bubble ends here, unless the echo says
+        // the cut is held: then the `chat_segment` that pays it freezes it.
+        if (bubble.meta?.steer && !held) finalizeStreamingAboveSteer(msgs, bubble)
         return
       }
       // No optimistic bubble to reconcile — this tab did not initiate the
       // steer (another tab / a scene-interaction steer). Finalize-on-steer
-      // before pushing, same as appendMessage: inserting the bubble below a
-      // live streaming message strands the streaming marker above it. Only
-      // done on the insert path — after a reconcile a NEW post-steer
-      // streaming message may already be live below the bubble, and freezing
-      // it here would wrongly finalize the in-flight stream.
-      finalizeTrailingStreamingAtSteer(msgs)
+      // before pushing: inserting the bubble below a live streaming message
+      // strands the streaming marker above it. A held cut leaves the message
+      // live above the bubble, as on the initiating tab.
+      if (!held) finalizeTrailingStreaming(msgs)
     }
-    // Optimistic steer bubble from a pane-scoped composer: same freeze as the
-    // appendMessage (active-slot) path.
-    // A waiting send is cut at once by the gateway whatever the text holds,
-    // so only a steer keeps an open construct streaming above its bubble.
-    if (message.role === 'user' && message.meta?.steer && message.meta?.optimistic) {
-      finalizeTrailingStreamingAtSteer(msgs)
-    } else if (message.role === 'user' && message.meta?.responsiveSend) {
+    // An optimistic steer bubble from a pane-scoped composer freezes nothing,
+    // as on the appendMessage (active-slot) path: its echo does. A waiting
+    // send is cut by the gateway at once, never held, so it freezes now.
+    if (message.role === 'user' && message.meta?.responsiveSend) {
       finalizeTrailingStreaming(msgs)
     }
     // Mark non-steer user bubbles as optimistic so the sseChatMessage

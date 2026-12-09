@@ -4,7 +4,6 @@
  *  chunk-seq floor a snapshot vouches for, and the bounded-page identity rules
  *  every slot-detail reducer cuts and merges by. Nothing here touches chat
  *  state; callers pass the arrays in. */
-import { endsInOpenConstruct } from '../../lib/openConstruct'
 import type { ChatMessage } from '../../types'
 import { isStopEvent } from '../../lib/stopEvent'
 import { jsonEqual } from '../../utils/structuralEqual'
@@ -610,30 +609,16 @@ export const finalizeTrailingStreaming = (msgs: ChatMessage[]) => {
   }
 }
 
-/** Finalize-on-steer: freeze the trailing streaming message at a steer
- *  bubble, unless it ends inside an open widget, fence or options marker.
- *  The gateway holds its steer cut there too (`_hold_steer_cut`), so the
- *  message stays live above the bubble and the chunk reducer, which appends to
- *  the last `streaming` row, keeps growing it until the gateway's
- *  `chat_segment` freezes it once the construct has closed. */
-export const finalizeTrailingStreamingAtSteer = (msgs: ChatMessage[]) => {
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    if (msgs[i].role === 'streaming') {
-      if (!endsInOpenConstruct(msgs[i].content)) finalizeStreamingAt(msgs, i)
-      break
-    }
-  }
-}
-
 /** At the steer echo that reconciles this tab's optimistic `bubble`: freeze
- *  the streaming message held above it once its construct has closed. The
- *  echo follows the gateway's cut, and a construct closed by then was cut at
- *  once with no `chat_segment`, so nothing else would freeze it. A streaming
- *  message below the bubble is a newer segment and stays live. */
-export const finalizeHeldAboveSteer = (msgs: ChatMessage[], bubble: ChatMessage) => {
+ *  the streaming message above it, where the gateway cut the segment. The
+ *  caller skips this when the echo says the cut is held: the message then
+ *  stays live, and the chunk reducer, which appends to the last `streaming`
+ *  row, keeps growing it until the `chat_segment` that pays the cut. A
+ *  streaming message below the bubble is a newer segment and stays live. */
+export const finalizeStreamingAboveSteer = (msgs: ChatMessage[], bubble: ChatMessage) => {
   for (let i = msgs.indexOf(bubble) - 1; i >= 0; i--) {
     if (msgs[i].role === 'streaming') {
-      if (!endsInOpenConstruct(msgs[i].content)) finalizeStreamingAt(msgs, i)
+      finalizeStreamingAt(msgs, i)
       return
     }
   }

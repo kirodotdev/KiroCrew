@@ -774,7 +774,7 @@ class _ChatSlot:
     _compaction_failed_retries: int
     _compaction_fail_streak: int
     _compaction_fail_cooldown_until: float
-    _steer_segment_cut: Callable[[], None] | None
+    _steer_segment_cut: Callable[..., bool] | None
     _compact_command_turn: bool
     _owed_segment_cut: Callable[[], None] | None
     _steer_hold_after: tuple[dict[str, Any] | None] | None

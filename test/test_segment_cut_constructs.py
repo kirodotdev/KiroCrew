@@ -343,6 +343,40 @@ class TestSteerCut:
         assert any(text.endswith("after one after two") for text in persisted), persisted
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("head", "held"),
+        [
+            (_WIDGET_HEAD, True),
+            ("here:\n~~~python\nprint(1)\n", True),
+            ("1. Run:\n   ```bash\n   pip install x\n", True),
+            ("Before the steer.", False),
+        ],
+        ids=["widget", "tilde-fence", "indented-fence", "prose"],
+    )
+    async def test_the_cut_reports_whether_it_held(self, head, held):
+        # The steer handler forwards this to the clients on `steer_push`, so they
+        # follow the gateway's own construct reading, fence forms included.
+        seen: list[object] = []
+
+        def _steer(ctx) -> None:
+            asyncio.get_running_loop().call_soon(
+                lambda: seen.append(ctx.slot._steer_segment_cut(steer=True))
+            )
+
+        await run_turn(
+            TurnScript(
+                events=[
+                    AcpEvent(kind=EVENT_TEXT_CHUNK, text=head),
+                    Do(_steer),
+                    Wait(1),
+                    AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+                ]
+            )
+        )
+
+        assert seen == [held]
+
+    @pytest.mark.asyncio
     async def test_a_steer_after_plain_prose_still_cuts_at_once(self):
         record = await run_turn(
             TurnScript(
