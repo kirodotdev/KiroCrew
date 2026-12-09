@@ -21,11 +21,20 @@ directory is the license text, and the same text is reproduced under
 
 The macOS computer-use feature's optional background-window click path
 (src/kiro_crew/computer_use/macos_skylight.py) uses undocumented macOS
-window-server interfaces. The symbol declarations and the event-field
-recipe are derived from prior MIT-licensed open-source projects that
-reverse-engineered that path. No third-party code is copied; the
-implementation is independent, and the module is isolated so the
-dependency is auditable in one place.
+window-server interfaces. Its symbol declarations and event-field recipe
+follow prior art published under the MIT License: the background click
+recipe and the target-only activation record of Cua Driver by Cua AI, Inc.
+(https://github.com/trycua/cua, Copyright (c) 2025 Cua AI, Inc.), as also
+published by open-codex-computer-use
+(https://github.com/iFurySt/open-codex-computer-use, Copyright (c) 2026
+Leo), and the focus-without-raise event record of yabai
+(https://github.com/koekeishiya/yabai, Copyright (c) 2019 Åsmund Vikane).
+The Cursor Motion path model (src/kiro_crew/computer_use/cursor_motion.py)
+follows the cursor curve of open-codex-computer-use. These are designs we
+follow. No third-party code is copied; the implementation is independent,
+the click path's module is isolated so the private dependency is auditable
+in one place, and the three MIT notices are reproduced under "Ported rule
+sets" in THIRD-PARTY-NOTICES.
 
 The shell-command classifier behind the chat transcript's tool-call titles
 (website/src/utils/shellCommandParse.ts and its Python mirror,
@@ -61,7 +70,10 @@ backend installs into it. THIRD-PARTY-NOTICES.txt at the root of each bundled
 backend lists every one of them with the license files that ship with it, or
 with its license text when its package ships none, and the native libraries
 the runtime links into its own modules (such as OpenSSL and SQLite) with
-their license texts, unless the runtime's own LICENSE.txt carries them.
+their license texts, unless the runtime's own LICENSE.txt carries them. It
+also carries the texts of the code from other projects that Python's license
+documentation and software bill of materials list as part of the runtime,
+and of the code from other projects its Tcl/Tk libraries compile in.
 
 Desktop releases and the per-platform Python wheels also carry the KAS
 engine with the Node.js runtime it runs on and the npm packages it uses.

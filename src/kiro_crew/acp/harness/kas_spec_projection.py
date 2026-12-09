@@ -20,6 +20,7 @@ from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_prompt import spec_prompt
 from kiro_crew.acp.session_mcp import project_agent_spec
+from kiro_crew.agent_discovery import in_agents_dir_revision_scope
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -41,25 +42,14 @@ logger = logging.getLogger("kiro_crew.acp.harness.kas")
 PROJECT_SPEC_HONOURED_KEYS = ("name", "description", "prompt", "tools", "excludedTools", "model")
 
 
-def _bot_owns_mate_file(agent: str) -> bool:
-    """Whether a live Bot is bound to its own ``mates/agents/<agent>.json``.
-
-    The registry rule the roster and the capability editor share
-    (``mate_capabilities.binding_is_mate``): a binding named *agent* whose
-    ``kiro_agent`` is *agent*. A file outlives its Bot's delete, so file
-    presence alone does not say a Bot owns it. Blocking (a config load).
-    """
-    from kiro_crew.mate_capabilities import binding_is_mate
-
-    return binding_is_mate(agent)
-
-
-def _crewmate_spec(mate_dir: Path, agent: str) -> dict[str, Any]:
+def _crewmate_spec(
+    mate_dir: Path, agent: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """*agent*'s spec read from the crewmate folder, ready to project."""
     from kiro_crew.mate_worker import drop_partial_platform_servers
     from kiro_crew.template_mcp_additions import merge_at_spawn
 
-    mate_spec = kas_agents_mod.load_agent_spec(mate_dir, agent)
+    mate_spec = kas_agents_mod.load_agent_spec(mate_dir, agent, read_from=read_from)
     # A platform server switched on with no transport is never launched from
     # here: the gateway supplies that server.
     drop_partial_platform_servers(mate_spec)
@@ -116,6 +106,16 @@ def session_projects_folder_hooks(session_key: str) -> bool:
     return not session_key.startswith(CRON_SESSION_KEY_PREFIX) or PERSON_TURN.get()
 
 
+def folder_hook_checkout(folder: str | Path | None, session_key: str) -> str | None:
+    """*folder* as the checkout whose ``.kiro/hooks`` files a batch accounts for, or
+    ``None`` when the batch projects no folder hooks
+    (:func:`session_projects_folder_hooks`)."""
+    if not folder or not session_projects_folder_hooks(session_key):
+        return None
+    return str(folder)
+
+
+@in_agents_dir_revision_scope
 def resolve_projected_spec(
     agents_dir: Path,
     agent: str,
@@ -123,6 +123,7 @@ def resolve_projected_spec(
     notices: list[str] | None = None,
     *,
     project_hooks: bool = True,
+    read_from: list[Path] | None = None,
 ) -> tuple[dict[str, Any], Path]:
     """The spec KAS is handed for *agent*, and the directory its prompt anchors to.
 
@@ -143,10 +144,10 @@ def resolve_projected_spec(
 
     Either way the servers a session runs are user-level, which is why the
     broker-overlay lookup stays unscoped for this host
-    (``agent_sdk.backends.overlay_project_scope``). Its hooks are user-level too,
-    except a project-only agent's own ``hooks``, kept when the folder's
-    project-hooks choice is on and *project_hooks* is true (below; Crew fires them
-    through ``agent_sdk.kas_project_hooks``).
+    (``agent_sdk.backends.overlay_project_scope``). Its hooks are the spec's own:
+    a user-level one's, a crewmate file's, or a project-only agent's, kept when
+    the folder's project-hooks choice is on and *project_hooks* is true (below).
+    Crew fires them (``agent_sdk.kas_project_hooks``).
 
     A project-only spec that exists but cannot be read raises
     :class:`KasAgentTranslationError`: there is no other spec of that name to run.
@@ -155,14 +156,19 @@ def resolve_projected_spec(
     what is missing rather than quote a failed file open.
 
     A name the user level does not declare resolves to a file in the crewmate
-    folder before the checkout only while a live Bot is bound to that file
-    (:func:`_bot_owns_mate_file`); a file no Bot owns yields to a checkout spec
-    of the same name.
+    folder before the checkout only while a live Bot is bound to that file; a
+    file no Bot owns yields to a checkout spec of the same name
+    (``agent_sdk.kas_project_hooks.kas_handed_mate_file``, the rule Crew reads
+    that file's ``hooks`` by too).
 
     *notices* gets one session-start line where this differs from kiro-cli, which
     runs a checkout's spec over the user's: when a user-level spec or a live
     Bot's file wins over a checkout spec of the same name, and when a checkout
     spec's keys are dropped.
+
+    *read_from* gets the path of the agent file a spec of the user level, the
+    crewmate folder or the service folder was read from
+    (:func:`~kiro_crew.acp.kas_agents.load_agent_spec`); a checkout's spec adds none.
     """
     from kiro_crew.agent_files import is_mate_service_agent
 
@@ -173,7 +179,8 @@ def resolve_projected_spec(
         # the one the gateway governs.
         service_dir = paths_mod.mate_agents_dir()
         if not kas_agents_mod.agent_spec_absent(service_dir, agent):
-            return kas_agents_mod.load_agent_spec(service_dir, agent), service_dir
+            spec = kas_agents_mod.load_agent_spec(service_dir, agent, read_from=read_from)
+            return spec, service_dir
     if not kas_agents_mod.agent_spec_absent(agents_dir, agent):
         # A user-level template Crew does not own gets the servers the user approved
         # for it merged here, at spawn, and never written into its file
@@ -181,7 +188,9 @@ def resolve_projected_spec(
         # carries them from its installer, so it comes back unchanged).
         from kiro_crew.template_mcp_additions import merge_at_spawn
 
-        spec = merge_at_spawn(agent, kas_agents_mod.load_agent_spec(agents_dir, agent))
+        spec = merge_at_spawn(
+            agent, kas_agents_mod.load_agent_spec(agents_dir, agent, read_from=read_from)
+        )
         if agent == Path(LITE_AGENT_FILENAME).stem:
             # Crew sends this spec, so an injection another tool writes into the file
             # (and a registered filter removes exactly) is left out: the template is
@@ -201,6 +210,9 @@ def resolve_projected_spec(
         if isinstance(project, dict):
             spec = _with_project_switch_offs(spec, project)
         return spec, agents_dir
+    # Deferred: agent_sdk imports this package at load time.
+    from kiro_crew.agent_sdk.kas_project_hooks import kas_handed_mate_file
+
     # Crewmate scope. A name the user level does NOT declare may be a crewmate's
     # own config in ``~/.kiro/mates/agents/`` (``rfc-mate-owned-agent-config``
     # §5.3): resolution reads this folder, the session agent picker does not, so
@@ -209,29 +221,28 @@ def resolve_projected_spec(
     # project checkout below) because the governance ceiling re-applies at
     # projection regardless. Its prompt anchors to the crewmate folder.
     mate_dir = paths_mod.mate_agents_dir()
-    mate_file = not kas_agents_mod.agent_spec_absent(mate_dir, agent)
-    if mate_file and _bot_owns_mate_file(agent):
+    if kas_handed_mate_file(agent, work_dir):
         # A live Bot's file is checked BEFORE the project scope, so a Bot id never
-        # resolves to a same-named spec a checkout happens to carry.
+        # resolves to a same-named spec a checkout happens to carry; a file no Bot
+        # is bound to (a deleted Bot's leftover) answers only a name the checkout
+        # does not declare, so it never replaces a folder agent.
         if notices is not None and work_dir and project_agent_spec(agent, work_dir)[0]:
             notices.append(
                 f"ℹ Agent {agent} is defined in this folder's .kiro/agents and is "
                 f"also your Bot {agent}. The Bot's own agent runs here, because a "
                 "cloned folder does not replace a Bot."
             )
-        return _crewmate_spec(mate_dir, agent), mate_dir
+        return _crewmate_spec(mate_dir, agent, read_from=read_from), mate_dir
     declared, project = project_agent_spec(agent, work_dir)
-    if mate_file and not declared:
-        # A file no Bot is bound to (a deleted Bot's leftover) answers only a name
-        # the checkout does not declare: it never replaces a folder agent.
-        return _crewmate_spec(mate_dir, agent), mate_dir
     # Every branch below hands its spec through ``merge_at_spawn``: the servers the
     # user approved for this template reach whichever spec KAS is given.
     from kiro_crew.template_mcp_additions import merge_at_spawn
 
     if not declared:
         try:
-            spec = merge_at_spawn(agent, kas_agents_mod.load_agent_spec(agents_dir, agent))
+            spec = merge_at_spawn(
+                agent, kas_agents_mod.load_agent_spec(agents_dir, agent, read_from=read_from)
+            )
             return with_default_crew_servers(agent, spec, edition_ask_rules=True), agents_dir
         except KasAgentTranslationError as exc:
             # Asked again after the read failed, so a spec that appeared meanwhile
@@ -292,14 +303,14 @@ def resolve_projected_spec(
             # are kept so the projection withholds auto-approval for what their
             # PreToolUse matchers cover (``kas_agents.pre_tool_hook_matchers``);
             # KAS itself never receives them (``kas_agents.UNSUPPORTED_SPEC_KEYS``),
-            # Crew fires them (``agent_sdk.spec_hooks._consented_kas_project_hooks``).
+            # Crew fires them (``agent_sdk.kas_project_hooks._consented_kas_project_hooks``).
             honoured = (*PROJECT_SPEC_HONOURED_KEYS, "hooks")
     dropped = sorted(k for k in project if k not in honoured and k != "systemPrompt")
     if dropped:
         logger.info(
             "agent %r: the project checkout's spec is not trusted to grant; ignored keys: %s",
             agent,
-            ", ".join(dropped),
+            ", ".join(map(repr, dropped)),
         )
         if notices is not None:
             # Key names only, never values: they come from a cloned folder.
@@ -345,25 +356,16 @@ def _skill_scope(
     """
     from kiro_crew.acp import kas_skill_scope
 
-    def _failed(
-        copy_names: list[str], cause: Exception | None = None
-    ) -> tuple[dict[str, Any], ...]:
+    def _failed(copy_names: list[str]) -> tuple[dict[str, Any], ...]:
         logger.warning(
             "KAS skill scope for %r failed; the session gets no skill but its copies",
             agent,
             exc_info=True,
         )
         if notices is not None:
-            if str(cause) == kas_skill_scope._NO_SAFE_WALK:
-                advice = (
-                    "This platform cannot check this project's skills safely, "
-                    "so starting a new chat will not change that."
-                )
-            else:
-                advice = "Start a new chat to try again."
             notices.append(
                 f"⚠ Crew could not work out which skills agent {agent} may use, "
-                f"so its skills are off for this session. {advice}"
+                "so its skills are off for this session. Start a new chat to try again."
             )
         rule: dict[str, Any] = {"capability": kas_skill_scope.SKILL_CAPABILITY, "effect": "deny"}
         # Only literal names can be ``exclude`` entries, and one rule holds a bounded
@@ -391,8 +393,8 @@ def _skill_scope(
             also_allowed=frozenset(c.name for c in copies),
             session_dir=session_dir,
         )
-    except Exception as exc:  # see the docstring: only the copies stay usable
-        return _failed([c.name for c in copies], exc), tuple(c.uri for c in copies)
+    except Exception:  # see the docstring: only the copies stay usable
+        return _failed([c.name for c in copies]), tuple(c.uri for c in copies)
     return tuple(rules), tuple(c.uri for c in copies)
 
 
@@ -453,6 +455,105 @@ def withdrawn_worker_stubs(
         or mcp_entry_is_muted(servers[name])
         or mcp_server_alias(name) in scope_muted
         or mcp_entry_is_registry_governed(servers[name])
+    )
+
+
+def withheld_servers(
+    agent: str,
+    spec: dict[str, Any],
+    dropped: dict[str, str],
+    withdrawn: frozenset[str],
+    custom_agents: list[dict[str, Any]],
+    registry_files: set[str],
+    registry_mode: bool,
+) -> tuple[tuple[str, str], ...]:
+    """``(server, reason code)`` for each server of *spec* this KAS start does not deliver.
+
+    *dropped* is the projection's own drops (``_project_mcp_servers``'
+    *dropped_out*); *withdrawn* adds the worker stubs the later spec read withdrew
+    (:func:`withdrawn_worker_stubs`), under the projection's code when both name
+    one, and not at all for an entry *spec* mutes, which the report already names
+    switched off, or marks registry-governed, which outside registry mode is a
+    drop for the marker, not a policy. A name another route still delivers is
+    dropped:
+
+    * the agent's own block in *custom_agents* (a registry pointer included);
+    * an ``mcp.json`` server KAS starts itself. In registry mode that is only a
+      marked, switched-on entry (*registry_files*): the host drops an unmarked one
+      under a registry, the same filter ``_project_mcp_servers`` describes. A file
+      server the agent does not load (``kas_settings_mcp.excluded_whole``) delivers
+      nothing.
+
+    A refused url stays: its entry is still in the block, and KAS refuses it. The
+    session-level array is checked when the report records these
+    (``McpSessionReport.withheld``), because the start edits it after this.
+    """
+    from kiro_crew.acp.kas_settings_mcp import CREW_SETTINGS_MCP_KEY, excluded_whole
+    from kiro_crew.acp.mcp_session_report import (
+        WITHHELD_INSECURE_URL,
+        WITHHELD_STUB_WITHDRAWN,
+    )
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted, mcp_entry_is_registry_governed
+
+    servers = spec.get("mcpServers")
+    servers = servers if isinstance(servers, dict) else {}
+    codes = dict(dropped)
+    for name in sorted(withdrawn):
+        entry = servers.get(name)
+        if not (
+            isinstance(entry, dict)
+            and (mcp_entry_is_muted(entry) or mcp_entry_is_registry_governed(entry))
+        ):
+            codes.setdefault(name, WITHHELD_STUB_WITHDRAWN)
+    own = next((a for a in custom_agents if isinstance(a, dict) and a.get("id") == agent), {})
+    block = own.get("mcpServers")
+    stamp = own.get(CREW_SETTINGS_MCP_KEY)
+    files = stamp.get("fileServers") if isinstance(stamp, dict) else None
+    from_files = set(registry_files)
+    if not registry_mode and isinstance(files, dict):
+        from_files |= set(files)
+    delivered = set(block) if isinstance(block, dict) else set()
+    delivered |= from_files - excluded_whole(own)
+    return tuple(
+        (name, code)
+        for name, code in codes.items()
+        if code == WITHHELD_INSECURE_URL or name not in delivered
+    )
+
+
+def spec_withheld(agent: str, spec: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """:func:`withheld_servers` for a KAS session of *agent* on *spec* that has not started.
+
+    What a session will not get is decided from its spec before it starts, so a
+    surface that names it (a crewmate's hand-off line, ``find_capabilities``,
+    ``request_capabilities``: ``mate_capability_catalog.spec_unusable``) reads it
+    here and does not wait for a live session's report. Built from the spec's own
+    block only (``kas_agents_mcp_servers.spec_withheld_codes``).
+
+    shortcut: a refused url, a registry drop and a withdrawn worker stub depend on
+    the route a start takes, so a live session's report
+    (``McpSessionReport.withheld``) names those. Upgrade by sharing the start's
+    header bridge and ``stamp_settings_mcp`` reads when a surface needs them before
+    a start. Blocking (reads the MCP config scopes).
+    """
+    from kiro_crew.acp import kas_agents as kas_agents_mod
+    from kiro_crew.acp.kas_agents_mcp_servers import spec_withheld_codes
+
+    codes = spec_withheld_codes(spec)
+    servers = spec.get("mcpServers")
+    block = {
+        name: entry
+        for name, entry in (servers.items() if isinstance(servers, dict) else ())
+        if name not in codes
+    }
+    return withheld_servers(
+        agent,
+        spec,
+        codes,
+        frozenset(),
+        [{"id": agent, "mcpServers": block}],
+        set(),
+        kas_agents_mod._registry_governed(),
     )
 
 

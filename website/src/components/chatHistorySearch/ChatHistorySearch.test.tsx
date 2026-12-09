@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { renderWithProviders } from '../../test/helpers'
@@ -30,6 +30,8 @@ vi.mock('../../api/client', async (importOriginal) => {
   }
 })
 
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromOpenMenu } from '../chat-input/escapeOwners'
 import { fmtDate } from '../../i18n/format'
 import { installHighlightApiStub, registeredRanges } from '../../test/highlightApiStub'
 import { SEARCH_HL_MATCH } from '../../utils/domHighlight'
@@ -108,6 +110,19 @@ describe('ChatHistorySearch', () => {
     expect(screen.queryByText('Searched back to the first message')).toBeNull()
     expect(screen.getByRole('tab', { name: 'All', selected: true })).toBeInTheDocument()
     expect(mocks.chatHistorySearch).toHaveBeenCalledWith('chat-7', expect.objectContaining({ q: 'plum' }), expect.anything())
+  })
+
+  it('draws the spans the gateway sent, not the words that were typed', async () => {
+    mocks.chatHistorySearch.mockResolvedValue({
+      hits: [{ index: 3, role: 'user', ts: '2026-11-18T09:00:00Z', mid: 'm-3', snippet: 'git push --force to main', marks: [[9, 16]] }],
+      next_before: null,
+      total: 5,
+    })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: '--force' } })
+
+    const [option] = await screen.findAllByRole('option')
+    expect([...option.querySelectorAll('.text-accent.font-medium')].map(n => n.textContent)).toEqual(['--force'])
   })
 
   it('lists one type from its entry, under that tab', async () => {
@@ -563,6 +578,30 @@ describe('ChatHistorySearch', () => {
     expect(onClose).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on an Escape pressed on another control while a layer above yields it to the panel (#25202)', () => {
+    // A redaction card or the session control popover: it yields a press from
+    // inside an Escape owner, which ends the stack walk before the find's layer.
+    const above = vi.fn((e: KeyboardEvent) => (escapeFromOpenMenu(e) ? 'yield' as const : 'pass' as const))
+    const layer = renderHook(() => useEscapeLayer(true, above, ESCAPE_PRIORITY.flyout))
+    const { onClose } = open()
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false)
+    expect(above).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Images' }), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(2)
+    layer.unmount()
+  })
+
+  it('leaves an Escape that a control inside the panel claimed', () => {
+    const { onClose } = open()
+    const images = screen.getByRole('button', { name: 'Images' })
+    images.addEventListener('keydown', e => e.preventDefault())
+    fireEvent.keyDown(images, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('consumes a plain Escape so the browser and the host do not act on it too', () => {

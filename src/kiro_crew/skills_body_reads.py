@@ -25,6 +25,7 @@ from typing import NamedTuple
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
 from kiro_crew.bounded_read import bounded_read
+from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
@@ -225,11 +226,6 @@ _SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "vi
 #: read-KIND but return matches and names, not bodies, so they are excluded for
 #: the same reason ``grep`` is above.
 _CONTENT_READ_TOOLS = frozenset({"fs_read", "read", "read_file", "readFile"})
-
-#: Splits a shell command into independently-invoked segments, so the verb that
-#: applies to a given path is the one that precedes it in ITS segment — without
-#: this, ``cat a.txt && rm x/SKILL.md`` would read as a ``cat`` of the skill.
-_SHELL_SEGMENT_RE = re.compile(r"(?:\|\||&&|[;|&\n]|\$\(|`)")
 
 
 def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
@@ -728,7 +724,10 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) ->
             unit="ms",
             attrs=attrs,
         )
-        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": skill_label(skill)})
+        label = skill_label(skill)
+        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": label})
+        if hit and label == "custom":
+            record_feature("skill_custom")
     except Exception:  # never let telemetry break skill loading
         pass
 

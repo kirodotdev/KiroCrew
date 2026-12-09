@@ -52,6 +52,10 @@ components:
             entitlement:
               type: string
               description: 'Only on entitlement_required: the missing entitlement, for example memory.read.'
+            response_id:
+              type: string
+              description: 'Only on idempotency_key_in_use from POST /v1/responses, once the first request''s turn
+                can be read back: its id. Amendment, 2026-12-03, proposed.'
             retry_after:
               type: integer
               minimum: 0
@@ -122,7 +126,11 @@ components:
       - resync_required
       - payload_too_large
       - capability_unavailable
+      - entitlement_not_requested
+      - entitlement_not_held
       - idempotency_key_reused
+      - idempotency_key_in_use
+      - idempotency_result_gone
       - rate_limited
       - concurrency_limit
       - quota_exhausted
@@ -429,7 +437,7 @@ components:
           - assistant
           - developer
           - system
-          description: 'Proposed amendment, 2026-11-25, waiting for a maintainer''s sign-off: `developer` and `system`,
+          description: 'Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`,
             the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list
             such an item.'
         status:
@@ -634,8 +642,8 @@ components:
       description: 'Retention: stored responses (with the stream events used to resume), the event index, resolved
         approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days`
         in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the
-        retention period GET returns 404 not_found. Proposed amendment, 2026-11-25, waiting for a maintainer''s
-        sign-off: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.'
+        retention period GET returns 404 not_found. Amendment, 2026-11-25, accepted by a maintainer on
+        2026-12-02: the `crew_api.retention_days` setting is not built yet; a response is kept 30 days.'
     ResponseStreamEvent:
       type: object
       required:
@@ -1008,6 +1016,7 @@ components:
           type: string
           enum:
           - conversation.created
+          - conversation.deleted
           - conversation.updated
           - turn.started
           - message.created
@@ -1049,6 +1058,13 @@ components:
                 - 'null'
               model:
                 type: string
+        conversation.deleted:
+          stream: instance stream
+          description: Sent when a conversation is deleted, with the conversation's id as `conversation`; proposed
+            in the instance stream amendments, 2026-12-04.
+          data:
+            type: object
+            properties: {}
         conversation.updated:
           stream: instance stream
           data:
@@ -1182,7 +1198,8 @@ components:
                 - cancelled
                 - incomplete
         grant.revoked:
-          stream: instance stream, only to the revoked grant
+          stream: instance stream, only to the revoked grant and to the owner (proposed in the instance stream
+            amendments, 2026-12-04)
           data:
             type: object
             properties:
@@ -1320,7 +1337,7 @@ components:
               type: string
         answerable_by_you:
           type: boolean
-          description: 'Proposed amendment, 2026-12-01, waiting for a maintainer''s sign-off: whether the caller,
+          description: 'Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: whether the caller,
             as the person or app this credential stands for, can answer this approval now, through any route.
             For the owner it is true while the approval is pending; the owner answers through POST
             /v1/crew/owner/approvals/{approval_id}/decision.'
@@ -1460,6 +1477,126 @@ components:
             is not online and runs it when it is back. started and queued mean the same as in the App SDK''s wake.'
         usage:
           $ref: '#/components/schemas/BotWakeUsage'
+    ChatSummary:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - object
+      - instance
+      - title
+      - model
+      - parent_id
+      - conductor
+      - created_at
+      - last_turn_at
+      - last_activity_at
+      - status
+      - last_speaker
+      description: 'One of the user''s chats, metadata only: never a message, a preview, an option, a tool''s
+        label or input, a path or a file (amendment, 2026-12-06, proposed).'
+      properties:
+        id:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
+            to the gateway's own key for the chat, and no route outside the chat list accepts it.
+        object:
+          const: chat
+        instance:
+          type: string
+          description: The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances.
+        title:
+          type:
+          - string
+          - 'null'
+          maxLength: 80
+          description: Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a
+            path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with
+            no title yet.
+        model:
+          type:
+          - string
+          - 'null'
+          description: The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the
+            LLM. Null when the chat runs an agent that list does not hold.
+        parent_id:
+          type:
+          - string
+          - 'null'
+          description: The id of the listed chat that opened this one; null for a top-level chat or a parent this
+            list does not show.
+        conductor:
+          type: boolean
+          description: True on a Crew Mode conductor.
+        created_at:
+          description: The live slot's creation time, including for a hydrated legacy chat; null when that time
+            is unavailable or invalid.
+          oneOf:
+          - $ref: '#/components/schemas/Timestamp'
+          - type: 'null'
+        last_turn_at:
+          oneOf:
+          - $ref: '#/components/schemas/Timestamp'
+          - type: 'null'
+        last_activity_at:
+          oneOf:
+          - $ref: '#/components/schemas/Timestamp'
+          - type: 'null'
+        status:
+          type: string
+          description: 'An open set; a client reads a value it does not know as idle. needs_approval: a tool call
+            waits for the user''s answer. needs_input: the agent asked a question. needs_choice: the agent''s
+            reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the
+            first in this order.'
+          examples:
+          - needs_approval
+          - needs_input
+          - needs_choice
+          - running
+          - idle
+        last_speaker:
+          enum:
+          - user
+          - agent
+          - null
+          description: Who wrote the newest message of the chat's conversation; null before either did.
+    ChatInstance:
+      type: object
+      required:
+      - id
+      - display_name
+      - state
+      properties:
+        id:
+          type: string
+          description: The Kiro Crew's own id, as GET /v1/crew/info answers it.
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: A name the owner knows the Kiro Crew by. Not served yet; always null.
+        state:
+          type: string
+          description: 'An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.'
+    ChatList:
+      description: The filtered list, newest first by default. first_id and last_id name the first and last
+        returned chats, or null for an empty list. Amendment, 2026-12-08, proposed. One page of that list (after,
+        limit); without limit the page runs to the end of the list.
+      allOf:
+      - $ref: '#/components/schemas/ListEnvelope'
+      - type: object
+        required:
+        - instances
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/ChatSummary'
+          instances:
+            type: array
+            items:
+              $ref: '#/components/schemas/ChatInstance'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
@@ -2415,6 +2552,11 @@ components:
               type: array
               items:
                 type: string
+        chat_titles:
+          type:
+          - boolean
+          - 'null'
+          description: Whether this grant's chat rows carry titles; null without chats:list (amendment, 2026-12-06, proposed).
         status:
           enum:
           - active
@@ -2575,9 +2717,27 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns
+      description: 'Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns
         the first result (the same object id) and is neither run again nor charged again; the same key with a different
-        body is 422 idempotency_key_reused.
+        body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner''s keys are
+        apart from every grant''s, and each person''s from every other''s; a key another caller sent is, to this
+        caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once;
+        any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request''s
+        arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn
+        always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered
+        as JSON is a 500 and runs again. (4) The route''s own
+        checks of the caller and of the body run first and answer as without the header. (5) While the first request
+        runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different
+        body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read
+        back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first
+        answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id})
+        is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503
+        instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and
+        its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429
+        rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs
+        keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses
+        answered as JSON whose caller''s connection drops is stopped and answered 500; it is not kept, and a retry
+        with the same key runs a new turn. Tool calls the stopped turn made are not undone.'
       schema:
         type: string
         minLength: 1
@@ -2939,7 +3099,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     NotFound:
-      description: '404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests.'
+      description: '404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries
+        X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -2972,6 +3133,16 @@ components:
                   type: not_found_error
                   code: model_not_found
                   message: The caller cannot use this agent.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+            idempotency_result_gone:
+              summary: 'Amendment, 2026-12-03, proposed: the first result of this Idempotency-Key is no longer kept; it
+                is not run again.'
+              value:
+                error:
+                  type: not_found_error
+                  code: idempotency_result_gone
+                  message: The first result of this Idempotency-Key is no longer kept; it is not run again.
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     NotFoundNoQuota:
@@ -3053,8 +3224,8 @@ components:
                   param: null
                   request_id: req_01JBXQ4K7Y2M
     Conflict:
-      description: '409: response_in_progress, approval_already_resolved. Carries X-Crew-Quota-* on delegated-credential
-        requests.'
+      description: '409: response_in_progress, approval_already_resolved, idempotency_key_in_use (amendment, 2026-12-03,
+        proposed). Carries X-Crew-Quota-* on delegated-credential requests.'
       headers:
         X-Request-Id:
           $ref: '#/components/headers/X-Request-Id'
@@ -3092,6 +3263,17 @@ components:
                   final:
                     state: allowed
                     decided_at: 1761822030
+            idempotency_key_in_use:
+              summary: 'Amendment, 2026-12-03, proposed: a request with this Idempotency-Key is still running; retry
+                after it ends.'
+              value:
+                error:
+                  type: conflict_error
+                  code: idempotency_key_in_use
+                  message: A request with this Idempotency-Key is still running; retry after it ends.
+                  param: null
+                  request_id: req_01JBXQ4K7Y2M
+                  response_id: resp_0123456789abcdef0123456789abcdef
     ConflictNoQuota:
       description: '409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota
         headers.'

@@ -2,9 +2,10 @@
 # `scripts/adoption_pin.py verify`: each pinned app repository is cloned at its
 # commit and its codeload archive downloaded, both trees are hashed and compared
 # with the row, and the gateway's own adoption checks, the App Kit seam level and
-# every frozen `deletedCopy` are run again. A row goes stale without its own file
-# changing: a new grant family or seam level in core moves what the tool expects
-# of a row nobody touched. Nothing else runs the tool, so a stale row surfaced
+# every frozen `deletedCopy` are run again; a row with a `deletedCopy` is also held
+# to E3's version check against this checkout's own version. A row goes stale
+# without its own file changing: a new grant family or seam level in core moves
+# what the tool expects of a row nobody touched. Nothing else runs the tool, so a stale row surfaced
 # only when someone re-ran it by hand.
 #
 # ADVISORY. This workflow is in neither of pr-readiness.yml's lists, so a red run
@@ -34,7 +35,10 @@ on:
       - "scripts/adoption_pin.py"
       - "src/kiro_crew/apps/point_grants.py"
       - "src/kiro_crew/apps/backend_sdk/__init__.py"
+      - "src/kiro_crew/apps/audit_sdk.py"
+      - "src/kiro_crew/apps/agent_mcp_policy_entry.py"
       - "src/kiro_crew/apps/app_sdk_level.py"
+      - "src/kiro_crew/apps/version.py"
       - "src/kiro_crew/apps/builtin_adoption_*.py"
       - ".github/workflows/adoption-pin-verify.yml"
   schedule:
@@ -201,7 +205,7 @@ jobs:
               printf '%s\n' "$failing"
               echo '~~~'
               echo ""
-              echo "If the tool refused a row outright, it stopped there, and the rows after that one in name order were not checked on this run."
+              echo "The tool checks every row and does not stop at a failing one, so each failing row has its own line above, unless the verify job ended before the tool finished."
               echo "This issue is closed by the first green run on \`main\`."
               echo ""
               echo "<sub>Filed by \`.github/workflows/adoption-pin-verify.yml\`.</sub>"

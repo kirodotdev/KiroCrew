@@ -11,7 +11,7 @@ The emitter is three parts, and the line between them is where new work goes:
 | Module | Owns | New work that belongs there |
 |---|---|---|
 | `crew_log/emit.py` and its `crew_log/emit_*.py` owners | every `on_*` entry point and what each fact records; the open-handle cache that is the writer's `open_unit` adapter; the child-origin pins; the supersede repair, and the settlement of a job the writer rejected at its ceiling; `reset_caches`, `flush`, `drain_for_shutdown`, `live_turn` and the loss counters as the public surface | a new lifecycle fact, field or emitter, in the owner the table below names |
-| `crew_log/writer.py` | `CrewLogWriter`: the per-unit buffer and its order, retention and backoff, the refusal rule, the memory ceilings, the `write/dropped` loss marker, the inline path, stall reporting and the shutdown drain, all paced by one frozen `WriterLimits`; `WriteJob`, whose named constructors (`append`, `opening`, `follow_on`) select a row of the writer's policy table; the writer lanes that drain different units side by side, one unit per lane at a time; and `WarningBudget`, the one rate-limited failure report the writer and the emitter share, defined in `crew_log/writer_warnings.py` and re-exported here | how an append reaches the file |
+| `crew_log/writer.py` | `CrewLogWriter`: the per-unit buffer and its order, retention and backoff, the refusal rule and the failure given up alone (`crew_log/writer_failures.py`), the memory ceilings, the `write/dropped` loss marker, the inline path, stall reporting and the shutdown drain, all paced by one frozen `WriterLimits` (defined in `crew_log/writer_limits.py` and re-exported here); `WriteJob`, whose named constructors (`append`, `opening`, `follow_on`) select a row of the writer's policy table; the writer lanes that drain different units side by side, one unit per lane at a time; and `WarningBudget`, the one rate-limited failure report the writer and the emitter share, defined in `crew_log/writer_warnings.py` and re-exported here | how an append reaches the file |
 | `crew_log/turn_tracker.py` | `TurnTracker`: each live turn's record (its step and call ordinals, whether its closer is owed), the settle-once tool registry, the attempt counts, the supersede repair's debt, and the never-evict-a-live-turn rule the emitter's own caches are trimmed by | per-turn bookkeeping |
 
 `crew_log/emit.py` is the emitter's import path and patch surface: a `kiro_crew._facade_mirror`
@@ -29,10 +29,11 @@ the child-origin loss counters or `_child_liveness` belongs in `emit_runtime`, b
 | `crew_log/emit_tree.py` | a slot's lineage (`slot_previous_store`, `_durable_previous`, `_candidate_is_same_slot`, `_parent_citation`); the `_record_session_tree_*` folds that advance the in-memory session tree after a commit; the settled signal `_TreeSettle` and `awaiting_commit` |
 | `crew_log/emit_runtime.py` | the installed writer, turn tracker and warning budget and every function that rebinds or reads them: `reset_caches`; the handle cache that is the writer's `open_unit` adapter; `_write`, `_submit`, `_hand_over` and the settlement of a job the writer rejected at its ceiling; the supersede repair; `flush`, `drain_for_shutdown` and the loss counters; `live_turn` and `asking_turn`; the child-origin pins and `child_origin_attempt`; `on_session_closed` |
 | `crew_log/emit_text.py` | `_safe_text` and `safe_work_fields` (redaction), `_clip`, the one-line fit checks, `_append_body_entry`'s `message/chunk` slicing, `_payload_digest` |
-| `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored` |
+| `crew_log/late_writes.py` | where a write of a carried fold (the ledger, the work board, its relay, the crew panel, the dashboard's values, records, refusals, goal and waiting snapshots) lands once its slot may have moved on: the carriers this process committed (`note_carried`), whether a later unit carried one of the writer's folds, the named unit is closed `superseded`, or a later unit's log holds a carry an earlier process wrote, read once per unit per process (`carrier_after`, `_read_carries`), the folds an entry type feeds (`folds_fed_by`), the hand-over of the writer job to the slot's newest unit, and its requeue onto the slot's lane for a unit claimed with no slot key (`hand_to_carrier`), and the ledger job's `Receipt` (the unit and seq the entry landed at); its docstring lists which entry types hand over and which stay in their own unit |
+| `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored`; the slot carry that follows a create (`set_session_key_probe`, `_queue_slot_carry` through `_close_superseded`), its stand-down for a slot holding a session-tree or creation record (`_holds_tree_record`) and its keep of an older unit holding an entry no carry holds (`_uncarried_holders`) |
 | `crew_log/emit_turn.py` | a turn's start and end; messages, request configuration, the composed context, steps, tool calls, approvals, the plan, model selection and compaction; `close_open_tool_calls`; `background/completed` |
 | `crew_log/emit_children.py` | `subagent/*` entries on the dispatching session's log, and `dismiss_child` |
-| `crew_log/emit_surfaces.py` | ledger, radar, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
+| `crew_log/emit_surfaces.py` | ledger, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
 | `crew_log/emit_crew.py` | the crew kind: `on_crew_dispatch` and `on_crew_report` |
 
 Both collaborators are built on first use and never at import, for the boot-path rule
@@ -222,7 +223,7 @@ unset here -- see "Reconnect is not resume" below for what it is for.
 
 | Fact | Site | Data |
 |---|---|---|
-| `session/opened` | after `get_or_create`, on create or re-attach only -- the dashboard runner on every turn, and the Discord and Telegram dispatchers for their OWN sessions (`messaging.dispatch_crew_log.open_turn_crew_log`, before `TurnDriver.run`; a dashboard session resumed into a chat is left to the runner that holds its lineage), and both message cron dispatch sites for a persistent job's session and each sequence step's (the same `open_turn_crew_log`, after the claim and before the prompt; slot = `cron_tab_name` of the key, `cron-<id>` (what a dashboard turn in the job's tab records) or a step's `cron-<id>-<agent>`, and what `session_ledger.canonical_slot` folds a session-less read of the `cron:` key to, so the post-compaction reinjection's snapshot finds the run's ledger; a root, no `previous` and no class; a stateless run, keyed anew on every fire, opens none) | agent, slot key, model, `model_requested` when a tier resolved one, cwd, `resumed`; `previous {sid}` on a CREATE whose slot already wrote a different crew log, resolved in three tiers -- the store the slot last handed to a `session/opened` (recorded on the slot as that edge is spent, and the only source that can name a crew log whose create is still queued to the writer thread), then the slot's own newest unit IN THE STORE (the unit no other unit of that slot cites as `previous`, read off the event loop and keyed by the slot rather than the session key, which is the DURABLE answer a restart has), then `mapped_sid` (in-memory, non-pruning) for a slot with no unit at all; the mapping cannot be higher because a replay-pending allocation holds the prior resumable id there on purpose, which would name a generation behind and leave the crew log between cited by nobody, and inside that window it is not cited -- the log records `previous_undecided` instead, and a store the read proves is the slot's first records `previous_none`, because a silence the announce carries and a silence that is merely the absence of every key demand opposite treatment from a later fold. The window is asked about where a SESSION EXISTS to answer, as the edge is taken, not where the id is read: the marker is an attribute of a live session and the read runs before this turn's session is allocated, so asking there answers "no replay owed" both when none is owed and when there is nobody to ask -- and the second is a cold start, the restart this whole read exists to survive. So the mapped id is latched PROVISIONAL and downgraded to a break at the take; the slot's own record is never provisional, and a latch whose record wins over a mapped id drops the flag with it. `previous_none` is the LOOKER's statement, written only for a caller that passed a determination, and only when the store's answer is COMPLETE -- no unit of the slot at all. A store holding units it could not rank hands the question on WITHOUT a determination, so an empty mapping there is no finding about the slot and the create writes no key, which reads as the legacy silence it is rather than declaring a slot with units to be its own first store; the channel dispatchers' opener takes the same determinations from the store behind its capture (`messaging.dispatch_crew_log.predecessor_edge`); latched on the slot by whichever allocation observes it FIRST -- the eager prefetch maps its own session over the key before the first turn runs, so a turn reading the mapping for itself would answer the successor and write no edge; the latch is write-once and is spent on one entry; the channel dispatchers, which hold no slot record, consume the ALLOCATION's own capture instead (`SessionManager.allocation_predecessor`, read by `SessionAllocationService` inside the registration's critical section from `mapped_sid` -- live id or the `discarded_sid` stash a recycle leaves -- and handed over through `messaging.dispatch_crew_log.predecessor_sid` after the claim), so no read of the mapping around `get_or_create` remains to be staled by a concurrent turn's allocate-and-recycle; recorded only when the named crew log's own header names this slot, read at emit time, so a stale or recycled mapping entry yields no edge; `parent {slot, sid?}` when `session_create` made the session IN THIS GATEWAY PROCESS (`_lineage_minted`) -- the creator's key from the slot's `_created_by`, and the creator's ACP session id FROZEN at mint (`_created_by_sid`) from the live caller handle, present when the caller had a session at that moment. A slot restored from transcript metadata, with no in-process mint witness, writes a `parent` only when the seeded session tree's fold names the same creator as the restored `_created_by` (`_crew_log_inherited_parent`); transcript metadata alone is never promoted to lineage |
+| `session/opened` | after `get_or_create`, on create or re-attach only -- the dashboard runner on every turn, and the Discord and Telegram dispatchers for their OWN sessions (`messaging.dispatch_crew_log.open_turn_crew_log`, before `TurnDriver.run`; a dashboard session resumed into a chat is left to the runner that holds its lineage), and both message cron dispatch sites for a persistent job's session and each sequence step's (the same `open_turn_crew_log`, after the claim and before the prompt; slot = `cron_tab_name` of the key, `cron-<id>` (what a dashboard turn in the job's tab records) or a step's `cron-<id>-<agent>`, and what `session_ledger.canonical_slot` folds a session-less read of the `cron:` key to, so the post-compaction reinjection's snapshot finds the run's ledger; a root, no `previous` and no class; a stateless run, keyed anew on every fire, opens none) | agent, slot key, model, `model_requested` when a tier resolved one, cwd, `resumed`; `session_key`, the key the session's turns run under (the dashboard runner's: the key its turn acquired the session under, the slot's effective session key; the channel dispatchers' and the cron dispatch sites': the conversation's or job's own key), which the slot carry joins for the ledger; `previous {sid}` on a CREATE whose slot already wrote a different crew log, resolved in three tiers -- the store the slot last handed to a `session/opened` (recorded on the slot as that edge is spent, and the only source that can name a crew log whose create is still queued to the writer thread), then the slot's own newest unit IN THE STORE (the unit no other unit of that slot cites as `previous`, read off the event loop and keyed by the slot rather than the session key, which is the DURABLE answer a restart has), then `mapped_sid` (in-memory, non-pruning) for a slot with no unit at all; the mapping cannot be higher because a replay-pending allocation holds the prior resumable id there on purpose, which would name a generation behind and leave the crew log between cited by nobody, and inside that window it is not cited -- the log records `previous_undecided` instead, and a store the read proves is the slot's first records `previous_none`, because a silence the announce carries and a silence that is merely the absence of every key demand opposite treatment from a later fold. The window is asked about where a SESSION EXISTS to answer, as the edge is taken, not where the id is read: the marker is an attribute of a live session and the read runs before this turn's session is allocated, so asking there answers "no replay owed" both when none is owed and when there is nobody to ask -- and the second is a cold start, the restart this whole read exists to survive. So the mapped id is latched PROVISIONAL and downgraded to a break at the take; the slot's own record is never provisional, and a latch whose record wins over a mapped id drops the flag with it. `previous_none` is the LOOKER's statement, written only for a caller that passed a determination, and only when the store's answer is COMPLETE -- no unit of the slot at all. A store holding units it could not rank hands the question on WITHOUT a determination, so an empty mapping there is no finding about the slot and the create writes no key, which reads as the legacy silence it is rather than declaring a slot with units to be its own first store; the channel dispatchers' opener takes the same determinations from the store behind its capture (`messaging.dispatch_crew_log.predecessor_edge`); latched on the slot by whichever allocation observes it FIRST -- the eager prefetch maps its own session over the key before the first turn runs, so a turn reading the mapping for itself would answer the successor and write no edge; the latch is write-once and is spent on one entry; the channel dispatchers, which hold no slot record, consume the ALLOCATION's own capture instead (`SessionManager.allocation_predecessor`, read by `SessionAllocationService` inside the registration's critical section from `mapped_sid` -- live id or the `discarded_sid` stash a recycle leaves -- and handed over through `messaging.dispatch_crew_log.predecessor_sid` after the claim), so no read of the mapping around `get_or_create` remains to be staled by a concurrent turn's allocate-and-recycle; recorded only when the named crew log's own header names this slot, read at emit time, so a stale or recycled mapping entry yields no edge; `parent {slot, sid?}` when `session_create` made the session IN THIS GATEWAY PROCESS (`_lineage_minted`) -- the creator's key from the slot's `_created_by`, and the creator's ACP session id FROZEN at mint (`_created_by_sid`) from the live caller handle, present when the caller had a session at that moment. A slot restored from transcript metadata, with no in-process mint witness, writes a `parent` only when the seeded session tree's fold names the same creator as the restored `_created_by` (`_crew_log_inherited_parent`); transcript metadata alone is never promoted to lineage |
 | `turn/started` | after every dispatch gate, immediately before the stream opens | turn ordinal, actor, prompt depth |
 | `turn/refused` | each gate that refuses the dispatch | turn ordinal, actor, `reason`, prompt depth |
 | `turn/completed` | `_turn_close_crew_log` (`chat_turn/crew_log_attribution.py`), from the turn's `finally`: the payload the `EVENT_COMPLETE` arm stashed, or `on_turn_failed` when no terminal event arrived | the four `TurnUsage` token counts (only when some count is above zero, then all four), credits (only when positive and finite), `duration_ms`, `stop_reason`, model, provider, and `context {used, window}` (the provider's context occupancy, only when either is above zero) -- or `stop_reason: "failed"` with `error` and no usage |
@@ -255,7 +256,7 @@ unset here -- see "Reconnect is not resume" below for what it is for.
 | `write/dropped` | writer recovery, before that session's next ordinary append | dropped count and bytes |
 | `session/adopted` | `on_session_adopted`, when a session is adopted under a new parent | the new `parent`, and `previous_parent` when there was one |
 | `session/released` | `on_session_released`, when a session is released from its parent | `previous_parent` when there was one |
-| `session/spawned` | `on_session_spawned`, from `_record_spawn` (`dashboard/session_control_parts/session_create.py`) when a minted create or fork commits, into the CREATOR's log; nothing when the creator has no ACP session yet | the child's slot |
+| `session/spawned` | `on_session_spawned`, from `_record_spawn` (`dashboard/session_control_parts/session_create.py`) when a minted create or fork commits, into the CREATOR's log (its slot's newest unit once a carry moved past the one the caller named, as an adoption or release is); nothing when the creator has no ACP session yet | the child's slot |
 | `panel/published` | `on_panel_published`, from `panel_publish`, into the member's own DM session log | the published panel |
 | `crew/dispatch` / `crew/report` | `on_crew_dispatch` / `on_crew_report`, into the crew kind's log | the dispatch and the child's report |
 | `object/observed` | `monitoring.controller.MonitorController.tick`, after the service has published a probe's observation whose fingerprint differs from the one it held, into the log of the monitor's OWNER session, named by the host's resolver; and `warm_task_brief_inputs.read_live_prs`, once per pull request whose fresh read changed, into the conductor slot's own session (`producer: warm_brief`). No extra GitHub call: each records a read it already made | `producer` (closed: `probe`, `warm_brief`), the monitored `kind`, the subject's full `target` URL, the probe's `fingerprint`, the canonical `facts` snapshot verbatim (short by named members in `facts_omitted` only when the line would not fit), `observed_at` -- no turn |
@@ -466,7 +467,7 @@ turn-opening one.
 
 The refusal gates keep the front half of this order and drop the derived half. A
 turn a gate refuses -- an unauthorized dispatch, a gateway closing, a stop before
-dispatch, a crew pause, a superseded replay, or a **blocked or oversized `@prompt` expansion** --
+dispatch, a crew pause, a superseded replay, or a **blocked, oversized or UTF-16/UTF-32 `@prompt` expansion** --
 writes `message/received` for the accepted input and then `turn/refused` naming the
 reason, and writes NEITHER `request/configured` NOR `context/composed`: those are
 derived from a request that a refused turn never assembled. The `@prompt` expansion
@@ -1268,7 +1269,6 @@ the finding: an unnamed site records `user`.
 | `_fire_dashboard_nudge` (`slack/gateway_runtime/nudge_dashboard_fire.py`) | a nudge/monitor wake (`_directive_self_wake`) | `autonudge` |
 | `slack/gateway` sub-agent injection | a sub-agent completion | `subagent` |
 | `chat_runner` synthesis dispatch | the sub-agent synthesis prompt | `subagent` |
-| the `issue_radar` app's `crew_runtime_session` | a crew-composed prompt | `crew` |
 | `handlers/taskrunner` (plan, result) | a task-runner summary | `gateway` |
 | `mate_welcome.dispatch_hidden_turn` | a hidden gateway-composed prompt | `gateway`, or `app` from `app_bot_wake` |
 | `apps/chat_slot_sdk` | an app's own chat-slot turn | `app` |
@@ -1482,7 +1482,12 @@ with everything behind it, and once the attempt budget is spent the WHOLE retain
 dropped -- the owed append and this job with it. So the job is a writer FOLLOW-ON
 (`WriteJob.follow_on`), and the writer's policy for that kind submits it once more, which is what makes the paragraph above hold in the dropped case rather than
 merely intend it. The re-submission lands behind the `write/dropped` marker, so the file states both
-that entries are missing and that the turn did not finish. It carries NO hook of its own, and that
+that entries are missing and that the turn did not finish, and goes back at the FRONT of the bucket
+in batch order, ahead of every job queued after the one it copies: a job retained behind it (the
+rest of a batch whose failed lookup is given up on alone, `_given_up_alone`, or of a pass that
+refused it) waits for it, so two follow-ons never land in the opposite order. A follow-on built with an `on_drop` (a
+late write handed to its slot's newest unit, `late_writes`) hands that hook to the re-submission,
+which runs it once, on that final drop; the drop that re-submits runs nothing. It carries NO hook of its own, and that
 is what bounds this at one extra attempt: the order the first submission was waiting for is gone,
 since nothing ahead of it will be written now, and a hook that re-armed itself would follow a wedged
 disk around its retry budget for as long as the disk stayed wedged. The drop counted this job as one
@@ -1700,3 +1705,251 @@ There is no second stream to reconcile with. The parallel lifecycle-event packag
 module was designed alongside is retired, so `kiro_crew.crew_log` is the only structured
 record of a session's history and this module is its only writer;
 `docs/request-for-change/rfc-append-only-ledger.md` is the decision of record.
+
+## The slot carry: a new unit takes over its slot, then the old ones are closed
+
+A slot-keyed fold reads every unit its slot ran under, and the `worktree` tree fold reads the units
+of the board at its root, so a unit the slot moved past is still part of the slot's answer and
+retention cannot take it on age (crew-log-core.md, "A slot's units are carried, then closed
+`superseded`"). The emitter makes it collectable in four steps, each a job of the writer's or a
+read off it, and each refusing rather than guessing:
+
+1. **Start.** A `session/opened` that CREATES a unit for a slot queues the carry once, latched with the
+   supersede edge so a retried opening job cannot queue it twice or lose it. With a predecessor named,
+   it is queued as a follow-on in the PREDECESSOR's bucket, behind the tail repair queued just before
+   it, so that unit's last closers and its repaired tail are attempted before its state is read.
+2. **Fold, off the writer.** The fold reads every unit of the slot, which for a long-lived slot is most
+   of its history, so it runs on the maintenance pool (`_submit_carry_fold`, which a test replaces to
+   run inline), never on a writer lane where it would hold the new unit's appends behind it. Each
+   carried fold (`projection_catalogue.CARRIED_FOLD_NAMES`: every slot fold, the `worktree` tree
+   fold for the tree the slot roots, and the `status` session fold a gone row reads over the slot)
+   is read over the units its reader folds, in the reader's own order
+   (`projection_readers._carried_units`: the slot fold's owner, or `tree_fold_units` for the
+   tree fold), from a warm cell or a savepoint where one exists, and the folds left cold are folded
+   together in one pass per distinct unit list (`projection_readers.carried_fold_states`). That
+   order must END with the new unit, or nothing is carried: it is never moved there, since a reader
+   would still fold the units in its own order and read twice whatever the move put before the
+   carry. It is never the header clock's either: an owner with a recorded order places a unit the
+   record does not name by succession, and every other fold reads `units_in_succession`
+   (crew-log-projection.md, "Unit selection belongs to the fold"), so a backward clock step that
+   listed a carrying unit before the unit it carries cannot have a later carry fold that unit again
+   after it. Before anything is read, an older unit with a live turn of this process, or a child
+   this process dispatched from it whose origin pin is still held (`emit_runtime.child_pinned_to`,
+   opened or not: its closers are written into the unit it was dispatched from) or whose closer is
+   still owed there (`emit_runtime.owe_child_closer`, counted from the closer's hand-over, when the
+   pin is released, until the closer's `after` runs: landed, dropped or rejected), stands the carry
+   down, because that turn or child is still writing what the carry would replace. Any other job
+   the writer owes the unit, the predecessor walk's next hop for one, does not. The tail of
+   every unit the folds read but the new one is taken (`emit_session._unit_tail`, the segments'
+   identity, size and mtime from stat calls alone, over each fold's unit list as
+   `projection_readers.carried_fold_units` computes it, once: the slot's own units, the tree's, and
+   the ledger join's units of other spellings; the fold then reads exactly those lists). Right after
+   those tails and before any fold state is computed, the carry stands down for the whole slot,
+   carrying nothing and closing nothing, when any older unit of the slot (every one
+   `session_units_for_slot` lists, newest first, the openings first) holds a session-tree or
+   creation record: a `session/opened` naming a parent on its head, or anywhere in its whole log
+   (every segment, a first-match scan, `store.first_entry_of_types`) a `session/spawned`, a
+   `session/adopted` or a `session/released` the tree would read; a unit that cannot be read for
+   this stands it down too (`emit_session._holds_tree_record`). The session tree, the
+   created-session roster, revive's ownership check, the restart fence and the workers fold read
+   those units, so such a slot keeps every one as before. A record landing after that read moves
+   a tail, which step 3 answers. The units holding an entry no carry holds, a retired type's or an
+   app's own guest entry (`store.uncarried_entry_types`), are found the same way
+   (`_uncarried_holders`) and kept open in step 4. The
+   ledger is read over the join its readers make: the units headed with every spelling the slot's
+   ledger is reached under, then the slot's own (`session_ledger.ledger_carry_units(slot, newest)`),
+   since a read under a caller's spelling folds those first and the carry replaces what they gave
+   it. The first spelling is the ledger spelling of the `session_key` the new unit's own
+   `session/opened` records, read back off its second line (`store.unit_opened_session_key`); a
+   spelling the gateway names the slot from is found on the unit headers, whatever build wrote
+   them, and any other in the slot's `aliases` record (crew-log-core.md, "A slot's units are
+   carried, then closed `superseded`"). A new unit whose opening states no `session_key`, or cannot
+   be read, carries nothing and closes nothing. Nor does a slot whose join lists a unit headed with
+   neither the slot nor a raw caller key the gateway names it from, another conversation's unit
+   (`emit_session._joins_another_conversation`, `session_ledger.other_conversations_units`): a
+   workflow's fallback tab and its chat. When a unit headed with another spelling may hold
+   a carry of that spelling's own (its opening states a session key), the ledger is folded cold
+   by `projection_readers.fold_joined_checkpoint`, which applies the leading spelling's own carry
+   inside its units and stands the whole carry down when a unit of a later spelling holds one
+   (crew-log-core.md, "A joined spelling with carries of its own"). A fold whose state is its
+   empty start, and which the new unit alone leaves empty too, has nothing to carry. A slot's
+   first unit carries only the ledger, and only when its ledger readers join units headed with
+   a raw caller key it is named from (`projection_readers.ledger_units_of_other_spellings`); it
+   has no older unit, so nothing is closed. Nothing runs when an owner does not read the new unit last, or when the
+   new unit is no longer the slot's newest by succession (`emit_session._still_slots_newest`,
+   over `newest_unit_in_succession`): a slot that moved again before this fold ran, a reset and
+   then a model switch for one, has a later unit whose own carry folds this one, and a carry from
+   here would fold that later unit first and be published after it. Every fact this step and
+   step 3's checks rest on is read from ONE strict listing of the store each (`store.held_listing`,
+   held from the newest check through the fold, and again across step 3's checks): the slot's
+   units, their order, each fold's unit list, every unit's log and tail, and each listed unit's
+   header and opening, read once. So the carry stands down, writing nothing and closing nothing,
+   when the session root cannot be listed, a crew log in it holds entries whose header could not
+   be read (one whose header read and does not prove is no reader's, and stops nothing), a listed
+   unit's header, opening or log will not read again, a fold's recorded-order file
+   will not stat or read (only an absent one reads as no order), or a tail will not stat (step 3
+   counts such a tail as moved, and step 4 keeps such a unit open); the slot's next unit carries
+   instead.
+3. **Write, in the new unit's bucket.** Nothing else appends to the unit while this job runs, so each
+   state is continued over the entries the unit gained since the fold read it and the carry lands
+   exactly where that state stands. Every fold's `session/carried` goes in ONE group commit. A state
+   too large for one entry, an older unit with a live turn or a pinned child of this process or a
+   child closer still owed to it, a later unit the slot
+   opened while the fold ran (the newest-unit check of step 2, asked again here), or a unit the
+   fold read that a `deleted-units` list names, or a list that will not read
+   (`session-work-ledger.md`: a carry of it would serve a deleted conversation's state to whoever
+   holds the slot key next) stands the whole carry down: nothing is written and nothing is closed.
+   The list asked is the slot's and that of every spelling whose units the fold read, because a
+   delete excludes a unit under the slot its header names (`emit_session._deleted_since_the_fold`);
+   the fold itself leaves out a unit excluded before it read.
+   Every tail step 2 took is asked again too:
+   a unit whose tail moved gained an entry the fold may not have read (a turn that started and
+   ended in between, a late closer, a record), and a carry of the state read before it would
+   replace that entry and let the unit's close hand it to retention. So the carry folds again from
+   step 2, at most `emit_session._CARRY_REFOLDS` times, and then stands down. What this relies on:
+   the writer writes one slot's units on one lane at a time (`writer_groups`, keyed by each unit's
+   header slot as this process notes it), so between these checks and the append no unit of the slot
+   gains an entry and no later unit of it opens. The job asks the writer's hold for that lane first
+   (`writer_groups.held_on_slot_lane`): the new unit's key can go while the fold runs off the writer
+   (its session closes and `_forget_session` drops it, or the bounded map evicts it), and once its
+   queue drains the writer keeps no frozen key, so the job is claimed alone, beside the slot's older
+   units. It then notes the key again and queues itself again, where it was in its bucket,
+   claimed on the slot's lane;
+   a key that will not take (over `writer_groups.MAX_KEY_CHARS`) or a requeued job still claimed
+   alone stands the carry down. A unit this process never noted (one an earlier
+   process left) is written alone, and here only its own bucket's jobs reach it: its tail repair,
+   which runs before the fold starts, and its close. The only other units a carry that gets this
+   far folds are headed with a raw caller key the slot is named from (another conversation's unit
+   stood it down in step 2), and only the ledger reads them: every ledger write into one is
+   decided on this slot's lane too (`late_writes._joining_slot`, below), so none lands in that
+   gap, and one decided after the carry is handed to the carrier. A carry of the ledger, the work board or the panel also
+   publishes the new unit in that fold's recorded-order file, as that fold's newest record, so a unit
+   that records after it follows it there. A unit the file does not name is placed by succession,
+   after the recorded units before it (`session_ledger_control._succession_placed_units`), so an
+   unpublished carried unit still folds after the units it carries, once the slot opens a later
+   unit as well. The work tree reads the work board's file, so a carry of either one publishes it.
+   An adopted Issue Radar 0.1.2 still calls `session_ledger_control._causal_units` by name, so that
+   function keeps its rule (an unrecorded unit first, the slot's newest by succession last).
+4. **Close, in each older unit's bucket.** `session/closed {superseded, successor}` goes on each older
+   unit unless a live turn or a pinned child of this process still writes it, a child closer is
+   still owed to it, its tail differs from the one step 3
+   checked (a job already queued in its bucket appended first, after the carry read it), its header
+   names another slot, it is already closed for good, it holds an entry no carry holds or cannot
+   be read for that (`_uncarried_holders`, a first-match scan of its whole log taken after step 2's
+   tails, so an entry landing later moves its tail), or the session-key probe finds a key that maps its id or
+   cannot say. The
+   unit's cached handle is then dropped the way `on_session_closed` drops a closed session's, because
+   it holds the lease the sweep's removal needs SOLE.
+
+**The probe is the gateway's, registered after readiness** (`set_session_key_probe`, from
+`gateway_runtime/admission.py`), for the reason `set_child_liveness` is: the emitter has no route to
+the session map and must not grow one. It is read only to WITHHOLD a close, the read `destroy` makes
+before it claims `destroyed`. It raises, which reads as "cannot say", while the session map's file
+could not be read (`writes_refused`), since a map that did not load holds none of its keys. Unset --
+a CLI run, a test, an embedder -- no step runs at all, since no unit could be closed and a carry
+would buy nothing.
+
+**What a carry costs a reader is one replaced state.** The drivers that fold a slot's units, not the
+folds, apply it (`projection_kernel.carried_state`, from `_SlotFold`, `fold_slot_checkpoints` and
+`advance` given a slot; the tree reads are `_SlotFold` keyed by the root and `fold_tree_checkpoint`
+passing the root), because only the driver knows which slot it folds: a unit of another slot joined
+into a fold through `also_slots` carries THAT slot's state and must not replace this one's. An entry
+that lands in an older unit after its successor's carry -- a forced reset's late closer -- no longer
+reaches the slot's folds; the live turn and tail checks above keep the carry from being written
+while such a turn is known to this process or such an entry lands during the fold, and keep the
+unit open when one lands before its close. The writers that resolve a unit before their job runs
+do not leave such an entry to those checks: the ledger (`emit_surfaces.on_ledger_recorded`,
+through `_record_on_slot_lane`, for an update and for the one-time legacy
+migration alike, which commits its marker only once each entry reads back at the unit and seq its
+receipt names), the work board (`on_work_recorded`, whose
+unit the report route resolves through `_conductor_unit`), its relay (`work_relay._queue_run`,
+whose unit the relay's consumer resolves), the crew panel (`on_panel_published`) and the
+dashboard (`_append_dashboard`: the agentic and custom writes, their refusals and failed runs, the
+stale wake, and the crewmate feed's goal and waiting snapshots through `on_goal_recorded` and
+`on_waiting_changed`, whose units the record and write routes resolve through `_newest_unit` and
+the feed through its session, and a monitor's or the warm brief's `on_object_observed`, which
+feeds the carried `objects` fold). The session tree's writers (`on_session_adopted`,
+`on_session_released`, `on_session_spawned`) do not hand over: a tree record is appended under the
+unit its writer named, and one that lands in an older unit after its `superseded` close keeps that
+unit through the sweep (`store_retention._still_expired`, crew-log-core.md). For each, the decision, the append and the unit-order publication
+(where the fold keeps an order; the dashboard folds read the succession) are ONE writer job in the
+named unit's bucket, on the slot's lane, where the carry is committed too, so the carry lands
+wholly before the job or wholly after it. A unit's key is its header's slot, never a caller's
+spelling of it, except that a unit headed with a raw caller key an older build wrote
+(`slack:<ts>`, `cron:<id>`) is decided on the lane of the slot whose ledger carry joins it: the
+last slot `session_ledger._slots_named_for` names from that key, a `cron:<id>` key's `cron-<id>`
+tab (its filename fold `cron_<id>` names no slot) and any other key's filename fold
+(`late_writes._joining_slot`). Its ledger write is also looked up in that slot's units, which all
+fold after it, and handed to that slot's newest unit once one of them carried the ledger, so a
+write captured before that slot's carry is never replaced by it. A unit the writer has no slot key for (closed, which drops its key, or not opened
+by this process) is claimed alone, so its writer notes the key first, a header read before the
+job, and for a raw-key header that key is the joining slot's (`late_writes.note_writer_slot`): the
+writer keeps the key a queued job was admitted under while the unit owes work, so a raw key would
+keep the job, and the copy it queues onto the joining lane, off that lane. The job asks the writer's own hold, never the key map (`writer_groups.held_on_slot_lane`):
+a job the writer did not hold on its slot's lane (the feed and the monitor tick's object
+observation submit from the serving loop with no key, the warm brief's observation takes the
+same path though it runs off the loop, and a key can go between the note and the claim and be
+noted again by another write before the job asks) notes the slot whose lane decides it (the one
+the store's listing files the unit under, or the one joining a raw-key unit), in the job on the
+writer, and queues itself again on that slot's lane
+(`late_writes.hand_to_carrier`), where it was in its bucket: the writer puts a follow-on a job
+queues for its own unit ahead of every job queued after that job and ends the pass
+(`CrewLogWriter._run_continuing`), so a later write of the unit never lands first. A requeued job still not held there raises
+`late_writes.CarrierUnreadable`, retried and then reported not landed below; a slot whose key will
+not take (over `writer_groups.MAX_KEY_CHARS`) has no lane and no carry (`_write_carries` stands
+down on the same check), so its job decides where it is. Before it, the job finds the carry and hands itself to the slot's newest unit,
+which asks again (`late_writes.hand_to_carrier`): `late_writes.carrier_after` answers that unit
+when a later unit's carry of a fold the entry feeds landed in this process (`late_writes.note_carried`,
+which `_write_carries` calls on the lane before it publishes the carrier's order; the folds an
+entry feeds are the carried folds whose `affects` names its type, `late_writes.folds_fed_by`), when the named unit is closed `superseded`, or when a later unit's log holds a carry an
+earlier process wrote (`late_writes._read_carries`: a `session/carried` for the slot naming one of
+those folds). A restart
+forgets this process's notes, and a unit a key still maps is never closed, so that read is what
+finds such a carry then. It reads each later unit once per process, oldest segment first, skipping
+a record without the carry's marker unparsed and stopping at the end of the carry's one group
+commit; what it finds is noted, so the next write opens no log, and the slot's newest unit, the
+ordinary writer, never reads one. A lookup that cannot be proven is never "no carry".
+`carrier_after` reads the store once and strictly, inside one held listing
+(`store.held_listing`): the slot the listing files the named unit under (whatever spelling the
+caller passed), that slot's units, their succession and the carriers are all one store's, and each
+listed unit's header and opening is read once. It raises `late_writes.CarrierUnreadable`, an
+`OSError`, when the session root cannot be listed, when any crew log in it holds entries whose header
+could not be read (it may be this slot's carrier), or when a read the answer rests on fails: a listed
+unit's header or opening, a later unit's carry, the named unit's close. The writer retries the job
+(the unit read again) and, given up on, drops it alone through its drop hooks
+(`writer_failures._given_up_alone`), which report it as not landed: the ledger's receipt, and the
+board's, panel's and dashboard's answers. The board relay's `work/charged` copies carry no drop
+hook, so one given up on is counted lost by the writer and is not relayed again. It never lands in
+a unit the carry may have replaced, and the entries queued behind it for the same unit land,
+delayed by its retries. The cost is store-wide for as long as such a crew log exists, or the root
+will not list: every slot's hand-over writes are retried (about 1.55 s) and then reported not
+landed, no carry is written and nothing is closed, while transcripts and every entry that does not
+hand over land as before. Core's other validating writers refuse in that state too: the child
+closer's unit search (`resolve.unit_holding_child`), the work-board rebuild and the delete claim
+(`delete_claim`). A stray file beside the units, a unit whose opening never landed, or a crew log
+whose header read and does not prove (a copied or renamed directory, a link: no listing ever names
+it, so it is no slot's carrier; `store.held_listing` omits it, `omit_disproved`), refuses nothing
+here. After it, the carry finds
+the older unit's tail moved and folds again, so it reads the entry. The job publishes the order for
+the unit the entry landed in, after the append and only then. A ledger job settles a
+`late_writes.Receipt` with that unit and the entry's seq, which is what the caller's durability
+answer reads; no clock and no sampled seq decides any of it (`session_ledger.record_update`).
+An app's own guest entry (`on_app_recorded`) is appended where its caller named, and nothing
+carries it, so no unit holding one is closed, and the sweep keeps a `superseded` unit that gains
+one after its close. The board, panel and dashboard writers wait for their answer
+instead, and the feed is told it once through `on_settled`: it is released by the job that
+appended (or found no log to append into) or by the writer's permanent drop of the first job or
+of the follow-on it handed the entry to (a dashboard entry also by a refusal in the unit it was
+handed to), or by the first job's `after` when it did not hand the entry on (a job rejected at
+the writer's ceiling while a tail repair is owed skips its drop hook, `_settle_rejected`; a ledger
+receipt is settled not landed the same way), never by a job that handed the entry on, and a waiter that gives up marks the entry
+abandoned, so a handed-on or retried job that runs after it appends nothing. The hand-over
+(`hand_to_carrier`) takes the caller's drop answer and gives it to the
+follow-on as its `on_drop`, so an entry lost after it was handed on answers false like one lost
+before, and a ledger receipt is settled not landed. A carry
+does not keep four things, which are lost once
+the older units are collected: a worker's legacy reports for the operator's work-board rebuild, a
+board's count of units left out past its limit, the context panel's history of past turns (the
+`usage` session fold read over the slot) and the root card's tool tally (the `tools` session fold over the slot's succession chain).
+crew-log-core.md lists them, with what each reader then shows, under "A slot's units are carried, then
+closed `superseded`".

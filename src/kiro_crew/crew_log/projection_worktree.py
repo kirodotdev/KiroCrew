@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -35,13 +36,22 @@ from kiro_crew.crew_log.session_tree import fold_citations
 #: growing without bound.
 WORKTREE_BOARD_LIMIT: Final[int] = 200
 
-#: Entries the item-to-board map retains. The map answers ONE question -- which board
+#: The first ids the item-to-board map retains, for good; the newest ids sit beside them
+#: in :data:`WORKTREE_RECENT_LIMIT` more rows. The map answers ONE question -- which board
 #: created the item a child board's ``parent_item`` cites -- and a board has at most one
 #: ``parent_item``, so at most :data:`WORKTREE_BOARD_LIMIT` of its rows can ever be read.
 #: The limit is twenty times that, as headroom for the ids that arrive before the
 #: citation they will answer: an item's creation and the board hanging under it are
 #: recorded in different logs, so the fold cannot know which ids matter while it reads.
 WORKTREE_OWNER_LIMIT: Final[int] = 4_000
+
+#: Rows the item-to-board map holds PAST :data:`WORKTREE_OWNER_LIMIT`: a window of the
+#: newest ids, which are the ones a board dispatched next will cite. The first
+#: :data:`WORKTREE_OWNER_LIMIT` ids the map stores never leave it, so every id an
+#: earlier citation could resolve still resolves; only a window row leaves, the oldest
+#: one no retained board cites. Twice :data:`WORKTREE_BOARD_LIMIT`, so even when every
+#: retained board cites a window row, half the window still takes new ids.
+WORKTREE_RECENT_LIMIT: Final[int] = 2 * WORKTREE_BOARD_LIMIT
 
 #: Characters of a board's goal kept as its label. CHARACTERS, not bytes -- the unit
 #: every fold's clamp counts in -- and the row cost in
@@ -179,10 +189,23 @@ def _worktree_step(state: dict[str, Any], entry: Entry) -> None:
         # of one id is what the ``work`` fold omits too.
         state["omitted"] += 1
         return
-    if len(state["owner"]) >= WORKTREE_OWNER_LIMIT:
+    owner = state["owner"]
+    if len(owner) >= WORKTREE_OWNER_LIMIT + WORKTREE_RECENT_LIMIT:
+        # Full: drop the oldest WINDOW row no retained board cites. The map keeps its
+        # insertion order (a savepoint and a carry are JSON, which keeps it too), so the
+        # newest WORKTREE_RECENT_LIMIT rows are the window, and the first
+        # WORKTREE_OWNER_LIMIT rows never leave. If every window row is cited, the new
+        # id is refused. Read from the newest end, so the cost is the window's size.
+        cited = {row["parent_item"] for row in state["boards"].values()}
+        window = list(itertools.islice(reversed(owner), WORKTREE_RECENT_LIMIT))
+        stale = next((old for old in reversed(window) if old not in cited), None)
         state["omitted"] += 1
-        return
-    state["owner"][item_id] = slot
+        if stale is None:
+            return
+        creator = state["boards"].get(owner.pop(stale))
+        if creator is not None:
+            creator["items"] -= 1
+    owner[item_id] = slot
     row["items"] += 1
 
 
@@ -271,6 +294,6 @@ def _worktree_render(state: dict[str, Any]) -> dict[str, Any]:
         "unresolved": unresolved,
         "dropped": state["omitted"],
         "limit": WORKTREE_BOARD_LIMIT,
-        "owner_limit": WORKTREE_OWNER_LIMIT,
+        "owner_limit": WORKTREE_OWNER_LIMIT + WORKTREE_RECENT_LIMIT,
         "goal_chars": WORKTREE_GOAL_CHARS,
     }

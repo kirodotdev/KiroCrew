@@ -2,7 +2,7 @@ import { composerDraftStoreFor } from '../utils/composerDraftStore'
 import { clearAnnotationHighlight, paintAnnotationHighlight } from '../utils/annotationHighlight'
 import { memo, useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
-import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, Folders, TriangleAlert } from 'lucide-react'
+import { RefreshCw, Hash, WrapText, Minimize2, Copy, X, FileText, FileDiff, FileCode, Folders, TriangleAlert } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import DetailPanel from './DetailPanel'
 import ErrorNotice from './ErrorNotice'
@@ -33,7 +33,8 @@ import { useFileKnowledgeState, useFileArtifactState, type ReportError } from '.
 import { useCommentHint } from './useCommentHint'
 import { CommentHint, MissingFileBanner, ZeroDiffNotice, DiffViewBlock, CommentOverlayBlock, MarkdownPanelFindBar, partialReason } from './MarkdownPanelBody'
 import type { PartialCause } from '../utils/fileReadQuery'
-import { findCoords, findUniqueCoords, resolveSourcePos } from './markdownPanelSourcePos'
+import { findCoords, findUniqueCoords, resolveSourcePos, selectedMarkdownSource, selectionIn } from './markdownPanelSourcePos'
+import { useMarkdownPanelEditAtLine } from './useMarkdownPanelEditAtLine'
 import { FindHighlightCtor, cssHighlights, FIND_HL_SUPPORTED, useMarkdownPanelFind } from './useMarkdownPanelFind'
 import { useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
 
@@ -556,7 +557,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     const root = previewRef.current ?? fullscreenPreviewRef.current
     if (!root) return undefined
     // Text selected inside a code block reads as collapsed on the document's selection
-    // (see `shadowSelectionRange`). The block's DOM carries no `data-sourcepos` and no
+    // (see `shadowSelectionRange`). The block's rows carry no `data-sourcepos` and no
     // offset in `root`'s text, so text that occurs twice in the file cannot be placed and
     // carries no line, rather than the line of its first occurrence.
     const inCode = sel ? shadowSelectionRange(sel, root) : null
@@ -663,9 +664,13 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     ? (path: string) => { void guardDraft(() => { setFullscreen(false); onFolderOpen(path) }) }
     : undefined, [onFolderOpen, guardDraft])
 
+  // The passage an open comment box was opened over: the box takes focus, so
+  // the document no longer holds it when Copy as Markdown is pressed.
+  const composerRangeRef = useRef<Range | null>(null)
   const handleComposerOpen = useCallback((text: string) => {
     composerOpenRef.current = true
     const info = resolveSelectionCoords(text)
+    composerRangeRef.current = info?.range ?? selectionIn(previewRef.current ?? fullscreenPreviewRef.current)
     if (info) {
       if (info.range) applyHighlightMarks(info.range)
       else clearHighlightMarks()
@@ -681,18 +686,25 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     composerOpenRef.current = false
     composerDraftRef.current = false
     pendingAnchorRef.current = null
+    composerRangeRef.current = null
     clearHighlightMarks()
   }, [clearHighlightMarks])
 
   // Returns the clipboard result so the toolbar's checkmark is truthful.
   const handleCopyAction = useCallback((text: string) => copyToClipboard(text), [])
+  // The source lines the selection covers; text no source line reaches (a code block alone) copies as shown.
+  const handleCopyMarkdownAction = useCallback((text: string) => {
+    const root = previewRef.current ?? fullscreenPreviewRef.current
+    return copyToClipboard((root && selectedMarkdownSource(root, displayContent, composerRangeRef.current)) || text)
+  }, [displayContent])
 
   const selectionActions: SelectionAction[] = useMemo(() => [
     // Icon-only beside the composer (14px), icon + label on the plain row (12px,
     // matching chat's toolbar). The hint says WHAT is copied — next to a comment
     // input, "Copy" alone reads as copying the draft.
     { id: 'copy', icon: <Copy size={onSubmitComments ? 14 : 12} />, label: i18nT('components.selectionToolbar.copy'), hint: onSubmitComments ? i18nT('components.selectionToolbar.copy_selection_hint') : undefined, onClick: handleCopyAction },
-  ], [onSubmitComments, handleCopyAction])
+    ...(isMarkdown && previewShown ? [{ id: 'copy-markdown', copies: true, icon: <FileCode size={onSubmitComments ? 14 : 12} />, label: i18nT('components.selectionToolbar.copy_markdown'), hint: i18nT('components.selectionToolbar.copy_markdown_hint'), onClick: handleCopyMarkdownAction }] : []),
+  ], [onSubmitComments, handleCopyAction, isMarkdown, previewShown, handleCopyMarkdownAction])
 
   const handleComposerSubmit = useCallback((comment: string, text: string) => {
     const info = pendingAnchorRef.current ?? { anchor: text }
@@ -701,6 +713,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     composerOpenRef.current = false
     composerDraftRef.current = false
     pendingAnchorRef.current = null
+    composerRangeRef.current = null
     clearHighlightMarks()
   }, [clearHighlightMarks])
 
@@ -906,6 +919,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
     setEditing(true)
     setDiffMode(false)
   }, [revealLine, revealTargetsSource, readOnly])
+  const toggleEditing = useMarkdownPanelEditAtLine({ editing, setEditing, guardDraft, isMarkdown, diffMode, fullscreen, previewRef, fullscreenPreviewRef, sidePanelScrollRef, fullscreenBodyRef, revealEditor })
 
   useLayoutEffect(() => {
     const HL = 'mc-comment'
@@ -1299,7 +1313,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
       <button className={`p-1.5 rounded-md border cursor-pointer transition-all ${lineNums ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`} onClick={() => setLineNums(!lineNums)} title={i18nT('components.markdownPanel.toggle_line_numbers')} aria-label={i18nT('components.markdownPanel.toggle_line_numbers')} aria-pressed={lineNums}><Hash size={14} /></button>
     )}
     {showEditToggle && (
-      <button className={`px-2 py-1 rounded-md text-[12px] font-medium border cursor-pointer transition-all ${editing ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`} onClick={() => { void guardDraft(() => setEditing(!editing)) }}>{editing ? i18nT('components.markdownPanel.preview') : i18nT('components.markdownPanel.edit')}</button>
+      <button className={`px-2 py-1 rounded-md text-[12px] font-medium border cursor-pointer transition-all ${editing ? 'border-accent text-accent bg-accent-subtle' : 'border-border text-muted hover:text-text hover:border-border-strong'}`} onClick={toggleEditing}>{editing ? i18nT('components.markdownPanel.preview') : i18nT('components.markdownPanel.edit')}</button>
     )}
     {readOnly && (
       <span className="px-2 py-1 text-[12px] font-medium text-muted select-none" aria-label={i18nT('components.markdownPanel.read_only')}>{i18nT('components.markdownPanel.read_only')}</span>
@@ -1389,7 +1403,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {showEditToggle && (
               <button
                 className="px-2.5 h-[26px] rounded-md text-[11.5px] font-medium text-muted hover:text-text hover:bg-bg-hover bg-transparent border-none cursor-pointer transition-colors shrink-0"
-                onClick={() => { void guardDraft(() => setEditing(!editing)) }}
+                onClick={toggleEditing}
               >{editing ? i18nT('components.markdownPanel.preview') : i18nT('components.markdownPanel.edit')}</button>
             )}
             {readOnly && (
@@ -1455,8 +1469,9 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
           {lastCopy && <MissingFileBanner onDownload={downloadLastCopy} onCopy={() => { void copyLastCopy() }} copied={lastCopyCopied} partial={partialCopy} />}
           {/* In markdown preview the scroll box runs flush to the panel's right
               border so the outline rail sits on that edge; pr-6 keeps the text
-              clear of the ticks. */}
-          <div ref={sidePanelScrollRef} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto ${isMarkdown && !editing ? 'pr-6' : ''}`}>
+              clear of the ticks. A Tab stop of its own: a click in the text focuses it, so the scroll keys move it. */}
+          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop is how the scroll keys reach the file under a focusable ancestor. */}
+          <div ref={sidePanelScrollRef} tabIndex={0} role="region" aria-label={fileName} onScroll={scrollMemory.onScroll} className={`flex-1 min-h-0 overflow-auto focus-visible:outline-offset-[-2px] ${isMarkdown && !editing ? 'pr-6' : ''}`}>
             {showBinaryCard && <BinaryFileCard filePath={filePath} />}
             {!showBinaryCard && zeroDiff && <ZeroDiffNotice message={zeroDiffText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && diffErrorText && !editing && (
@@ -1467,7 +1482,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && canTextDiff && (
               <DiffViewBlock flush sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} />
             )}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer flush isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={previewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} markdownClassName="msg-content text-sm leading-relaxed" editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>
@@ -1546,7 +1561,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             <OverflowMenu filePath={filePath} content={content} onError={reportActionError} onDownload={lastCopy ? downloadLastCopy : undefined} onPrint={onPrint}
               diffView={diffMode} onToggleDiffView={canToggleRichDiff ? toggleDiffMode : undefined}
               {...(compactHeader ? { onRefresh: handleRefresh, refreshDisabled: refreshing || dirty, refreshTitle: dirty ? i18nT('components.markdownPanel.save_or_discard_changes_first') : i18nT('components.markdownPanel.refresh_file_re_read_from_disk') } : {})}
-              {...(richSourceShown ? { wordWrap, onToggleWordWrap: () => setWordWrap(!wordWrap), lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})} />
+              {...(richSourceShown ? { wordWrap, onToggleWordWrap: () => setWordWrap(!wordWrap), lineNums, onToggleLineNums: () => setLineNums(!lineNums) } : {})} portal={false} />
             <button className="p-1.5 rounded-md border border-border text-muted hover:text-text hover:border-border-strong cursor-pointer transition-all" onClick={() => { void guardDraft(() => setFullscreen(false)) }} title={i18nT('components.markdownPanel.exit_full_screen_esc')} aria-label={i18nT('components.markdownPanel.exit_full_screen')}><Minimize2 size={14} /></button>
           </div>
         </div>
@@ -1564,7 +1579,7 @@ export default memo(forwardRef<MarkdownPanelHandle, Props>(function MarkdownPane
             )}
             {!showBinaryCard && diffNoBaselineText && !editing && <ZeroDiffNotice message={diffNoBaselineText} onExitDiff={readOnly ? undefined : toggleDiffMode} />}
             {!showBinaryCard && !zeroDiff && !diffUnavailable && !(diffChecking && diffData == null) && canTextDiff && <DiffViewBlock sideBySide={diffSplit} diffMode={diffViewShown} fileName={fileName} originalContent={originalContent} content={comparedContent} gitPatch={gitPatch} lineNums={lineNums} wordWrap={wordWrap} collapseUnchanged={collapseUnchanged} autoLineByLine={active} />}
-            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
+            {previewShown && <ImageCommentCtx.Provider value={imageCommentHost}><ContentRenderer isRichType={isRichType} richSource={canEditRich && editing} truncated={partial === 'truncated'} fileType={fileType} filePath={filePath} content={content} editing={editing} lang={lang} lineNums={lineNums} wordWrap={wordWrap} onChange={handleChange} onSave={handleSave}
               diffBase={diffMode && editing ? (originalContent || null) : undefined} diffSplit={diffSplit} diffExpandUnchanged={!collapseUnchanged} onLiveDiffDegraded={reportLiveDiffDegraded}
               previewRef={fullscreenPreviewRef} displayContent={displayContent} isMarkdown={isMarkdown} onFileOpen={fullscreenFileOpen} onFolderOpen={fullscreenFolderOpen} previewStyle={mdPreviewStyle} editorRef={setRevealEditor} /></ImageCommentCtx.Provider>}
           </div>

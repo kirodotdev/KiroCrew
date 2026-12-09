@@ -43,7 +43,7 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import numpy as np
 
@@ -59,12 +59,24 @@ from kiro_crew.memory_graph_names import (
     mentions,
     name_terms,
 )
-from kiro_crew.security import redact
+from kiro_crew.memory_graph_progress import (
+    NO_PROGRESS,
+    PHASE_GROUP,
+    PHASE_LINK,
+    PHASE_NAME,
+    PHASE_READ,
+    PHASE_SAVE,
+    PHASE_TITLES,
+    BuildProgress,
+)
+from kiro_crew.memory_graph_redact import scrub
 from kiro_crew.sqlite_uri import read_only_uri
 
 #: Bumped when the file's tables or the meaning of a column change; an older
 #: file is rebuilt rather than read.
-LAYOUT_VERSION = 15
+LAYOUT_VERSION = 16
+#: The meta key of a build's own time in seconds, filed by the build child.
+BUILD_SECONDS = "build_seconds"
 #: Principal components each embedding is projected onto.
 PROJ_DIM = 64
 #: Rows read from the store per fetch; keeps a 100k-row build under 150 MB.
@@ -123,6 +135,10 @@ CREATE TABLE redacted (
 ) WITHOUT ROWID;
 CREATE INDEX idx_redacted_k ON redacted(k);
 """
+#: The index a box select by disc reads (``LayoutSidecar.ids_in_discs``); made
+#: on a file built without it by the background pass (``ensure_disc_index``).
+DISC_INDEX = "CREATE INDEX IF NOT EXISTS idx_nodes_cluster_x ON nodes(cluster, x)"
+SCHEMA += DISC_INDEX + ";\n"
 
 #: ``(rows query, table kind)``: each query yields ``(id, embedding, tags)``.
 #: A bot store answers both through views over ``memory_items``.
@@ -157,9 +173,11 @@ def row_tokens(row_id: str, kind: str, tags: object) -> list[str]:
             raw = []
     # Scrub each tag or namespace before case folding removes credential syntax.
     if isinstance(raw, list):
-        out |= {redact(t).strip().lower() for t in raw if isinstance(t, str) and t.strip()}
+        out |= {scrub(t).strip().lower() for t in raw if isinstance(t, str) and t.strip()}
     if kind == "fact":
-        out |= {redact(p).lower() for p in row_id.split(".")[:-1] if len(p) > 2}
+        out |= {scrub(p).lower() for p in row_id.split(".")[:-1] if len(p) > 2}
+    # A tag or namespace the scrub leaves nothing of names nothing.
+    out.discard("")
     return sorted(out)
 
 
@@ -266,18 +284,50 @@ def _store_width(db: sqlite3.Connection) -> int:
     return max(widths, key=lambda w: widths[w]) if widths else 0
 
 
-def read_store(db_path: Path) -> StoreRows:
+def _live_count(db: sqlite3.Connection) -> int:
+    """How many live rows the build lays out."""
+    n = 0
+    for sql in (
+        "SELECT COUNT(*) FROM episodic_memories WHERE is_deleted = 0",
+        "SELECT COUNT(*) FROM semantic_memory WHERE is_deleted = 0",
+    ):
+        try:
+            n += int(db.execute(sql).fetchone()[0])
+        except sqlite3.OperationalError:
+            continue
+    return n
+
+
+#: Times :func:`read_store` reads each row of a store with vectors: two vector
+#: passes, then the text. A store with no vectors is read once.
+READ_PASSES = 3
+
+
+def read_store(db_path: Path, progress: BuildProgress = NO_PROGRESS) -> StoreRows:
     """Read every live experience, fact and lesson from the store, read-only.
 
     Two streaming passes (covariance, then projection), so peak memory is the
-    projected matrix plus one :data:`READ_CHUNK` block.
+    projected matrix plus one :data:`READ_CHUNK` block. *progress* hears the
+    row reads done out of those the passes this store needs will make.
     """
     db = _connect_ro(db_path)
     try:
         # One read transaction, so the width query and both passes see one
         # snapshot even while memory writes commit (the store runs in WAL mode).
         db.execute("BEGIN")
+        n_rows = _live_count(db)
         dim = _store_width(db)
+        # With no vector width the first pass finds nothing to project and the
+        # read ends after it.
+        progress.phase(PHASE_READ, total=n_rows * (READ_PASSES if dim else 1), rows=n_rows)
+        reads = 0
+
+        def read_one() -> None:
+            nonlocal reads
+            reads += 1
+            if reads % READ_CHUNK == 0:
+                progress.advance(reads)
+
         cov = np.zeros((dim, dim))
         total = np.zeros(dim)
         count = 0
@@ -297,6 +347,7 @@ def read_store(db_path: Path) -> StoreRows:
             batch.clear()
 
         for rid, kind, blob, tags in _iter_rows(db):
+            read_one()
             out.tokens[rid] = row_tokens(rid, kind, tags)
             if dim and blob and len(blob) == dim * 4:
                 out.ids.append(rid)
@@ -313,6 +364,8 @@ def read_store(db_path: Path) -> StoreRows:
                 out.unembedded.append((rid, kind))
         flush_cov()
         if not count:
+            # No vectors: the one pass was the whole read.
+            progress.end()
             return out
         mean = total / count
         _, vecs = np.linalg.eigh(cov / count - np.outer(mean, mean))
@@ -339,22 +392,28 @@ def read_store(db_path: Path) -> StoreRows:
             pending.clear()
 
         for rid, _, blob, _ in _iter_rows(db):
+            read_one()
             i = index.get(rid)
             if i is not None and blob and len(blob) == dim * 4:
                 pending.append((i, blob))
                 if len(pending) >= READ_CHUNK:
                     flush_proj()
         flush_proj()
-        out.texts = _read_texts(db)
+        out.texts = _read_texts(db, read_one)
         out.names = known_names(Path(db_path)) | mentions(out.texts.values())
+        # After the scan of every text for names, the read's last work.
+        progress.end()
         return out
     finally:
         db.close()
 
 
-def _read_texts(db: sqlite3.Connection) -> dict[str, str]:
+def _read_texts(
+    db: sqlite3.Connection, on_row: Callable[[], None] = lambda: None
+) -> dict[str, str]:
     """Each live row's text, for naming topics: an experience's text, a fact's
-    or lesson's value (a lesson's rule when its value is a record)."""
+    or lesson's value (a lesson's rule when its value is a record). *on_row* is
+    called once per row read."""
     out: dict[str, str] = {}
     for sql in (
         "SELECT id, text FROM episodic_memories WHERE is_deleted = 0",
@@ -366,6 +425,7 @@ def _read_texts(db: sqlite3.Connection) -> dict[str, str]:
             continue
         while rows := cur.fetchmany(READ_CHUNK):
             for rid, raw in rows:
+                on_row()
                 text = raw if isinstance(raw, str) else ""
                 if sql.startswith("SELECT key"):
                     try:
@@ -376,7 +436,7 @@ def _read_texts(db: sqlite3.Connection) -> dict[str, str]:
                         value = value.get("rule") or value.get("text") or ""
                     text = value if isinstance(value, str) else ""
                 # Both term extraction and fallback titles consume this scrubbed text.
-                out[str(rid)] = redact(text)
+                out[str(rid)] = scrub(text)
     return out
 
 
@@ -688,8 +748,9 @@ def _closest_cluster_2d(clusters: Sequence[Cluster], x: float, y: float) -> int:
     return best.id
 
 
-def compute_layout(rows: StoreRows) -> Layout:
+def compute_layout(rows: StoreRows, progress: BuildProgress = NO_PROGRESS) -> Layout:
     """Lay out *rows*: vector rows by cluster map, then tokens, then the band."""
+    progress.phase(PHASE_GROUP)
     nodes, clusters = _vector_layout(rows)
     idf = usable_tokens(rows.tokens)
     sums: dict[str, tuple[int, float, float]] = {}
@@ -736,13 +797,20 @@ def compute_layout(rows: StoreRows) -> Layout:
     sums = {}
     for p in nodes.values():
         _add_to_sums(sums, (t for t in p.tokens if t in idf), p.x, p.y)
-    _label_clusters(clusters, nodes, idf, rows.texts, rows.names)
+    # Two passes as long as the nodes: the rows' terms, then the topics.
+    progress.phase(PHASE_NAME, total=2 * len(nodes), rows=len(nodes))
+    _label_clusters(clusters, nodes, idf, rows.texts, rows.names, progress)
+    progress.end()
+    # Counted in vector rows: only they get links.
+    progress.phase(PHASE_LINK, total=len(rows.ids))
+    links = memory_links(rows, nodes, clusters, progress)
+    progress.end()
     return Layout(
         nodes=nodes,
         clusters=clusters + band_clusters,
         proj=rows.proj,
         token_sums=sums,
-        links=memory_links(rows, nodes, clusters),
+        links=links,
     )
 
 
@@ -757,14 +825,18 @@ LINK_CLUSTERS = 3
 
 
 def memory_links(
-    rows: StoreRows, nodes: dict[str, Placed], clusters: Sequence[Cluster]
+    rows: StoreRows,
+    nodes: dict[str, Placed],
+    clusters: Sequence[Cluster],
+    progress: BuildProgress = NO_PROGRESS,
 ) -> list[tuple[str, str, float]]:
     """Each vector row's :data:`LINK_K` nearest rows by embedding cosine, kept
     at :data:`LINK_FLOOR` or above, as undirected pairs ``(a, b, cosine)`` with
     ``a < b`` and no pair twice. A row's candidates are the rows of its own
     cluster and of the :data:`LINK_CLUSTERS` - 1 clusters whose centres sit
     nearest, so the cost stays near linear in the row count. A row with no
-    vector gets none."""
+    vector gets none. *progress*, in its counted link phase, hears the vector
+    rows done after each cluster."""
     n = len(rows.ids)
     if n < 2 or rows.unit.shape[0] != n:
         return []
@@ -778,8 +850,12 @@ def memory_links(
     near = np.argsort(d2, axis=1)[:, :LINK_CLUSTERS]
     members = {int(cid): np.flatnonzero(lab == cid) for cid in ids}
     best: dict[tuple[int, int], float] = {}
+    linked = 0
     for ci, cid in enumerate(ids):
         m = members[int(cid)]
+        # Before this cluster's work: the rows of the clusters already done.
+        progress.advance(linked)
+        linked += len(m)
         if not len(m):
             continue
         cand = np.concatenate([members[int(ids[j])] for j in near[ci]])
@@ -819,12 +895,15 @@ def _label_clusters(
     idf: dict[str, float],
     texts: dict[str, str] | None = None,
     names: set[str] | None = None,
+    progress: BuildProgress = NO_PROGRESS,
 ) -> None:
     """Name each cluster from the terms its rows share (:mod:`memory_graph_names`:
     c-TF-IDF over tags, key namespaces and the words and phrases of their text,
     handles and ids pushed down). When even the best term is weak, the cluster
     takes the short title of its most typical row: the one nearest its centre,
-    where the spread puts the most typical. No model call."""
+    where the spread puts the most typical. No model call. *progress*, in its
+    counted name phase, hears the rows' terms read, then the topics named, each
+    topic counting as its share of the nodes."""
     members: dict[int, list[str]] = defaultdict(list)
     for rid, p in nodes.items():
         members[p.cluster].append(rid)
@@ -835,10 +914,13 @@ def _label_clusters(
         texts,
         names or set(),
         lambda t: t in idf and not _id_like(t),
+        progress.advance,
     )
     used: set[str] = set()
+    ordered = sorted(clusters, key=lambda c: (-c.count, c.id))
     # Biggest first, so a name two topics would share goes to the bigger one.
-    for c in sorted(clusters, key=lambda c: (-c.count, c.id)):
+    for i, c in enumerate(ordered):
+        progress.advance(len(nodes) + len(nodes) * i // len(ordered))
         terms = scored.get(c.id) or []
         rows = members.get(c.id) or []
         candidates: list[str] = []
@@ -1009,8 +1091,16 @@ def _settle_discs(nodes: dict[str, Placed], clusters: list[Cluster]) -> None:
         c.x, c.y = float(moved[i, 0]), float(moved[i, 1])
 
 
-def write_layout(layout: Layout, path: Path) -> None:
-    """Write *layout* to a fresh file at *path*."""
+def write_layout(layout: Layout, path: Path, progress: BuildProgress = NO_PROGRESS) -> None:
+    """Write *layout* to a fresh file at *path*. *progress*, in its counted save
+    phase, hears the nodes written every :data:`REDACT_CHUNK` rows."""
+
+    def node_rows() -> Iterable[tuple]:
+        for i, (rid, p) in enumerate(layout.nodes.items()):
+            if i % REDACT_CHUNK == 0:
+                progress.advance(i)
+            yield (rid, p.kind, p.x, p.y, p.cluster, p.placed_by, json.dumps(p.tokens), p.fp)
+
     path = Path(path)
     if path.exists():
         path.unlink()
@@ -1050,10 +1140,7 @@ def write_layout(layout: Layout, path: Path) -> None:
         db.executemany(
             "INSERT INTO nodes (id, kind, x, y, cluster, placed_by, tokens, fp) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                (rid, p.kind, p.x, p.y, p.cluster, p.placed_by, json.dumps(p.tokens), p.fp)
-                for rid, p in layout.nodes.items()
-            ),
+            node_rows(),
         )
         meta = {
             "version": LAYOUT_VERSION,
@@ -1062,6 +1149,8 @@ def write_layout(layout: Layout, path: Path) -> None:
             "n": len(layout.nodes),
             "embed_dim": layout.proj.dim if layout.proj else 0,
             "incr_count": 0,
+            # Each disc's sunflower has a slot per row the build gave it.
+            "slots": {str(c.id): c.count for c in layout.clusters},
             FORGET_CLEARS_NAMES: 1,
         }
         db.executemany(
@@ -1072,13 +1161,18 @@ def write_layout(layout: Layout, path: Path) -> None:
         db.close()
 
 
-def build_sidecar(db_path: Path, out_path: Path) -> dict:
-    """Read the store at *db_path*, lay it out and write *out_path*."""
+def build_sidecar(db_path: Path, out_path: Path, progress: BuildProgress = NO_PROGRESS) -> dict:
+    """Read the store at *db_path*, lay it out and write *out_path*, telling
+    *progress* each phase (:mod:`kiro_crew.memory_graph_progress`)."""
     t0 = time.perf_counter()
-    rows = read_store(db_path)
-    layout = compute_layout(rows)
-    write_layout(layout, out_path)
-    prefill_redactions(db_path, out_path, layout)
+    rows = read_store(db_path, progress)
+    layout = compute_layout(rows, progress)
+    # Counted in memories: every laid-out row is one node written.
+    progress.phase(PHASE_SAVE, total=len(layout.nodes))
+    write_layout(layout, out_path, progress)
+    # Whole only once the file is committed and closed.
+    progress.end()
+    prefill_redactions(db_path, out_path, layout, progress)
     by: dict[str, int] = defaultdict(int)
     for p in layout.nodes.values():
         by[p.placed_by] += 1
@@ -1091,7 +1185,27 @@ def build_sidecar(db_path: Path, out_path: Path) -> dict:
     }
 
 
-def prefill_redactions(db_path: Path, out_path: Path, layout: Layout) -> None:
+def file_build_seconds(out_path: Path, seconds: float) -> None:
+    """Keep a build's own time in the new file's meta, where the gateway reads it
+    on adoption for its log line: the child's output goes nowhere. Only the child
+    tied to the gateway (:mod:`kiro_crew.memory_graph_build_child`) files it."""
+    db = sqlite3.connect(out_path)
+    try:
+        db.execute(
+            "INSERT OR REPLACE INTO meta VALUES (?, ?)", (BUILD_SECONDS, json.dumps(seconds))
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+#: Nodes redacted per batch by :func:`prefill_redactions`; progress is told after each.
+REDACT_CHUNK = 2000
+
+
+def prefill_redactions(
+    db_path: Path, out_path: Path, layout: Layout, progress: BuildProgress = NO_PROGRESS
+) -> None:
     """Redact every node's id and label into the new file's ``redacted`` table,
     in this build's own process, so the gateway's first read of the graph finds
     them instead of running the chain for each (:mod:`kiro_crew.memory_graph_redact`).
@@ -1103,8 +1217,11 @@ def prefill_redactions(db_path: Path, out_path: Path, layout: Layout) -> None:
     from kiro_crew.memory_graph_service import node_labels
 
     nodes = [{"id": rid, "kind": p.kind} for rid, p in layout.nodes.items()]
+    # Two passes over the nodes, counted as one: their texts read, then redacted.
+    n = len(nodes)
+    progress.phase(PHASE_TITLES, total=2 * n, rows=n)
     try:
-        labels = node_labels(db_path, nodes)
+        labels = node_labels(db_path, nodes, progress.advance)
     except sqlite3.DatabaseError:
         # A store with no text to label by (an old or partial schema): ids only.
         labels = {}
@@ -1116,18 +1233,21 @@ def prefill_redactions(db_path: Path, out_path: Path, layout: Layout) -> None:
             return {}
 
         store: graph_redact.Store = (none_filed, filed.extend)
-        for s in range(0, len(nodes), 2000):
-            part = [n["id"] for n in nodes[s : s + 2000]]
+        for s in range(0, len(nodes), REDACT_CHUNK):
+            part = [n["id"] for n in nodes[s : s + REDACT_CHUNK]]
             graph_redact.redact_many([(i, None) for i in part], store, [(i, "id") for i in part])
             graph_redact.redact_many(
                 [(labels.get(i, ""), LABEL_CHARS) for i in part],
                 store,
                 [(i, "label") for i in part],
             )
+            progress.advance(n + s + len(part))
         db.executemany("INSERT OR REPLACE INTO redacted VALUES (?, ?, ?, ?)", filed)
         db.commit()
     finally:
         db.close()
+    # Whole only once the titles are committed.
+    progress.end()
 
 
 #: Environment that pins every BLAS backend numpy may use to one thread. On a
@@ -1146,17 +1266,54 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
 
     Returns at once; the caller polls the process and, once it exits 0, hands
     *out_path* to :meth:`kiro_crew.memory_graph_sidecar.LayoutSidecar.adopt`.
+
+    Where :func:`~kiro_crew.memory_graph_files.child_tied_to_gateway` holds, the
+    child's stdin is a pipe whose write end the caller holds (``proc.stdin``), and
+    the child is given the caller's pid: it exits with ``OWNER_GONE_EXIT`` once the
+    last holder of that end closes it or that pid is gone, on Windows once that
+    pid is gone (:mod:`kiro_crew.memory_graph_build_child`, which states the worst
+    case). The caller keeps ``proc.stdin`` open for as long as it wants the build.
+    That child keeps its progress in the status file beside *out_path*
+    (:func:`kiro_crew.memory_graph_progress.progress_path`), which the caller
+    removes with *out_path*.
+
+    Where it does not hold, the child is the plain one, this module's own
+    :func:`main`, with no tie to the gateway: if the gateway stops or dies during
+    a build, the child finishes that one build and exits, nobody adopts its output, and
+    the next build's start removes its work file. It writes no status file, so
+    the tab then keeps its loading line for the whole build.
     """
     from kiro_crew.embeddings_child import _child_creationflags
+    from kiro_crew.memory_graph_files import child_tied_to_gateway
     from kiro_crew.platform_compat import isolated_python_argv
 
     env = {**os.environ, **ONE_THREAD_ENV}
+    if not child_tied_to_gateway():
+        return subprocess.Popen(
+            isolated_python_argv(
+                "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db_path), str(out_path)
+            ),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=_child_creationflags(),
+        )
     return subprocess.Popen(
         isolated_python_argv(
-            "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db_path), str(out_path)
+            "-P",
+            "-m",
+            "kiro_crew.memory_graph_build_child",
+            "build",
+            str(db_path),
+            str(out_path),
+            str(os.getpid()),
         ),
         env=env,
-        stdin=subprocess.DEVNULL,
+        # Python creates the caller's end close-on-exec and not inheritable, so
+        # an exec closes it and no spawned child inherits it; only a fork that has
+        # not yet exec'd or closed its descriptors also holds it.
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         # No console window on Windows (a gateway with no console would open one),

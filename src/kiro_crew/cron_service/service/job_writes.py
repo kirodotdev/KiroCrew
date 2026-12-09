@@ -12,11 +12,14 @@ tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read throug
 it on each call (``seams``).
 
 Instance fields written: ``_jobs``.
+
+Instance fields read: ``_history``, ``_push_refresh``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import json
 import logging
@@ -28,7 +31,7 @@ from kiro_crew.cron_service.fields import (
     check_delivery_pin,
     validate_managed_by,
 )
-from kiro_crew.cron_service.identity import bind_cron_memory
+from kiro_crew.cron_service.identity import agent_sequence_dispatches, bind_cron_memory
 from kiro_crew.cron_service.model import CronJob
 
 if TYPE_CHECKING:
@@ -671,3 +674,65 @@ def _unack_job_locked(self: CronService, job_id: str, ack_id: str | None = None)
                     raise
                 return True
     return False
+
+
+async def record_continued_run_async(
+    self: CronService, job_id: str, result: str, ended_at: float
+) -> bool:
+    """Record *result* as the outcome of a failed run a person finished with Continue.
+
+    The dashboard calls this when a Continue in the job's own tab finishes a run
+    that ended without a result (``dashboard/cron_run_ending.py``); *ended_at* is
+    the time on the marker of that run's ending row. The job record only: no
+    history row, delivery or tab write. Returns whether it wrote. Raises
+    :class:`CronStoreBusy` (retryable) on sustained contention, and
+    :class:`OSError` when the job's run history cannot be read.
+    """
+    wrote = await asyncio.to_thread(self._record_continued_run_locked, job_id, result, ended_at)
+    if wrote and self._push_refresh:
+        self._push_refresh("crons")
+    return wrote
+
+
+def _record_continued_run_locked(
+    self: CronService, job_id: str, result: str, ended_at: float
+) -> bool:
+    """Lock/reload/mutate/save core of :meth:`record_continued_run_async`.
+
+    A run whose history row started after *ended_at* is a later run, and the job's
+    outcome is that run's, so nothing is written. Every run's row starts at its
+    claim, which comes before its own ending is written.
+    """
+    with self._file_lock():
+        self._sync_for_write()
+        job = next((j for j in self._jobs if j.id == job_id), None)
+        if (
+            job is None
+            or job.script
+            or job.command
+            or agent_sequence_dispatches(job.agent_sequence)
+            or not job.persistent_session
+            or job.new_chat_per_run
+            or job.hide_in_chat
+            or job.last_status != "error"
+            or job.last_error_kind == "never_started"
+            or job.auto_paused
+            or self.is_running(job_id)
+        ):
+            return False
+        newest, _total = self._history._get_job_history_sync(job_id, 0, 1)
+        if newest and newest[0].get("started_at", 0.0) > ended_at:
+            return False
+        before = copy.copy(job)
+        job.set_run_result(result)
+        job.last_status = "ok"
+        job.last_error = None
+        job.last_error_kind = ""
+        job.record_success()
+        # Restore the job a failed save never persisted (see :meth:`_ack_job_locked`).
+        try:
+            self._save()
+        except BaseException:
+            vars(job).update(vars(before))
+            raise
+        return True

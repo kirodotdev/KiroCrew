@@ -99,12 +99,19 @@ async def test_install_missing_source(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_app(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "route",
+    [
+        pytest.param("/api/apps/api-test-app", id="app"),
+        pytest.param("/api/apps/api-test-app/manifest", id="manifest"),
+    ],
+)
+async def test_get_installed(tmp_path, monkeypatch, route):
     _setup_env(tmp_path, monkeypatch)
     src = _make_app_source(tmp_path)
     install_app(src)
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.get("/api/apps/api-test-app")
+        resp = await client.get(route)
         assert resp.status == 200
         data = await resp.json()
         assert data["name"] == "api-test-app"
@@ -119,15 +126,25 @@ async def test_get_app_not_found(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_manifest(tmp_path, monkeypatch):
-    _setup_env(tmp_path, monkeypatch)
+@pytest.mark.parametrize("payload", [[], None, "x", 3])
+async def test_a_record_that_is_not_an_object_gets_a_coded_refusal(tmp_path, monkeypatch, payload):
+    home = _setup_env(tmp_path, monkeypatch)
     src = _make_app_source(tmp_path)
-    install_app(src)
+    record = home / "apps" / "api-test-app" / "installed.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(payload), encoding="utf-8")
+    before = record.read_bytes()
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.get("/api/apps/api-test-app/manifest")
-        assert resp.status == 200
-        data = await resp.json()
-        assert data["name"] == "api-test-app"
+        for status, resp in (
+            (409, await client.get("/api/apps/api-test-app")),
+            (400, await client.post("/api/apps/install", json={"source": str(src)})),
+            (409, await client.post("/api/apps/api-test-app/update", json={"source": str(src)})),
+        ):
+            assert resp.status == status
+            data = await resp.json()
+            assert data["code"] == "app_record_damaged"
+            assert "'api-test-app' has a damaged installed.json" in data["error"]
+    assert record.read_bytes() == before
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { i18nT } from '../i18n/t'
 
 /**
  * The memory list on a phone and in its filters: the search box gets its own
@@ -12,6 +13,7 @@ const { api } = vi.hoisted(() => ({ api: {
   memoryStores: vi.fn(),
   memoryRecall: vi.fn(),
   memoryRecordHistory: vi.fn(),
+  memoryCopyJobs: vi.fn(),
 } }))
 vi.mock('../api/client', () => ({ api }))
 let phone = false
@@ -40,6 +42,7 @@ beforeEach(() => {
   api.memoryRecords.mockResolvedValue({ entries: [LESSON], total: 1, has_more: false, facets: FACETS })
   api.memoryStores.mockResolvedValue({ stores: [], active: 'default' })
   api.memoryRecordHistory.mockResolvedValue({ entries: [], has_more: false, current_revision: 1 })
+  api.memoryCopyJobs.mockResolvedValue({ jobs: [] })
 })
 
 describe('the memory toolbar', () => {
@@ -108,6 +111,128 @@ describe('row colours (mock S2)', () => {
   })
 })
 
+describe('the list behind the filter sheet', () => {
+  // The page behind the sheet catches up once the filters rest (a 400 ms timer). The
+  // tests hold that timer, so "still the old rows" never races it, and release it by hand.
+  const resting = new Map<number, () => void>()
+  let nextId = 1_000_000
+  beforeEach(() => {
+    resting.clear()
+    const realSet = globalThis.setTimeout
+    const realClear = globalThis.clearTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms !== 400) return realSet(fn, ms, ...rest)
+      const id = nextId++
+      resting.set(id, fn)
+      return id
+    }) as typeof setTimeout)
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((id?: number) => {
+      if (id !== undefined && resting.delete(id)) return
+      realClear(id)
+    }) as typeof clearTimeout)
+  })
+  afterEach(() => { vi.mocked(globalThis.setTimeout).mockRestore(); vi.mocked(globalThis.clearTimeout).mockRestore() })
+  /** Lets the filters "rest": runs the held catch-up timer. */
+  const rest = () => act(() => { const due = [...resting.values()]; resting.clear(); due.forEach(fn => fn()) })
+
+  const OTHER = { ...LESSON, id: 'lesson.other', key: 'lesson.other', value_json: JSON.stringify({ rule: 'Ask before a force push', category: 'tool', applies: 'always' }) }
+  // The answer to a narrower view: another row, and a count the sheet shows.
+  const narrower = () => api.memoryRecords.mockResolvedValue({ entries: [OTHER], total: 1, has_more: false, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } })
+
+  /** Opens the phone sheet, ticks a filter and waits until the narrower answer has landed. */
+  async function narrowUnderTheSheet() {
+    phone = true
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Filters' })
+    const tool = await within(sheet).findByRole('checkbox', { name: 'Tool' }, { timeout: 5000 })
+    narrower()
+    fireEvent.click(tool)
+    // The answer has landed: the sheet shows its count.
+    await waitFor(() => expect(within(within(sheet).getByRole('checkbox', { name: 'Tool' }).closest('[data-facet-row]') as HTMLElement).getByText('7')).toBeVisible())
+    return sheet
+  }
+
+  it('keeps its rows while the phone sheet covers it', async () => {
+    await narrowUnderTheSheet()
+    // The new rows reached the held list: it armed its catch-up wait, so the old rows below are held, not late.
+    await waitFor(() => expect(resting.size).toBe(1))
+    const list = screen.getByRole('list', { name: 'Memories' })
+    expect(within(list).getByText('Work in a worktree')).toBeInTheDocument()
+    expect(within(list).queryByText('Ask before a force push')).toBeNull()
+  })
+
+  it('keeps its toolbar too while the phone sheet covers it, and updates it once the sheet closes', async () => {
+    phone = true
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const before = screen.getByTestId('memory-toolbar').textContent
+    fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Filters' })
+    const tool = await within(sheet).findByRole('checkbox', { name: 'Tool' }, { timeout: 5000 })
+    narrower()
+    fireEvent.click(tool)
+    await waitFor(() => expect(within(within(sheet).getByRole('checkbox', { name: 'Tool' }).closest('[data-facet-row]') as HTMLElement).getByText('7')).toBeVisible())
+    expect(screen.getByTestId('memory-toolbar').textContent).toBe(before)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
+    await waitFor(() => expect(screen.getByTestId('memory-toolbar').textContent).not.toBe(before))
+  })
+
+  it('lays out the new answer under the sheet once the filters rest, before it closes', async () => {
+    const sheet = await narrowUnderTheSheet()
+    await waitFor(() => expect(resting.size).toBe(1))
+    // Still covered: the page catches up after the filters have not changed for a moment.
+    // Each retry releases the wait that is due, so rows landing later re-arm one that is released too.
+    await waitFor(() => { rest(); expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument() })
+    expect(sheet).toBeInTheDocument()
+  })
+
+  it('shows the new answer once the phone sheet closes', async () => {
+    const sheet = await narrowUnderTheSheet()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
+    expect(screen.queryByText('Work in a worktree')).toBeNull()
+  })
+
+  it('loads the next page after the sheet closes on an answer that grew past one page', async () => {
+    const watched: IntersectionObserverCallback[] = []
+    const original = globalThis.IntersectionObserver
+    globalThis.IntersectionObserver = class { constructor(callback: IntersectionObserverCallback) { watched.push(callback) } observe() {} disconnect() {} unobserve() {} takeRecords() { return [] } } as unknown as typeof IntersectionObserver
+    try {
+      phone = true
+      renderWithProviders(<List />)
+      await screen.findByText('Work in a worktree')
+      fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+      const sheet = await screen.findByRole('dialog', { name: 'Filters' })
+      const tool = await within(sheet).findByRole('checkbox', { name: 'Tool' }, { timeout: 5000 })
+      const page = (offset: number) => Array.from({ length: offset === 0 ? 50 : 20 }, (_, i) => ({ ...LESSON, id: `lesson.r${offset + i}`, key: `lesson.r${offset + i}`, value_json: JSON.stringify({ rule: `Rule ${offset + i}`, category: 'tool', applies: 'always' }) }))
+      api.memoryRecords.mockImplementation(async (_s: string, _q: unknown, offset: number, limit: number) => limit === 1
+        ? { entries: [], total: 70, has_more: true, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } }
+        : { entries: page(offset), total: 70, has_more: offset === 0, facets: { ...FACETS, category: { tool: 7, knowledge: 1 } } })
+      fireEvent.click(tool)
+      await waitFor(() => expect(within(within(sheet).getByRole('checkbox', { name: 'Tool' }).closest('[data-facet-row]') as HTMLElement).getByText('7')).toBeVisible())
+      const pageCalls = () => api.memoryRecords.mock.calls.filter(call => call[3] === 50 && (call[1] as { filters?: unknown }).filters)
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Show results' }))
+      await screen.findByText('Rule 49', {}, { timeout: 5000 })
+      // The marker under the last row watches itself once it mounts.
+      await waitFor(() => expect(watched.length).toBeGreaterThan(0))
+      act(() => watched.at(-1)!([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver))
+      await screen.findByText('Rule 69', {}, { timeout: 5000 })
+      expect(pageCalls().map(call => call[2])).toEqual([0, 50])
+    } finally { globalThis.IntersectionObserver = original }
+  })
+
+  it('follows each answer on a wide screen, where the filters stay beside the list', async () => {
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const rail = await screen.findByRole('complementary', { name: 'Filters' })
+    narrower()
+    fireEvent.click(within(rail).getByRole('checkbox', { name: 'Tool' }))
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Memories' })).getByText('Ask before a force push')).toBeInTheDocument())
+  })
+})
+
 describe('the filter sheet', () => {
   it('searches the values of every group by label and keeps their counts', async () => {
     phone = true
@@ -168,7 +293,7 @@ describe('the filter sheet', () => {
     const channel = await within(rail).findByRole('region', { name: 'Channel' })
     expect(within(channel).getByRole('checkbox', { name: 'slack' })).toBeVisible()
     expect(within(channel).getByRole('checkbox', { name: 'not recorded' })).toBeVisible()
-    expect(within(rail).getByRole('region', { name: 'Member' })).toBeVisible()
+    expect(within(rail).getByRole('region', { name: i18nT('memoryV2.group_crew') })).toBeVisible()
     fireEvent.click(within(channel).getByRole('checkbox', { name: 'slack' }))
     await waitFor(() => expect(lastView()[1]).toEqual({ q: '', kind: 'all', filters: { surface: ['slack'] } }))
     fireEvent.click(within(rail).getByRole('checkbox', { name: 'reviewer' }))

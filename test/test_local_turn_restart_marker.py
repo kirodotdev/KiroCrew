@@ -1058,8 +1058,8 @@ def test_opening_row_copy_picks_the_newest_unanswered_opener():
     copy = _local_turn_opening_row(slot)
     assert copy is not None
     assert copy["content"] == "second"
-    # Identity and attachments only: no send id, no directive flag.
-    assert set(copy["meta"]) == {"mid", "files", "dirs"}
+    # Identity and attachments only: no directive flag.
+    assert set(copy["meta"]) == {"mid", "files", "dirs", "sendId"}
 
     slot.append("inject", "[Cron notification] tick", "msg msg-u", meta={"injectKind": "cron"})
     copy = _local_turn_opening_row(slot)
@@ -1366,7 +1366,7 @@ def test_a_restored_copy_carries_only_identity_and_attachments(tmp_path):
     # A planted ``cls`` is not read; the loader's default is assigned.
     assert tail["cls"] == "msg msg-u"
     # A mixed-type list is dropped whole; the clean one survives.
-    assert tail["meta"] == {"mid": "m-lost", "dirs": ["src"], "injectKind": "cron"}
+    assert tail["meta"] == {"mid": "m-lost", "dirs": ["src"], "injectKind": "cron", "sendId": "s-9"}
     assert restored.to_dict()["interrupted"] is True
 
 

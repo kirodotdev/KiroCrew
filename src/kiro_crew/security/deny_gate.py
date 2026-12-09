@@ -5,7 +5,8 @@ effective rule regexes and the operator's glob patterns -- in the two passes its
 docstring describes, over the quote- and escape-normalized views of each segment
 (``_deny_segment_views``), beside the argv-structural floors of
 :mod:`kiro_crew.security.argv_floor`. :func:`is_denied_synthesized_target` judges a
-target the gate built itself. Each decision is written to the security event log: a
+target the gate built itself, and :func:`would_deny` gives :func:`is_denied`'s answer
+without auditing it. Each decision is written to the security event log: a
 denial (``_emit_deny_event``), a granted exception (``_emit_deny_exception_event``),
 an allowed feature-branch push (``_emit_push_allow_event``, offloaded by
 ``_schedule_push_allow_audit``) and dropped prompt-injection content
@@ -35,6 +36,13 @@ from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
+from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
+from .deny_gate_narrowing import (
+    _deny_exception_mechanism_for,
+    _file_body_narrows,
+    _nc_redirect_narrows,
+    _s3_download_narrows,
+)
 from .deny_gate_nesting import _DEPTH_NOTE, _DEPTH_REFUSAL, _nested_past_cap
 from .redaction_switch import always_scan
 from .shell_commands import _double_quoted_substitution_spans, heredoc_text_spans, sharing_views
@@ -42,6 +50,9 @@ from .text_redaction import redact_and_truncate
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+#: Set while :func:`would_deny` decides, so the audit emitters write nothing.
+_AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
 
 
 def _audit_clip(text: str) -> str:
@@ -63,6 +74,8 @@ def _schedule_push_allow_audit(command: str) -> None:
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
     synchronous write when no event loop is running (sync/test contexts).
     """
+    if _AUDIT_MUTED.get():
+        return
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -511,7 +524,7 @@ _FLOOR_READ: "ContextVar[tuple[set[str] | None, list[tuple[str, str | None]] | N
 def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
     """``_self_protection_floor_hit`` on a *command* another command runs.
 
-    A floor reading a carried command (``argv_floor_git_tar``) re-enters the
+    The git/tar floor's carried-command reader (``argv_floor_git_tar_carried``) re-enters the
     dispatcher here, with the row set of the read in progress, so a row the
     operator disabled stays off for carried commands too.  The hit is kept for
     that read, which reports it under the inner row's own id and pattern.
@@ -547,17 +560,20 @@ def _windows_ssh_self_hit(
     lower: str, raw_text: str, floor_enabled: "set[str] | None"
 ) -> "tuple[str, str] | None":
     """The ssh-to-self floor's hit on the submitted command read by :func:`_windows_line_ends`,
-    on Windows only. A command another program runs (a git ``core.sshCommand`` the
-    dispatcher re-enters) is not read so: a POSIX shell runs it and joins its lines."""
+    and that reading with its in-word escapes dropped (:func:`_fold_win_in_word_escapes`), on
+    Windows only. A command another program runs (a git ``core.sshCommand`` the dispatcher
+    re-enters) is not read so: a POSIX shell runs it and joins its lines."""
     from kiro_crew import platform_compat
 
     pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
     if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
         return None
-    lines = _windows_line_ends(raw_text) if platform_compat.IS_WINDOWS and "\\\n" in lower else ""
+    windows = platform_compat.IS_WINDOWS
+    lines = _windows_line_ends(raw_text) if windows and "\\\n" in lower else raw_text
     reaches = _submodule("argv_floor")._reaches_self_over_ssh
-    if lines not in ("", raw_text) and reaches(lines.lower(), raw_text=lines):
-        return "sandbox-escape-ssh-self", pattern
+    for text in dict.fromkeys((lines, _fold_win_in_word_escapes(lines)) if windows else ()):
+        if text != raw_text and reaches(text.lower(), raw_text=text):
+            return "sandbox-escape-ssh-self", pattern
     return None
 
 
@@ -589,7 +605,9 @@ def refused_for_case_names(
     renamed = _submodule("diagnostics").case_distinct_names(command)
     if renamed is None:
         return False
-    return _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled) is None
+    # A reading the substitution budget cut short is no ground for the hint.
+    hit = _self_protection_floor_hit(renamed.lower(), renamed, floor_enabled)
+    return hit is None and not substitution_budget_spent()
 
 
 def _self_protection_floor_hit(
@@ -600,7 +618,7 @@ def _self_protection_floor_hit(
     The one dispatcher of every self-protection argv floor, in evaluation order: the
     row-backed floors first, each run only while its pattern is in *floor_enabled*,
     then the ungated subcommand floors, whose hit carries no pattern. *raw_text* is
-    the command as submitted, for the credential-mint, ssh and git/tar predicates. ``None`` for
+    the command as submitted, for the credential-mint, kill, ssh and git/tar predicates. ``None`` for
     *floor_enabled* runs every row-backed floor.  A floor refusing *lower* because a
     command it carries was refused on re-entry (``_reentered_floor_hit``) reports
     that inner hit, so the refusal names the row that matched.
@@ -628,12 +646,13 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).
+            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
                 in (
                     _argv._is_credential_mint,
+                    _argv._is_self_kill,
                     _argv._reaches_self_over_ssh,
                     _argv._is_git_tar_to_self,
                 )
@@ -650,18 +669,23 @@ def _self_protection_floor_hit(
     # git-publish anti-obfuscation branches.  Gating them on a row lookup was the
     # trap this replaces -- ``.get(rule_id)`` returning None fell through to
     # ``continue``, so deleting the row silently disabled the floor.
-    for rule_id, predicate in (
+    floors = (
         ("self-protection-restart", _argv._is_self_restart),
         ("self-protection-update", _argv._is_self_update),
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
         ("self-protection-stop", _argv._is_self_stop),
         ("self-protection-service-uninstall", _argv._is_self_service_uninstall),
+        ("self-protection-service-manager", _argv._is_self_service_manager_stop),
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
-    ):
-        if predicate(lower):
-            return rule_id, None
+    )
+    # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
+    # those backslashes read as ``/``, only once the line as written refused nothing.
+    for text in dict.fromkeys((lower, _argv._with_backslash_path_separators(lower))):
+        for rule_id, predicate in floors:
+            if predicate(text):
+                return rule_id, None
     return None
 
 
@@ -809,9 +833,7 @@ def is_denied(
         _emit_deny_event(tool_name, _DEPTH_REFUSAL, lower)
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
     if denied_regexes is None:
-        denied_regexes = _rules.compute_effective_denied(
-            _rules.BUILTIN_DENIED_RULES, (), False, (), ()
-        )
+        denied_regexes = _rules.default_effective_denied()
     # Which entries are shipped-only, as the resolver recorded it. A list that
     # did not come from ``compute_effective_denied`` carries none and narrows none.
     shipped: frozenset[str] = getattr(denied_regexes, "shipped", frozenset())
@@ -1008,7 +1030,7 @@ def is_denied(
         # (``İ`` U+0130 -> two) drops to the whole-command span.
         span: "tuple[int, int] | None" = None
         if rule_id == "self-protection-kill":
-            span = _argv._self_kill_span(lower)
+            span = _argv._self_kill_span(lower, raw_text=tool_name)
             if span is not None and len(lower) != len(tool_name):
                 span = None
         # A row-backed hit reports the rule's own pattern, exactly as the regex
@@ -1107,6 +1129,12 @@ def is_denied(
             rule=argv_rule_id,
             component="argv-floor",
         )
+    # Past the substitution budget a resolver left a use as written, so the floors read
+    # less than the shell runs: refused, whatever rows are on. Never waived (self-guard).
+    if substitution_budget_spent():
+        # The raw input, not ``lower``: see the audit note below.
+        _emit_deny_event(tool_name, _SUBSTITUTION_REFUSAL, tool_name)
+        return _reason(_SUBSTITUTION_REFUSAL, _SUBSTITUTION_NOTE)
     # All windows cleared the deny passes — the input is allowed.  If it was a
     # feature-branch push, emit the deferred allow audit now (final outcome).
     #
@@ -1124,6 +1152,21 @@ def is_denied(
     if push_allow_pending:
         _schedule_push_allow_audit(tool_name)
     return None
+
+
+def would_deny(tool_name: str, *, denied_regexes: list[str] | None = None) -> str | None:
+    """:func:`is_denied`'s answer for *tool_name*, with nothing written to the audit log.
+
+    For a caller that needs only the decision, such as one classifying a denial the
+    enforcing call already decided and audited: a second :func:`is_denied` call would
+    write a second ``deny_event`` for that one denial. A deny exception is granted
+    here only if the log can be built, as :func:`is_denied` requires.
+    """
+    token = _AUDIT_MUTED.set(True)
+    try:
+        return is_denied(tool_name, denied_regexes=denied_regexes)
+    finally:
+        _AUDIT_MUTED.reset(token)
 
 
 def _deny_pattern_passes(
@@ -1418,6 +1461,8 @@ def _emit_deny_event(
     affect the deny decision (denials are inherently fail-closed; the
     block stands regardless of audit success).
     """
+    if _AUDIT_MUTED.get():
+        return
     try:
         sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
@@ -1456,99 +1501,6 @@ def _emit_deny_event(
         )
 
 
-#: SEL ``mechanism`` value for the s3 download narrowing. Distinct from the glob
-#: carve-out map's ``_DENY_EXCEPTIONS`` so the audit trail can tell the two apart.
-_S3_DOWNLOAD_MECHANISM = "_S3_DOWNLOAD"
-
-
-def _deny_exception_mechanism_for(pattern: str) -> str:
-    """The SEL mechanism name for the exception about to be granted.
-
-    Pass 2 reaches the emitter from an OR of the glob carve-out and the s3
-    download reading, so the branch alone cannot say which one fired. The s3
-    reading applies only to its three rows, so membership decides the label.
-    """
-    if pattern in _submodule("s3_direction")._S3_TRANSFER_PATTERNS:
-        return _S3_DOWNLOAD_MECHANISM
-    if pattern == _submodule("exfil_bash")._NC_FILE_REDIRECT_PATTERN:
-        return _NC_REDIRECT_SCOPE_MECHANISM
-    if pattern == _submodule("exfil_bash")._FILE_BODY_PATTERN:
-        return _FILE_BODY_SCOPE_MECHANISM
-    return "_DENY_EXCEPTIONS"
-
-
-_NC_REDIRECT_SCOPE_MECHANISM = "_NC_REDIRECT_SCOPE"
-
-_FILE_BODY_SCOPE_MECHANISM = "_FILE_BODY_SCOPE"
-
-
-def _file_body_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
-    """Whether the shipped ``-d @`` / ``--data @`` file-body row is narrowed away
-    on *raw*.
-
-    The catalog regex matches the flag text anywhere, so a ``curl --data-binary @``
-    written inside a search PATTERN is refused by the regex tier even though no
-    curl runs. True only when :func:`~.exfil_bash._file_body_line_is_inert` reads
-    the whole line as a benign search that reaches no HTTP client -- the same
-    carve-out the substring tier already applies. An operator's own copy of the
-    pattern is not shipped-only and keeps reading the full text.
-    """
-    exfil = _submodule("exfil_bash")
-    if pattern != exfil._FILE_BODY_PATTERN or pattern not in shipped:
-        return False
-    # False on Windows, like the nc-redirect narrower: a Windows script hook runs
-    # under cmd.exe, which reads `'` literally and splits on `&`, so the bash
-    # reading this carve-out relies on is the wrong shell. Gating the regex tier
-    # here keeps the row fail-closed on Windows without touching the substring
-    # tier's own behaviour.
-    if exfil.platform_compat.IS_WINDOWS:
-        return False
-    return exfil._file_body_line_is_inert(raw)
-
-
-def _nc_redirect_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
-    """Whether the shipped nc file-redirect row is narrowed away on *raw*.
-
-    True only when :func:`~.exfil_bash._nc_redirect_line_allows` reads the whole
-    line and finds every input redirect in a pipeline that names no nc, so the
-    ``<`` the row matched belongs to another command. An operator's own copy of
-    the pattern is not shipped-only and keeps reading the full text.
-    """
-    exfil = _submodule("exfil_bash")
-    if pattern != exfil._NC_FILE_REDIRECT_PATTERN or pattern not in shipped:
-        return False
-    return exfil._nc_redirect_line_allows(raw)
-
-
-def _s3_download_narrows(
-    pattern: str,
-    view: str,
-    cache: dict[str, bool],
-    raw: str = "",
-    shipped: frozenset[str] = frozenset(),
-) -> bool:
-    """Whether an ``aws s3 cp|mv|sync`` row is narrowed away on *view*.
-
-    True only when :func:`~.s3_direction._s3_download_only` reads *view* as a
-    sequence of statements whose every ``aws s3`` transfer is a plain download, so
-    a command it cannot read in full -- an upload anywhere on the line, an
-    unresolvable variable, a pipe, a subshell or a command substitution -- stays
-    denied. It gets *raw*, the command before case folding, to refuse any non-ASCII,
-    and narrows only a pattern in *shipped*, so an operator's own copy stays denied.
-    Returns False for every other pattern. The verdict is cached per command: every
-    matching segment would otherwise re-read the whole command.
-    """
-    s3 = _submodule("s3_direction")
-    if pattern not in s3._S3_TRANSFER_PATTERNS or pattern not in shipped:
-        return False
-    key = f"{view}\0{raw}"
-    verdict = cache.get(key)
-    if verdict is None:
-        verdict = s3._s3_download_only(view, raw)
-        cache[key] = verdict
-    return verdict
-
-
 def _emit_deny_exception_event(
     tool_name: str,
     deny_pattern: str,
@@ -1564,9 +1516,14 @@ def _emit_deny_exception_event(
     inert-mention reading -- and recording both under one value makes the audit
     trail unable to answer "why was this allowed", which is the only question it
     exists for.  The default keeps the glob path's historical value.
+
+    While :func:`would_deny` decides, the log is built but nothing is written, so an
+    exception is granted only if the log can be built.
     """
     try:
         sel = SecurityEventLog()
+        if _AUDIT_MUTED.get():
+            return True
         sel.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

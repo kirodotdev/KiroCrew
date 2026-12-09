@@ -177,11 +177,22 @@ class TestMacNative:
         after = _status(platform=PLATFORM_WINDOWS, session=win)
         assert after["driver"]["kind"] == "native" and after["state"] == setup.READY
         assert [s["id"] for s in after["steps"]] == ["verify", "ready"]
+        # The leftover install and its passed check say nothing about the native driver.
+        assert after["driver"]["healthy"] is False
+        assert (
+            _steps(after)
+            == _steps(before)
+            == {
+                "verify": setup.STEP_NA,
+                "ready": setup.STEP_DONE,
+            }
+        )
 
     def test_native_default_on_mac_has_no_driver_steps(self) -> None:
         doc = _status(platform=PLATFORM_MACOS, choice="auto", session=AQUA)
         assert doc["driver"]["kind"] == "native" and doc["state"] == setup.READY
         assert [s["id"] for s in doc["steps"]] == ["verify", "ready"]
+        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_DONE}
 
     def test_native_mac_status_read_never_probes_grants_in_the_gateway(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -202,6 +213,7 @@ class TestMacNative:
         monkeypatch.setattr(session_mod, "detect", lambda: AQUA)
         doc = setup.get_setup_status(tmp_path)
         assert doc["driver"]["kind"] == "native" and doc["state"] == setup.READY
+        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_DONE}
         assert "permissions" not in doc
         assert doc["limitations"] == []
 
@@ -212,6 +224,7 @@ class TestMacNative:
         assert doc["driver"]["kind"] == "native"
         assert doc["state"] == setup.TEMPORARILY_UNAVAILABLE
         assert "login window" in doc["user_action"]
+        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
 
     def test_the_upstream_driver_is_not_offered_on_mac(self) -> None:
         # Before or after an install, ``driver: upstream`` on macOS is refused
@@ -235,6 +248,84 @@ class TestMacNative:
             assert "not offered on macOS" in doc["user_action"]
             assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_PLATFORM
             assert not any(doc["capabilities"].values())
+
+
+_NATIVE_HOSTS = [
+    pytest.param(PLATFORM_MACOS, "auto", AQUA, id="macos-auto"),
+    pytest.param(PLATFORM_MACOS, "native", AQUA, id="macos-native"),
+    pytest.param(PLATFORM_WINDOWS, "auto", session_mod.detect_windows(1), id="windows-auto"),
+    pytest.param(PLATFORM_WINDOWS, "native", session_mod.detect_windows(1), id="windows-native"),
+]
+
+
+class TestNativeRunsNoCheckYet:
+    """The native driver has no desktop check, so setup never says one passed."""
+
+    @pytest.mark.parametrize(("platform", "choice", "session"), _NATIVE_HOSTS)
+    @pytest.mark.parametrize(
+        "install_state", [MISSING_INSTALL, INSTALLED], ids=["clean", "leftover"]
+    )
+    def test_ready_shows_no_verify_done(
+        self,
+        platform: str,
+        choice: str,
+        session: session_mod.SessionInfo,
+        install_state: install_mod.InstallState,
+    ) -> None:
+        doc = _status(
+            platform=platform, choice=choice, session=session, install_state=install_state
+        )
+        assert doc["state"] == setup.READY
+        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_DONE}
+        assert doc["driver"]["healthy"] is False
+
+    @pytest.mark.parametrize(("platform", "choice", "session"), _NATIVE_HOSTS)
+    def test_disabled_shows_no_verify_done(
+        self, platform: str, choice: str, session: session_mod.SessionInfo
+    ) -> None:
+        off = _status(platform=platform, choice=choice, session=session, keystone_enabled=False)
+        assert off["state"] == setup.DISABLED
+        assert _steps(off) == {"verify": setup.STEP_NA, "ready": setup.STEP_CURRENT}
+        locked = _status(platform=platform, choice=choice, session=session, locked=True)
+        assert locked["state"] == setup.DISABLED
+        assert _steps(locked) == {"verify": setup.STEP_NA, "ready": setup.STEP_PENDING}
+
+    @pytest.mark.parametrize(
+        ("kw", "state"),
+        [
+            pytest.param(
+                dict(platform=PLATFORM_MACOS, session=session_mod.detect_macos(console_uid=0)),
+                setup.TEMPORARILY_UNAVAILABLE,
+                id="macos-login-window",
+            ),
+            pytest.param(
+                dict(platform=PLATFORM_WINDOWS, session=session_mod.detect_windows(0)),
+                setup.TEMPORARILY_UNAVAILABLE,
+                id="windows-session0",
+            ),
+            pytest.param(
+                dict(platform=PLATFORM_LINUX, choice="native"),
+                setup.UNSUPPORTED,
+                id="linux-native",
+            ),
+            pytest.param(dict(platform="unknown"), setup.UNSUPPORTED, id="unknown-os"),
+        ],
+    )
+    def test_a_failure_marks_ready_failed(self, kw: dict, state: str) -> None:
+        doc = _status(**kw)
+        assert doc["driver"]["kind"] == "native" and doc["state"] == state
+        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+        assert doc["driver"]["healthy"] is False
+
+    def test_the_upstream_driver_still_needs_its_check(self) -> None:
+        # The upstream ``ready`` still waits for its check; only the native walk has none.
+        for platform in (PLATFORM_LINUX, PLATFORM_WINDOWS):
+            ready = _status(platform=platform, choice="upstream")
+            assert ready["state"] == setup.READY and ready["driver"]["healthy"] is True
+            assert _steps(ready)["verify"] == setup.STEP_DONE
+            unchecked = _status(platform=platform, choice="upstream", progress={})
+            assert unchecked["state"] == setup.NOT_CONFIGURED
+            assert _steps(unchecked)["verify"] == setup.STEP_CURRENT
 
 
 class TestMacSession:
@@ -294,6 +385,10 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> "tuple[Path, F
     (vdir / "cua-driver").write_bytes(b"x")
     fake = FakeSup()
     monkeypatch.setattr(setup, "_supervisor", lambda root: fake)
+    # The planted install is the upstream driver's, so the host is one where
+    # ``auto`` runs it: verify and restart act on the upstream driver only.
+    monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+    monkeypatch.setattr(setup, "_keystone", lambda: {})
     return tmp_path, fake
 
 
@@ -369,9 +464,51 @@ class TestActions:
     ) -> None:
         fake = FakeSup()
         monkeypatch.setattr(setup, "_supervisor", lambda root: fake)
+        # A host where ``auto`` is the upstream driver, so the not-installed
+        # guard is what stops both actions, not the native early return.
+        monkeypatch.setattr(setup, "_platform", lambda: PLATFORM_LINUX)
+        monkeypatch.setattr(setup, "_keystone", lambda: {})
         for action in ("verify", "restart_driver"):
             setup.run_setup_action(action, tmp_path)
         assert fake.calls == [] and fake.restarted == 0
+
+    @pytest.mark.parametrize(
+        ("platform", "keystone"),
+        [
+            pytest.param(PLATFORM_WINDOWS, {}, id="windows-auto"),
+            pytest.param(PLATFORM_WINDOWS, {"driver": "native"}, id="windows-native"),
+            pytest.param(PLATFORM_MACOS, {"enabled": True}, id="macos-auto"),
+            pytest.param(PLATFORM_LINUX, {"driver": "native"}, id="linux-native"),
+        ],
+    )
+    @pytest.mark.parametrize("action", ["verify", "restart_driver"])
+    def test_on_the_native_driver_a_leftover_install_is_never_run(
+        self, installed, monkeypatch: pytest.MonkeyPatch, platform: str, keystone: dict, action: str
+    ) -> None:  # type: ignore[no-untyped-def]
+        # The card offers neither action on native, so only a direct POST gets
+        # here. It must return the native document and leave the upstream
+        # driver, its supervisor and the saved progress alone.
+        installed_home, fake = installed
+        from kiro_crew.computer_use import backend as backend_mod
+        from kiro_crew.computer_use import enable_state
+
+        built: list[Path] = []
+        resets: list[int] = []
+        monkeypatch.setattr(setup, "_supervisor", lambda root: built.append(root) or fake)
+        monkeypatch.setattr(backend_mod, "reset_shared_backend", lambda: resets.append(1))
+        monkeypatch.setattr(setup, "_platform", lambda: platform)
+        monkeypatch.setattr(setup, "_keystone", lambda: keystone)
+        monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
+        monkeypatch.setattr(session_mod, "detect", lambda: _SESSION_FOR[platform])
+        doc = setup.run_setup_action(action, installed_home)
+        assert built == [] and fake.calls == [] and fake.restarted == 0 and resets == []
+        assert setup.load_progress(installed_home) == {}
+        assert doc["driver"]["kind"] == "native"
+        assert _steps(doc)["verify"] == setup.STEP_NA
+        if platform == PLATFORM_LINUX:
+            assert doc["problem"]["code"] == setup.PROBLEM_NO_NATIVE_DRIVER
+        else:
+            assert doc["problem"] is None
 
     def test_restart_driver_restarts_it(self, installed) -> None:  # type: ignore[no-untyped-def]
         installed_home, fake = installed
@@ -462,6 +599,29 @@ class TestActions:
         assert seen == [tmp_path]
         assert "sha256" in progress.snapshot()["error"]
 
+    def test_status_read_as_an_install_finishes_is_not_a_bare_not_configured(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The install writes its record, then clears ``running``. A status read
+        # that lands between its disk read and its progress read must still
+        # report the install, never "not installed and not installing".
+        progress = install_mod.InstallProgress()
+        progress.running = True
+        monkeypatch.setattr(install_mod, "PROGRESS", progress)
+        monkeypatch.setattr(install_mod, "current_os", lambda: "linux")
+        monkeypatch.setattr(session_mod, "detect", lambda: X11)
+        monkeypatch.setattr(setup, "asset_for", lambda os_id: TEST_ASSET)
+        real_state = install_mod.install_state
+
+        def state_then_finish(home, **kw):  # type: ignore[no-untyped-def]
+            state = real_state(home, **kw)
+            progress.running = False  # the install thread ends right here
+            return state
+
+        monkeypatch.setattr(install_mod, "install_state", state_then_finish)
+        doc = setup.get_setup_status(tmp_path)
+        assert doc["state"] == setup.INSTALLING, doc
+
     def test_status_never_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(setup, "_keystone", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
         doc = setup.get_setup_status("/nonexistent")
@@ -532,6 +692,9 @@ def test_every_platform_and_driver_pair_reports_what_the_backend_can_do(
     doc = _status(platform=platform, choice=choice, session=session)
     assert doc["driver"]["kind"] == kind
     assert doc["state"] == state
+    if kind == "native":
+        # No native desktop check runs yet, so no outcome reports one.
+        assert _steps(doc)["verify"] == setup.STEP_NA
     if state == setup.UNSUPPORTED:
         # Nothing claims a usable driver or capability on a refused pair.
         assert doc["driver"]["installed"] is False
@@ -543,7 +706,7 @@ def test_linux_native_names_the_switch_to_the_upstream_driver() -> None:
     doc = _status(platform=PLATFORM_LINUX, choice="native")
     assert doc["state"] == setup.UNSUPPORTED
     assert "no native Linux driver" in doc["user_action"]
-    assert _steps(doc)["verify"] == "failed"
+    assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
 
 
 # ── the problem field: failure reasons travel there, never in ``limitations`` ──
@@ -686,3 +849,17 @@ def test_the_handler_allowlists_exactly_the_setup_problem_codes() -> None:
 
     assert handler._PROBLEM_CODES == frozenset(setup.PROBLEM_CODES)
     assert handler._FAILURE_STATES == setup.FAILURE_STATES
+
+
+def test_the_handler_keeps_every_step_status_the_setup_module_sets() -> None:
+    # A status the handler dropped would read as ``pending``: a native verify
+    # step would then show as a check still to run.
+    from kiro_crew.dashboard.handlers import computer_use_setup as handler
+
+    assert handler._STEP_STATUSES == {
+        setup.STEP_DONE,
+        setup.STEP_CURRENT,
+        setup.STEP_PENDING,
+        setup.STEP_FAILED,
+        setup.STEP_NA,
+    }

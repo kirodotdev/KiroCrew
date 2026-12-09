@@ -67,7 +67,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_ack_job_locked": ("function", False, "1dcd84422c4a", "job_writes"),
     "_adopt_job_locked": ("function", False, "a32584aeae3d", "job_ownership"),
     "_alert_interrupt": ("function", False, "a8bd674a6d78", "run_execution"),
-    "_alert_timeout": ("function", False, "a8bd674a6d78", "run_execution"),
+    "_alert_timeout": ("function", False, "82eb4de9eff9", "run_execution"),
     "_apply_held_run_record": ("staticmethod", False, "98caeae2438c", "run_merge"),
     "_apply_held_run_records_to": ("function", False, "ee6ebb250947", "run_merge"),
     "_apply_loop_stall_breaker": ("function", False, "f21e39ec5ffb", "stall_breaker"),
@@ -116,7 +116,10 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_quarantine_unreadable_locked": ("function", False, "d921fd8d443d", "service_lifecycle"),
     "_reaper_loop": ("function", True, "b60c5fea256e", "run_teardown"),
     "_reapply_held_run_records": ("function", False, "b60c5fea256e", "run_merge"),
+    "_record_continued_run_locked": ("function", False, "e4b0fba48e82", "job_writes"),
     "_record_fingerprint": ("function", False, "b60c5fea256e", "store_sync"),
+    "_prepare_writable_path": ("function", False, "b60c5fea256e", "store_sync"),
+    "_refresh_read_path": ("function", False, "b60c5fea256e", "store_sync"),
     "_release_children_of_removed": ("function", False, "d374574ea295", "job_removal"),
     "_release_held_run_record": ("function", False, "2465eb865788", "run_merge"),
     "_release_jobs_owned_by_locked": ("function", False, "0eb751fdb080", "job_ownership"),
@@ -166,7 +169,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "adopt_job": ("function", False, "a32584aeae3d", "job_ownership"),
     "attach_run_task": ("function", False, "14f3442243cf", "run_registry"),
     "audit_one_shot_removal": ("function", False, "0f61bc996ebf", "cron"),
-    "cancel": ("function", True, "3da177de389d", "run_teardown"),
+    # ``job_removed``: a delete path ends the run and records nothing for the gone job.
+    "cancel": ("function", True, "32a5b763bd48", "run_teardown"),
     "chat_folder_ids_async": ("function", True, "67a56d539800", "job_ownership"),
     "clear_active_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "count_enabled_from_disk": ("function", False, "fa6cfecd5574", "store_sync"),
@@ -184,6 +188,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "list_jobs_async": ("function", True, "767f787d6393", "store_sync"),
     "owner_keys_async": ("function", True, "67a56d539800", "job_ownership"),
     "raise_if_store_unreadable": ("function", False, "b60c5fea256e", "store_sync"),
+    "record_continued_run_async": ("function", True, "e4b0fba48e82", "job_writes"),
     "register_active_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "release_jobs_owned_by": ("function", True, "0eb751fdb080", "job_ownership"),
     "remove_job": ("function", False, "8fea9f91e426", "job_removal"),
@@ -196,12 +201,14 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "retire_finished_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "run_job": ("function", False, "965a55e3568d", "run_registry"),
     "running_since": ("function", False, "987a386c5e2e", "run_registry"),
+    "run_teardown": ("function", False, "07c596b0a8f1", "run_registry"),
     "run_trigger": ("function", False, "7d3f7de35812", "run_registry"),
     # When a claimed run in its jitter wait starts executing; the Schedule page's
     # reader, beside ``running_since``.
     "run_waiting_until": ("function", False, "987a386c5e2e", "run_registry"),
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_timeout_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     # The save's rising-edge auto-pause notice callback, per-service like the
     # timeout and interrupt alerts.

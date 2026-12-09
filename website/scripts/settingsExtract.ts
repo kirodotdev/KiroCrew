@@ -14,6 +14,8 @@
  *   - a conditional pair        `label={flag ? t('variant') : t('plain')}` (a label or
  *     hint only), read as its plain (else) key: the row's own text, which the
  *     variant only rewords
+ *   - a conditional hint        `hint={flag ? undefined : t('plain')}` (a hint only),
+ *     read as its plain (else) key: the tip the row shows outside that condition
  *
  * The `t()` form is resolved against `src/i18n/locales/en.json`, so the
  * generated registry keeps holding real English text for command-palette
@@ -35,6 +37,7 @@ import * as path from 'path'
 import { fileURLToPath } from 'url'
 import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
+import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
 
 export type { SettingEntry, SettingPrimitiveType }
@@ -107,7 +110,7 @@ export function __resetCatalogCache(): void {
  *  keeps its label untouched: highlighting matches the RENDERED text via
  *  `data-setting-label`, and only a labelKey entry re-resolves the
  *  un-suffixed catalog string at highlight time (useSettingHighlight). */
-type PanelTargetSingle = string | { tab: string; params: Record<string, string>; labelSuffix?: string }
+type PanelTargetSingle = string | { tab: string; params?: Record<string, string>; labelSuffix?: string }
 type PanelTarget = PanelTargetSingle | PanelTargetSingle[]
 
 /** The Settings > Developer page the opt-in switches render on. */
@@ -122,18 +125,22 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanel.tsx': 'chat',
   'VoicePanel.tsx': 'voice',
   'DisplayPanel.tsx': 'display',
-  // The Theme page's per-part Experience toggles, mounted by DisplayPanel.
-  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Scheduled mode's method choice and location, mounted by DisplayPanel's Theme page.
-  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Task Runner's switch, mounted by DisplayPanel's View page.
-  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // Channels' switch, mounted by DisplayPanel's View page. Drawn only while Channels
+  // The theme's per-part Experience toggles, mounted by DisplayPanel's Appearance page.
+  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Scheduled mode's method choice and location, mounted by DisplayPanel's Appearance page.
+  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Task Runner's switch, mounted by DisplayPanel's Sidebar page.
+  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Channels' switch, mounted by DisplayPanel's Sidebar page. Drawn only while Channels
   // is on, so a search offers it only then (`settingEntryOffered`).
-  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // The Touch screen layout choice, mounted by DisplayPanel's View page. Drawn only on a
+  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Settings > General: language, the top bar, the command bar, the desktop window.
+  'GeneralSettings.tsx': 'general',
+  // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
-  'TouchLayoutSetting.tsx': { tab: 'display', params: { sub: 'view' } },
+  'TouchLayoutSetting.tsx': 'general',
+  // Session colors and session cards, mounted at the foot of Chat > Sessions.
+  'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -257,6 +264,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // decision model picker. Governed like the card it belongs to.
   'DecisionsHostedKeyField.tsx': DEVELOPER_PREVIEWS,
   'AboutPanel.tsx': 'about',
+  // The Installed app updates group AboutPanel mounts below the gateway's own update rows.
+  'AppUpdatesSection.tsx': 'about',
   // AboutPanel.tsx's owners (the in-app update step-up and request card; a gateway
   // install's Updates card body; the desktop app's Restart gateway row; the two
   // auto-update switches; the upcoming update notice). Mapped
@@ -301,7 +310,25 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // It has no extractable primitive; mapped so its hand-written search entry
   // (`kiro-account.kiro-sign-in` in settingsManual.ts) stays anchored to its source.
   'KiroSignInCard.tsx': 'kiro-account',
+  // The Memory page Settings > Memory mounts from pages/overview. Its Pinned memory
+  // switch is a bare Toggle, so it has no extractable primitive; mapped so its
+  // hand-written search entry (`memory.pinned-memory`) stays anchored to its source.
+  'MemoryTab.tsx': 'memory',
+  // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
+  // Memory page's Failures tab; `focus` opens that tab.
+  'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
+  // Settings > Agent's Subagent Settings and Pre-started Sessions cards
+  // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
+  // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
+  // extractable primitive; mapped so their hand-written search entries
+  // (`agent.max-turns-per-subagent` and the rest in settingsManual.ts) stay
+  // anchored to their source.
+  'KiroCrewCfgTab.tsx': 'agent',
   'OrchestratorMemoryToggle.tsx': 'agent',
+  // The Strands setup card, which the Agent tab's Strands row mounts from
+  // pages/developer. Its Provider and Model labels read as generic words in a
+  // search list, so the suffix names the harness.
+  'StrandsSetupCard.tsx': { tab: 'agent', labelSuffix: 'Strands' },
   // The conductor remote-dispatch card FeaturePreviewsSection mounts: its
   // `work_ledger.remote_dispatch` switch is a Developer-tab row.
   'RemoteDispatchCard.tsx': DEVELOPER_PREVIEWS,
@@ -321,6 +348,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'DefaultSessionFolderSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-creator session limit ChatPanel's Sessions page mounts.
   'SessionsPerCreatorSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Optimize prompt instructions editor ChatPanel's Composer page mounts.
+  'OptimizerInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'composer' } },
+  // The Title instructions editor ChatPanel's Sessions page mounts.
+  'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
@@ -329,10 +360,14 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'AppSessionMuteSection.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Web Push toggle NotificationsPanel's Desktop alerts page mounts.
   'NotificationsPushSection.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
+  // The Do not disturb select NotificationsPanel's Desktop alerts page mounts.
+  'NotificationsDndRow.tsx': { tab: 'notifications', params: { sub: 'alerts' } },
   // The per-channel "Deliver to" route NotificationsPanel's Sources page mounts on
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
+  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }
 
 /** Panels whose controls sit in `case '<sub>':` pages of a SettingsSubNav;
@@ -363,6 +398,9 @@ const PRIMITIVE_MAP: Record<string, SettingPrimitiveType> = {
   // Regex -> URL rule-pair editor (ChatPanel). Same composite contract: `label`
   // prop, `data-setting-label` on its frame, 'input' to every registry reader.
   LinkPatternsEditor: 'input',
+  // Prompt-instructions editor: the same composite contract, a text box with
+  // Save and Reset to default.
+  PromptInstructionsEditor: 'input',
 }
 
 const PRIMITIVES = Object.keys(PRIMITIVE_MAP)
@@ -425,12 +463,15 @@ function extractStringProp(source: string, propName: string): string | undefined
 const CONDITIONAL_PAIR_PROPS = new Set(['label', 'hint'])
 
 /** A translation call's key, `p={i18nT('key')}` / `p={t("key")}` (either helper,
- *  optional inner whitespace), or the plain key of `p={flag ? i18nT('a') : i18nT('key')}`. */
+ *  optional inner whitespace), or the plain key of `p={flag ? i18nT('a') : i18nT('key')}`.
+ *  A hint may also leave its condition's branch empty, `hint={flag ? undefined : i18nT('key')}`:
+ *  the tip is hidden in that condition only, so the row is still indexed under its key. */
 function translationKeyMatch(source: string, propName: string): string | undefined {
   const call = `(?:i18nT|t)\\(\\s*['"]([^'"]+)['"]\\s*\\)`
   const plain = new RegExp(`${propName}=\\{\\s*${call}\\s*\\}`).exec(source)?.[1]
   if (plain || !CONDITIONAL_PAIR_PROPS.has(propName)) return plain
-  return new RegExp(`${propName}=\\{\\s*[\\w.]+\\s*\\?\\s*${call}\\s*:\\s*${call}\\s*\\}`).exec(source)?.[2]
+  const variant = propName === 'hint' ? `(?:${call}|undefined)` : call
+  return new RegExp(`${propName}=\\{\\s*[\\w.]+\\s*\\?\\s*${variant}\\s*:\\s*${call}\\s*\\}`).exec(source)?.[2]
 }
 
 /** A catalog string with `{{productName}}` resolved to its stock default, for the reason above. */
@@ -471,6 +512,14 @@ function extractJsxProps(source: string, start: number): string | 'ceiling' | 'u
         // about the template ending backtick at the top level of the string.)
         inString = null
       }
+      continue
+    }
+    // A block comment (a JSX `{/* ... */}` note in a prop) is prose: an
+    // apostrophe or brace in it opens nothing. Line comments are not skipped,
+    // since `//` also appears in JSX text inside a prop (a URL).
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      i = end === -1 ? max : end + 1
       continue
     }
     // Not inside a string — check for string openers
@@ -589,9 +638,16 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'KiroCrewCfgTab.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'OrchestratorMemoryToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'developer'), file: 'StrandsSetupCard.tsx' },
+    // Not a root: DebugToolsTab.tsx, which DeveloperPanel mounts as Developer >
+    // Debug tools. Its two switches are on-device debug instruments kept out of
+    // search on purpose (see that file).
     { dir: path.join(srcDir, 'pages', 'chat', 'command-center'), file: 'AutomaticCardSetting.tsx' },
     // A Connections card's OAuth app part, opened in place on Settings → Connections.
     { dir: path.join(srcDir, 'pages', 'connections'), file: 'OAuthAppPanel.tsx' },
@@ -732,6 +788,8 @@ export interface AgentSettingEntry {
   hint?: string
   /** Schema key this control writes, when it maps to exactly one. */
   configKey?: string
+  /** Whether a guide link may open this setting (`src/guide/guideLinkRule.ts`). */
+  guidable: boolean
 }
 
 /**
@@ -764,6 +822,9 @@ export function buildAgentRegistry(entries: SettingEntry[]): AgentSettingEntry[]
     ...(entry.description ? { description: entry.description } : {}),
     ...(entry.hint ? { hint: entry.hint } : {}),
     ...(entry.configKey ? { configKey: entry.configKey } : {}),
+    // Whether a guide link may open it (`guideLinkRule.ts`, which the tab
+    // runs on its own entries); the gateway pins this against its own rule.
+    guidable: isLinkGuidableSetting(entry),
   }))
 }
 

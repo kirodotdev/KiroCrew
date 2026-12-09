@@ -6,7 +6,7 @@
  * The server does every filter, sort, search and count and sends one page at a
  * time; the next page loads as the end of the list scrolls near.
  */
-import { cloneElement, forwardRef, isValidElement, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MutableRefObject, type ReactElement, type ReactNode, type Ref } from 'react'
+import { cloneElement, forwardRef, isValidElement, startTransition, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type MutableRefObject, type ReactElement, type ReactNode, type Ref } from 'react'
 import { Virtuoso, type Components, type ContextProp, type ItemProps, type ListProps, type VirtuosoHandle } from 'react-virtuoso'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -36,6 +36,8 @@ import { ActiveFilters, FilterPanel, KindPills, RecordRow, SavedTopics, SearchMo
 import { useMemoryTopics } from './memoryTopics'
 import { firstOfEach } from './memoryPaging'
 import { MemoryRecordDetail } from './MemoryRecordDetail'
+import { CopyToMenu, useMemoryCopy } from './MemoryCopyTo'
+import { apiErrorCode } from '../../../api/apiError'
 
 const PAGE_SIZE = 50
 // The next page starts loading while the list's end is this far below the view.
@@ -51,7 +53,8 @@ export const LIST_MIN = 480
 // Narrowest toolbar that keeps the mode switch inside the search box (32rem).
 export const SWITCH_INLINE_MIN = 512
 const clampRail = (width: number) => Math.min(RAIL_MAX, Math.max(RAIL_MIN, Math.round(width)))
-const SELECT_ALL_LIMIT = 10000
+/** Rows one bulk edit takes (`memory_edit.MAX_BATCH_ROWS`); a copy takes any number. */
+const EDIT_LIMIT = 10000
 
 export default function MemoryList({ jump, store, botName, privateMemory, focusKey, focusLessons = false, selecting, onSelectingChange, onDirtyChange, onRecovery, onSaveAsLesson, emptyActions, storeName }: {
   /** Copy an experience into a new lesson, which never fades: the global page only. */
@@ -97,6 +100,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   }, [])
   // The sheet holds its own open state, so opening it renders only the sheet.
   const openSheet = useRef<() => void>(() => {})
+  const [cover] = useState<ListCover>(() => ({ covered: false, release: () => {} }))
   const [railOpen, setRailOpenState] = useState(() => safeGetItem(FILTERS_COLLAPSED_KEY) !== '1')
   const setRailOpen = (open: boolean) => { setRailOpenState(open); savePrefExplicitly(FILTERS_COLLAPSED_KEY, open ? '0' : '1') }
   const [railWidth, setRailWidth] = useState(() => { const saved = Number(safeGetItem(FILTERS_WIDTH_KEY)); return saved ? clampRail(saved) : RAIL_DEFAULT })
@@ -198,15 +202,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   // list says so itself (its first frame is shorter than its rows); otherwise a
   // marker under the last row is watched.
   const [windowed, setWindowed] = useState(false)
-  const end = useRef<HTMLDivElement>(null)
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = records
-  useEffect(() => {
-    const node = end.current
-    if (!node || windowed || !hasNextPage || isFetchingNextPage || typeof IntersectionObserver === 'undefined') return
-    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void fetchNextPage() }, { rootMargin: LOAD_AHEAD })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [windowed, hasNextPage, isFetchingNextPage, fetchNextPage, rows.length])
   const detail = rows.find(row => recordIdentity(row) === detailKey) ?? null
   const [jumpFocus, setJumpFocus] = useState<string | null>(null)
   // A new answer lays out its rows at transition priority, in slices between
@@ -222,7 +218,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     if (!jump) return
     const q = jump.box?.q ?? ''
     setInput(q)
-    setView(old => ({ ...old, q, kind: 'all', mode: 'words' as const, filters: jump.box ? { box: jump.box.bbox, box_layout: jump.box.layout, box_kinds: jump.box.kinds, box_count: jump.box.count } : { ref: jump.refs }, range: undefined }))
+    setView(old => ({ ...old, q, kind: 'all', mode: jump.box?.mode ?? 'words', filters: jump.box ? { box: jump.box.boxes, box_layout: jump.box.layout, box_kinds: jump.box.kinds, box_count: jump.box.count } : { ref: jump.refs }, range: undefined }))
     const open = jump.open ? recordIdentity(jump.open) : null
     setDetailKey(open); setJumpFocus(open); focusScrolled.current = false
   }, [jump])
@@ -241,6 +237,8 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     onApplied: changed => { setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); onSelectingChange(false); refresh() },
     selection: picked.forEdit,
   })
+  const copy = useMemoryCopy(store, refresh)
+  const editTooLarge = !!all && selectedCount > EDIT_LIMIT
   const dirty = !!edit.intent || !!all || selectedCount > 0
   useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false) }, [dirty, onDirtyChange])
   // Leaving select mode drops the picks.
@@ -269,7 +267,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   const setMode = (mode: SearchMode) => change({ mode })
   // A saved topic runs at once, as a search by meaning.
   const runTopic = (topic: string) => { setInput(topic); change({ q: topic, mode: 'meaning' }) }
-  const meaningUnavailable = meaning && (records.error as { status?: number } | null)?.status === 409
+  const meaningUnavailable = meaning && apiErrorCode(records.error) === 'meaning_unavailable'
   const narrowed = !!view.q || view.kind !== 'all' || activeFilterCount(view.filters) > 0 || !!view.range
   const filterCount = activeFilterCount(filtersForKind(view.filters, view.kind))
 
@@ -337,23 +335,30 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   const toolbar = <div className="space-y-3">
     {selecting ? <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-card px-3 py-2" role="toolbar" aria-label={t('memoryPage.selection_toolbar')}>
       {listed.rows.length > 0 && <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]"><input type="checkbox" className="h-4 w-4 accent-accent" aria-label={t('memoryEditing.select_page')} checked={listed.rows.every(isSelected)} disabled={!!all && all.exclude.size >= MANUAL_LIMIT && listed.rows.every(isSelected)} onChange={() => picked.choosePage(listed.rows)} />{t('memoryEditing.select_page')}</label>}
-      <span className="text-[13px] font-medium tabular-nums text-text" role="status">{t('memoryEditing.selected', { count: fmtNumber(selectedCount) })}</span>
-      {!all && !meaning && selectedCount > 0 && total > rows.length && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error || total > SELECT_ALL_LIMIT} onClick={() => picked.selectAll(query, total)}>{t('memoryEditing.select_all', { count: fmtNumber(total) })}</Btn>}
-      {!all && <span className="text-[12px] text-muted">{t('memoryPage.select_limit_hint', { limit: fmtNumber(MANUAL_LIMIT) })}</span>}
-      <div className="ml-auto flex flex-wrap items-center gap-2">
+      {/* Cancel leaves select mode; it sits with the count, apart from the two actions on the right. */}
+      <span className="flex items-center gap-2"><span className="text-[13px] font-medium tabular-nums text-text" role="status">{t('memoryEditing.selected', { count: fmtNumber(selectedCount) })}</span>
+        <Btn className="min-h-11 border-transparent" onClick={stopSelecting}>{t('pages.overview.memoryTab.cancel')}</Btn></span>
+      {/* Also once every page is loaded: a hand selection stops at MANUAL_LIMIT. */}
+      {!all && !meaning && selectedCount > 0 && (total > rows.length || total > MANUAL_LIMIT) && <Btn className="min-h-11 border-transparent text-accent" disabled={searching || !!records.error} onClick={() => picked.selectAll(query, total)}>{t('memoryEditing.select_all', { count: fmtNumber(total) })}</Btn>}
+      <div className="ml-auto flex flex-wrap items-center gap-2" data-testid="memory-selection-actions">
         {/* Two controls a row: the bulk edits share one menu, so Forget is never one stray click away. */}
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Btn className="min-h-11" disabled={!selectedCount}>{t('memoryV2.edit_action')}<ChevronDown className="lucide-inline text-muted" aria-hidden="true" /></Btn></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild><Btn className="min-h-11" disabled={!selectedCount || editTooLarge}>{t('memoryV2.edit_action')}<ChevronDown className="lucide-inline text-muted" aria-hidden="true" /></Btn></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuItem onSelect={() => edit.begin({ type: 'replace_text' })}><Replace className="lucide-inline text-muted" aria-hidden="true" />{t('memoryEditing.replace')}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => edit.begin({ type: 'forget' })}><span className="contents text-danger-text"><Trash2 className="lucide-inline" aria-hidden="true" />{t('memoryEditing.forget_count', { count: fmtNumber(selectedCount) })}</span></DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <Btn className="min-h-11" onClick={stopSelecting}>{t('pages.overview.memoryTab.cancel')}</Btn>
+        <CopyToMenu store={store} count={selectedCount} disabled={copy.running} onPick={target => {
+          const chosen = picked.forEdit.current()
+          const what = 'query' in chosen ? { selection: chosen, count: selectedCount } : { items: chosen.items.map(({ kind, id }) => ({ kind, id })) }
+          stopSelecting()
+          void copy.start(target, what)
+        }} />
       </div>
       {all && <p className="basis-full text-[12px] text-muted">{t('memoryEditing.all_scope', { query: all.query.q || t('memoryV2.filter_all') })}</p>}
       {!all && selectedCount >= MANUAL_LIMIT && <p role="status" className="basis-full text-[12px] text-muted">{t('memoryEditing.selection_limit')}</p>}
-      {total > SELECT_ALL_LIMIT && selectedCount > 0 && <p className="basis-full text-[12px] text-muted">{t('memoryEditing.narrow_selection')}</p>}
+      {editTooLarge && <p className="basis-full text-[12px] text-muted">{t('memoryEditing.narrow_selection')}</p>}
     </div> : searchRow}
     {!selecting && topicsRow}
     <KindPills bot={botName} wrap={!phone} kind={view.kind} counts={facets?.kind} disabled={locked} onChange={stable.setKind} />
@@ -361,6 +366,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   </div>
 
   const list = <div className="space-y-3">
+    {copy.status}
     {feedback && <div role="status" className="flex items-center gap-2 rounded-lg bg-ok-subtle px-3 py-2 text-[13px] text-ok-text">{feedback}<IconButton aria-label={t('components.errorNotice.dismiss')} className="ml-auto flex h-8 w-8 items-center justify-center" onClick={() => setFeedback('')}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>}
     {/* No hand-off: cross-page selection and editing drafts must stay attached to this store. */}
     <ErrorNotice title={t(meaningUnavailable ? 'memoryPage.meaning_unavailable' : 'memoryPage.read_failed', { store: storeName })} message={errorText(records.error)} />
@@ -370,7 +376,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     {meaningUnavailable && <Btn className="min-h-11 w-fit" onClick={() => setMode('words')}>{t('memoryPage.search_words_instead')}</Btn>}
     {queryReadFailed(records) && <div className="flex flex-wrap gap-2"><Btn className="min-h-11 aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={records.isFetching || undefined} onClick={() => { if (!records.isFetching) void records.refetch() }}>{t('memoryV2.retry_read')}</Btn>{onRecovery && <Btn className="min-h-11" onClick={onRecovery}>{t('memoryPage.open_recovery')}</Btn>}</div>}
     {!listed.searching && !records.error && !listed.rows.length && !weaker && <Card className="mb-0 py-6">
-      <EmptyState icon={<Search className="lucide-inline" />} title={narrowed ? t('memoryV2.no_matches') : t(privateMemory ? 'memoryV2.empty_title' : 'memoryV2.store_empty_title')} subtitle={narrowed ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />
+      <EmptyState icon={<Search className="lucide-inline" />} title={narrowed ? t('memoryV2.no_matches') : t('memoryV2.store_empty_title')} subtitle={narrowed ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />
       <div className="mt-3 flex flex-wrap justify-center gap-2">{narrowed ? <>{view.q && <Btn className="min-h-11" onClick={clearSearch}>{t('memoryV2.clear_search')}</Btn>}{(activeFilterCount(view.filters) > 0 || !!view.range) && <Btn className="min-h-11" onClick={clearFilters}>{t('memoryPage.clear_all')}</Btn>}</> : emptyActions}</div>
     </Card>}
     {!records.error && <RecordList rows={listed.rows} loading={listed.searching} busy={listed.narrowing} onWindowed={setWindowed}
@@ -381,7 +387,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
         <Btn className="ml-auto min-h-11 border-transparent text-accent sm:min-h-8" onClick={() => setWeak(true)}>{t('memoryPage.show_weaker')}</Btn>
       </li> : undefined} />}
     {/* Watched for the next page; it sits under the last row. */}
-    {hasNextPage && !searching && !windowed && <div ref={end} aria-hidden="true" className="h-px" />}
+    {hasNextPage && !searching && !windowed && !isFetchingNextPage && <NextPageMarker onReach={fetchNextPage} />}
     {isFetchingNextPage && <LoadingRows count={2} />}
     {!listed.searching && !records.error && listed.total > PAGE_SIZE && <p className="text-[12px] tabular-nums text-muted">{t('memoryEditing.page_range', { from: fmtNumber(1), to: fmtNumber(listed.rows.length), total: fmtNumber(listed.total) })}</p>}
   </div>
@@ -393,7 +399,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     onProposal={(proposal, operation) => { setDetailKey(null); edit.takeProposal(detail, proposal, operation) }} />
 
   return <div ref={rootRef} className="min-w-0" data-testid="memory-list">
-    {stacked ? <div className="space-y-4">{toolbar}{list}{detailPanel}</div> : <div className="flex gap-6">
+    {stacked ? <div className="space-y-4"><HeldUnderSheet cover={cover}><>{toolbar}{list}</></HeldUnderSheet>{detailPanel}</div> : <div className="flex gap-6">
       {/* The rail stays in view while the list scrolls, as tall as the window, and scrolls on its own. */}
       {!compact && <FilterRail open={railOpen} width={railWidth} onResize={resizeRail}>
         <FilterPanel bot={botName} capped view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range}
@@ -402,17 +408,78 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
       <div className="min-w-0 flex-1 space-y-4">{toolbar}{list}</div>
       <MemoryDetailSlide contentKey={detail ? detailKey : null}>{detailPanel}</MemoryDetailSlide>
     </div>}
-    {sheet && <FilterSheet openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
+    {sheet && <FilterSheet cover={cover} openRef={openSheet} phone={phone} canClear={activeFilterCount(view.filters) > 0} onClear={stable.clear}><FilterPanel bot={botName} view={view} facets={facets} decay={storeDecay} rangeReset={rangeReset} onToggle={stable.toggle} onRange={stable.range} /></FilterSheet>}
     {edit.dialog}
   </div>
 }
 
 
+/** The marker under the last row of a list that is not windowed: it watches
+ *  itself, so it works wherever it mounts, also inside a list held under the
+ *  phone's sheet that renders it only once the sheet closes. It mounts again
+ *  after each page loads, so a marker still in view asks for the next one. */
+function NextPageMarker({ onReach }: { onReach: () => unknown }) {
+  const node = useRef<HTMLDivElement>(null)
+  const reach = useRef(onReach)
+  reach.current = onReach
+  useEffect(() => {
+    const el = node.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void reach.current() }, { rootMargin: LOAD_AHEAD })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return <div ref={node} aria-hidden="true" className="h-px" />
+}
+
+/** Whether the phone's filters sheet covers the list. Opening the sheet tells
+ *  no one: the list reads `covered` when it renders. Closing it calls `release`,
+ *  and the list then shows the latest answer. */
+type ListCover = { covered: boolean; release: () => void }
+
+/** The toolbar and list, kept as they are while the phone's sheet covers them:
+ *  a new answer or filter leaves the page behind the sheet alone, since laying them out on each
+ *  slider step would hold the sheet's frames. The sheet closing renders the
+ *  latest list, at transition priority so the close animation keeps its frames. */
+function HeldUnderSheet({ cover, children }: { cover: ListCover; children: ReactElement }) {
+  const held = useRef(children)
+  const [, setReleased] = useState(0)
+  // Bumped once the filters have rested: the page behind the sheet catches up.
+  const [rested, setRested] = useState(0)
+  const caughtUp = useRef(0)
+  useEffect(() => {
+    cover.release = () => startTransition(() => setReleased(n => n + 1))
+    return () => { cover.release = () => {} }
+  }, [cover])
+  // A page newer than the one shown is laid out once nothing has changed for
+  // REST_MS, still under the sheet and at transition priority, so closing the
+  // sheet finds it already laid out. Each new change restarts the wait, so a
+  // drag in progress never pays for it.
+  const behind = cover.covered && held.current !== children
+  useEffect(() => {
+    if (!behind) return
+    const timer = setTimeout(() => startTransition(() => setRested(n => n + 1)), REST_MS)
+    return () => clearTimeout(timer)
+  })
+  if (!cover.covered || rested !== caughtUp.current) { held.current = children; caughtUp.current = rested }
+  // The same element as last time: React leaves everything under it as it is.
+  return held.current
+}
+// How long the filters stay unchanged before the page behind the sheet catches up.
+const REST_MS = 400
+
 /** The Filters sheet on a narrow screen. It owns its open state: opening it
  *  through `openRef` renders the sheet alone, not the page and list behind it. */
-function FilterSheet({ openRef, phone, canClear, onClear, children }: { openRef: MutableRefObject<() => void>; phone: boolean; canClear: boolean; onClear: () => void; children: ReactNode }) {
+function FilterSheet({ cover, openRef, phone, canClear, onClear, children }: { cover: ListCover; openRef: MutableRefObject<() => void>; phone: boolean; canClear: boolean; onClear: () => void; children: ReactNode }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  // A phone's sheet covers the list; a wider screen's leaves it in view, so the list follows there.
+  const covers = open && phone
+  useLayoutEffect(() => {
+    if (!covers) return
+    cover.covered = true
+    return () => { cover.covered = false; cover.release() }
+  }, [covers, cover])
   // The dialog shell paints first and its body a frame later, so the tap
   // answers within one frame.
   const [body, setBody] = useState(false)
@@ -518,7 +585,7 @@ function RecordList({ rows, loading, busy, footer, onEnd, onWindowed, sort, mean
     {loading ? <LoadingRows count={3} />
       : !items.length || scroller === undefined ? null
       : scroller ? <Virtuoso<ListItem, ListContext> ref={virtuoso} customScrollParent={scroller} data={items} context={{ listProps }}
-          increaseViewportBy={VIEWPORT_MARGIN} components={VIRTUAL_COMPONENTS} endReached={onEnd}
+          increaseViewportBy={VIEWPORT_MARGIN} defaultItemHeight={ROW_HEIGHT} components={VIRTUAL_COMPONENTS} endReached={onEnd}
           computeItemKey={(_index, item) => typeof item === 'string' ? item : recordIdentity(item)}
           itemContent={(_index, item) => renderItem(item)} />
       : <ul {...listProps}>{items.map(item => renderItem(item))}</ul>}
@@ -532,8 +599,16 @@ const GRAPH_SELECTION_KEYS = ['ref', 'box', 'box_layout', 'box_kinds', 'box_coun
 
 type ListItem = MemoryRecord | 'divider' | 'footer'
 type ListContext = { listProps: ComponentPropsWithoutRef<'ul'> }
-// Rows mounted beyond the view on each side, so Tab and a quick scroll reach rows that are already there.
-const VIEWPORT_MARGIN = { top: 600, bottom: 600 }
+// Rows mounted beyond the view on each side, so Tab and a quick scroll reach rows
+// that are already there. About two rows: every row in it is laid out again when
+// a new answer replaces the list, which a confidence drag does on each settle.
+const VIEWPORT_MARGIN = { top: 200, bottom: 200 }
+// A row's usual height: the `[contain-intrinsic-size:auto_112px]` on `RecordRow`
+// in MemoryListParts.tsx, which Tailwind needs as a literal class, so change
+// both together. The list mounts the rows
+// that fit by this before it measures them, so a new answer is laid out in one
+// pass, not one pass and a second for the rows the first guess left out.
+const ROW_HEIGHT = 112
 // The list is the page's own <ul>; each item is the row's own <li>, given the
 // attributes the windowed list measures it by.
 const VIRTUAL_COMPONENTS: Components<ListItem, ListContext> = {

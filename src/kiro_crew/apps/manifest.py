@@ -246,6 +246,7 @@ _CRON_FIELD_JSON_TYPES = {
     "timeout": "a whole number of seconds",
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
+    "auto_pause_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -280,11 +281,11 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #: Enumerated from the core registrations of that namespace, which are the only place
 #: this list can be derived from:
 #:
-#: * ``apps/routes.py`` ``setup_routes`` -- ``manifest``, ``config``, and the lifecycle
+#: * ``apps/routes.py`` ``register_app_routes`` -- ``manifest``, ``config``, and the lifecycle
 #:   verbs ``uninstall`` (whose ``uninstall/preview`` child is covered by the segment),
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
-#:   ``bot-grants``
-#: * ``apps/routes_kiro.py`` -- ``kiro``
+#:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
+#: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -298,6 +299,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
     {
         "_jobs",
         "_sel",
+        "artifacts",
         "bot-grants",
         "browser-sites",
         "config",
@@ -309,6 +311,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "manifest",
         "migrate-cleanup",
         "open",
+        "owner-ceilings",
         "token",
         "uninstall",
         "update",
@@ -468,8 +471,22 @@ _KNOWN_FIELDS = frozenset(
         "agentTools",
         "credentialMasks",
         "agentReadOnlyDirs",
+        "ownerCeilings",
     }
 )
+
+
+def _owner_ceilings(data: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """The ``ownerCeilings`` declaration and its errors (``apps.owner_ceiling_shape``).
+
+    The grammar is imported only for a manifest that declares one, so a process that
+    parses manifests without it (an MCP server's listing) loads no module for it.
+    """
+    if data.get("ownerCeilings") is None:
+        return [], []
+    from kiro_crew.apps import owner_ceiling_shape  # noqa: PLC0415
+
+    return owner_ceiling_shape.parse_declaration(data["ownerCeilings"], data.get("name"))
 
 
 def _optional_text(value: Any) -> str:
@@ -563,6 +580,9 @@ class AppManifest:
     # --- Dirs under the app's own data dir agents may read, never write (agent_readonly_dirs) ---
     agentReadOnlyDirs: list[str] = field(default_factory=list)  # noqa: N815
     agent_readonly_dirs_errors: list[str] = field(default_factory=list, repr=False)
+    # --- Data-home files only the owner edits, in core (owner_ceiling_shape) ---
+    ownerCeilings: list[dict[str, Any]] = field(default_factory=list)  # noqa: N815
+    owner_ceilings_errors: list[str] = field(default_factory=list, repr=False)
 
     # --- Discovery ---
     tags: list[str] = field(default_factory=list)
@@ -629,6 +649,7 @@ class AppManifest:
             errors.append(self.config_keys_error)
         errors.extend(self.credential_masks_errors)
         errors.extend(self.agent_readonly_dirs_errors)
+        errors.extend(self.owner_ceilings_errors)
 
         # Path containment check on all app-root-relative resource paths.
         # Canonical (screened canonicalisation + is_relative_to) when app_root is known; lexical
@@ -792,7 +813,9 @@ class AppManifest:
         # at start-up, for its config keys, and the cron service is heavy.
         if self.crons:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
+            from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
+            from kiro_crew.cron_service.model import validate_auto_pause_after_failures
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -804,6 +827,8 @@ class AppManifest:
                 errors.append(
                     f"cron entry {cron.name!r}: 'command' and 'script' are mutually exclusive"
                 )
+            if script_error := cron.script_spec_error():
+                errors.append(script_error)
             # Calendar fields are validated HERE as well as at the persistence
             # owner. register_app_crons_with_service catches a per-job
             # ValueError, logs it and moves on, so a bad zone shipped in a
@@ -817,6 +842,15 @@ class AppManifest:
                     f"(expected {_CRON_FIELD_JSON_TYPES.get(_bad, 'a different type')}); "
                     f"the value was ignored"
                 )
+            # The scheduler strips these names from job.env before every run
+            # (cron_job_env_without_reserved), so an entry here never applies;
+            # saying so at validate time is the only channel the author reads.
+            for _key in cron.env:
+                if _key.upper() in CRON_RESERVED_ENV_KEYS:
+                    errors.append(
+                        f"cron entry {cron.name!r}: env {_key!r} cannot be set from an "
+                        f"app manifest and is removed before the job runs; delete it from env"
+                    )
             if cron.timezone and not is_valid_timezone(cron.timezone):
                 errors.append(
                     f"cron entry {cron.name!r}: unknown timezone: {cron.timezone!r} "
@@ -837,6 +871,11 @@ class AppManifest:
                 )
             except ValueError as exc:
                 errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.auto_pause_after_failures is not None:
+                try:
+                    validate_auto_pause_after_failures(cron.auto_pause_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:
                 errors.append(
                     f"cron entry {cron.name!r}: 'enabled' must be a JSON boolean "
@@ -955,6 +994,9 @@ class AppManifest:
             # Dropping an entry lets agents write a directory the app fences, so tampering
             # must invalidate the signature. Only when non-empty, like the masks above.
             body["agentReadOnlyDirs"] = sorted(self.agentReadOnlyDirs)
+        if self.ownerCeilings:
+            # Which data-home file the owner's page writes, and what it may hold.
+            body["ownerCeilings"] = self.ownerCeilings
         if self.notifications.channels:
             # Channel declarations gate what an app may push and at which
             # default priority -- tampering must invalidate the signature.
@@ -1180,6 +1222,8 @@ class AppManifest:
             d["credentialMasks"] = list(self.credentialMasks)
         if self.agentReadOnlyDirs:
             d["agentReadOnlyDirs"] = list(self.agentReadOnlyDirs)
+        if self.ownerCeilings:
+            d["ownerCeilings"] = list(self.ownerCeilings)
         if self.crons:
             d["crons"] = [c.to_dict() for c in self.crons]
         ui_d = self.ui.to_dict()
@@ -1338,6 +1382,7 @@ class AppManifest:
             # error and no rows. `bad_block` carries it to `validate`.
             else Contributes(bad_block=True)
         )
+        owner_ceilings, owner_ceilings_errors = _owner_ceilings(data)
 
         return cls(
             name=str(data.get("name", "")),
@@ -1394,6 +1439,8 @@ class AppManifest:
                     data.get(credential_masks.MANIFEST_KEY),
                 ),
             ],
+            ownerCeilings=owner_ceilings,  # noqa: N815
+            owner_ceilings_errors=owner_ceilings_errors,
             tags=[
                 str(t) for t in (data["tags"] if isinstance(data.get("tags"), list) else []) if t
             ],

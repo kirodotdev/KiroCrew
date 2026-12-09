@@ -610,6 +610,7 @@ class SessionManager:
     _parent_runtime_kwargs = _claims._parent_runtime_kwargs
     parent_work_scratch_dir = _claims.parent_work_scratch_dir
     is_session_sharing_eligible = _claims.is_session_sharing_eligible
+    session_sharing_refusal = _claims.session_sharing_refusal
     aws_profile_split_possible = _claims.aws_profile_split_possible
     project_aws_profile = _claims.project_aws_profile
     aws_profile_differs_from_parent = _claims.aws_profile_differs_from_parent
@@ -617,6 +618,7 @@ class SessionManager:
     _append_companion_runtime_rows = _claims._append_companion_runtime_rows
     get_or_create = _claims.get_or_create
     ending_key = _claims.ending_key
+    send_refusal = _claims.send_refusal
     allocation_requested_model = _claims.allocation_requested_model
     fresh_start_unclaimed = _claims.fresh_start_unclaimed
     rearm_first_turn = _claims.rearm_first_turn
@@ -749,6 +751,9 @@ class SessionManager:
     # -- Channel links, mirrors and origins (session_parts.links).
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused

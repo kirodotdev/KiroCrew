@@ -164,8 +164,24 @@ from reading shared state:
   handled as bytes: cleaned like `git commit -F`, passed through the
   prepare-commit-msg and commit-msg hooks (`git hook run`, with an index of the
   squash's tree and `GIT_EDITOR=:`), cleaned again as `commit.cleanup` says, and
-  refused if that leaves it empty. A git older than 2.36 cannot run hooks by
-  name, so it refuses when such a hook exists instead of skipping it.
+  refused if that leaves it empty. A git older than 2.36 has no `git hook run`,
+  so the guard starts each hook as that command does: the executable file
+  `git rev-parse --git-path hooks/<name>` names, from the top of the worktree,
+  stdin from the null device, its output on stderr, and the variables git adds
+  for a hook (`GIT_EXEC_PATH`, `GIT_PREFIX`, the exec path first on `PATH`, and
+  `GIT_DIR` where the worktree's `.git` is a file, as in a linked worktree). A
+  hook name with no slash (`core.hooksPath=.`) is looked up on `PATH`, as git
+  looks it up, so neither runs the file at the top of the worktree unless an
+  empty `PATH` entry names that directory, and a file found with no `#!` line
+  goes to the shell by the name found. Each hook
+  is found right before it runs, as each `git hook run` finds it, so a
+  prepare-commit-msg that installs commit-msg or moves `core.hooksPath` is
+  seen. Each stays in the guard's process group and is stopped like every other
+  child, so a child it started in the background can outlive a squash refused at
+  the bound, as with a stopped `git hook run`. On
+  Windows a hook is a `#!` script that only git's own launcher starts, so there
+  it refuses when such a hook, or the `<name>.exe` Git for Windows runs when the
+  hook file is absent, exists instead of skipping it.
   Pre-commit hooks do not run, because they ran when the squashed commits were
   made. The branch ref (named once, never HEAD) then moves exactly once, by
   compare-and-swap from the vetted tip, and the outcome is read back from the
@@ -200,13 +216,21 @@ from reading shared state:
   another; entries older than 180 days are pruned. Every mode that can say
   SAFE refuses while HEAD changes, against the base, a path nothing accounts
   for. That is what a squash or commit made by hand from a stale index looks
-  like. A path is accounted for in four ways:
+  like. A path is accounted for in five ways:
   - it is recorded for one of the branch's own commits;
   - it is recorded for a past tip in the branch's reflog, which is what a
     re-sync rebase, a conflict resolution or a squash rewrote, followed
     through any rename the base made since. `--amend` reads the base as last
     fetched for this, so it accounts for a path exactly as the push check
     does;
+  - one of the branch's own commits changes exactly what a recorded commit
+    changes: the same paths, modes and status, and the same patch read byte
+    for byte (`git patch-id --verbatim`, binary content included). That is a
+    rebased copy of the guard's commit that the branch name was moved onto
+    (`git checkout -B`, `switch -C`, `branch -f`, `git reset`), a
+    cherry-pick of it onto a reset branch, or a new branch started from such
+    a copy. A copy with one byte, space or mode bit more matches nothing, and
+    neither does a record whose commit git can no longer read;
   - it is published: a commit on the pushed branch (`origin/<branch>`) whose
     author is not this checkout's identity changes it, and HEAD holds
     exactly that copy, as with a maintainer's commit already on the pull
@@ -224,7 +248,8 @@ from reading shared state:
   re-created branch, a name reset with `git switch -C`, `checkout -B`,
   `branch -f` or a `git reset` of the checked-out branch (the reflog is read
   back only to that reset), or a detached HEAD
-  in another worktree, inherits nothing: none has those tips. A worktree
+  in another worktree, inherits no recorded path: none has those tips. Only
+  a commit carrying a recorded change unaltered counts there. A worktree
   carried from HEAD (`git worktree add -b`)
   carries them. The record proves who committed a path, not what a later hand
   edit put in it. A stale hunk inside a path the branch committed through the
@@ -423,6 +448,23 @@ that could edit its own profile could drop the lane that reviews it. Reading
 `.prepare-pr.toml`, the Kiro Crew markers, and the workflow globs from the base ref
 closes that. A ref resolving to nothing is a hard error rather than a silent fall
 back to the checkout, because the fall-back case is exactly the attack.
+
+The markers then select `profiles/kirocrew.json` beside the running script, which
+is usually the installed skill, not the repository's file. An installed copy from an
+earlier release gates a change with an earlier gate list and still reads all-pass. So
+`resolve_profile.py` compares the profile that copy resolves to with the one the base
+ref's `src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/profiles/kirocrew.json`
+resolves to, field by field, and exits 2 on any difference, naming the fields. Line
+endings and formatting do not count. The checkout's own copy is compared like any
+other: a branch that is behind the base, or that edits the file, would otherwise gate
+itself with its own list. A copy no commit of the base ref held is refused too, because
+a local edit of an earlier install carries an earlier gate list that only its content
+shows, and history cannot tell it from a newer copy: a shallow clone has none. A base
+ref with no file at that path has nothing to compare with, and a listing or read of the
+base ref's copy that fails is exit 2, never a pass. The refusal names a detached
+worktree of the base commit rather than reading the base ref's profile into the running
+copy, because the running copy's scripts and `SKILL.md` ship with its profile: an
+installed copy's are just as far behind, and the checkout's are the branch's.
 
 ## Why the gate list is data, not prose
 
@@ -761,7 +803,9 @@ runtime to be the bound that ends the loop. 600 x 144 is exactly 86400.
 ## How the profile resolves, and what its JSON carries
 
 Most-specific-wins: repo-root `.prepare-pr.toml` → Kiro Crew markers (auto-loads
-`profiles/kirocrew.json`) → stack auto-detect → generic fallback. The JSON always
+the `profiles/kirocrew.json` beside the running script, refused when it does not
+resolve to the base ref's copy, see *Why the profile is read from the base ref*) → stack
+auto-detect → generic fallback. The JSON always
 has `setup[]`, `gates[]`, `reviewers[]` (each
 `{name, model, model_tier, contract, rubric}`), `rule_files[]`, `single_commit`,
 `base_branch`, and `readiness{status_context, defer_label}`.

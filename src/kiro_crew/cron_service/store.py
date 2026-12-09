@@ -45,7 +45,12 @@ from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
 
 logger = logging.getLogger("kiro_crew.cron")
 
-_CRONS_FILE = "crons.json"
+#: The directory that holds the job store. The sandbox seals this DIRECTORY read-only: a
+#: bind on the file itself is detached by the gateway's temp-file-and-rename save, a
+#: bind on the directory is not (``sandbox_leaves``).
+STORE_DIR = "cron-store"
+#: The store's path under the data home. Joins like a file name: ``base / _CRONS_FILE``.
+_CRONS_FILE = f"{STORE_DIR}/crons.json"
 
 
 #: 3: an empty job zone under an empty config zone is the host's zone, not UTC
@@ -135,6 +140,8 @@ def cron_store_lock(
     on Windows does not crash at open() before the spin starts.
     """
     store_dir.mkdir(parents=True, exist_ok=True)
+    # Beside the store's directory, not in it: that directory is read-only in the
+    # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
     with platform_compat.open_lock_file(lock) as lock_fd:
@@ -976,7 +983,8 @@ def quarantine_dir(store: Path) -> Path:
     hidden as the store was, and an agent cannot plant a copy for doctor to
     tell the user to restore.
     """
-    return store.parent / "cron-history" / "quarantine"
+    home = store.parent.parent if store.parent.name == STORE_DIR else store.parent
+    return home / "cron-history" / "quarantine"
 
 
 def quarantine_copies(store: Path) -> list[Path]:

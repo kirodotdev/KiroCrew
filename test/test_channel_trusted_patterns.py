@@ -148,7 +148,7 @@ def _stub_name_grant_verdict(monkeypatch, refusal):
     stubs): the real check resolves names against the host PATH and declines
     everything on Windows, so flow tests must not depend on it."""
 
-    async def stub(command):
+    async def stub(command, *, shell_loads_no_profile=False):
         return refusal
 
     monkeypatch.setattr(name_grant, "refusal_for_command_off_loop", stub)
@@ -214,7 +214,7 @@ async def test_identity_check_reaches_raw_shell_input(monkeypatch):
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sel_mock)
     checked: list[str] = []
 
-    async def stub(command):
+    async def stub(command, *, shell_loads_no_profile=False):
         checked.append(command)
         return name_grant.Refusal("SHADOWED", "resolved outside system bin")
 
@@ -240,7 +240,9 @@ async def test_human_approval_pins_the_shell_command_identity(monkeypatch):
     sel_mock = MagicMock()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sel_mock)
     order: list[str] = []
-    monkeypatch.setattr(name_grant, "pin_human_approval", lambda cmd: order.append(f"pin:{cmd}"))
+    monkeypatch.setattr(
+        name_grant, "pin_human_approval", lambda cmd, **_: order.append(f"pin:{cmd}")
+    )
     agent = _make_agent()
     ch = _make_channel(agent, decision="approved")
     event = _perm_event(
@@ -261,7 +263,7 @@ async def test_rejected_approval_pins_nothing(monkeypatch):
     sel_mock = MagicMock()
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: sel_mock)
     pins: list[str] = []
-    monkeypatch.setattr(name_grant, "pin_human_approval", pins.append)
+    monkeypatch.setattr(name_grant, "pin_human_approval", lambda cmd, **_: pins.append(cmd))
     agent = _make_agent()
     ch = _make_channel(agent, decision="rejected")
     event = _perm_event(

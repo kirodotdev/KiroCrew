@@ -11,6 +11,7 @@ import SlashCommandMenu from '../components/SlashCommandMenu'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { dashboardPickerSource } from '../components/dashboardPickerSource'
+import { pressMouse } from './mousePress'
 
 const CMDS = [
   { name: '/compact', description: 'Compact the conversation' },
@@ -99,7 +100,7 @@ describe('SlashCommandMenu: /workflow lists the saved workflows to pick from', (
   it('a click picks the workflow too', async () => {
     const onSelect = vi.fn()
     render(<Harness input="/workflow " onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('triage'))
+    pressMouse(await screen.findByText('triage'))
     expect(onSelect).toHaveBeenCalledWith('/workflow triage ')
   })
 

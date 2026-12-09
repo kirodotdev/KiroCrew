@@ -1,6 +1,7 @@
 /** Exercise the actual member surface and store switcher together. A correct
  * label alone cannot establish isolation: assertions name every read/write's
  * store, including the explicit source reads allowed only after choosing copy. */
+import { i18nT } from '../i18n/t'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
@@ -29,6 +30,8 @@ const { api } = vi.hoisted(() => ({ api: {
   themes: vi.fn(), themeDetail: vi.fn(), themeBoot: vi.fn(),
   // The header's embedded-count line: no provider, so it stays hidden.
   vectorEmbeddingStatus: vi.fn(), vectorStats: vi.fn(),
+  memoryCopyJobs: vi.fn(),
+  memoryCopyJobsOutgoing: vi.fn(),
 } }))
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="global-embedding-card" /> }))
@@ -77,6 +80,8 @@ beforeEach(() => {
   api.memoryStores.mockResolvedValue({ stores, active: 'default' })
   api.vectorEmbeddingStatus.mockResolvedValue({ provider: 'none' })
   api.vectorStats.mockResolvedValue({})
+  api.memoryCopyJobs.mockResolvedValue({ jobs: [] })
+  api.memoryCopyJobsOutgoing.mockResolvedValue({ store: '', targets: [] })
   api.memberMemoryPage.mockImplementation(async (store: string, table: string, offset: number) => ({ entries: offset ? [] : store === 'default' ? table === 'semantic' ? [
     { key: 'global.selected', value_json: 'Selected source knowledge' },
     { key: 'global.unselected', value_json: 'Unselected source knowledge' },
@@ -137,7 +142,7 @@ async function rowAction(text: string, action: 'Edit' | 'Forget' | 'View details
 
 async function chooseWriter() {
   fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-  fireEvent.click(await screen.findByRole('option', { name: 'writer · Member memory (V2)' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'writer' }))
 }
 
 describe('private member memory lifecycle', () => {
@@ -194,18 +199,38 @@ describe('private member memory lifecycle', () => {
     expect(api.memoryRecords.mock.calls.filter(([store]) => store === OTHER_STORE).every(([, query]) => query.q !== key)).toBe(true)
   })
 
-  it('labels a named legacy store as usable Memory V1 without presenting private V2 actions', async () => {
+  it('offers Test recall on a named store with no owner, against that store only', async () => {
+    api.vectorContextPreview.mockResolvedValue({ session_start: { parts: [] } })
+    window.history.replaceState({}, '', `/settings/memory?store=${LEGACY_STORE}`)
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByRole('tablist', { name: `Memory for ${LEGACY_STORE}` })
+    fireEvent.pointerDown(screen.getByRole('button', { name: i18nT('memoryPage.more_actions') }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: i18nT('memoryPage.test_recall') }))
+    expect(screen.getByRole('dialog', { name: i18nT('memoryPage.test_recall') })).toBeInTheDocument()
+    await waitFor(() => expect(api.vectorContextPreview).toHaveBeenCalledWith(undefined, LEGACY_STORE))
+    expect(screen.queryByRole('menuitem', { name: i18nT('memoryPage.copy_from') })).toBeNull()
+  })
+
+  it.each([
+    ['a bot-owned store', 2],
+    ['Global memory', 0],
+    ['a named store with no owner', 1],
+  ] as const)('opens Profile and Recovery straight onto their cards for %s', async (_case, row) => {
+    renderWithProviders(<MemberMemoryPanel store={stores[row].name} summary={stores[row]} />)
+    pressMouse(await screen.findByRole('tab', { name: i18nT('memoryV2.tab_profile') }), { button: 0, ctrlKey: false })
+    expect(await screen.findByDisplayValue(`Preferences for ${stores[row].name}`)).toBeVisible()
+    pressMouse(screen.getByRole('tab', { name: i18nT('memoryV2.tab_recovery') }), { button: 0, ctrlKey: false })
+    expect(await screen.findByRole('button', { name: /Back up now/i })).toBeVisible()
+  })
+
+  it('names a named store with no owner by its declared name and offers no copy action', async () => {
     window.history.replaceState({}, '', `/settings/memory?store=${LEGACY_STORE}`)
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
 
     await screen.findByRole('tablist', { name: `Memory for ${LEGACY_STORE}` })
-    // The memory version moved from the old header card to Settings > Store.
     pressMouse(screen.getByRole('tab', { name: 'Settings' }), { button: 0, ctrlKey: false })
-    expect(screen.getByText('Memory V1', { exact: true })).toBeVisible()
-    const guidance = screen.getByText(/This bot keeps its current memory \(V1\)\. Its own memory \(V2\) is only available when creating a new bot\./)
-    expect(guidance).toHaveTextContent(/^This bot keeps its current memory \(V1\)\. Its own memory \(V2\) is only available when creating a new bot\.$/)
-    expect(screen.queryByText(/This member cannot return to its previous memory/)).toBeNull()
-    expect(screen.queryByText('Member memory · V2')).toBeNull()
+    // A store with no owner has no "who uses it" line.
+    expect(within(screen.getByTestId('memory-store-switcher')).queryByTestId('memory-store-users')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy from another memory…' })).toBeNull()
     expect(api.memberMemoryPage).toHaveBeenCalledWith(LEGACY_STORE, 'semantic', 0)
   })
@@ -214,7 +239,7 @@ describe('private member memory lifecycle', () => {
     let resolveIdentity!: (value: { stores: MemoryStoreSummary[]; active: string }) => void
     api.memoryStores.mockImplementation(() => new Promise(resolve => { resolveIdentity = resolve }))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
-    expect(screen.getByRole('status')).toHaveTextContent('Loading member identity')
+    expect(screen.getByRole('status')).toHaveTextContent('Loading…')
     expect(screen.queryByRole('tablist', { name: `Memory for ${MEMBER_STORE}` })).toBeNull()
     expect(screen.queryByText(MEMBER_STORE, { exact: true })).toBeNull()
     expect(screen.queryByRole('combobox', { name: 'Memory store' })).toBeNull()
@@ -226,19 +251,19 @@ describe('private member memory lifecycle', () => {
     await act(async () => resolveIdentity({ stores: avatarStores(), active: 'default' }))
     await loaded()
     expect(headerAvatar('reviewer')).toHaveAttribute('src', '/api/agents/reviewer/avatar?v=17')
-    expect(screen.queryByText('Loading member identity…')).toBeNull()
+    expect(screen.queryByText('Loading…')).toBeNull()
   })
 
   it('shows a concrete catalog failure and retries identity before mounting scoped actions', async () => {
     api.memoryStores.mockRejectedValue(Object.assign(new Error('The member catalog cannot be read'), { status: 409 }))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     expect(await screen.findByText('The member catalog cannot be read')).toBeVisible()
-    expect(screen.getByRole('heading', { name: 'This memory store’s member identity is unavailable.' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: i18nT('memoryV2.identity_unavailable') })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Copy from another memory…' })).toBeNull()
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
     expect(api.memorySettings).not.toHaveBeenCalled()
     api.memoryStores.mockResolvedValue({ stores: avatarStores(), active: 'default' })
-    fireEvent.click(screen.getByRole('button', { name: 'Retry member identity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await loaded()
     expect(screen.queryByText('The member catalog cannot be read')).toBeNull()
   })
@@ -251,7 +276,7 @@ describe('private member memory lifecycle', () => {
         : s)
     api.memoryStores.mockResolvedValue({ stores: catalog, active: 'default' })
     renderWithProviders(<><MemoryTab refreshTrigger={0} /><RouteLocation /></>)
-    await screen.findByRole('heading', { name: 'This memory store’s member identity is unavailable.' })
+    await screen.findByRole('heading', { name: i18nT('memoryV2.identity_unavailable') })
     expect(screen.queryByRole('tablist', { name: `Memory for ${MEMBER_STORE}` })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy from another memory…' })).toBeNull()
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
@@ -281,10 +306,16 @@ describe('private member memory lifecycle', () => {
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
   })
 
+  it('draws the switcher\'s line with the switcher when the identity is unavailable', () => {
+    const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
+    renderWithProviders(<MemberMemoryPanel store={MEMBER_STORE} summary={summary} switcher={<div data-testid="the-switcher" />} switcherLine={<p data-testid="the-switcher-line" />} />)
+    expect(screen.getByTestId('the-switcher').nextElementSibling).toBe(screen.getByTestId('the-switcher-line'))
+  })
+
   it('keeps the standalone invalid-identity fallback navigable without exposing records', () => {
     const summary = { ...stores[2], memory_version: 3, owner_member: 'Review & QA' }
     renderWithProviders(<><MemberMemoryPanel store={MEMBER_STORE} summary={summary} /><RouteLocation /></>)
-    expect(screen.getByText(/configured memory store is unavailable/i)).toBeVisible()
+    expect(screen.getByText(i18nT('pages.kiroCrewAgentsPage.memory_binding_unavailable'))).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Open crew manager' }))
     expect(screen.getByTestId('route-location').textContent).toBe('/capabilities?tab=crews&crew=Review%20%26%20QA')
     expect(api.memberMemoryPage).not.toHaveBeenCalled()
@@ -302,7 +333,7 @@ describe('private member memory lifecycle', () => {
     expect(screen.getByRole('tablist', { name: 'Memory for reviewer' })).toBeVisible()
     expect(screen.getByDisplayValue('Keep this unsaved member preference')).toBe(preferences)
     api.memoryStores.mockResolvedValue({ stores: avatarStores(), active: 'default' })
-    fireEvent.click(screen.getByRole('button', { name: 'Retry member identity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByText('Member catalog is temporarily unavailable')).toBeNull())
     expect(screen.getByDisplayValue('Keep this unsaved member preference')).toBe(preferences)
     expect(api.saveMemoryPreferences).not.toHaveBeenCalled()
@@ -321,19 +352,22 @@ describe('private member memory lifecycle', () => {
     await waitFor(() => expect(api.memoryGraphOverview).toHaveBeenCalledWith(MEMBER_STORE), { timeout: 5000 })
   })
 
-  it('opens the store picker from anywhere on its pill: the face and the subtitle too', async () => {
+  it('opens the store picker from anywhere on its pill: the face and the name too', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
     const switcher = screen.getByTestId('memory-store-switcher')
     const trigger = screen.getByRole('combobox', { name: 'Memory store' })
-    // One button holds the face, both lines and the chevron, with one hover state.
+    // One button holds the face, the name and the chevron, with one hover state.
     expect(trigger).toContainElement(switcher.querySelector('img'))
-    expect(trigger).toContainElement(within(switcher).getByText('Bot memory'))
+    expect(trigger).toContainElement(within(switcher).getByText('reviewer'))
+    expect(within(switcher).queryByText('Bot memory')).toBeNull()
+    // The pill names the store only: no other row reads "reviewer".
+    expect(within(switcher).queryByTestId('memory-store-users')).toBeNull()
     expect(switcher).toHaveClass('cursor-pointer', 'hover:bg-bg-hover')
-    for (const part of [switcher.querySelector('img')!, within(switcher).getByText('Bot memory')]) {
+    for (const part of [switcher.querySelector('img')!, within(switcher).getByText('reviewer')]) {
       fireEvent.pointerDown(part, { button: 0, ctrlKey: false, pointerType: 'mouse' })
       fireEvent.click(part)
-      expect(await screen.findByRole('option', { name: 'writer · Member memory (V2)' })).toBeInTheDocument()
+      expect(await screen.findByRole('option', { name: 'writer' })).toBeInTheDocument()
       fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     }
@@ -349,11 +383,11 @@ describe('private member memory lifecycle', () => {
     expect(switcher).toHaveClass('rounded-lg')
     expect(switcher).not.toHaveClass('rounded-xl')
     fireEvent.click(screen.getByRole('combobox', { name: 'Memory store' }))
-    const option = await screen.findByRole('option', { name: 'writer · Member memory (V2)' })
+    const option = await screen.findByRole('option', { name: 'writer' })
     const list = option.closest('.w-max')
     expect(list).not.toBeNull()
     expect(list).toHaveClass('min-w-[var(--radix-select-trigger-width)]')
-    expect(within(option).getByText('writer · Member memory (V2)')).toHaveAttribute('title', 'writer · Member memory (V2)')
+    expect(within(option).getByText('writer')).toHaveAttribute('title', 'writer')
     expect(screen.getAllByTestId('global-memory-avatar')[0].getAttribute('style')).toContain('var(--tile-blue)')
   })
 
@@ -370,9 +404,9 @@ describe('private member memory lifecycle', () => {
         queryClient.invalidateQueries({ queryKey: ['memory-records', MEMBER_STORE] }),
       ])
     })
-    await screen.findByText('A fresh start for this member')
+    await screen.findByText('No memories yet')
     expect(screen.getByRole('button', { name: 'Copy from another memory…' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Open member conversation' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Open chat with reviewer' })).toBeVisible()
     await openCopy()
     expect(screen.getByRole('dialog', { name: /^Copy memories to/ })).toBeInTheDocument()
     expect(api.memorySeed).not.toHaveBeenCalled()
@@ -382,8 +416,8 @@ describe('private member memory lifecycle', () => {
     api.memberMemoryPage.mockResolvedValue({ entries: [] })
     api.memoryStores.mockResolvedValue({ stores: stores.map(s => s.name === MEMBER_STORE ? { ...s, owner_member: 'Review & QA', semantic_count: 0, episodic_count: 0 } : s), active: 'default' })
     renderWithProviders(<><MemoryTab refreshTrigger={0} /><RouteLocation /></>)
-    await screen.findByText('A fresh start for this member')
-    fireEvent.click(screen.getByRole('button', { name: 'Open member conversation' }))
+    await screen.findByText('No memories yet')
+    fireEvent.click(screen.getByRole('button', { name: 'Open chat with Review & QA' }))
     expect(screen.getByTestId('route-location')).toHaveTextContent('/members?member=Review%20%26%20QA')
     expect(api.memorySeed).not.toHaveBeenCalled()
     expect(api.memberMemoryPage.mock.calls.every(call => call[0] === MEMBER_STORE)).toBe(true)
@@ -395,7 +429,7 @@ describe('private member memory lifecycle', () => {
     api.memberMemoryPage.mockRejectedValue(Object.assign(new Error('Private database is missing; restore this member backup'), { status: 409 }))
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await screen.findByText('Private database is missing; restore this member backup')
-    expect(screen.queryByText('A fresh start for this member')).toBeNull()
+    expect(screen.queryByText('No memories yet')).toBeNull()
     expect(screen.queryByText(FACT.value_json)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Open Recovery', exact: true }))
     await waitFor(() => expect(api.memoryBackups).toHaveBeenCalledWith(MEMBER_STORE))
@@ -524,13 +558,24 @@ describe('private member memory lifecycle', () => {
     const picker = screen.getByRole('combobox', { name: 'Memory store' })
     expect(screen.getByTestId('memory-store-switcher').querySelector('img')).toHaveAttribute('src', '/api/agents/reviewer/avatar?v=17')
     fireEvent.click(picker)
-    const writer = await screen.findByRole('option', { name: 'writer · Member memory (V2)' })
+    const writer = await screen.findByRole('option', { name: 'writer' })
     expect(writer.querySelector('img')).toHaveAttribute('src', writerSrc)
-    expect(screen.getByRole('option', { name: 'Shared · Global Memory V1' }).querySelector('img')).toBeNull()
+    expect(screen.getByRole('option', { name: i18nT('memoryPage.global_memory') }).querySelector('img')).toBeNull()
     fireEvent.click(writer)
     await screen.findByRole('tablist', { name: 'Memory for writer' })
     expect(headerAvatar('writer')).toHaveAttribute('src', writerSrc)
     expect(screen.getByTestId('memory-store-switcher').querySelector('img')).toHaveAttribute('src', writerSrc)
+  })
+
+  it('shows the source key in the copy dialog when the source shares the page bot display name', async () => {
+    api.memoryStores.mockResolvedValue({ stores: stores.map(s => s.owner_member ? { ...s, owner_display_name: 'Twin' } : s), active: 'default' })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByText(FACT.value_json)
+    await openCopy()
+    const dialog = screen.getByRole('dialog', { name: /Twin/ })
+    fireEvent.click(within(dialog).getByRole('combobox', { name: i18nT('memoryV2.source') }))
+    const twin = (await screen.findAllByRole('option')).find(o => o.textContent?.includes('Twin'))
+    expect(twin?.textContent).toContain('writer')
   })
 
   it('shows the source member avatar while copying without replacing the target identity', async () => {
@@ -622,7 +667,7 @@ describe('private member memory lifecycle', () => {
     expect(api.memorySeed).not.toHaveBeenCalled()
     await openCopy()
     const dialog = screen.getByRole('dialog', { name: /^Copy memories to/ })
-    await waitFor(() => expect(within(dialog).getByText('Copy selected memories here without changing existing or source memories. Each copy records its origin.')).toBeVisible())
+    await waitFor(() => expect(within(dialog).getByText('Copies are added here. The source and existing memories do not change.')).toBeVisible())
     expect(within(dialog).getByText('Search memory', { exact: true })).toBeVisible()
     expect(within(dialog).getByRole('textbox', { name: 'Search memory' })).toBeVisible()
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Selected source knowledge' }))
@@ -638,7 +683,7 @@ describe('private member memory lifecycle', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     expect(screen.queryByText('Copied 0. 1 already there.', { exact: true })).toBeNull()
     fireEvent.click(screen.getAllByRole('button', { name: 'View details' })[0])
-    expect(screen.getByText('Copied from Shared · Global Memory V1')).toBeInTheDocument()
+    expect(screen.getByText('Copied from Global memory')).toBeInTheDocument()
     expect(screen.queryByText(FACT.derived_from)).toBeNull()
   })
 
@@ -840,7 +885,7 @@ describe('private member memory lifecycle', () => {
     expect(await screen.findByText('Older needle knowledge')).toBeInTheDocument()
     expect(api.memberMemoryPage).toHaveBeenCalledWith(MEMBER_STORE, 'semantic', 0, 'needle')
     expect(api.memberMemoryPage).toHaveBeenCalledWith(MEMBER_STORE, 'episodic', 0, 'needle')
-    expect(screen.queryByText('A fresh start for this member')).toBeNull()
+    expect(screen.queryByText('No memories yet')).toBeNull()
   })
 
   it.each(['member', 'copy'] as const)('preserves server-normalized text matches in the %s search', async surface => {
@@ -903,7 +948,7 @@ describe('private member memory lifecycle', () => {
   it('filters experiences without mixing in facts and returns to all memories', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await loaded()
-    expect(screen.getByRole('radiogroup', { name: 'Memory type' })).toHaveAttribute('title', 'Facts save details. Lessons guide the member’s work. Experiences are events the member can recall.')
+    expect(screen.getByRole('radiogroup', { name: 'Memory type' })).toHaveAttribute('title', i18nT('memoryV2.memory_kinds_explanation'))
     fireEvent.click(screen.getByRole('radio', { name: /^Experiences/ }))
     expect(await screen.findByText(EPISODE.text)).toBeInTheDocument()
     expect(screen.queryByText(FACT.value_json)).toBeNull()

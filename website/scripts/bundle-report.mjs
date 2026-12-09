@@ -20,25 +20,14 @@ import {
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')
 
-// This renderer names a different command than the gates do, so it passes its own
-// hint; the 2 (missing) / 3 (malformed) mapping is the shared one.
-const RENDERER_HINT =
-  'Run `npm run analyze` first -- a plain `npm run build` deliberately does ' +
-  'not write one, so the normal build stays unaffected.'
-
-/** Load a report with this renderer's hint. */
-function loadSummary(file) {
-  return loadSummaryOrExit(file, { hint: RENDERER_HINT })
-}
-
 const args = process.argv.slice(2)
-const summary = loadSummary(REPORT_PATH)
+const summary = loadSummaryOrExit(REPORT_PATH)
 
 const diffAt = args.indexOf('--diff')
 if (diffAt !== -1) {
   const baselineFile = args[diffAt + 1]
   if (!baselineFile) failGate('--diff needs a path to a baseline bundle-report.json', 2)
-  const baseline = loadSummary(path.resolve(baselineFile))
+  const baseline = loadSummaryOrExit(path.resolve(baselineFile))
   const d = diffSummaries(baseline, summary)
   const sign = (n) => (n > 0 ? `+${formatBytes(n)}` : n < 0 ? `-${formatBytes(-n)}` : '0 B')
   process.stdout.write(`Bundle diff vs ${baselineFile}\n`)
@@ -52,15 +41,11 @@ if (diffAt !== -1) {
   } else {
     process.stdout.write('\n  No per-contributor change.\n')
   }
-  process.exit(0)
-}
-
-if (args.includes('--json')) {
+} else if (args.includes('--json')) {
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
-  process.exit(0)
+} else {
+  const topAt = args.indexOf('--top')
+  const top = topAt !== -1 ? Number.parseInt(args[topAt + 1], 10) : undefined
+  process.stdout.write(`${renderReport(summary, { top })}\n`)
+  process.stdout.write(`\nFull data: ${REPORT_PATH}\n`)
 }
-
-const topAt = args.indexOf('--top')
-const top = topAt !== -1 ? Number.parseInt(args[topAt + 1], 10) : undefined
-process.stdout.write(`${renderReport(summary, { top })}\n`)
-process.stdout.write(`\nFull data: ${REPORT_PATH}\n`)

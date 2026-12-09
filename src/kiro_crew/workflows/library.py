@@ -345,7 +345,7 @@ def _presented(definition: dict[str, Any], index: dict[str, dict[str, Any]]) -> 
     own_id = definition.get("id")
     shadowed: list[str] = []
     for ref in (_ref_text(definition.get("slug")), _ref_text(own_id)):
-        reached = _resolve(ref, index) if ref else None
+        reached = _resolve(ref, index)
         if ref and ref not in shadowed and (reached is None or reached.get("id") != own_id):
             shadowed.append(ref)
     return {**definition, "shadowed_refs": shadowed} if shadowed else definition
@@ -473,7 +473,7 @@ class WorkflowDefinitionLibrary:
 
     @contextmanager
     def _revisions_lock(self) -> Iterator[None]:
-        """Cross-process lock ordering revision updates and removals.
+        """Cross-process lock ordering creates, revision updates and removals.
 
         Each service has its own in-process lock. The definition library is
         shared by gateway and adapted harness processes, so a read, its check
@@ -549,7 +549,6 @@ class WorkflowDefinitionLibrary:
         if base not in used:
             return base
         suffix = 2
-        candidate = ""
         while True:
             suffix_text = f"-{suffix}"
             candidate = f"{base[: _MAX_SLUG_LENGTH - len(suffix_text)].rstrip('-')}{suffix_text}"
@@ -576,22 +575,16 @@ class WorkflowDefinitionLibrary:
         already showed ``/workflow <slug>`` never saves under another command.
         The slug check and the write share the cross-process revisions lock.
         """
-        platform_compat.make_owner_only_dir(self._library_dir)
-        lock_path = self._library_dir / ".revisions.lock"
-        fd = platform_compat.open_create_or_existing(lock_path, os.O_RDWR, 0o600)
-        try:
-            with platform_compat.file_lock(fd, exclusive=True, wait=True):
-                return self._create_unlocked(
-                    source=source,
-                    name=name,
-                    description=description,
-                    slug=slug,
-                    derived_from=derived_from,
-                    source_format=source_format,
-                    exact_slug=exact_slug,
-                )
-        finally:
-            os.close(fd)
+        with self._revisions_lock():
+            return self._create_unlocked(
+                source=source,
+                name=name,
+                description=description,
+                slug=slug,
+                derived_from=derived_from,
+                source_format=source_format,
+                exact_slug=exact_slug,
+            )
 
     def _create_unlocked(
         self,

@@ -23,7 +23,7 @@ Instance fields read: ``_config_options``, ``_runtime``,
 ``kas_spec_write_allowlist``,
 ``kas_spec_shell_readonly``, ``kas_spec_unjudged_denies``, ``kas_crew_answered_paths``,
 ``kas_crew_answered_read_paths``, ``_bound_cwd``, ``mirror_used``, ``spec_denied_tools``, ``spec_zero_tools``,
-``undelivered_host_refusals``.
+``undelivered_host_refusals``, ``kas_bundle_engine_version``, ``kas_relay_engine_version``.
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ from kiro_crew.acp.client_permissions import (
     _is_child_permission_frame,
     once_for_always,
 )
+from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
 from kiro_crew.acp.kas_spec_denies import with_kas_verdict
 from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
@@ -1098,6 +1099,11 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     if self._runtime.acp_backend == ACP_BACKEND_KAS:
         # Display only: the card names the sub-agent that asked, when the engine says so.
         event.requesting_subagent = kas_requesting_subagent(_perm_params)
+        # The engine's own shell tool only: an MCP server's command runs elsewhere.
+        event.shell_loads_no_profile = not event.mcp_server_name and engine_shell_loads_no_profile(
+            getattr(self, "kas_bundle_engine_version", "")
+            or getattr(self, "kas_relay_engine_version", "")
+        )
     if frame_sid and frame_sid != self._session_id:
         event.sub_session_id = frame_sid
         if self._runtime.acp_backend == ACP_BACKEND_CLAUDE:

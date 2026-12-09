@@ -13,7 +13,7 @@
 #
 # Usage (from a local clone):
 #   git clone https://github.com/kirodotdev/KiroCrew.git
-#   cd kirocrew
+#   cd KiroCrew  # brand-ok: the directory git clone creates
 #   bash install.sh
 #
 # Options:
@@ -36,6 +36,9 @@
 #             Let pip compile a dependency that has no prebuilt wheel for this
 #             host (needs a C toolchain and -dev headers). By default the
 #             install uses prebuilt wheels only and refuses instead of building.
+#   KIROCREW_PREBUILT_FRONTEND=1
+#             Skip the dashboard build when src/kiro_crew/static/dist already holds
+#             one built from this clone's website/ tree (its build-id.json says so).
 # ──────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -252,7 +255,7 @@ echo ""
 
 if [ ! -f "$KIROCREW_APP_DIR/pyproject.toml" ]; then
     die "Run this from inside a KiroCrew clone (pyproject.toml not found in $KIROCREW_APP_DIR).
-     git clone https://github.com/kirodotdev/KiroCrew.git && cd kirocrew && bash install.sh"
+     git clone https://github.com/kirodotdev/KiroCrew.git && cd KiroCrew && bash install.sh"  # brand-ok: the directory git clone creates
 fi
 
 source_lane_notice
@@ -520,7 +523,19 @@ cd "$KIROCREW_APP_DIR"
 # ── Frontend (npm + vite) ──
 # Vite emits to website/dist; we stage it into src/kiro_crew/static/dist
 # where setup.py copies it into the package at install time.
-if has node && [ -d "$KIROCREW_APP_DIR/website" ]; then
+# A cloud crew's bootstrap can stage a release's signed prebuilt dashboard there
+# and set KIROCREW_PREBUILT_FRONTEND=1. It is kept only when its build-id.json
+# names this clone's own website/ tree; otherwise the build below replaces it.
+_prebuilt_tree=""
+_dist_index="$KIROCREW_APP_DIR/src/kiro_crew/static/dist/index.html"
+if [ "${KIROCREW_PREBUILT_FRONTEND:-0}" = "1" ] && [ -f "$_dist_index" ]; then
+    _prebuilt_tree="$("$_py" -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["websiteTree"])' \
+        "$KIROCREW_APP_DIR/src/kiro_crew/static/dist/build-id.json" 2>/dev/null || true)"
+fi
+if [ -n "$_prebuilt_tree" ] \
+    && [ "$_prebuilt_tree" = "$(git -C "$KIROCREW_APP_DIR" rev-parse HEAD:website 2>/dev/null || true)" ]; then
+    ok "Using the prebuilt dashboard (built from this website/ tree)"
+elif has node && [ -d "$KIROCREW_APP_DIR/website" ]; then
     info "Building frontend (website/)…"
     _fe_log="$(mktemp)"
     (

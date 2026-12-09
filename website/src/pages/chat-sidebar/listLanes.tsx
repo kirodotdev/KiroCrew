@@ -17,6 +17,7 @@ import { slotActivityTs } from '../chat/sessionOrder'
 import { i18nT } from '../../i18n/t'
 import { sidebarCollision } from './dnd/collision'
 import { ChatDropZones, RootDropHint, SortableFolderBlock, FolderDragGhost, SessionDragGhost } from './dnd/targets'
+import { dropPinsSession, type SessionDragData } from './dnd/pinDrop'
 import type { Slot } from './types'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import { citedCreatorOf } from './conductor'
@@ -35,18 +36,23 @@ import { KindSectionHeader, sectionHeaders, sectionRankOf, sectionRows } from '.
  * preview aligned with their synthetic position. A pointer drag is moved only
  * while a `folder-drop` destination is under it — a folder block, a parent cue,
  * the root lane or the un-nest hint, each of which paints its cue in the lane
- * under the pointer; the chat pane anchors its cue to the composer, so there the
+ * under the pointer — or a pinned row it would pin onto, whose insertion line is
+ * that row's cue; the chat pane anchors its cue to the composer, so there the
  * preview stays where dnd-kit put it. While a folder is targeted, prefer the
  * open space beside the sidebar so both the parent cue and the child row stay
  * readable; a narrow viewport with no side room moves the ghost below both rows
  * instead, stopping at the same gutter the side placements keep so it cannot
  * leave the viewport. */
 const offsetSessionDragGhost: Modifier = ({
-  transform, activatorEvent, activeNodeRect, overlayNodeRect, over, windowRect,
+  transform, activatorEvent, active, activeNodeRect, overlayNodeRect, over, windowRect,
 }) => {
   if (typeof KeyboardEvent !== 'undefined' && activatorEvent instanceof KeyboardEvent) return transform
   const overData = over?.data.current as { type?: string } | undefined
-  if (overData?.type !== 'folder-drop' || !activeNodeRect || !overlayNodeRect || !windowRect) return transform
+  // A pin drop paints its cue in the lane too: the insertion line on the pinned
+  // row under the pointer, which the preview would otherwise cover.
+  const laneCue = overData?.type === 'folder-drop'
+    || dropPinsSession(active?.data.current as SessionDragData | undefined, overData)
+  if (!laneCue || !activeNodeRect || !overlayNodeRect || !windowRect) return transform
   const sideGap = 12
   const currentLeft = overlayNodeRect.left + transform.x
   const rightOffset = activeNodeRect.width + sideGap
@@ -395,9 +401,14 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
           // the tree, while row order stays a pure function of the sort key —
           // there is nothing for a drop inside the lane to land on. (Order is
           // the reason: a flat lane spans every folder, so a manual position
-          // would have no place to be stored.) `sidebarCollision` also keeps the
-          // pane out of its closest-edge fallback, so a release inside the
-          // sidebar resolves to no target rather than snapping to the pane.
+          // would have no place to be stored.) The rows' own targets are the
+          // exception. A pinned row takes a pinned session's move and an
+          // unpinned session's pin (dnd/pinDrop.ts), and here that session can
+          // come from any folder, because every flat row shares one container.
+          // `sidebarCollision` keeps the pane out of its closest-edge fallback,
+          // and a pinned row too once the drag is a row height or more from it,
+          // so a release on no row resolves to no target rather than snapping
+          // to the pane or pinning the session.
           <DndContext sensors={dndSensors} collisionDetection={sidebarCollision}
             measuring={dndMeasuring}
             onDragStart={handleSidebarDragStart} onDragEnd={handleSidebarDragEnd} onDragCancel={handleSidebarDragCancel}>

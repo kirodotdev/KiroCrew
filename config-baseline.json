@@ -19,6 +19,7 @@
         "model": "auto",
         "role_models": {},
         "role_efforts": {},
+        "optimizer_instructions": "",
         "model_context_tokens": {},
         "spec_pins": {},
         "fallback_model": "auto",
@@ -262,6 +263,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "agent.optimizer_instructions",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Optimize prompt instructions",
+      "help": "The rewrite rules and examples Optimize prompt follows; blank uses the built-in ones. At most 4000 characters; a longer one is ignored.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "agent.model_context_tokens",
@@ -564,7 +579,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: company SSO start URL",
-      "help": "The IAM Identity Center access portal URL the Company SSO sign-in form starts filled in with, such as https://your-company.awsapps.com/start. The form stays editable, and the URL this browser last submitted still comes first. Empty uses the edition's default; the public build has none, so the field starts empty. A URL sign-in would refuse is ignored.",
+      "help": "The IAM Identity Center access portal URL the Company SSO sign-in form starts filled in with, such as https://your-company.awsapps.com/start. The form stays editable, and the URL of this browser's last successful company sign-in still comes first. Empty uses the edition's default; the public build has none, so the field starts empty. A URL sign-in would refuse is ignored.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -2108,7 +2123,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Kiro Memory",
-      "help": "Let a new chat in your own dashboard read the memories the Kiro agent engine already stored for you, so it recalls your preferences without being told again. Read-only: the chat never adds, changes or deletes a memory, and it reflects on nothing. It applies to chats you start after turning it on, never to one already open, and only on the Kiro agent engine (agent.acp_backend unset). Withheld from workers, Bot DM threads, app-owned and scheduled sessions, Temporary chats, and from every session once anyone else can reach this Crew, because the memories are yours alone. Off by default.",
+      "help": "Let a new chat in your own dashboard read the memories the Kiro agent engine already stored for you, so it recalls your preferences without being told again. Read-only: the chat never adds, changes or deletes a memory, and it reflects on nothing. It applies to chats you start after turning it on, never to one already open, and only on the Kiro agent engine (agent.acp_backend unset). Withheld from workers, Bot DM threads, app-owned and scheduled sessions, Temporary chats, and from every session once anyone else can reach this Crew, because the memories are yours alone. Off by default: no chat on the Kiro agent engine reads or writes those memories, whatever the engine's own memory setting says (it is first filled from Kiro CLI's or Kiro IDE's).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -2396,7 +2411,7 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent CWD Allowed Roots",
-      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides.",
+      "help": "Directory roots under which spawn_run's cwd parameter is permitted. Values support ~ expansion. Empty list disables cwd overrides; a sub-agent run spawned without a cwd still continues in its own run directory.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [
@@ -2657,7 +2672,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Compact Idle Chats Before Cache Expiry",
-      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that costs credits even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
+      "help": "When a dashboard chat has been idle for slightly less than its backend's prompt-cache lifetime, compact it once so your next turn re-sends a summary instead of the full history. It saves credits only on large chats you come back to: each idle compaction is an extra model call that can cost about as much as one or two replies in that chat, even if you never return, if you return just after it starts you wait for it to finish, up to the compaction wait limit plus about 20 seconds (5 minutes by default), and the summary loses detail from earlier in the conversation. The dashboard shows the cost of a reply below it when that cost is known. Only chats whose context is at least Idle Compaction Minimum Context full are compacted. Backends with an unknown cache lifetime are skipped.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -3234,11 +3249,12 @@
         "repeated_failures_notice": false,
         "kind_routing": "enforce",
         "extraction_instructions": "",
-        "lesson_origin_gate": "off",
+        "lesson_origin_gate": "enforce",
         "fact_origin_gate": "off",
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
+        "pinned_memory": "off",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
@@ -3258,7 +3274,7 @@
           "stop_learning_ack": false
         },
         "index": {
-          "mode": "off",
+          "mode": "on",
           "backend": "local",
           "exact_rows": 20000
         }
@@ -3874,14 +3890,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Lesson Origin Gate",
-      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
+      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'enforce' (default) stores such a lesson as an on_topic finding, never dropping it, and gives an agent-triggered learn_add its own source. 'off' lets such a lesson keep the tier it was given. A stored 'shadow' reads as 'enforce'. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.fact_origin_gate",
@@ -3910,7 +3925,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Wait for Your Message to Consolidate",
-      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce.",
+      "help": "On: an automatic consolidation pass over turns with no message from you (only automation, cron or heartbeat runs, or another session's messages) waits until a pass that includes one of your messages, and runs anyway once 120 rows are waiting or the oldest waiting row is 24 hours old. Off (default) consolidates as before. A manual consolidate and messaging-channel sessions are never deferred. Nothing waits while memory.fact_origin_gate or memory.lesson_origin_gate is enforce (memory.lesson_origin_gate's default, so set it to off to use this).",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -3951,6 +3966,23 @@
       "defaultValue": "enforce"
     },
     {
+      "path": "memory.pinned_memory",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Pinned Memory",
+      "help": "Keeps the memories pinned to a chat in front of its agent for the whole chat; ask the agent in a chat to pin one. 'off' (default) sends and changes none; the pins already kept in each chat stay. 'enforce' keeps and sends them.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "enforce"
+      ],
+      "defaultValue": "off"
+    },
+    {
       "path": "memory.lesson_topic_index",
       "kind": "core",
       "type": "string",
@@ -3977,7 +4009,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Rule Authority Order",
-      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. Set memory.lesson_origin_gate to 'enforce' too, or a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
+      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. With memory.lesson_origin_gate at 'off', a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -4029,7 +4061,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Dreaming",
-      "help": "Whether an offline pass looks over stored lessons and facts for copies, near-copies, work status and old untagged rules while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' runs at most once a day per store, 200 rows and 10 minutes at a time, and writes an approval list (kirocrew memory dream list); nothing in it is applied, and lessons you taught are never proposed for change.",
+      "help": "Whether an offline pass looks over stored lessons and facts for copies, near-copies, work status, old untagged rules and experiences no chat used for 30 days, while no chat turn is running. 'off' (default) schedules and reads nothing. 'propose' runs at most once a day per store, 200 rows and 10 minutes at a time, and writes an approval list (kirocrew memory dream list); nothing in it is applied, and lessons you taught are never proposed for change.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -4232,7 +4264,7 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "mode": "off",
+        "mode": "on",
         "backend": "local",
         "exact_rows": 20000
       }
@@ -4246,14 +4278,14 @@
       "sensitive": false,
       "tags": [],
       "label": "Memory Index Mode",
-      "help": "'off' reads every memory on each recall, as before. 'shadow' builds an index beside each store and checks its answers against that full read without changing them. 'on' answers recall from the index once it is built, and falls back to the full read while it builds.",
+      "help": "'on' answers recall from an index beside each store, and reads every memory until the index is ready. 'off' reads every memory. 'shadow' builds the index but answers from the full read, to compare the two.",
       "hasChildren": false,
       "enumValues": [
         "off",
         "shadow",
         "on"
       ],
-      "defaultValue": "off"
+      "defaultValue": "on"
     },
     {
       "path": "memory.index.backend",
@@ -4314,6 +4346,7 @@
         "sweep_chunk_budget": 500,
         "import_chunk_budget": 0,
         "embed_rate_limit": 120,
+        "extraction_backend": "",
         "extraction_model": "",
         "extraction_pool_size": 3,
         "extraction_effort": ""
@@ -4535,6 +4568,20 @@
       "defaultValue": 120
     },
     {
+      "path": "knowledge.extraction_backend",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Extraction Harness",
+      "help": "Agent harness the document-extraction LLM pool runs on, in agent.acp_backend's vocabulary (Kiro CLI is 'kiro'). Empty is Default: the pool reads agent.acp_backend, except that a stored 'kiro' runs Kiro CLI here even where chats run it on KAS. A pick moves only this pool, never chats, background turns or Research Lab, and one that cannot run a tool-less worker falls back as agent.acp_backend does. With a pick, an empty extraction_model runs that harness's own default model. A change applies at the next idle boundary.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
       "path": "knowledge.extraction_model",
       "kind": "core",
       "type": "string",
@@ -4543,7 +4590,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Extraction Model",
-      "help": "LLM model used for document extraction and summarization. Empty uses the default model (agent.model). Set to a specific model id (e.g. 'claude-haiku-4.5') to use a cheaper model for extraction without changing your chat default.",
+      "help": "LLM model used for document extraction and summarization. Empty uses the default model (agent.model; with extraction_backend set, that harness's own default). Set to a specific model id (e.g. 'claude-haiku-4.5') to use a cheaper model for extraction without changing your chat default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
@@ -4599,6 +4646,8 @@
       "defaultValue": {
         "max_triggered": 0,
         "lazy_load": true,
+        "index_budget_chars": 0,
+        "project_always_budget_chars": 0,
         "auto_create_from_sessions": false,
         "auto_refine_on_deviation": false,
         "auto_min_tool_calls": 5,
@@ -4641,6 +4690,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "skills.index_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Skill Index Budget",
+      "help": "Characters the startup skill index may use to name on-demand skills with their descriptions. 0 (the default) keeps the built-in 24,750. A larger value lists more skills at session start, up to a ceiling of 5% of the model window (200,000 characters on a 1M window), never below 24,750. The security policy's skill_budgets.index_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
+    },
+    {
+      "path": "skills.project_always_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Project Always-On Skill Budget",
+      "help": "Characters a trusted project's always: true skill bodies share at session start. 0 (the default) keeps the built-in 24,750; a body that does not fit is left out and named with a pointer. Each body is still read up to 24,750 bytes, so a larger one is left out at any value. Clamped like index_budget_chars. The security policy's skill_budgets.project_always_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
     },
     {
       "path": "skills.auto_create_from_sessions",
@@ -5207,6 +5284,7 @@
         "export_interval_seconds": 60,
         "retention_days": 30,
         "max_total_mb": 100,
+        "personal_app_ids": true,
         "otlp_endpoint": "",
         "otlp_endpoints": [],
         "traces_enabled": false,
@@ -5217,6 +5295,7 @@
         "accept_traceparent": false,
         "beacon_enabled": true,
         "plan_alert_pcts": [],
+        "day_spike_factor": 0.0,
         "beacon_endpoint": "https://d175o3ylxqum0e.cloudfront.net"
       }
     },
@@ -5291,6 +5370,20 @@
       "defaultValue": 100
     },
     {
+      "path": "telemetry.personal_app_ids",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Personal App Ids",
+      "help": "Label each personal app (one with no store id) in app metrics with a random id made on this machine, personal.<16 hex>, instead of private. Only a destination your build lists for it receives the id, at most 50 a day; every other destination still gets private. The id never holds the app's name, path or URL. Off: every personal app is private.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "telemetry.otlp_endpoint",
       "kind": "core",
       "type": "string",
@@ -5313,7 +5406,7 @@
       "sensitive": true,
       "tags": [],
       "label": "OTLP Endpoints",
-      "help": "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its own destination, sent to IN ADDITION to the local JSONL sink and to OTLP Endpoint above. EMPTY = no network egress (default). Each entry is {endpoint, name, enabled, headers_env, temporality, allow, point_attributes, resource_allow}: endpoint is an http(s) URL; headers_env maps a header name to an environment variable that holds its value, so no secret is stored here (there is no key for a literal header value, and an entry with one is skipped). An entry sends only those headers: the OTEL_EXPORTER_OTLP_HEADERS variables apply to OTLP Endpoint above, not to these entries. temporality is '' (core default), 'cumulative' or 'delta'; allow is a list of metric names or the preset 'PRODUCT_METRICS', and without it the collector gets every metric; point_attributes adds fixed labels from a reviewed key set (ClientType); resource_allow keeps only the named resource keys. Set enabled to false to turn an entry off. Every entry obeys the 'enabled' switch above and the capabilities.telemetry otlp_hosts policy. A malformed entry is skipped with a warning. See docs/guides/telemetry-otlp-export.md.",
+      "help": "Opt-in list of OpenTelemetry OTLP/HTTP metrics collectors, each its own destination, sent to IN ADDITION to the local JSONL sink and to OTLP Endpoint above. EMPTY = no network egress (default). Each entry is {endpoint, name, enabled, headers_env, temporality, allow, point_attributes, resource_allow}: endpoint is an http(s) URL; headers_env maps a header name to an environment variable that holds its value, so no secret is stored here (there is no key for a literal header value, and an entry with one is skipped). An entry sends only those headers: the OTEL_EXPORTER_OTLP_HEADERS variables apply to OTLP Endpoint above, not to these entries. temporality is '' (core default), 'cumulative' or 'delta'; allow is a list of metric names or the preset 'PRODUCT_METRICS', and without it the collector gets every metric except a held one (no destination gets those); point_attributes adds fixed labels from a reviewed key set (ClientType); resource_allow keeps only the named resource keys. Set enabled to false to turn an entry off. Every entry obeys the 'enabled' switch above and the capabilities.telemetry otlp_hosts policy. A malformed entry is skipped with a warning. See docs/guides/telemetry-otlp-export.md.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -5488,6 +5581,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "telemetry.day_spike_factor",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Daily Credit Spike Factor",
+      "help": "Send one notification a day when the credits you have used today are at least this many times your average over the recent days you used any (for example 3). 0 = off. Needs three such days and at least 5 credits today. Needs the dashboard open, since the check runs when the credit pill refreshes, and a refresh whose reading is another sign-in's is skipped.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0.0
     },
     {
       "path": "telemetry.beacon_endpoint",
@@ -6284,7 +6391,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Host Budget: Processes",
-      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from available memory at broker start, never below max_backends.",
+      "help": "Ceiling on MCP backend processes the broker is answerable for on this host -- pooled, private and the per-session exec a stub runs when the broker cannot serve it, charged identically. 0 (default) derives it from this machine's memory (total RAM, or a container's memory limit when lower) at about 150 MB per backend, never below max_backends.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0,
@@ -7145,7 +7252,8 @@
       "defaultValue": {
         "max_runtime_secs": 604800,
         "prefer_structured_arming": false,
-        "budget_notice_pct": 0
+        "budget_notice_pct": 0,
+        "require_system_cli": false
       }
     },
     {
@@ -7189,6 +7297,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "monitoring.require_system_cli",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Monitors run only system-installed gh, glab and az",
+      "help": "Which gh, glab and az the pull request and workflow-run monitors may run with the owner's sign-in. Off, the default: the copy the gateway user could run in a terminal, under the rule Issue Radar and the pull request sidebar use, so a user-owned install (Homebrew, a package manager's own bin directory) works. On: only a copy owned by root, unwritable by this account through every parent, at a path with no symbolic links. Set it with kirocrew config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns it on. Read on every probe, so no restart is needed.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "browser",
@@ -11235,8 +11357,10 @@
         "bot_name": "",
         "avatar": "",
         "merge_queued_messages": false,
+        "title_refresh_enabled": true,
         "title_refresh_every_turns": 0,
         "title_ticket_prefix": false,
+        "title_instructions": "",
         "upload_max_mb": 100,
         "attachment_sheet_digest": false,
         "mcp_probe_timeout_secs": 15,
@@ -11256,7 +11380,7 @@
         "fork_inherits_pin": true,
         "auto_open_browser": true,
         "prevent_sleep": false,
-        "warm_task_brief": true,
+        "warm_task_brief": false,
         "quick_send": false,
         "model_picker_configured": false,
         "model_picker_hidden_models": [],
@@ -11296,6 +11420,7 @@
         "session_sort": "date-desc",
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
+        "update_reminders": true,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -11560,7 +11685,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Active Work Crew-Wide",
-      "help": "Root executions the whole Crew runs at once. 0 uses the session start gate's automatic width for this host. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
+      "help": "Tasks the whole Crew runs at once. 0 means no Crew-wide limit. Needs Shared Crew turned on in Feature Previews; without it this reads as its default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -11983,6 +12108,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.pod_host_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: pod_host_sign_in",
+      "help": "Turn on the 'pod_host_sign_in' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.remote_crew_chat",
       "kind": "core",
       "type": "boolean",
@@ -12196,6 +12335,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.title_refresh_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Refresh Auto Titles",
+      "help": "Re-examine a session's auto-generated title as the conversation goes on, on the schedule set by title_refresh_every_turns. Off keeps the first auto title: the only refresh left is the one after the first turn for a title that began as a bare link, a ticket key or the truncated first message. Takes effect on the next turn; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "dashboard.title_refresh_every_turns",
       "kind": "core",
       "type": "integer",
@@ -12222,6 +12375,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.title_instructions",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Title Instructions",
+      "help": "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation should read, in your own words, for example \"Start with the repo name, then a verb\". It replaces only the built-in style (a short title of 3-6 words, no quotes, no punctuation), for a dashboard chat's first title and every refresh and for a Slack or Telegram conversation's name. The rules around it stay fixed: the conversation is never a task, no tools, and SKIP, plus KEEP and the title language for a dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, and one longer than 80 characters is cut. Empty (default) keeps the built-in style. Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you renamed by hand is never changed. Takes effect on the next title; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "dashboard.upload_max_mb",
@@ -12547,7 +12714,7 @@
       "help": "When you return to a conductor mode chat or a bot thread after 30 minutes away, post a catch-up brief of its work. Off: a return posts no brief. Takes effect on the next return; no restart.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "dashboard.quick_send",
@@ -12683,8 +12850,8 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Show all bots in my Sessions",
-      "help": "List the sessions your bots open in your Sessions list, each in its bot's folder. While on, no bot's own switch applies.",
+      "label": "Show every bot's sessions in Sessions",
+      "help": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder. While on, no bot's own switch applies.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13231,6 +13398,20 @@
       "defaultValue": {}
     },
     {
+      "path": "dashboard.update_reminders",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Remind Me About Updates",
+      "help": "Show update reminders in the dashboard and the desktop app: the update popup, the desktop app's system notification and the update pill in the top bar. Off hides all three; Settings > About still shows that an update exists and every update action. An update the install requires (it is below the minimum version) is shown either way.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "dashboard.translucent_panels",
       "kind": "core",
       "type": "string",
@@ -13565,7 +13746,7 @@
       "sensitive": false,
       "tags": [],
       "label": "GitHub Enterprise Hosts",
-      "help": "Exact hostnames of GitHub Enterprise Server instances that gh-backed features may reach: the Changes and Issues panels and session source links. Empty = github.com only (deny-by-default): a pull-request or issue URL on any other host is only sent to the gh CLI if its host is an exact member of this list. Suffixes, wildcards and ports are not accepted (gh cannot address a host on a non-default port). Each listed host authenticates only from its own `gh auth login --hostname <host>` entry; the github.com token is never sent to it. A host that is also listed in gitlab_hosts or jira_hosts is refused. The Code Review Sage app reads its own github_hosts list from its app config, not this one; list a host in both to use it in both.",
+      "help": "Exact hostnames of GitHub Enterprise Server instances that gh-backed features may reach: the Changes and Issues panels and session source links. Empty = github.com only (deny-by-default): a pull-request or issue URL on any other host is only sent to the gh CLI if its host is an exact member of this list. Suffixes, wildcards and ports are not accepted (gh cannot address a host on a non-default port). Each listed host authenticates only from its own `gh auth login --hostname <host>` entry; the github.com token is never sent to it. A host that is also listed in gitlab_hosts or jira_hosts is refused. An app's own gh commands (permissions.githubCli) reach a GitHub Enterprise host only when it is listed here as well.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -14270,6 +14451,21 @@
       "defaultValue": ""
     },
     {
+      "path": "slack_channels.*.show_thinking",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Thinking",
+      "help": "Post the model's thinking as a thread reply in this channel. true or false wins over slack.show_thinking here; unset follows it.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
+    },
+    {
       "path": "slack_dm_activation",
       "kind": "core",
       "type": "string",
@@ -14627,11 +14823,39 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "Show in my Sessions list",
-      "help": "List the sessions this bot opens in your Sessions list. Show all bots in my Sessions lists every bot's, whatever this says.",
+      "label": "Show this bot's sessions in Sessions",
+      "help": "Sessions this bot opens for its work also show on the Sessions page, in its folder. While Show every bot's sessions in Sessions is on in Settings, every bot's show there, whatever this says.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
+    },
+    {
+      "path": "agents.*.starters",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Conversation starters",
+      "help": "Up to four short prompts shown as buttons on this Bot's empty chat; a press sends the prompt as the person's first message. Each is one line of at most 120 characters. A value that is too long, repeated or not text is left out with a warning, and the rest are kept; a credential-shaped one is left out of a save and never shown. Empty by default, which shows nothing.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "agents.*.starters.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "agents.*.watchdog_tool_stall_suspect_secs",
@@ -15004,6 +15228,24 @@
       "defaultValue": false
     },
     {
+      "path": "apps.*.auto_update",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update automatically",
+      "help": "Overrides 'Update apps automatically' for this app. Empty follows the global setting, 'always' updates this app automatically whatever the global setting says, and 'never' keeps it at its installed version.",
+      "hasChildren": false,
+      "enumValues": [
+        "",
+        "always",
+        "never"
+      ],
+      "defaultValue": ""
+    },
+    {
       "path": "templates",
       "kind": "core",
       "type": "object",
@@ -15044,6 +15286,39 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "app_updates",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Installed app updates",
+      "help": "Whether installed apps update themselves when a newer version is published.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "mode": "off"
+      }
+    },
+    {
+      "path": "app_updates.mode",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Update apps automatically",
+      "help": "'off' tells you once when a new version of an installed app is published. 'on' checks every 6 hours and installs it once the app is idle, through the same steps as the Update button. An update that asks for new permissions always waits for you.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "on"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "auto_update",

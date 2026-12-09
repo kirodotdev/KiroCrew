@@ -82,9 +82,7 @@ async def _slash(cmd, slack_client, sessions_double, *, user="U1", log=None, ses
     )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !yolo
-# ──────────────────────────────────────────────────────────────────────
 class TestYoloCommand:
     @pytest.mark.asyncio
     async def test_status_when_off(self, slack, sessions, owner):
@@ -203,9 +201,7 @@ class TestYoloCommand:
         assert so.safety_override().is_cli_launch is True
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !stop
-# ──────────────────────────────────────────────────────────────────────
 class TestStopCommand:
     @pytest.mark.asyncio
     async def test_no_session(self, slack, sessions, owner):
@@ -246,9 +242,7 @@ class TestStopCommand:
         assert "Nothing running." in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !voice
-# ──────────────────────────────────────────────────────────────────────
 class TestVoiceCommand:
     @pytest.mark.asyncio
     async def test_on_registers_session(self, slack, sessions, owner):
@@ -321,9 +315,7 @@ class TestVoiceCommand:
         assert "Voice:" in body and "Engine:" in body
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !agent / !ta
-# ──────────────────────────────────────────────────────────────────────
 @pytest.fixture()
 def agents_dir(tmp_path, monkeypatch):
     """An isolated ``~/.kiro/agents`` holding one ``demo`` spec."""
@@ -413,9 +405,7 @@ class TestThreadAgentCommand:
         assert "Thread agent reset." in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !project
-# ──────────────────────────────────────────────────────────────────────
 class TestProjectCommand:
     @pytest.mark.asyncio
     async def test_bare_without_project(self, slack, sessions, owner):
@@ -461,9 +451,7 @@ class TestProjectCommand:
         log.update_metadata.assert_called_once()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !dashboard / !link-to-dashboard / !allowlist / !title
-# ──────────────────────────────────────────────────────────────────────
 class TestMiscSlashCommands:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -588,9 +576,7 @@ class TestMiscSlashCommands:
         assert any(a[0] == "set_thread_title" for a in slack.actions)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !channel
-# ──────────────────────────────────────────────────────────────────────
 class TestChannelCommand:
     @pytest.mark.asyncio
     async def test_non_owner_denied(self, slack, sessions, owner):
@@ -717,9 +703,7 @@ class TestChannelCommand:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # maybe_handle_keyword_command
-# ──────────────────────────────────────────────────────────────────────
 class TestKeywordCommands:
     @pytest.mark.asyncio
     async def test_plain_text_is_not_a_command(self, slack, sessions, owner):
@@ -916,9 +900,7 @@ class TestKeywordCommands:
         assert "No cron jobs scheduled." in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # spawn helpers
-# ──────────────────────────────────────────────────────────────────────
 class TestSpawnHelpers:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -956,9 +938,7 @@ class TestSpawnHelpers:
         assert "capacity reached (3)" in _reply(await mc.spawn_task_reply("work", mgr))
 
 
-# ──────────────────────────────────────────────────────────────────────
 # cron helpers
-# ──────────────────────────────────────────────────────────────────────
 def _job(job_id: str = "j1", *, name: str = "nightly") -> CronJob:
     return CronJob(
         id=job_id,
@@ -1056,9 +1036,7 @@ class TestCronHelpers:
         assert out == "No cron jobs to remove."
 
 
-# ──────────────────────────────────────────────────────────────────────
 # task-runner helper
-# ──────────────────────────────────────────────────────────────────────
 class TestRunHelper:
     @pytest.mark.asyncio
     async def test_non_matching_text(self, slack):
@@ -1125,9 +1103,7 @@ class TestRunHelper:
         assert "Task started: `spec.md`" in out
 
 
-# ──────────────────────────────────────────────────────────────────────
 # sessions helper
-# ──────────────────────────────────────────────────────────────────────
 class TestSessionsHelper:
     @pytest.mark.asyncio
     async def test_collector_failure_is_audited(self, slack, monkeypatch):
@@ -1149,9 +1125,7 @@ class TestSessionsHelper:
         assert [a for a in slack.actions if a[0] == "blocks"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent-name resolution
-# ──────────────────────────────────────────────────────────────────────
 class TestAgentResolution:
     def test_discover_without_project(self):
         assert h._discover_project_agents(None) == []
@@ -1249,9 +1223,7 @@ class TestAgentResolution:
         assert ch == {"activation": "always", "agent": "demo"}
 
 
-# ──────────────────────────────────────────────────────────────────────
 # thread-override hydration
-# ──────────────────────────────────────────────────────────────────────
 def _metadata_log(read) -> MagicMock:
     """A conversation-log mock whose metadata line is *read(key)*, reported readable.
 
@@ -1370,9 +1342,7 @@ class TestThreadOverrideHydration:
         assert "t1" not in h._thread_projects
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !compact
-# ──────────────────────────────────────────────────────────────────────
 class TestCompactCommand:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

@@ -29,6 +29,7 @@ from kiro_crew.dashboard import chat_runner
 from kiro_crew.folder_steering import SteeringCollection, SteeringOmission, render_folder_steering
 from kiro_crew.learn import Lesson, LessonStore
 from kiro_crew.lesson_validation import render_lesson_tier, render_withheld_tier
+from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
@@ -213,6 +214,43 @@ class TestFolderSteeringRecordsItsCuts:
     def test_a_section_that_fits_records_nothing(self):
         with context_omissions.collect() as cut:
             render_folder_steering(SteeringCollection(documents=[("a.md", "x")]), max_chars=9_000)
+        assert cut == {}
+
+
+class TestMemberGuidesRecordTheirCuts:
+    """The member essential-context fit records the guides it leaves out whole."""
+
+    @staticmethod
+    def _fit(documents: list[tuple[str, str]]) -> int:
+        from kiro_crew.context_assembly.member import _fit_member_guides_into_envelope
+
+        guides = frozenset(source for source, _ in documents[1:])
+        _, left_out = _fit_member_guides_into_envelope(documents, guides, identity="I", owner="w")
+        return left_out
+
+    def test_an_over_budget_envelope_records_the_guides_it_left_out(self):
+        # The large guide cannot fit; the two small ones after it are given back.
+        documents = [
+            ("template#prompt", "c" * 1_000),
+            ("/project/big.md", "b" * ESSENTIAL_MAX_CHARS),
+            ("/project/a.md", "a" * 100),
+            ("/project/b.md", "b" * 100),
+        ]
+        with context_omissions.collect() as cut:
+            left_out = self._fit(documents)
+        assert left_out == 1
+        assert cut == {
+            "member_guides": {
+                "reason": "cap",
+                "omitted": 1,
+                "total": 3,
+                "budget_chars": ESSENTIAL_MAX_CHARS,
+            }
+        }
+
+    def test_an_envelope_that_fits_records_nothing(self):
+        with context_omissions.collect() as cut:
+            assert self._fit([("template#prompt", "c"), ("/project/a.md", "a")]) == 0
         assert cut == {}
 
 

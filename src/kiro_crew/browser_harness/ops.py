@@ -155,6 +155,8 @@ CHANGE_READ_S = 3.0
 _CHANGES_LEFT_OUT = "`changes` left out: the page could not be read around the action"
 SCROLL_DEFAULT_PX = 300
 TEXT_CAP = 20_000
+#: The longest outline ``snapshot`` returns: room for the tool shim's header, as for ``read``.
+SNAPSHOT_OUTLINE_CAP = TEXT_CAP - 2_000
 #: Most steps one ``type {steps}`` call runs: the whole list stays one op inside
 #: the short op budget (``budgets.OP_TIMEOUT_S``).
 STEPS_CAP = 50
@@ -275,10 +277,16 @@ class OpContext:
     #: a leaf no sandboxed agent can read or write (the hidden IPC leaf). ``None``
     #: refuses ``upload`` (``not_available``).
     upload_dir: Path | None = None
-    #: The host whose act site grant lets ``upload`` run with no card (``""``: on
-    #: the card). Such an upload sends nothing under the strict sandbox's hidden
-    #: folders and re-reads the tab's host right before the files go.
+    #: The host an ``upload`` is held to (``""``: none): the one whose act site grant
+    #: lets it run with no card, or the one the person trusted on its card. The op
+    #: re-reads the tab's host against it right before the files go.
     upload_grant_host: str = ""
+    #: Whether this ``upload`` runs with no card for any reason (an act site grant,
+    #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing
+    #: under the strict sandbox's hidden folders and answers ``needs_card`` instead.
+    #: The one flag the op reads for that; ``upload_grant_host`` only names the host
+    #: to re-check.
+    upload_strict: bool = False
     #: The files an ``upload`` card expanded its entries to and the person allowed
     #: (``upload.preview``'s groups and skip count), or ``None``. When set, the op
     #: sends exactly these and never expands the entries again, so a file added to a
@@ -344,8 +352,9 @@ def format_outline(nodes: list[dict[str, Any]]) -> str:
         if not isinstance(n, dict):
             continue
         indent = "  " * _depth(n.get("depth"))
-        role = n.get("role") or "generic"
-        name = "" if n.get("name") is None else str(n.get("name"))
+        # A role or label can hold a newline; one space per whitespace run keeps each node one row.
+        role = " ".join(str(n.get("role") or "generic").split())
+        name = "" if n.get("name") is None else " ".join(str(n.get("name")).split())
         line = f'{indent}- {role} "{name}"'
         if n.get("ref"):
             line += f" [ref={n['ref']}]"
@@ -838,6 +847,15 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
     return out
 
 
+def fit_outline(outline: str, cap: int = TEXT_CAP) -> tuple[str, int]:
+    """*outline* cut to whole lines within *cap* characters, and how many lines were cut."""
+    if len(outline) <= cap:
+        return outline, 0
+    end = outline.rfind("\n", 0, cap + 1)
+    kept = outline[:end] if end > 0 else ""
+    return kept, outline.count("\n", len(kept)) + (0 if end > 0 else 1)
+
+
 async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     await _step(ctx, "Read the page")
     await _arm_console(ctx)
@@ -845,11 +863,12 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         return refusal("snapshot_error", "snapshot walker returned no data")
     nodes = await _with_frames(ctx, data["nodes"])
+    outline, cut = fit_outline(format_outline(nodes), SNAPSHOT_OUTLINE_CAP)
     out: dict[str, Any] = {
         "ok": True,
         "url": data.get("url", ""),
         "title": data.get("title", ""),
-        "snapshot": format_outline(nodes)[:TEXT_CAP],
+        "snapshot": outline,
     }
     unread = sum(1 for n in nodes if isinstance(n, dict) and (n.get("state") or {}).get("unread"))
     if unread:
@@ -863,6 +882,11 @@ async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
         )
     if data.get("error"):
         out["partial"] = str(data["error"])
+    if cut:
+        # A cut line could end inside a ref (`[ref=e712]` as `[ref=e7`), a real ref
+        # of another element, so only whole lines are kept and the cut is said.
+        said = f"{cut} later elements are not listed; their refs are not available"
+        out["partial"] = f"{out['partial']}; {said}" if out.get("partial") else said
     return out
 
 
@@ -1343,71 +1367,6 @@ def _screenshot_path(ctx: OpContext) -> Path:
     return directory / f"shot-{stamp}-{secrets.token_hex(3)}.png"
 
 
-def _shot_options(args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """The valid optional ``screenshot`` arguments (``full``, ``max_dim``, ``ref``, ``region``)
-    and a note for each one that is left out.
-
-    No option makes a screenshot fail: an option that is not valid is left out, and
-    when more than one of ``full``, ``ref`` and ``region`` is given, all of them are
-    left out. The screenshot is then taken as without them, the visible page by
-    default, and the notes go back to the agent as the result's ``warning``.
-    """
-    out: dict[str, Any] = {}
-    notes: list[str] = []
-    full = args.get("full")
-    if full is not None:
-        if isinstance(full, bool):
-            out["full"] = full
-        else:
-            notes.append("`full` ignored: it must be true or false")
-    max_dim = args.get("max_dim")
-    if max_dim is not None:
-        size = _number(max_dim)
-        if size is not None and SHOT_MIN_DIM <= size <= SHOT_MAX_DIM:
-            out["max_dim"] = int(size)
-        else:
-            notes.append(f"`max_dim` ignored: it must be {SHOT_MIN_DIM} to {SHOT_MAX_DIM} pixels")
-    ref = args.get("ref")
-    if ref is not None:
-        if _is_ref(ref):
-            out["ref"] = ref
-        else:
-            notes.append("`ref` ignored: it is not a ref from a snapshot")
-    region = args.get("region")
-    if region is not None:
-        box = _region_box(region)
-        if box is not None:
-            out["region"] = box
-        else:
-            notes.append(
-                "`region` ignored: it needs [x, y, width, height] with x, y >= 0 and "
-                "width, height > 0, in the same page pixels as click x,y"
-            )
-    chosen = [k for k in ("full", "ref", "region") if k in out and out[k] is not False]
-    if len(chosen) > 1:
-        for key in chosen:
-            del out[key]
-        names = ", ".join(f"`{k}`" for k in chosen)
-        notes.append(f"{names} ignored: give only one of `full`, `ref` and `region`")
-    return out, notes
-
-
-def _region_box(region: Any) -> list[float] | None:
-    """``[x, y, width, height]`` as four numbers, or ``None`` if not a box.
-
-    A list, not an object: the ``browser`` tool passes only scalars and lists of
-    them (``_args_are_scalar``), so an object-valued ``region`` never gets here.
-    """
-    if not isinstance(region, list) or len(region) != 4:
-        return None
-    x, y, width, height = (_number(value) for value in region)
-    if x is None or y is None or width is None or height is None:
-        return None
-    if x < 0 or y < 0 or width <= 0 or height <= 0:
-        return None
-    return [x, y, width, height]
-
-
 async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[float] | None, str]:
     """The viewport box ``[x, y, width, height]`` to photograph, or ``None`` for the
     page itself, and a note when ``ref`` could not be used and the page is taken."""
@@ -1426,7 +1385,9 @@ async def _shot_clip(ctx: OpContext, options: dict[str, Any]) -> tuple[list[floa
 
 
 async def _screenshot(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    options, notes = _shot_options(args)
+    from kiro_crew.browser_harness.ops_shot_options import shot_options
+
+    options, notes = shot_options(args)
     # A field the person filled through `ask` would be in the pixels (a code, an
     # email; a password once a "show" toggle is clicked). The snapshot withholds it.
     refused = await _refuse_current_url(ctx)

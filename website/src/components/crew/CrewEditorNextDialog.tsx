@@ -38,6 +38,7 @@ import CrewWakeSection from '../CrewWakeSection'
 import CrewWebhookSection from '../CrewWebhookSection'
 import MemoryDocCard from '../../pages/overview/MemoryDocCard'
 import MemoryRecordsEditor from '../../pages/overview/MemoryRecordsEditor'
+import { storeDisplayName } from '../../pages/overview/MemoryStoreCard'
 import MemoryBackupsCard from '../../pages/overview/MemoryBackupsCard'
 import MemoryRetiredCard from '../../pages/overview/MemoryRetiredCard'
 import MemoryCarveCard from '../../pages/overview/MemoryCarveCard'
@@ -48,9 +49,10 @@ import { isDeadlineError } from '../../api/queryClient'
 import { parseErrorField, reportForError } from '../../utils/errorReport'
 import { type CrewEditorController } from './useCrewEditor'
 import CrewEditorNextRail from './CrewEditorNextRail'
+import CrewSoulCard from './CrewSoulCard'
 import { uiLocation } from '../../uiLocations/uiLocation'
 
-export type NextSection = 'general' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
+export type NextSection = 'general' | 'soul' | 'builtFrom' | 'approvals' | 'schedules' | 'webhooks' | 'memory' | 'danger'
 type MemoryTab = 'profile' | 'memories' | 'recovery'
 
 /** The sentence under the Abilities pane's load error, never the code. A read
@@ -550,6 +552,7 @@ export default function CrewEditorNextDialog({
 
   const sections: { key: NextSection; label: string }[] = [
     { key: 'general', label: i18nT('crewEditorNext.section_general') },
+    { key: 'soul', label: i18nT('crewEditorNext.section_soul') },
     { key: 'builtFrom', label: i18nT('crewEditorNext.section_capabilities') },
     { key: 'approvals', label: i18nT('crewEditorNext.tab_approvals') },
     { key: 'schedules', label: i18nT('crewEditorNext.tab_schedules') },
@@ -583,7 +586,8 @@ export default function CrewEditorNextDialog({
     : memoryState === 'private'
       ? i18nT('pages.kiroCrewAgentsPage.private_memory_owned')
       : memoryState === 'legacy'
-        ? (editing === 'default' ? i18nT('pages.kiroCrewAgentsPage.global_memory_v1') : i18nT('pages.kiroCrewAgentsPage.private_memory_legacy'))
+        // A bot that uses a store it does not own: Global memory, or the hand-declared store by name.
+        ? (memoryStore === 'default' ? i18nT('pages.kiroCrewAgentsPage.uses_global_memory_v1') : storeDisplayName({ name: memoryStore, is_default: false }))
         : i18nT(memoryState === 'ownership_mismatch' ? 'pages.kiroCrewAgentsPage.memory_binding_mismatch_diagnostic' : 'pages.kiroCrewAgentsPage.memory_binding_unavailable_diagnostic', { command: 'kirocrew doctor' })
 
   const memoryTabs: { key: MemoryTab; label: string }[] = [
@@ -1025,6 +1029,10 @@ export default function CrewEditorNextDialog({
                 </div>
               )}
 
+              {effectiveSection === 'soul' && (
+                <CrewSoulCard key={editing} member={editing} onDirtyChange={childDirtyHandlers.soul} />
+              )}
+
               {effectiveSection === 'memory' && (
                 <div className="flex min-h-0 flex-1 flex-col" data-testid="next-pane-memory">
                   {memoryStatus && (
@@ -1110,6 +1118,7 @@ export default function CrewEditorNextDialog({
                               key={`memories-${memoryStore}`}
                               store={memoryStore}
                               privateMemory={memoryIsPrivate}
+                              canRecall={memoryIsPrivate || (memoryState === 'legacy' && memoryStore !== 'default')}
                               onDirtyChange={childDirtyHandlers['memory-records']}
                               onRecovery={() => guardNav(() => setMemoryTab('recovery'))}
                             />

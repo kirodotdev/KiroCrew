@@ -54,10 +54,10 @@ describe('InstanceFormFields ssh transport on a Windows gateway', () => {
     }
   })
 
-  it('keeps the normal SSH hint elsewhere', () => {
+  it('keeps the normal SSH hint, in the tip beside the caption, elsewhere', () => {
     platformEnv.value = 'other'
     renderForm()
-    expect(screen.getByText(/Opens ssh -N -L to the host/)).toBeTruthy()
+    expect(screen.getByTitle(/Opens ssh -N -L to the host/)).toBeTruthy()
     expect(screen.queryByText(/not yet supported when .* runs on Windows/)).toBeNull()
   })
 })

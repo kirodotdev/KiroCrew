@@ -66,6 +66,9 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-crews-view',
   'mc-crew-switcher-pinned',
   'mc-crew-switcher-stable-order',
+  // Each remote crew's icon (components/crewIcons.tsx). It is assigned on first
+  // sight, so a cold profile without the backup would draw every crew a new one.
+  'mc-crew-switcher-icons',
   'mc-filter-folders-shelved',
   'mc-flat-hidden-folders',
   'mc-input-height',
@@ -85,6 +88,7 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-session-colors-intensity',
   'mc-session-colors-mode',
   'mc-session-default-color',
+  'mc-session-header-band',
   // Diff and file viewer toggles.
   'mc-diff-plain',
   'mc-diff-split',
@@ -121,9 +125,6 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'kirocrew:comment-hint-dismissed',
   // The tip that names the image gesture, closed (components/useCommentHint.ts).
   'kirocrew:comment-hint-image-dismissed',
-  // The composer's list-indent keyboard hint, dismissed (components/ChatInput.tsx).
-  // Written only by the Dismiss click, through savePrefExplicitly.
-  'kirocrew:list-indent-hint-dismissed',
   // The "hooks have no effect in this session" notice, dismissed
   // (pages/chat/SpecHooksNotice.tsx). Written only by its Dismiss click,
   // through savePrefExplicitly. It hides a notice and gates nothing.

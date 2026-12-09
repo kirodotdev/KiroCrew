@@ -214,7 +214,6 @@ async def test_the_wire_response_carries_the_flag(tmp_path, monkeypatch):
         assert _frontend_says_enabled(await resp.json())
 
 
-# ---------------------------------------------------------------------------
 # The launch migration: pre-launch builds materialized ``connections_ui: false``
 # into every config they saved (the key was the opt-in gate then, so a stored
 # false was the default's noise, never a choice). Post-launch that same byte
@@ -223,7 +222,6 @@ async def test_the_wire_response_carries_the_flag(tmp_path, monkeypatch):
 # removed (the launch default then applies) and the marker is recorded; every
 # later load honours ``false`` as the opt-out it now is. ``true`` — the only
 # deliberate pre-launch act — is never touched.
-# ---------------------------------------------------------------------------
 
 
 def _marker_path(tmp_path):

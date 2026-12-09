@@ -12,7 +12,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { fmtNumber } from '../../i18n/format'
 import type { MemoryStoreSummary } from '../../types'
-import { MEMORY_QUERY_PREFIXES, MemoryStoreAvatar, MemoryStoreStats, memoryQueryRetry, useMemoryStores } from './MemoryStoreCard'
+import { MEMORY_QUERY_PREFIXES, MemoryStoreAvatar, MemoryStoreStats, memoryQueryRetry, storeDisplayName, useMemoryStores, useStoreNameKey } from './MemoryStoreCard'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryDocCard from './MemoryDocCard'
@@ -21,7 +21,7 @@ import MemoryList from './memoryPage/MemoryList'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import { memoryRoute } from '../settings/memoryRoute'
-import { seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
+import { SEED_FAILED, seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
 import { PILL_ON } from './memoryPage/MemoryListParts'
 import { useIsMobile } from '../../hooks/useIsMobile'
 
@@ -60,6 +60,7 @@ function useMemoryRows(store: string, enabled = true, query = '') {
 function SeedMemory({ store, member, onClose, onCopied }: { store: string; member: string; onClose: () => void; onCopied: () => void }) {
   const { t } = useTranslation()
   const stores = useMemoryStores()
+  const nameKey = useStoreNameKey()
   const [source, setSource] = useState('default')
   const [selection, setSelection] = useState<Selection[]>([])
   const [filter, setFilter] = useState('')
@@ -79,7 +80,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
     },
     onSettled: onCopied,
   })
-  const failedResults = copy.data?.results.filter(r => ['unconfirmed', 'rejected', 'not_attempted'].includes(r.outcome)) ?? []
+  const failedResults = copy.data?.results.filter(r => SEED_FAILED.has(r.outcome)) ?? []
   const failureReasons = failedResults.flatMap(result => result.reason?.trim() ? [result.reason.trim()] : [])
   const copyFailure = [
     copy.data?.partial ? t('memoryV2.copy_partial') : '',
@@ -109,7 +110,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
   </div>}>
     <div className="flex min-w-0 flex-col gap-3">
       <p className="text-[13px] text-muted">{t('memoryV2.copy_explanation')}</p>
-      <SimpleSelect aria-label={t('memoryV2.source')} options={choices.map(s => s.name)} optionLabels={choices.map(s => s.is_default ? t('pages.kiroCrewAgentsPage.global_memory_v1') : s.owner_member || s.name)} optionIcons={choices.map(s => <MemoryStoreAvatar key={s.name} summary={s} />)} value={source} onChange={value => { setSource(value); setSelection([]); setAllMatching(false); setCounts(null); copy.reset() }} disabled={copy.isPending} />
+      <SimpleSelect aria-label={t('memoryV2.source')} options={choices.map(s => s.name)} optionLabels={choices.map(storeDisplayName)} optionNotes={choices.map(nameKey)} optionIcons={choices.map(s => <MemoryStoreAvatar key={s.name} summary={s} />)} value={source} onChange={value => { setSource(value); setSelection([]); setAllMatching(false); setCounts(null); copy.reset() }} disabled={copy.isPending} />
       <label className="space-y-1 text-[13px]"><span className="block">{t('memoryV2.search')}</span><Input className="w-full" placeholder={t('memoryV2.search')} value={filter} disabled={copy.isPending} onChange={e => setFilter(e.target.value)} /></label>
       <div role="group" aria-label={t('memoryV2.group_kind')} className="flex flex-wrap gap-2">
         {KIND_FILTERS.map(([kind, label]) => {
@@ -135,7 +136,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
       {!data.pending && !data.error && data.more && <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={data.loadingMore || undefined} onClick={() => { if (!data.loadingMore) void data.loadMore() }}>{t('memoryV2.show_more')}</Btn>}
       {!data.pending && !data.error && !visible.length && !data.more && <p className="text-[13px] text-muted">{t('memoryV2.empty')}</p>}
       {copy.data && <div className="text-[13px]">
-        {copy.data.results.filter(r => r.reason && !['unconfirmed', 'rejected', 'not_attempted'].includes(r.outcome)).map((r, i) => <p key={`${r.id}:${i}`}>{r.reason}</p>)}
+        {copy.data.results.filter(r => r.reason && !SEED_FAILED.has(r.outcome)).map((r, i) => <p key={`${r.id}:${i}`}>{r.reason}</p>)}
       </div>}
     </div>
   </Modal>
@@ -144,7 +145,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
 /** The Global memory page on its Failures tab (the weekly bell note's link). */
 const GLOBAL_FAILURES_ROUTE = memoryRoute({ focus: 'failures' })
 
-export default function MemberMemoryPanel({ store, summary, onDirtyChange, focusLessonKey, focusFailures = false, focusGraph = false, switcher, notices }: {
+export default function MemberMemoryPanel({ store, summary, onDirtyChange, focusLessonKey, focusFailures = false, focusGraph = false, switcher, switcherLine, notices }: {
   store: string; summary: MemoryStoreSummary; onDirtyChange?: (dirty: boolean) => void; focusLessonKey?: string
   /** `?focus=failures`: open on the Failures tab. */
   focusFailures?: boolean
@@ -152,6 +153,7 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
   focusGraph?: boolean
   /** The header's store switcher and the store notices under it. */
   switcher?: ReactNode
+  switcherLine?: ReactNode
   notices?: ReactNode
 }) {
   const { t } = useTranslation()
@@ -173,6 +175,8 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     void client.invalidateQueries({ queryKey: ['member-memory', store] })
     for (const prefix of MEMORY_QUERY_PREFIXES) void client.invalidateQueries({ queryKey: prefix })
   }
+  const storeName = storeDisplayName(summary)
+  const botName = summary.owner_member ? storeName : undefined
   const total = summary.semantic_count != null && summary.episodic_count != null ? summary.semantic_count + summary.episodic_count : undefined
   const openMember = () => {
     if (!summary.owner_member) return
@@ -180,7 +184,7 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     leave(() => navigate(destination), destination)
   }
   if (!privateMemory && !legacyMemory) {
-    return <div className="min-w-0 space-y-4">{switcher}{notices}<Card className="mb-0 min-w-0 py-4">
+    return <div className="min-w-0 space-y-4">{switcher}{switcherLine}{notices}<Card className="mb-0 min-w-0 py-4">
       <CardTitle>{t('memoryV2.identity_unavailable')}</CardTitle>
       <p className="mt-2 text-[13px] text-muted">{t('pages.kiroCrewAgentsPage.memory_binding_unavailable')}</p>
       <Btn className="mt-3 min-h-11" onClick={() => {
@@ -192,26 +196,25 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     </Card></div>
   }
   return <div className="min-w-0 space-y-4">
-    <MemoryPageShell id={store} label={summary.owner_member || summary.name} botName={summary.owner_member || undefined} switcher={switcher} embedded={<MemoryEmbeddedLine store={store} />}
-      notices={<>{notices}{!privateMemory && !summary.is_default && <p className="text-[13px] text-muted">{t('pages.kiroCrewAgentsPage.private_memory_legacy')}</p>}</>}
-      initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate={false} canRecall={privateMemory}
+    <MemoryPageShell id={store} label={storeName} botName={botName} switcher={switcher} switcherLine={switcherLine} embedded={<MemoryEmbeddedLine store={store} />}
+      notices={notices}
+      initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate={false} canRecall={privateMemory || (legacyMemory && !summary.is_default)}
       onCopy={privateMemory ? () => setCopying(true) : undefined} copyDisabled={!summary.exists}
-      memories={controls => <MemoryList jump={controls.jump} store={store} storeName={summary.owner_member || summary.name} botName={summary.owner_member || undefined} privateMemory={privateMemory} focusKey={focusLessonKey}
+      memories={controls => <MemoryList jump={controls.jump} store={store} storeName={storeName} botName={botName} privateMemory={privateMemory} focusKey={focusLessonKey}
         selecting={controls.selecting} onSelectingChange={controls.setSelecting}
         onDirtyChange={setRecordsDirty} onRecovery={() => controls.openTab('recovery')}
-        emptyActions={<>{privateMemory && <Btn className="min-h-11" onClick={openMember}><ArrowUpRight className="lucide-inline" />{t('memoryV2.open_member')}</Btn>}{privateMemory && <Btn className="min-h-11" disabled={!summary.exists} onClick={() => setCopying(true)}><Copy className="lucide-inline" />{t('memoryPage.copy_from')}</Btn>}</>} />}
+        emptyActions={<>{privateMemory && <Btn className="min-h-11" onClick={openMember}><ArrowUpRight className="lucide-inline" />{t('memoryV2.open_member', { name: storeName })}</Btn>}{privateMemory && <Btn className="min-h-11" disabled={!summary.exists} onClick={() => setCopying(true)}><Copy className="lucide-inline" />{t('memoryPage.copy_from')}</Btn>}</>} />}
       panels={{
         graph: <MemoryGraphPanel store={store} />,
-        profile: <><p className="text-[13px] text-muted">{t('memoryV2.profile_hint')}</p><MemoryDocCard docKey="preferences" store={store} title={t('pages.overview.memoryTab.preferences')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryPreferences} write={api.saveMemoryPreferences} onDirtyChange={value => setDirtyDocs(old => old.preferences === value ? old : { ...old, preferences: value })} /><MemoryDocCard docKey="projects" store={store} title={t('pages.overview.memoryTab.projects')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryProjects} write={api.saveMemoryProjects} onDirtyChange={value => setDirtyDocs(old => old.projects === value ? old : { ...old, projects: value })} /></>,
-        recovery: <><p className="text-[13px] text-muted">{t('memoryV2.recovery_hint')}</p><MemoryBackupsCard store={store} privateMemory={privateMemory} /><MemoryRetiredCard store={store} privateMemory={privateMemory} /></>,
+        profile: <><MemoryDocCard docKey="preferences" store={store} title={t('pages.overview.memoryTab.preferences')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryPreferences} write={api.saveMemoryPreferences} onDirtyChange={value => setDirtyDocs(old => old.preferences === value ? old : { ...old, preferences: value })} /><MemoryDocCard docKey="projects" store={store} title={t('pages.overview.memoryTab.projects')} rows={7} placeholder={t('pages.overview.memoryTab.loading')} read={api.memoryProjects} write={api.saveMemoryProjects} onDirtyChange={value => setDirtyDocs(old => old.projects === value ? old : { ...old, projects: value })} /></>,
+        recovery: <><MemoryBackupsCard store={store} privateMemory={privateMemory} /><MemoryRetiredCard store={store} privateMemory={privateMemory} /></>,
         // Repeated failures are counted across every chat and their lessons save to Global
         // memory, so a bot page points there instead of saving a lesson outside this store.
         failures: <Card className="mb-0 min-w-0"><p className="text-[13px] text-muted">{t('memoryPage.failures_in_global')}</p><Btn className="mt-3 min-h-11" onClick={() => leave(() => navigate(GLOBAL_FAILURES_ROUTE), GLOBAL_FAILURES_ROUTE)}><ArrowUpRight className="lucide-inline" />{t('memoryPage.open_global_failures')}</Btn></Card>,
         settings: <><Card className="mb-0 min-w-0"><PanelSectionHeader label={t('memoryPage.store_title')} />
-          {/* The memory version and saved count the old page header showed. */}
-          <ul className="m-0 mt-3 flex list-none flex-wrap items-center gap-x-4 gap-y-1 p-0 text-[13px] text-text"><li>{privateMemory ? t('memoryV2.private_status') : summary.is_default ? t('pages.kiroCrewAgentsPage.global_memory_v1') : t('pages.kiroCrewAgentsPage.legacy_memory_v1')}</li>{total !== undefined && <li>{t('memoryV2.remembered_count', { count: fmtNumber(total) })}</li>}</ul>
+          {total !== undefined && <p className="m-0 mt-3 text-[13px] text-text">{t('memoryV2.remembered_count', { count: fmtNumber(total) })}</p>}
           <div className="mt-2"><MemoryStoreStats selected={summary} /></div></Card></>,
       }} />
-    {copying && <SeedMemory store={store} member={summary.owner_member || summary.name} onClose={() => setCopying(false)} onCopied={refresh} />}
+    {copying && <SeedMemory store={store} member={storeName} onClose={() => setCopying(false)} onCopied={refresh} />}
   </div>
 }

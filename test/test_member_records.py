@@ -31,6 +31,7 @@ from kiro_crew.dashboard import (
     crew_api_approval_records,
     crew_api_conversations,
     crew_api_event_records,
+    crew_api_idempotency,
     crew_api_response_records,
     local_authorization,
 )
@@ -73,6 +74,7 @@ def _as_old_layout(home: Path, contents: dict[str, bytes]) -> None:
         (old / f"{_SLUG}.json").write_bytes(data)
         (root / kind / f"{_SLUG}.json").unlink()
     (root / member_records.MIGRATION_MARKER).unlink()
+    member_records._sealed_homes.clear()
 
 
 def _reads() -> tuple[str, list[str], dict | None]:
@@ -116,7 +118,7 @@ def test_the_leaf_is_masked_precreated_and_never_aliased() -> None:
 
 
 def test_the_spelled_names_match_their_owners() -> None:
-    from kiro_crew.apps import protected_app_ui
+    from kiro_crew.apps import app_slack_posts, app_turn_transcripts, protected_app_ui
 
     assert member_records.RECORD_KINDS == (
         members.RULES_DIR_NAME,
@@ -135,6 +137,10 @@ def test_the_spelled_names_match_their_owners() -> None:
         crew_api_response_records.RESPONSES_KIND,
         crew_api_conversations.CONVERSATIONS_KIND,
         crew_api_event_records.EVENTS_KIND,
+        app_turn_transcripts.KIND,
+        crew_api_idempotency.IDEMPOTENCY_KIND,
+        app_slack_posts.KIND,
+        members.SOUL_DIR_NAME,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
@@ -491,3 +497,64 @@ def test_a_masked_records_directory_reads_unsealed_on_python_314(home, monkeypat
         root.chmod(0o700)
     assert "is not readable" in member_records.last_failure
     assert moves == [], "no move is attempted under the mask"
+
+
+def test_a_sealed_home_is_answered_without_touching_the_filesystem(home, monkeypatch) -> None:
+    assert member_records.ensure_migrated()
+
+    def untouched(*_args, **_kwargs):
+        raise AssertionError("the sealed move check touched the filesystem")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "resolve", untouched)
+        patched.setattr(Path, "is_file", untouched)
+        patched.setattr(member_records, "migrate_from_trust", untouched)
+        assert member_records.ensure_migrated()
+
+
+def test_an_unsealed_home_is_checked_again_on_every_call(home, monkeypatch) -> None:
+    real_stat = os.stat
+    marker_checks = {"n": 0}
+    passes = {"n": 0}
+
+    def counted_stat(path, *args, **kwargs):
+        if (
+            isinstance(path, (str, os.PathLike))
+            and Path(path).name == member_records.MIGRATION_MARKER
+        ):
+            marker_checks["n"] += 1
+        return real_stat(path, *args, **kwargs)
+
+    def failing_pass(_root, _trust):
+        passes["n"] += 1
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", counted_stat)
+        patched.setattr(member_records, "migrate_from_trust", failing_pass)
+        assert member_records.ensure_migrated() is False
+        assert member_records.ensure_migrated() is False
+    assert passes["n"] == 2
+    assert marker_checks["n"] == 2
+    assert member_records.ensure_migrated()
+
+
+def test_a_spawn_rechecks_a_seal_this_process_already_saw(home, monkeypatch) -> None:
+    assert member_records.ensure_migrated()
+    (home / "member-records" / member_records.MIGRATION_MARKER).unlink()
+    real = member_records.atomic_write
+
+    def no_marker(path, data, **kwargs):
+        if Path(path).name == member_records.MIGRATION_MARKER:
+            raise OSError(28, "No space left on device")
+        return real(path, data, **kwargs)
+
+    monkeypatch.setattr(member_records, "atomic_write", no_marker)
+    assert member_records.ensure_migrated()
+    with pytest.raises(sandbox.SandboxCeilingUnsealable, match="No space left on device"):
+        sandbox._member_records_move()
+    assert member_records.ensure_migrated() is False
+
+    monkeypatch.setattr(member_records, "atomic_write", real)
+    assert sandbox._member_records_move() is True
+    assert member_records.ensure_migrated()

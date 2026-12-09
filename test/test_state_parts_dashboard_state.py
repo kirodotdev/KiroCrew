@@ -109,6 +109,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_flush_dirty_slots": ("function", False, False, "(self) -> 'None'"),
     "_flush_loop": ("function", True, False, "(self) -> 'None'"),
     "_has_generic_slots_audience": ("function", False, False, "(self) -> 'bool'"),
+    "alink_slack": (
+        "function",
+        True,
+        False,
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', *, app: 'str') -> 'None'",
+    ),
     "answer_slots_resync": (
         "function",
         False,
@@ -358,6 +364,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, *, announce: 'bool' = False) -> 'None'",
     ),
     "close_all_ws": ("function", True, False, "(self) -> 'None'"),
+    "close_ws_for_shutdown": ("function", True, False, "(self) -> 'None'"),
     "context_snapshot_for": ("function", False, False, "(self, slot_key: 'str') -> 'dict | None'"),
     "create_cron_folder": (
         "function",
@@ -505,7 +512,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, kind: 'str', title: 'str', body: 'str', *, meta: 'dict | None' = None, "
         "url: 'str | None' = None, actions: 'list[dict[str, Any]] | None' = None, channel: "
         "'str | None' = None, member: 'dict[str, str] | None' = None, publisher_session: "
-        "'str | None' = None, i18n: 'dict[str, Any] | None' = None) -> 'None'",
+        "'str | None' = None, i18n: 'dict[str, Any] | None' = None, dnd_exempt: 'bool' = "
+        "False) -> 'None'",
     ),
     "notify_dashboard_card": (
         "function",
@@ -798,6 +806,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "update_last_checked_at: "
         "'float | None' = None, update_check_interval_secs: 'int' = 43200, "
         "update_required: 'bool' = False, update_min_version: 'str' = '', "
+        "update_required_by_policy: 'bool' = False, "
+        "update_image_version: 'str' = '', update_image_command: 'str' = '', "
         "update_can_arm: 'bool' = False, update_auto_effect: 'str' = 'unknown', "
         "update_auto_manual_only: 'bool' = False, "
         "update_bundled_by_app: 'bool' = False, update_restart_ready: 'bool' = False, "

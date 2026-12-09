@@ -171,7 +171,13 @@ SEND_MESSAGE_SCHEMA = ToolSchema(
             max_len=MAX_SHORT_STRING,
             pattern=_SEND_MESSAGE_SESSION_RE,
         ),
-        FieldSpec("caller_session", str, max_len=MAX_SHORT_STRING, pattern=CRON_SESSION_RE),
+        FieldSpec(
+            "caller_session",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=CRON_SESSION_RE,
+            advertised=False,
+        ),
     ],
     custom_validator=_validate_channel_routing,
 )
@@ -460,6 +466,10 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         # A worker's trigger list (``worker_trigger_skills``). Bounded here; the
         # route checks each key against the worker's scope.
         _TRIGGER_SKILLS_FIELD,
+        # The new session's context scope (``session_context_scope``). No
+        # ``default``: an absent switch keeps its group, and only ``False`` is sent.
+        FieldSpec("include_memory", bool, required=False),
+        FieldSpec("include_lessons", bool, required=False),
     ],
 )
 

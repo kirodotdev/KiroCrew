@@ -184,6 +184,7 @@ from kiro_crew.acp.kas_prompt import (
 from kiro_crew.acp.kas_prompt_paths import is_unsafe_prompt_path as _is_unsafe_prompt_path
 from kiro_crew.acp.kas_settings_mcp import include_mcp_json
 from kiro_crew.acp.kas_shell_grant_lift import kas_shell_allowlist
+from kiro_crew.acp.kas_shell_refused import shell_refused_mark
 from kiro_crew.acp.kas_skill_scope import _skill_scope_summary
 from kiro_crew.acp.kas_spec_carry import projected_resources, user_tool_aliases, with_use_aws_denies
 from kiro_crew.acp.kas_spec_denies import commands_lifted_by_denies as _commands_lifted_by_denies
@@ -203,17 +204,19 @@ from kiro_crew.acp.kas_tool_limits import (  # noqa: F401
 )
 from kiro_crew.acp.kas_tool_limits import disabled_tool_exclusions as _disabled_tool_exclusions
 from kiro_crew.acp.kas_unread_commands import name_unreadable_entries, trusted_over_limit_items
+from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
 from kiro_crew.agent_discovery import (
     AgentsDirMemo,
     AmbiguousAgentSpecError,
     declared_spec_claim,
+    declared_spec_entry,
     held_spec_refusal,
     plain_markdown_document,
     read_agent_spec_strict,
-    spec_by_declared_name,
     spec_welcome_message,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS  # noqa: F401
+from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
 from kiro_crew.agent_sdk.spec_hooks import spec_script_hooks, user_hook_files
 from kiro_crew.agent_sdk.tools_settings_reach import GATE_READ_MARK, tools_settings_unapplied
 from kiro_crew.agent_spec_format import agent_spec_candidates, is_markdown_spec
@@ -289,6 +292,7 @@ def spec_keys_without_carrier(
     discards_mcp_oauth: bool = False,
     withholds_oauth_secret: bool = False,
     sends_oauth_secret: bool = False,
+    oauth_features: frozenset[str] = frozenset(),
     session_key: str = "",
     governance_app: str | None = None,
 ) -> list[str]:
@@ -315,6 +319,9 @@ def spec_keys_without_carrier(
     block is then named the same way, whatever the engine keeps. With
     *sends_oauth_secret* (an engine that takes a secret through ``setClientSecret``),
     a confidential block that keeps a ``clientId`` is sent and so not named.
+    *oauth_features* are the engine's ``oauth`` wire features
+    (``kas_engine_features.version_features``): a block that keeps only a ``mode``
+    the engine takes is sent, and so not named.
     """
     lost = [k for k in SPEC_KEYS_WITHOUT_CARRIER if spec.get(k)]
     lost.extend(projected_resources(spec.get("resources"))[1])
@@ -326,6 +333,7 @@ def spec_keys_without_carrier(
             _registry_governed,
             withheld_only=not discards_mcp_oauth,
             sends_secret=sends_oauth_secret,
+            features=oauth_features,
         )
         lost.extend(oauth_lost_keys(servers))
     raw = spec.get("toolsSettings")
@@ -350,11 +358,13 @@ def spec_keys_without_carrier(
     deny_keys = {f"{key}.deniedCommands" for key in SHELL_SETTINGS_KEYS}
     # JSON preserves structured facts across the existing list[str] notice API.
     # Only the final notice renderer formats the raw rule for a person.
+    refused = shell_refused_mark(authored)
     deny_notices = [
         json.dumps(
             {
                 "deniedCommand": {
                     **with_sent_as(item),
+                    **refused,
                     "key": f"toolsSettings.{as_authored(raw, item['key'])}",
                 }
             }
@@ -559,19 +569,22 @@ def resolve_prompt(
         raise KasPromptFileUnreadable(bad, agents_dir / ref) from exc
     if _is_unsafe_prompt_path(path):
         raise KasAgentTranslationError(
-            f"agent {agent_id!r} prompt path {path} is not an allowed location; refusing to inline it"
+            f"agent {agent_id!r} prompt path {str(path)!r} is not an allowed location; "
+            "refusing to inline it"
         )
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise KasPromptFileUnreadable(
-            f"agent {agent_id!r} prompt file {path} is unreadable: {exc}. Point the "
+            f"agent {agent_id!r} prompt file {str(path)!r} is unreadable: {exc}. Point the "
             f"spec's prompt at a readable file, delete the {agent_id!r} spec in "
             f"{agents_dir}, or choose another agent",
             path,
         ) from exc
     if not text.strip():
-        raise KasPromptFileUnreadable(f"agent {agent_id!r} prompt file {path} is empty", path)
+        raise KasPromptFileUnreadable(
+            f"agent {agent_id!r} prompt file {str(path)!r} is empty", path
+        )
     return text
 
 
@@ -808,12 +821,13 @@ def to_client_custom_agent(
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Project one Crew agent spec onto a KAS ``ClientCustomAgent`` descriptor.
 
     Pure: *prompt* is already-resolved content (see :func:`resolve_prompt`).
-    *withheld_out*, *forward_ssh_auth_sock* and *prereg_out* are handed to
-    :func:`_project_mcp_servers`.
+    *withheld_out*, *forward_ssh_auth_sock*, *prereg_out* and *dropped_out* are
+    handed to :func:`_project_mcp_servers`.
 
     *stub_server_names* are the servers that will arrive as the session-level
     ``mcpServers`` param and must not also be declared here — see
@@ -1208,6 +1222,7 @@ def to_client_custom_agent(
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         scope_muted=scope_muted,
         prereg_out=prereg_out,
+        dropped_out=dropped_out,
     )
     if mcp_servers:
         out["mcpServers"] = mcp_servers
@@ -1220,12 +1235,12 @@ def to_client_custom_agent(
 # The declared-name scan's resolved answers, pinned to the agents directory's
 # stat-only revision. Its own instance, not the tool-policy read's: the two
 # scans carry different SEL ``operation`` labels and must not share answers.
-_SPEC_SCAN_MEMO: AgentsDirMemo[dict[str, Any] | None] = AgentsDirMemo()
+_SPEC_SCAN_MEMO: AgentsDirMemo[tuple[Path, dict[str, Any]] | None] = AgentsDirMemo()
 
 
-def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
-    """The spec that declares *agent_id*, memoised; the one directory scan both
-    :func:`load_agent_spec` and :func:`agent_spec_absent` read."""
+def _declared_spec(agents_dir: Path, agent_id: str) -> tuple[Path, dict[str, Any]] | None:
+    """The file that declares *agent_id* and its spec, memoised; the one directory
+    scan both :func:`load_agent_spec` and :func:`agent_spec_absent` read."""
     # The pin is part of the key: the revision is of the directory, and a pin change
     # in config.json must not be answered from the previous choice. One snapshot
     # keys and resolves, so a concurrent pin write cannot cross the two.
@@ -1235,7 +1250,7 @@ def _declared_spec(agents_dir: Path, agent_id: str) -> dict[str, Any] | None:
     return _SPEC_SCAN_MEMO.get(
         agents_dir,
         pinned_memo_key(agent_id, pins),
-        lambda: spec_by_declared_name(
+        lambda: declared_spec_entry(
             agents_dir, agent_id, operation="kas_agent_projection", source="unknown", pins=pins
         ),
     )
@@ -1294,7 +1309,9 @@ def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     return declared is None
 
 
-def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
+def load_agent_spec(
+    agents_dir: Path, agent_id: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """Read a materialized agent spec.
 
     Takes the directory explicitly rather than resolving it here so this module
@@ -1349,6 +1366,11 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
     resolve or open on every supported version, so an unsearchable agents dir
     reaches this function as an ``OSError`` and the conversion is what makes
     the failure uniform. Neither exception leaves anything in the memo.
+
+    *read_from*, when given, gets the path the spec was read from: the declaring
+    file as the scan listed it, or the ``<agent_id>.json`` (or ``.md``) read. A
+    caller names that file without a second lookup, which could answer another
+    file of the agent's name (``kas_shell_refused.shell_refused_notice``).
     """
     candidates = agent_spec_candidates(agents_dir, agent_id)
     path = candidates[0]
@@ -1360,11 +1382,13 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
         # The directory scan, not this file: no file remedy applies.
         raise KasAgentTranslationError(f"agent spec {path} is unreadable: {exc}") from exc
     if declared is not None:
+        if read_from is not None:
+            read_from.append(declared[0])
         # An iterative copy, not ``copy.deepcopy``: the reader admits a spec
         # nested hundreds of levels deep, and a recursive copy of it would
         # raise ``RecursionError`` out of session start instead of projecting
         # or refusing it.
-        return copy_json_document(declared)
+        return copy_json_document(declared[1])
     # ``<id>.json`` first: beside an ``<id>.md`` twin the JSON wins, the same
     # rule the directory scan applies (see ``agent_spec_format``).
     present = [p for p in candidates if p.is_file()]
@@ -1393,16 +1417,26 @@ def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
         raise AgentSpecFileError(msg, unreadable=False) from exc
     if not isinstance(raw, dict):
         raise AgentSpecFileError(f"agent spec {path} is not an object", unreadable=False)
+    if read_from is not None:
+        read_from.append(path)
     return raw
 
 
-def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ...]:
+def pre_tool_hook_matchers(
+    agent_id: str,
+    spec: dict[str, Any],
+    *,
+    session_key: str = "",
+    checkout: str | None = None,
+) -> tuple[str, ...]:
     """The matchers of every PreToolUse hook a KAS session's calls meet.
 
-    Three sources, all fired by Crew's permission path on KAS: the spec's own
+    Four sources, all fired by Crew's permission path on KAS: the spec's own
     ``hooks`` (Crew fires them on KAS, see :mod:`kiro_crew.agent_sdk.spec_hooks`),
-    the Hooks page's store, and the user's standalone ``~/.kiro/hooks/*.json``
-    files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`). The projection
+    the Hooks page's store, the user's standalone ``~/.kiro/hooks/*.json``
+    files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`), and the
+    session's *checkout*'s own ``.kiro/hooks/*.json`` files when its choice lets
+    them run (:func:`kiro_crew.agent_sdk.project_hook_files.project_hook_files_for_gating`). The projection
     withholds auto-approval for what they cover, because an auto-approved call
     never reaches that path -- a user-file PreToolUse hook that exits 2 would
     otherwise be skipped on exactly the calls KAS auto-approves. Read at session
@@ -1414,13 +1448,27 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
     Fails toward gating. A source that cannot be read answers ``("*",)``, which
     withholds every auto-approval, rather than an empty tuple that would let a call
     past a hook nobody could list.
+
+    A Hooks-page hook scoped to a bot or a folder counts only for a *session_key*
+    it fires in (:func:`kiro_crew.hook_scope.hook_in_scope`), so it does not take
+    auto-approval away from every other chat. With no *session_key* yet (a pooled
+    runtime projected before any session claims it) every scoped hook counts:
+    withholding costs a permission prompt, and the gate then decides from the
+    claiming session.
     """
+    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+
     try:
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all(), *user_hook_files()]
+        hooks = [
+            *spec_script_hooks(agent_id, spec),
+            *store.list_all(),
+            *user_hook_files(),
+            *project_hook_files_for_gating(checkout),
+        ]
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1428,10 +1476,15 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
             exc_info=True,
         )
         return ("*",)
+    key = str(session_key or "")
+    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
     return tuple(
         h.matcher
         for h in hooks
-        if h.enabled and h.event == HOOK_EVENT_PRE_TOOL_USE and h.command.strip()
+        if h.enabled
+        and h.event == HOOK_EVENT_PRE_TOOL_USE
+        and h.command.strip()
+        and (not key or not is_scoped(h) or in_scope(h, scope, key))
     )
 
 
@@ -1452,11 +1505,17 @@ def build_kas_custom_agents(
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    hook_checkout: str | None = None,
+    dropped_out: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build the ``_meta.kiro.customAgents`` batch that binds *agent_id* on KAS.
 
-    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted* and
-    *prereg_out* are handed to :func:`_project_mcp_servers`. Only this, the
+    *hook_checkout* is the session's folder when the batch projects its folder
+    hooks (``kas_spec_projection.session_projects_folder_hooks``), so a PreToolUse
+    hook in that folder's ``.kiro/hooks`` files withholds what it covers.
+
+    *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted*,
+    *prereg_out* and *dropped_out* are handed to :func:`_project_mcp_servers`. Only this, the
     session's own agent, collects secrets: ``setClientSecret`` names a server of
     the session, so a sub-agent target's confidential block stays withheld.
 
@@ -1504,7 +1563,9 @@ def build_kas_custom_agents(
             member_dispatch=member_dispatch,
             crew_panel=crew_panel,
             session_key=session_key,
-            pre_tool_hook_matchers=pre_tool_hook_matchers(agent_id, spec),
+            pre_tool_hook_matchers=pre_tool_hook_matchers(
+                agent_id, spec, session_key=session_key, checkout=hook_checkout
+            ),
             skill_scope_rules=skill_scope_rules,
             withheld_out=withheld_out,
             engine_features=engine_features,
@@ -1512,6 +1573,7 @@ def build_kas_custom_agents(
             governance_app=governance_app,
             scope_muted=scope_muted,
             prereg_out=prereg_out,
+            dropped_out=dropped_out,
             # Any key turns the relay on (its reference is shared), so a session
             # with none yet (a background or pooled runtime) still relays env.
             launch_key=session_key or f"unkeyed-{secrets.token_hex(8)}",

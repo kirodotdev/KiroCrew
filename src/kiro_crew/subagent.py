@@ -228,6 +228,8 @@ from kiro_crew.subagent_manager import (
     copy_component_docs,
 )
 from kiro_crew.subagent_manager.continuation import (  # noqa: F401 - resolved by continuation.py via bind_component_globals
+    _not_running,
+    _run_require,
     _run_silent,
 )
 from kiro_crew.subagent_manager.monitoring import (  # noqa: F401 - resolved by monitoring.py via bind_component_globals
@@ -298,7 +300,9 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _AgingIdSet,
     _audit_ids,
     _injection_notice_outcome,
+    completion_notes,
     delivery_is_parked,
+    read_worktree_note,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _CGROUP_FLAGS_READ_CAP,
@@ -394,6 +398,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _STEER_STARTUP_WAIT_SECS,
     _SUPPRESS_CEILING,
     _SYSTEM_PREFIX,
+    _TEARDOWN_KILL_TIMEOUT,
     _TEARDOWN_REPORT_GRACE,
     _TIMEOUT_SECS,
     _TRANSIENT_CONTINUE_MSG,
@@ -426,12 +431,17 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _NEUTRAL_REAP_REASONS,
     CREW_OWN_TOOLS,
     CREW_TOOLS_WITHHELD_NOTE,
+    STALE_TURN_END_NOTE,
     AnnounceCallback,
     SubagentInfo,
     _BareStateView,
     _context_groups_field,
     _context_groups_of,
     _DoneFlag,
+    idle_since_activity,
+    queue_record_write,
+    queue_records_write,
+    seed_run_folder,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401

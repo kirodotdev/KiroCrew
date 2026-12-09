@@ -26,6 +26,7 @@ from kiro_crew.dashboard.recovery_replays import (
     replays_of,
 )
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
         _mirror_echo_text,
         _prepare_mirror_msg,
         _prompt_typed_in_dashboard,
+        app_link_verdicts,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
@@ -186,6 +188,20 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
         except Exception:
             logger.debug("self-change undo block skipped", exc_info=True)
+        # Memories the user sent into this bot's memory with a ``memory.send``
+        # card: told once, as counts only, so the bot knows they are there.
+        try:
+            from kiro_crew.context_blocks import render_memory_received
+            from kiro_crew.dashboard import memory_send_notice
+
+            # Counted again now: copies an undo, a delete or an edit took away
+            # since the send are not named.
+            _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            if _received or _dropped:
+                _request_prefix_context += render_memory_received(_received, _dropped)
+                turn._request_prefix_context = _request_prefix_context
+        except Exception:
+            logger.debug("memory received block skipped", exc_info=True)
 
     # Ensure the mirror-source message is always bound before both the Slack
     # and channel-neutral user-message mirror legs run. The assignment in _turn_build_prompt's
@@ -354,9 +370,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # tells them so (``"replay": true``), so one person turn is not taken for two.
     # A runner continuation (``_synthetic_payload``) is not a re-send, and nor is
     # a requeue whose earlier attempt died before this fire (``_prompt_hooks_ran``).
-    _replays_prompt = (
-        _synthetic_recovery_turn and not turn._synthetic_payload and _prompt_hooks_ran(turn)
-    )
+    _resent = _synthetic_recovery_turn or any(e.get(PUT_BACK_KEY) for e in turn._queued_entries)
+    _replays_prompt = _resent and not turn._synthetic_payload and _prompt_hooks_ran(turn)
     if _sends_prompt:
         injected = await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message, replay=_replays_prompt)
         turn._prompt_hooks_fired = True
@@ -449,11 +464,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # state resets only when the cycle lands or terminates), and a
     # post-token CONTINUE replay is a runner-authored continuation of an
     # interrupted turn — restoring there would swap the model mid-answer.
+    # The first prompt after a model-access swap is that swap's own replay
+    # (the user's message, or an owed completion requeued as a completion),
+    # and its walk index is 0 because that swap is no chain walk: restoring
+    # there would re-send it to the model that just refused the account.
+    _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
+    if _sends_prompt:
+        slot._model_access_swap_unserved = False
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
+        and not _model_access_unserved
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 
@@ -603,6 +626,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and all(state.sessions.get_slack_link(session_key))
     ):
         await wait_for_slack_reconnect(state)
+    # A thread an app linked (``ctx.slack.link_thread``) takes this turn only while a post
+    # of the app's there would still pass: asked here, off the loop, for the session's
+    # link and the slot's own, until a read after the asks finds each answered, with no
+    # await from that read to the mirror read below; the approval prompt reads it too
+    # (``recipient.app_link_verdicts``).
+    turn._slack_link_verdicts = await app_link_verdicts(state, slot, session_key)
     if (
         state.slack_client
         and not _slash_withholds_mirror
@@ -611,6 +640,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _mirror_thread, _mirror_chan = state.sessions.get_slack_link(session_key)
         turn._mirror_chan = _mirror_chan
         turn._mirror_thread = _mirror_thread
+        if _mirror_thread and turn._slack_link_verdicts.get(
+            (_mirror_thread, _mirror_chan or ""), True
+        ):
+            # Withheld here, it is withheld for every leg below, as a disconnect is.
+            _mirror_thread, _mirror_chan = None, None
+            turn._mirror_chan = _mirror_chan
+            turn._mirror_thread = _mirror_thread
         _mirror_post_ts = code_channel_post_thread(_mirror_chan, _mirror_thread)
         turn._mirror_post_ts = _mirror_post_ts
         if _mirror_thread and _mirror_chan:
@@ -985,6 +1021,21 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
                 store=str(turn.memory_store or ""),
             )
         )
+        if slot_ctx_phase == PHASE_SESSION_START:
+            # The owner's memory graph flashes what the session started with; sync
+            # and non-raising, so no suspension point either.
+            from kiro_crew import memory_graph_activity
+
+            memory_graph_activity.announce(
+                turn.state,
+                str(turn.memory_store or ""),
+                memory_graph_activity.SESSION_START,
+                [
+                    key
+                    for kind in (injection_receipts.LESSONS, injection_receipts.FINDINGS)
+                    for key in (slot_ctx_receipts.get(kind) or {}).get("ids") or ()
+                ],
+            )
     # The memories the composition used, for the same reason; keep drops them for
     # an incognito or temporary session. An in-memory add; never raises.
     memory_usage.keep(turn.slot_ctx_uses, getattr(slot, "memory_mode", ""))

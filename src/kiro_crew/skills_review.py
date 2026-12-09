@@ -24,7 +24,7 @@ from itertools import islice
 from pathlib import Path
 
 from kiro_crew import pinned_fs, skill_trust
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.bounded_read import bounded_read, bounded_read_fd
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -1429,7 +1429,7 @@ def approve_pending_skill_checked(self, slug: str, *, src: Path | None = None) -
     # survive the resolve.
     consumed_at = datetime.now(tz=timezone.utc).isoformat()
     try:
-        shutil.move(str(src), str(dest))
+        rename_with_retry(src, dest)
     except OSError:
         # Promotion failed after we deleted the pending bookkeeping — restore
         # .meta.json AND the redacted files so the candidate stays intact in

@@ -428,7 +428,12 @@ class SlotProjection:
             if in_flight and not slot.turn_running
             else {"turn": slot._turn_generation, "turn_gen": chunk_generation()}
         )
-        last_turn_ts = last_ts
+        # At rest, the newest durable row that is not a boot's Trust row: the list
+        # orders the chat by this, and that row is nobody's turn. A chat whose only
+        # rows are a boot's (Trust picked before its first message) is ordered by
+        # its creation: an empty value would send the dashboard on to ``last_ts``,
+        # which is that row. A chat with no row at all stays empty here, as before.
+        last_turn_ts = summary.last_written_ts or (slot.created_at if last_ts else "")
         if in_flight:
             prompt_ts = next(
                 (
@@ -653,6 +658,9 @@ class SlotProjection:
             ),
             "unread_failed": slot.mode != "member" and summary.unread_failed,
             "waiting_for_input": waiting_for_input,
+            # Who wrote the newest message of the chat's conversation: ``user``,
+            # ``assistant`` or ``""`` before either did. The Crew API chat list reads it.
+            "last_conv_role": last_conv_role,
             "needs_input": needs_input,
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),
@@ -706,6 +714,9 @@ class SlotProjection:
             "theme_consent_sha": slot.theme_consent_sha,
             "memory_mode": slot.memory_mode,
             "forked_from": slot.forked_from,
+            "fork_point_mid": slot.fork_point_mid,
+            "fork_point_ts": slot.fork_point_ts,
+            "fork_direction": slot.fork_direction,
             "linked_session_key": slot.linked_session_key,
             # The transcript's session key, the one ``/api/chat/resume`` reads.
             # Derived here, by the one rule (``slot_history_key``), because the

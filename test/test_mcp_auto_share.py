@@ -1482,11 +1482,27 @@ def test_a_time_zone_argument_is_not_a_chat_folder_and_the_server_is_shared(
 
 
 def test_a_relative_path_with_a_slash_still_names_the_chat_folder(tmp_path, toggle_home):
-    """Only a known zone name is exempt: ``data/db.sqlite`` keeps the server per chat."""
+    """A relative database path keeps the server per chat."""
     _agents(toggle_home, a={"db": {"command": "uvx", "args": ["mcp-db", "data/db.sqlite"]}})
 
     assert folder_use.read_declarations(toggle_home).folder_named == {"db"}
     assert auto_share.share_declared_servers() == []
+
+
+def test_auto_share_distinguishes_filter_globs_from_relative_paths(toggle_home):
+    _agents(
+        toggle_home,
+        a={
+            "bare": {"command": "uvx", "args": ["mcp-bare", "*.json"]},
+            "classpath": {"command": "java", "args": ["-cp", "lib/*", "com.example.McpServer"]},
+            "files": {"command": "uvx", "args": ["mcp-files", "data/*.json"]},
+            "sop": {"command": "uvx", "args": ["mcp-sop", "--agent-sop-filter", "foo/*"]},
+            "sop-inline": {"command": "uvx", "args": ["mcp-sop", "--agent-sop-filter=foo/*"]},
+        },
+    )
+
+    assert folder_use.read_declarations(toggle_home).folder_named == {"classpath", "files"}
+    assert auto_share.share_declared_servers() == ["bare", "sop", "sop-inline"]
 
 
 def test_a_spec_windows_holds_for_a_replace_is_not_a_removed_server(

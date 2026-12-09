@@ -127,7 +127,7 @@ from kiro_crew.messaging.renderer import (
     SilentRenderer,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
-from kiro_crew.messaging.session_resume import persisted_session_agent
+from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.turn_bracket import consume_reinjection  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
@@ -338,7 +338,7 @@ class _TransientCompactionRetryGuard(Renderer):
     that method does on the way (``current_tool_name``) lands on the object
     whose handlers read it. The ``on_*`` delegates below exist because the
     contract declares them abstract; the driver itself reaches its renderer
-    through ``dispatch`` and ``on_turn_start`` only.
+    through ``dispatch``, ``on_turn_start`` and ``localize_notice`` only.
     """
 
     def __init__(self, renderer: Any) -> None:
@@ -363,6 +363,10 @@ class _TransientCompactionRetryGuard(Renderer):
 
     async def on_turn_start(self) -> None:
         await self.inner.on_turn_start()
+
+    def localize_notice(self, notice: str) -> str:
+        localize = getattr(self.inner, "localize_notice", None)
+        return localize(notice) if callable(localize) else notice
 
     async def close(self) -> None:
         await self.inner.close()
@@ -688,6 +692,7 @@ class ChannelTurns:
         minimal_context: bool,
         deny_all_tools: bool,
         directive_consumer: DirectiveConsumer | None,
+        honor_auto_approve: bool = True,
         prepare: Callable[[Any, str], Awaitable[str]] | None = None,
         bind: Callable[[Any], None] | None = None,
         is_muted: Callable[[], bool] | None = None,
@@ -731,6 +736,7 @@ class ChannelTurns:
         if asker.start_priority is StartPriority.FOREGROUND:
             Stats().inc_message_admitted()
         agent = asker.agent or self._agent()
+        bot_start: dict[str, str] = {}
         if asker.resumed:
             # A resumed session must run as ITSELF: on a cold start ``get_or_create``
             # applies the agent it is handed, so the dispatcher's own agent would load
@@ -743,10 +749,18 @@ class ChannelTurns:
             )
             if persisted:
                 agent = persisted
+                # A chat that runs a Crew Bot starts on the Bot's template under the
+                # Bot's key, as the dashboard starts it; ``agent`` stays its name.
+                bot_start = await asyncio.to_thread(
+                    resumed_bot_allocation, self._conv_log, session_key, persisted
+                )
         # A sender the channel does not trust talks to a tool-less agent, not to the
         # operator's. Decided here, on the shared seam, so no adopter can set the
         # flag and forget the agent that gives it teeth.
-        session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else agent
+        session_agent = TOOLLESS_TURN_AGENT if deny_all_tools else bot_start.get("agent", agent)
+        crew: dict[str, str] = (
+            {} if deny_all_tools or not bot_start else {"crew_agent": bot_start["crew_agent"]}
+        )
         # The tool-less spec's pre-spawn read, before any ``get_or_create`` below can
         # cold-start the harness on it; ``_refuse_unless_toolless`` reads it again
         # after the start, and both must find it mounts nothing. A read that refuses
@@ -815,6 +829,7 @@ class ChannelTurns:
                     channel_id=asker.conversation_id,
                     start_priority=asker.start_priority,
                     wait_if_busy=False,
+                    **crew,
                 )
             except SessionBusyError:
                 return self._outcome(Verdict.BUSY, monitor)
@@ -914,6 +929,7 @@ class ChannelTurns:
             # does not offer a model command calls this with exactly the arguments it
             # always did.
             extra: dict[str, Any] = {"model": asker.model} if asker.model else {}
+            extra.update(crew)
             if deny_all_tools:
                 # ``crew_agent=""`` is the explicit "no crew" answer
                 # (``config.loader.resolve_crew_identity``): without it a crew
@@ -1053,7 +1069,9 @@ class ChannelTurns:
                     )
 
                     _claim_kwargs: dict[str, Any] = (
-                        {"wait_if_busy": False} if monitor is not None and not replaying else extra
+                        {"wait_if_busy": False, **crew}
+                        if monitor is not None and not replaying
+                        else extra
                     )
 
                     async def _reclaim() -> tuple[tuple[Any, bool, bool], Any]:
@@ -1105,6 +1123,14 @@ class ChannelTurns:
                     # bound or built for: a message with nothing left to send ends
                     # here, having changed nothing about the conversation.
                     prompt = await prepare(provider, text)
+                    if session_stop_generation(sessions, session_key) != stop_gen_at_entry:
+                        # A Stop while ``prepare`` awaited (a download can take a
+                        # minute) has no provider turn to cancel yet.
+                        await renderer.dispatch(
+                            OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                        )
+                        verdict = Verdict.ABANDONED
+                        return self._outcome(verdict, monitor, acquired=True)
                     if not prompt:
                         verdict = Verdict.EMPTY
                         return self._outcome(verdict, monitor, acquired=True)
@@ -1269,9 +1295,11 @@ class ChannelTurns:
                     retry_guard if retry_guard is not None else renderer,
                     approval_mode=approval_mode,
                     decider=decider,
-                    auto_approve_session=auto_approve_session,
+                    auto_approve_session=auto_approve_session if honor_auto_approve else None,
                     deny_all_tools=deny_all_tools,
-                    auto_approve_tool=build_auto_approve(ctx_builder),
+                    auto_approve_tool=(
+                        build_auto_approve(ctx_builder) if honor_auto_approve else None
+                    ),
                     tool_gate=tool_gate,
                     directive_consumer=directive_consumer,
                     audit_session_key=session_key,
@@ -1313,6 +1341,26 @@ class ChannelTurns:
                         return self._outcome(verdict, monitor, acquired=True)
                     # The replay's own completion supersedes the one the guard held.
                     retry_guard.drop_held()
+                elif (
+                    monitor is None
+                    and session_stop_generation(sessions, session_key) != stop_gen_at_entry
+                ):
+                    # A Stop while the prompt was being built had no provider turn
+                    # to cancel, and a turn without script hooks (a group, a guest)
+                    # has nothing else that reads the count before the prompt goes
+                    # out. Ended like a Stop during ``prepare``, giving back the
+                    # first turn the claim took and the stopped turn the restore
+                    # took. A monitor wake keeps its own handling: an abandoned
+                    # wake retires its monitor.
+                    rearm_first_turn(
+                        sessions, session_key, provider, is_new=is_new, resumed=resumed
+                    )
+                    bracket.rearm_cancelled_turn()
+                    await renderer.dispatch(
+                        OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                    )
+                    verdict = Verdict.ABANDONED
+                    return self._outcome(verdict, monitor, acquired=True)
                 accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
@@ -1743,6 +1791,8 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         minimal_context=turn.minimal_context,
         deny_all_tools=turn.deny_all_tools,
         directive_consumer=turn.directive_consumer,
+        honor_auto_approve=turn.honor_auto_approve,
+        prepare=turn.prepare,
         bind=turn.bind_provider,
         is_muted=lambda: conversation_is_muted(sessions, turn),
         quiet=turn.unprompted,

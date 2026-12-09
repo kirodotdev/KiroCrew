@@ -1,5 +1,9 @@
 """Conductor mode "Pause all" / "Resume all" for one root and its whole crew.
 
+A root is a conductor mode chat or a Bot's own thread (``ROOT_KIND_MATE``): a
+Bot's Pause on its Profile card is this same pause, with Bot wording on the
+notice row (``meta["bot"]``) and, on Resume, the Bot's waiting wakes flushed.
+
 ``POST /api/chat/slots/{slot}/crew-workers/pause`` stops the root's turn and every
 running crew member's turn at every depth with the Stop button's own mechanism
 (``stop_slot_turn``), leaves a member that waits on the person (a tool approval or
@@ -30,6 +34,8 @@ from aiohttp import web
 
 from kiro_crew import crew_pause
 from kiro_crew.dashboard.handlers.crew_workers import (
+    ROOT_KIND_CREW,
+    ROOT_KIND_MATE,
     _bad,
     _gate,
     _live_root,
@@ -47,6 +53,11 @@ CREW_PAUSED_NOTICE_KIND = "crew_paused_notice"
 
 #: Fallback text for readers that cannot localize (channel mirrors, SSE).
 _NOTICE_TEXT = "You paused the crew. {n} workers stopped. Resume from the Board."
+#: The same row on a Bot's thread (``meta["bot"]``): a Bot resumes from its profile.
+_BOT_NOTICE_TEXT = "You paused this bot. {n} workers stopped. Resume from its profile."
+
+#: The roots Pause all and Resume all answer: a conductor mode chat and a Bot's thread.
+_PAUSABLE_KINDS = frozenset({ROOT_KIND_CREW, ROOT_KIND_MATE})
 
 
 def _waits_on_person(row: Mapping[str, Any]) -> bool:
@@ -110,8 +121,9 @@ async def _pause(request: web.Request) -> web.Response:
     root = request.match_info.get("slot", "")
     rows = await _stamped_rows(state)
     kind, root_row = _live_root(rows, root)
-    if kind != "crew" or root_row is None:
+    if kind not in _PAUSABLE_KINDS or root_row is None:
         return _not_root()
+    bot = kind == ROOT_KIND_MATE
     members = _tree_workers(rows, root)
     tree = [str(row.get("key")) for row in members]
     targets = [
@@ -141,7 +153,6 @@ async def _pause(request: web.Request) -> web.Response:
         if str(row.get("key")) not in asked and _is_running(row) and not _waits_on_person(row)
     ]
     late_tree = [str(row.get("key")) for row in late_members]
-    late_workers = [key for key in late if key != root]
     saved = True
     if late or set(late_tree) - set(tree):
         try:
@@ -169,12 +180,17 @@ async def _pause(request: web.Request) -> web.Response:
             state,
             slot,
             "notice",
-            _NOTICE_TEXT.format(n=len(workers_stopped)),
+            (_BOT_NOTICE_TEXT if bot else _NOTICE_TEXT).format(n=len(workers_stopped)),
             "msg msg-info",
-            meta={"kind": CREW_PAUSED_NOTICE_KIND, "stopped": len(workers_stopped)},
+            meta={
+                "kind": CREW_PAUSED_NOTICE_KIND,
+                "stopped": len(workers_stopped),
+                **({"bot": True} if bot else {}),
+            },
         )
     state.push_slots_update()
-    not_stopped = [key for key in [*targets, *late_workers] if key not in really]
+    # The root too: a Bot's own turn a compaction kept running is still finishing.
+    not_stopped = [key for key in [*own, *targets, *late] if key not in really]
     _audit(root, "pause", f"stopped={len(workers_stopped)} not_stopped={len(not_stopped)}")
     if not saved:
         return web.json_response(
@@ -386,7 +402,7 @@ async def _resume(request: web.Request) -> web.Response:
     await crew_pause.ensure_loaded()
     kind, _root_row = _live_root(await _stamped_rows(state), root)
     held = crew_pause.record(root)
-    if kind != "crew" and held is None:
+    if kind not in _PAUSABLE_KINDS and held is None:
         return _not_root()
     if (held or {}).get("stopped") and not await memory_ready_for_drain(state):
         # A stopped member's card would only park: the pause stays as it is.
@@ -455,6 +471,7 @@ async def _resume(request: web.Request) -> web.Response:
         for k, o in zip([root, *keys], outcomes, strict=True)
         if o not in _HANDED_BACK and o != "running" and (k in stopped)
     ]
+    _flush_bot_wakes(state, root)
     state.push_slots_update()
     _audit(root, "resume", f"handed_back={len(keys)} pending={len(pending)} saved={saved}")
     if not saved:
@@ -477,19 +494,40 @@ async def _resume(request: web.Request) -> web.Response:
     )
 
 
-def pause_view(root: str) -> dict[str, Any] | None:
-    """What the worker list says about *root*'s pause: ``{stopped, paused_at}`` or ``None``.
+def _flush_bot_wakes(state: Any, root: str) -> None:
+    """Deliver what waited for a Bot's thread while it was paused (worker reports, app wakes).
 
-    ``stopped`` names the workers only: the Board counts them, and the main chat's
-    notice counts the same set. BLOCKING: the worker list calls it off-loop, so
-    it may read the pause file when the startup preload has not yet.
+    A thread the Resume continued delivers them at that turn's end anyway; an
+    idle one has no turn end to wait for, so its flush is scheduled here.
+    """
+    slot = state.get_slot(root)
+    if slot is None:
+        return
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    if mate_thread_wakes.is_crewmate_thread(slot):
+        mate_thread_wakes.schedule_flush(state, root)
+
+
+def pause_view(root: str) -> dict[str, Any] | None:
+    """What the worker list says about *root*'s pause, or ``None``.
+
+    ``{stopped, paused_at, root_released}``. ``stopped`` names the workers only:
+    the Board counts them, and the main chat's notice counts the same set.
+    ``root_released``: the root runs again while the record still holds a worker
+    (``crew_pause.root_paused`` is False). BLOCKING: the worker list calls it
+    off-loop, so it may read the pause file when the startup preload has not yet.
     """
     crew_pause.load()
     rec = crew_pause.record(root)
     if rec is None:
         return None
     stopped = [k for k in rec.get("stopped") or [] if k != root]
-    return {"stopped": stopped, "paused_at": rec.get("paused_at") or ""}
+    return {
+        "stopped": stopped,
+        "paused_at": rec.get("paused_at") or "",
+        "root_released": bool(rec.get("root_released")),
+    }
 
 
 def _audit(root: str, action: str, detail: str) -> None:

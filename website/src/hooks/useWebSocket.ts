@@ -2,11 +2,13 @@ import { APP_STATE_EVENT } from '../app-sdk/appState'
 import { isRelayCrewWindow } from '../utils/offlineReason'
 import { useEffect, useRef, useCallback } from 'react'
 import { isLookPreviewFrame } from '../utils/lookPreview'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
 import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
 import { dispatchMcNotification, dispatchLiveNotification } from './notificationEvent'
+import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
+import { quietsWorkerNote } from './quietWorkerChats'
 import {
   fetchHistory, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, refreshSlot, retireSwappedRows, warmSlotCache, sseContextUsage, clearMessages, clearSlotCache, resolveElicitationRow, sseSubagentPending, setSubagentApprovalTarget, sseSubagentSpawn, sseSubagentQueued, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentBatchUpdate, sseSubagentBatchChunks, sseToolResult, sseActivityEvent, sseSideResult, sseWorkflowEvent, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages, sseMcpAppRender, sseSideQueue, sideClose, sideClosedElsewhere, queueEntryAttachments, isTerminalWorkflowStatus,
   forgetSideSteerSubmittedText, noteSideQueueDroppedByClose, readSideSteerSubmittedText,
@@ -18,6 +20,7 @@ import { readSideChatDraft, writeSideChatDraft } from '../chat-core/composer/sid
 import { mergeIntoDraft } from '../utils/chatDrafts'
 import { applyGuideUpdate } from '../api/guide'
 import { patchPromptAbove } from '../api/promptAbove'
+import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 import { handleGuideObserveFrame } from '../guide/liveObservation'
 import { applyCardUpdate } from '../api/cards'
 import type { Notification, TodoList, McpSessionReport } from '../types'
@@ -146,6 +149,9 @@ const getDashboardState = () => store.getState().dashboard
 export function useWebSocket() {
   const dispatch = useAppDispatch()
   const queryClient = useQueryClient()
+  // Completion reads the cache even in panes without the header or Settings.
+  // Keep it observed for loading/refetching, without re-rendering the socket.
+  useQuery({ ...notificationDndQueryOptions, notifyOnChangeProps: [] })
   const socket = useSocketConnection()
   const { reconnectingRef } = socket
   // The silence watchdog: one instance for the hook's whole lifetime, re-seeded
@@ -428,6 +434,11 @@ export function useWebSocket() {
             if (slotKey) invalidateChatPins(queryClient, slotKey)
             break
           }
+          case 'memory_activity':
+            // Owner-only frame: memory ids a recall or a session start just read,
+            // no text. An open memory graph lights them (MemoryGraphTab).
+            window.dispatchEvent(new CustomEvent('mc:memory-activity', { detail: data }))
+            break
           case 'crew_steer_unrecorded': {
             // Owner-only frame: a steer into a Crew Mode worker was delivered but
             // its background ledger record failed. Same note a receipt's
@@ -455,8 +466,10 @@ export function useWebSocket() {
             // RFC Phase 3: muted-channel (silenced) and passive notes are
             // feed-only — no sound. So is a quiet replacement: a keyed note
             // moving along its lifecycle at no higher priority. A no_sound note
-            // keeps every other surface and only plays no sound.
-            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound) {
+            // keeps every other surface and only plays no sound. With "Silence chats opened by Bots and scheduled jobs"
+            // on, a note a worker chat published plays none either.
+            if (!n.silenced && n.priority !== 'passive' && !n.quiet && !n.no_sound
+              && !quietsWorkerNote(store.getState().dashboard.slots, n)) {
               dispatchMcNotification(n.kind)
             }
             // The in-app banner hears LIVE arrivals only. A reconnect catch-up
@@ -511,6 +524,11 @@ export function useWebSocket() {
             // Another view cleared the inbox; drop this view's copy so the
             // bell badge (derived from items) converges to 0. Idempotent.
             dispatch(clearAllNotifications())
+            break
+          case 'notification_dnd':
+            // Do Not Disturb started or ended from another view: {until, manual} as the GET returns it.
+            void queryClient.cancelQueries({ queryKey: NOTIFICATION_DND_KEY })
+            queryClient.setQueryData(NOTIFICATION_DND_KEY, parseNotificationDnd(data))
             break
           case 'approval': {
             // The approvals module refreshes the shared `global-approvals` cache,
@@ -599,6 +617,13 @@ export function useWebSocket() {
             // next frame and resurrect discarded text into the just-cleared
             // pane. Keyed delete — other slots' in-flight buffers are theirs.
             buffers.dropSlotChunks(clearSlot)
+            // ↑ offers none of the cleared conversation's prompts. Emptied, not
+            // invalidated: the transcript on disk still holds them. A read in
+            // flight would land them back, so it is cancelled first; the
+            // cancel reverts the query synchronously, before the empty write.
+            const promptsKey = promptHistoryQueryKey(clearSlot)
+            void queryClient.cancelQueries({ queryKey: promptsKey, exact: true })
+            queryClient.setQueryData(promptsKey, { prompts: [] })
             if (clearSlot === store.getState().chat.activeSlot) {
               // An older page still loading would land the cleared rows back.
               abortActiveOlderFetch()

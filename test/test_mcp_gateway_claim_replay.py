@@ -133,6 +133,10 @@ class _InlineExecutor(concurrent.futures.Executor):
         return future
 
 
+async def _inline_pool() -> _InlineExecutor:
+    return _InlineExecutor()
+
+
 @pytest.mark.asyncio
 async def test_a_rekey_during_the_replay_is_sent_after_the_older_frame(
     monkeypatch: pytest.MonkeyPatch,
@@ -143,7 +147,7 @@ async def test_a_rekey_during_the_replay_is_sent_after_the_older_frame(
     would name the session that gave the runtime up.
     """
     await claim_mod.send_claim("/s", _PID, PARENT_KEY, None, TOKEN_A)
-    monkeypatch.setattr(claim_mod, "subprocess_executor", _InlineExecutor)
+    monkeypatch.setattr(claim_mod, "warm_claim_pool", _inline_pool)
     deliver = claim_mod._send_claim_frame
     order: list[str] = []
     in_flight, release = asyncio.Event(), asyncio.Event()
@@ -194,7 +198,7 @@ async def test_a_rekey_that_gives_up_behind_the_replay_is_what_the_next_replay_s
     it needs no clock.
     """
     await claim_mod.send_claim("/s", _PID, PARENT_KEY, None, TOKEN_A)
-    monkeypatch.setattr(claim_mod, "subprocess_executor", _InlineExecutor)
+    monkeypatch.setattr(claim_mod, "warm_claim_pool", _inline_pool)
     deliver = claim_mod._send_claim_frame
     in_flight, release = asyncio.Event(), asyncio.Event()
 

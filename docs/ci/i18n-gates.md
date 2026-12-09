@@ -329,7 +329,7 @@ with `data-i18n-opaque` around only the formatted value. Keep surrounding labels
 in the catalog and keep active-locale formatting. Memory record fixture keys,
 like other visible fixture values, use digit-shaped identifiers.
 
-Seven things to know before touching it:
+Eight things to know before touching it:
 
 1. **It builds its own bundle with `NODE_ENV=development`.** `en-XA` is DEV-only in
    three independent places, all keyed on `import.meta.env.DEV`. `vite build --mode
@@ -383,6 +383,17 @@ Seven things to know before touching it:
    Newly registered panels whose implementation already existed remain measured
    on the base. This prevents waiting for member-memory content on an older
    overview page that keeps the query URL but cannot render that panel.
+8. **A merged page is measured against the pages it replaced.** A surface may
+   declare `baseUrls` in `website/scripts/lib/i18n-surfaces.mjs`. The base sweep
+   then renders each listed URL instead of the surface's own, and sums the
+   findings under the surface's id, so both the per-surface count and the list of
+   added findings compare the new page with its old pages. HEAD still renders
+   only `url`. Without it the base is measured at the new address, which on the
+   base draws some other page, and debt that only moved reads as added.
+   `expandBaseUrls()` refuses a URL counted for two surfaces, and the run exits 2
+   when a listed URL redirects on the base. Assign each old page to the one
+   surface that took most of its content, and leave a surface unmapped when no
+   old page belongs to it. Unmapped is the stricter choice.
 
 Known limits of the render gate, named rather than papered over:
 

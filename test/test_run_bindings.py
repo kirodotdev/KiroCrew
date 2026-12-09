@@ -4,7 +4,7 @@
 MCP notices and its tool-approval ladder, and binds every other member by name from five
 sibling owners: ``run_records``, ``run_lifecycle``, ``run_turn``, ``run_yields`` and
 ``run_start``. Each body is a module-level function whose first parameter is ``self`` (the
-two ``*_db`` members are bound through ``staticmethod``), so ``bind_component_globals`` and
+``*_db`` members and ``_park_cause`` are bound through ``staticmethod``), so ``bind_component_globals`` and
 every test that reaches a member through the class see the code they always did. This file
 pins that contract:
 
@@ -122,6 +122,31 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', what: 'str', writer: \"'asyncio.Future[Any]'\") -> 'None'",
         "run_records",
     ),
+    "_write_tombstone_off_loop_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> 'None'",
+        "run_records",
+    ),
+    "_tombstone_landed_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
+        "run_records",
+    ),
+    "_write_record_in_order_impl": (
+        "coroutine",
+        "(self, infos: \"'Iterable[SubagentInfo]'\", write: \"'Callable[..., Any]'\", /, *args: 'Any', **fields: 'Any') -> 'Any'",
+        "run_records",
+    ),
+    "_await_record_writer_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
+    "_await_spawn_record_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
     "_cap_unclaimed_result_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'None'",
@@ -152,7 +177,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_record_reap_ending_impl": (
         "function",
-        "(self, info: 'SubagentInfo', unfinished: 'str') -> 'None'",
+        "(self, info: 'SubagentInfo', unfinished: 'str') -> \"'asyncio.Future[Any] | None'\"",
         "run_lifecycle",
     ),
     "_leave_for_next_start_impl": (
@@ -327,6 +352,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(coordinator: 'Any', store: 'Any', task_id: 'str', signal: 'Any', generation: 'int | None', hold_rowless: 'bool' = False) -> 'Any'",
         "run_yields",
     ),
+    "_park_cause": ("staticmethod", "(signal: 'Any') -> 'str'", "run_yields"),
     "_dependency_verdict": (
         "coroutine",
         "(self, coordinator: \"'Any'\", info: \"'SubagentInfo'\", signal: \"'Any'\") -> \"'Any'\"",
@@ -350,6 +376,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_stop_error_text_impl": (
         "function",
         "(self, info: 'SubagentInfo', stop: 'Any', event: 'Any') -> 'str'",
+        "run_yields",
+    ),
+    "_shared_reap_echo": (
+        "function",
+        "(self, info: 'SubagentInfo', stop: 'Any') -> 'bool'",
         "run_yields",
     ),
     "_should_use_session_sharing_impl": (
@@ -469,9 +500,7 @@ def _bound() -> list[str]:
     return sorted(name for name, (_k, _s, holder) in _MEMBERS.items() if holder in _OWNERS)
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_kind_reader_tells_each_kind_apart() -> None:
@@ -535,9 +564,7 @@ def test_no_owner_keeps_a_function_the_class_does_not_bind(owner: str) -> None:
     assert unbound == []
 
 
-# --------------------------------------------------------------------------- #
 # Where each member's globals come from.
-# --------------------------------------------------------------------------- #
 
 
 def _global_loads(code: CodeType) -> set[str]:
@@ -576,9 +603,7 @@ def test_a_plain_member_runs_on_its_owner_globals(name: str) -> None:
     assert _unresolved(function) == []
 
 
-# --------------------------------------------------------------------------- #
 # Constructs that only work inside a class body.
-# --------------------------------------------------------------------------- #
 
 
 def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
@@ -624,9 +649,7 @@ def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     assert [c for fn in functions for c in _class_only_constructs(fn)] == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import run.py, and only run.py imports an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module) -> set[str]:
@@ -717,9 +740,7 @@ def test_the_owner_importer_scan_can_fail(tmp_path: Path) -> None:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # Each owner names the manager fields it writes and reads.
-# --------------------------------------------------------------------------- #
 
 _MUTATORS = frozenset(
     {"pop", "add", "discard", "setdefault", "append", "clear", "update", "remove"}
@@ -830,9 +851,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert read - unscanned <= _listed(doc, "Reads")
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through run.py is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:

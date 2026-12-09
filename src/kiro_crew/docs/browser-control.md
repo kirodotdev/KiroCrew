@@ -61,13 +61,17 @@ If your organisation's provider can sign a site in by itself, the browser never
 visits your organisation's sign-in page at all. When a site the agent opened sends
 the browser there, the gateway stops it, asks the provider to sign in for that one
 site, puts that site's cookies in, and opens the page again. The same happens when
-a site's sign-in runs out while a page is open. Another site gets nothing. If it
-cannot sign in, the agent is told why (for example, that you need to sign in again).
+a site's sign-in runs out while a page is open, when the page moves itself to
+another site that sends it there, and when a page calls a site that does. Each site
+is signed in for itself only, and gets only its own cookies; the sign-in sites
+setting does not limit which ones, so a page the agent opens can lead to another
+site being signed in. If it cannot sign in, the agent is told why (for example,
+that you need to sign in again).
 
 Your own Chrome is never filled this way: it already has your logins, and the
 gateway does not write into your profile. No tool result, page outline, log or
-audit record carries a cookie value, but the `cdp` op, which asks you each time,
-can read the browser's cookies. The sign-in reaches
+audit record carries a cookie value, but the `cdp` op, which asks you each time unless you trust all
+tools or YOLO is on, can read the browser's cookies. The sign-in reaches
 every agent browsing on this gateway, including the members and temporary sessions
 it serves.
 
@@ -145,13 +149,15 @@ page costs the report and never the step: the step's own result stands, with a
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
 It asks you on its own card in the chat with **Allow** and **Deny** that lists
-every entry, marking a folder or a pattern, whatever else you have trusted and
-even on the default agent. To skip that card on one site, trust reading,
-clicking, typing and uploading there from the **Trust** menu of an approval
-card, which appears when your agent asks before each step (see "Trust one site"
-below); uploads there then run without a card while the tab stays on that site,
-except a file in a folder the strict sandbox hides (such as `~/.config/gh` or
-`~/.kube`), which still asks. The field must be shown and enabled, and each
+every entry, marking a folder or a pattern, even on the default agent, unless you
+trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
+for this chat: read, click, type, upload and run scripts" on the upload card
+itself, or "Trust reading, clicking, typing and uploading on" that site from the
+**Trust** menu of an approval card when your agent asks before each step (see
+"Trust one site" below). Both store the same grant for the session; uploads
+there then run without a card while the tab stays on that site.
+With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
+`~/.kube`) still asks. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside
 the protected locations the agent can never read (credential folders, Kiro
 Crew's own keys and policy). The browser gets a copy taken at the moment the
@@ -190,11 +196,11 @@ Protocol command to its tab and returns the answer, and `http_get` fetches a
 public web address as plain HTTP, without the browser's cookies, and returns the
 page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
 **Allow** and **Deny**, even on the default agent, which runs other browser steps
-without asking. `cdp` and `http_get` ask every time, whatever you have trusted (a
-site, all tools, or auto-approve). `js` runs without a card when you trust all
-tools or YOLO is on, and in the agent's current tab on a site you trusted for
-reading, clicking, typing and uploading; a page there that tells the agent to run a
-script can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
+without asking. All three run without a card when you trust all tools or YOLO
+is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+and `js` also runs without a card in the agent's current tab on a site you trusted
+for reading, clicking, typing and uploading; a page that tells the agent to run a
+script or a DevTools command can then make it run one without asking. One Allow runs that one step. With no dashboard window open to
 answer it, the step is not run. The card says what the step can do:
 `cdp` can read every site's cookies and control every tab. They work only on the agent's own tabs: naming one of your tabs is
 refused, and a DevTools command that would hand the browser a file on your computer is

@@ -20,6 +20,21 @@ describe('FilterPanel sheet mounting', () => {
     expect(onToggle).toHaveBeenCalledWith('tag', 'tag59')
   })
 
+  it('mounts the sliders in the frame after it opens, not in its first one', async () => {
+    renderWithProviders(<FilterPanel view={DEFAULT_VIEW} facets={{ tag: tags }} onToggle={() => {}} onRange={() => {}} />)
+    // The section and its heading are there from the first frame; the sliders and rows are not.
+    expect(screen.getByRole('region', { name: 'Confidence' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('slider')).toHaveLength(0)
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0)
+    await waitFor(() => expect(screen.getAllByRole('slider')).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByRole('checkbox')).toHaveLength(60), { timeout: 5000 })
+  })
+
+  it('mounts the sliders and every row at once in the wide rail', () => {
+    renderWithProviders(<FilterPanel capped view={DEFAULT_VIEW} facets={{ tag: tags }} onToggle={() => {}} onRange={() => {}} />)
+    expect(screen.getAllByRole('slider')).toHaveLength(2)
+  })
+
   it('mounts every row at once in the wide rail', () => {
     renderWithProviders(<FilterPanel capped view={DEFAULT_VIEW} facets={{ tag: tags }} onToggle={() => {}} onRange={() => {}} />)
     expect(screen.getAllByRole('checkbox')).toHaveLength(60)

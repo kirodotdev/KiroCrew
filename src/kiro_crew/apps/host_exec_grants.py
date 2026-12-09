@@ -17,10 +17,12 @@ around (``aws-control-staging``, ``quarantined-clones``), unlike a leaf nested u
 ``apps/``.
 
 The marker is written ONLY outside the sandbox, from actions no app token reaches: an
-enable (``enable_app``, from the owner's dashboard, the host CLI or a default install)
-and an owner registration (``register_external_app``; dashboard-token-auth, "Who can
-mint one"). A forged ``installed.json`` alone (for example on the boot re-registration
-of a builtin) never mints it. It is revoked on every write that disables the app and on
+enable (``enable_app``, from the owner's dashboard, the host CLI or a default install),
+an owner registration (``register_external_app``; dashboard-token-auth, "Who can
+mint one") and the owner's own yes on Dev Fleet's grant card for an install enabled
+before the grant existed (``apps/builtins/dev_fleet/grant_card.py``). A forged
+``installed.json`` alone (for example on the boot re-registration of a builtin) never
+mints it. It is revoked on every write that disables the app and on
 uninstall, so a disabled app can never keep one.
 
 These functions are generic -- they act on whatever app name they are handed and know
@@ -36,16 +38,29 @@ from __future__ import annotations
 
 import logging
 
+from kiro_crew.apps.manifest_names import KEBAB_RE
 from kiro_crew.config.paths import config_dir
 
 logger = logging.getLogger(__name__)
 
 #: Top-level crew-home directory holding one empty marker file per app the owner has
-#: enabled through the authenticated enable path. Sealed read-only in the sandbox and
+#: enabled through the authenticated enable path, and each app's own
+#: ``<app>.record.json`` (``sealed_record_sdk``). Sealed read-only in the sandbox and
 #: pre-created so it exists (and is a mount point) before any spawn. Mirrored by name
 #: in ``sandbox_leaves._CREW_READONLY_LEAVES`` / ``_CREW_CHILD_READABLE_LEAVES`` and
 #: ``sandbox_precreate._CREW_PRECREATE_READONLY_DIR_LEAVES``.
 GRANTS_LEAF = "host-exec-grants"
+
+
+def _is_app_name(name: object) -> bool:
+    """Whether *name* has the grammar every app name has: kebab case
+    (``manifest_names.KEBAB_RE``), so no dot, no separator and no upper case. Only the
+    grammar, not the reserved names ``app_name_error`` also refuses, so an app installed
+    under a name reserved later keeps its grant. Every function here asks it before a
+    path is built, so no other file in the folder, an app's dotted ``<app>.record.json``
+    among them, is ever written, removed or read as a grant.
+    """
+    return isinstance(name, str) and KEBAB_RE.fullmatch(name) is not None
 
 
 def _grant_path(name: str):
@@ -54,11 +69,16 @@ def _grant_path(name: str):
 
 def grant_host_exec(name: str) -> bool:
     """Record, from the unsandboxed gateway, that *name* is owner-enabled to run
-    outside the sandbox. Call ONLY from an enable or an owner registration (above).
+    outside the sandbox. Call ONLY from an enable, an owner registration or the owner's
+    yes on Dev Fleet's grant card (above).
     A write failure is logged, never raised, and
     returns False so the caller can report it; every reader fails CLOSED on a
-    missing grant.
+    missing grant. A name that is not an app name is refused the same way, logged and
+    answered False with nothing written.
     """
+    if not _is_app_name(name):
+        logger.warning("refused a host-exec grant for %r: not an app name", name)
+        return False
     try:
         path = _grant_path(name)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,7 +95,11 @@ def revoke_host_exec(name: str) -> bool:
 
     ``False`` when the marker is still there (it could not be removed), so a caller that
     reports an uninstall or a disable says so instead of reporting success. Never raises.
+    A name that is not an app name holds no grant (``host_exec_granted`` answers False for
+    it), so it is the no-grant no-op: nothing is removed and the answer is True.
     """
+    if not _is_app_name(name):
+        return True
     try:
         _grant_path(name).unlink()
     except FileNotFoundError:
@@ -91,9 +115,13 @@ def host_exec_granted(name: str) -> bool:
 
     The pod gate's authority. Unforgeable from the sandbox: the grant directory is
     sealed read-only and cannot be renamed around, and the marker is written only on an
-    enable or an owner registration. A forged ``installed.json`` alone never produces
-    one.
+    enable, an owner registration or the owner's yes on Dev Fleet's grant card. A
+    forged ``installed.json`` alone never produces one.
+
+    A name that is not an app name (``_is_app_name``) is never granted.
     """
+    if not _is_app_name(name):
+        return False
     try:
         return _grant_path(name).is_file()
     except OSError:

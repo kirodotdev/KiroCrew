@@ -65,6 +65,7 @@ from kiro_crew.acp.client import AcpClient
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.agent_files import AGENT_FILENAME, OWNED_KIRO_AGENT_FILES
 from kiro_crew.config.loader import data_home
+from kiro_crew.connections.registry import get_provider, is_preregistered
 from kiro_crew.connections.tool_test import _classify as _classify_tool_inventory
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_grant import grant_fingerprint, grant_observed
@@ -983,6 +984,12 @@ class _MintServerFailed(Exception):
     mint_reason = "mint_server_failed"
 
 
+def _needs_preregistered(slug: str) -> bool:
+    """Whether *slug* is a registry provider with an operator-registered OAuth client."""
+    provider = get_provider(slug)
+    return provider is not None and is_preregistered(provider)
+
+
 def _challenge_for(client: Any, slug: str) -> str:
     """Pop the session's queued sign-in requests and return ``slug``'s URL, or ""."""
     for req in client.pop_pending_oauth_requests():
@@ -1228,6 +1235,11 @@ async def start_oauth_mint(
         entry_missing = (
             await asyncio.to_thread(_agent_spec_entry_missing, slug) if not oauth_url else False
         )
+        # A registry provider that needs an operator-registered OAuth client is
+        # never an open endpoint: a server that reported ready without asking
+        # for a sign-in (one that challenges only at its first tool call) has
+        # granted nothing. An owner-added server (``pinned``) keeps the reading.
+        no_sign_in_request = not oauth_url and pinned is None and _needs_preregistered(slug)
         superseded = False
 
         async with _mints_lock:
@@ -1279,6 +1291,9 @@ async def start_oauth_mint(
                 elif validation_failed:
                     entry["state"] = "failed"
                     entry["reason"] = "mint_grant_unproven"
+                elif no_sign_in_request:
+                    entry["state"] = "failed"
+                    entry["reason"] = "mint_no_sign_in_request"
                 else:
                     entry["state"] = "granted"
 
@@ -1296,6 +1311,10 @@ async def start_oauth_mint(
             # The refuted-grant no-challenge branch above: a failure, so it audits
             # as one rather than riding the ok/url_minted line.
             await asyncio.to_thread(_log_mint_outcome, slug, "error", "reason=mint_grant_unproven")
+        elif no_sign_in_request:
+            await asyncio.to_thread(
+                _log_mint_outcome, slug, "error", "reason=mint_no_sign_in_request"
+            )
         else:
             # ``url_minted`` records whether the spawn produced an approval URL
             # or found no challenge (an open endpoint, or a grant that landed

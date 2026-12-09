@@ -109,6 +109,7 @@ function createShutdown({
       // shutdown deadline. The tree sweep is awaited because taskkill can emit
       // the parent's exit while descendants are still being reaped.
       killTreeFn: killGatewayTreeOnWindowsBounded,
+      log: glog,
       // POSIX: the child may be a launcher shim that forked the gateway. These
       // let the stop find and stop that gateway once the shim is gone.
       listDescendantsFn: posixDescendantPids,

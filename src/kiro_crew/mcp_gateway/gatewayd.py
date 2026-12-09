@@ -64,7 +64,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 import kiro_crew  # noqa: F401 - tests read the package root through gatewayd.kiro_crew
 from kiro_crew.code_fingerprint import code_fingerprint  # noqa: F401 - not a seam
@@ -73,7 +73,12 @@ from kiro_crew.config.loader import (  # noqa: F401 - patched as gatewayd.KiroCr
     KiroCrewConfig,
 )
 from kiro_crew.config.loader import config_dir as _config_dir
-from kiro_crew.env import mcp_search_path, spec_path_key
+from kiro_crew.env import (
+    REGISTERED_PATH_DIRS_ENV,
+    adopt_registered_path_dirs,
+    mcp_search_path,
+    spec_path_key,
+)
 from kiro_crew.executors import configure_default_executor  # noqa: F401 - not a seam
 from kiro_crew.executors import subprocess_executor  # noqa: F401 - not a seam
 from kiro_crew.executors import maintenance_executor
@@ -101,6 +106,7 @@ from kiro_crew.mcp_gateway.admission import (
     Admission,
     OnQueued,
     Permit,
+    QueueTag,
     SpawnGate,
 )
 from kiro_crew.mcp_gateway.apps import sweep_spool as apps_sweep_spool
@@ -132,6 +138,7 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
     _refuse_lazy_spawn,
     _Rejection,
     _reply_rejected,
+    _target_unknown_log_reason,
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_abort_applied,
@@ -153,6 +160,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_recycle_server,
     _audit_replacement_validated,
     _audit_reserved_stub_prefix_denied,
+    _audit_spawn_capacity_refused,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
@@ -193,6 +201,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_recycle_server,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
     _serve_control_frame,
@@ -265,6 +274,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
 from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _LAUNCH_APPROVAL_SNAPSHOT,
     _OWNER_PORT_DECLINES_WARNED,
+    CHAT_IDENTITY_ENV,
     OwnerPortUnproven,
     TargetResolver,
     _approval_env_identity,
@@ -393,8 +403,8 @@ from kiro_crew.mcp_gateway.rewriter import (  # noqa: F401
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
 from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
+from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
-from kiro_crew.mcp_gateway.stub_link import TARGET_UNKNOWN_REASON
 from kiro_crew.metrics import mcp_gateway_gauges
 from kiro_crew.metrics.provider import get_recorder  # noqa: F401
 from kiro_crew.metrics.provider import _CONSENT_RECHECK_SECS
@@ -731,6 +741,20 @@ async def run_gatewayd(
     global _OWN_START_TIME
     _own_start = await asyncio.to_thread(_process_start_time, os.getpid())
     _OWN_START_TIME = _own_start or ""
+    # The owner's start-time identity, read before the bind for the owner-liveness
+    # watch to compare against. Read after the bind, it could land after a caller
+    # had already been served, seen the owner die and asked this daemon to stand
+    # down as an orphan; the watch would then find no owner to read and stop the
+    # daemon under that caller instead of answering it. An unreadable start time
+    # is classified here too, for the same reason: ``pid_exists`` reports False
+    # only on ProcessLookupError, so False is a conclusion that the owner is gone,
+    # not a read failure.
+    owner_start: Optional[str] = None
+    owner_gone = False
+    if owner_pid > 0:
+        owner_start = await asyncio.to_thread(_process_start_time, owner_pid)
+        if owner_start is None:
+            owner_gone = not await asyncio.to_thread(_pid_exists, owner_pid)
     socket_path = Path(socket_path)
     # Off the event loop for the same reason as the manager's call: the
     # owner-only step is blocking filesystem work (the Windows DACL is applied
@@ -805,7 +829,7 @@ async def run_gatewayd(
             max_procs=0,
             max_rss_mb=0,
             max_fds=0,
-            available_mb=None,
+            memory_mb=None,
             max_backends=max_backends,
         )
     admission = Admission(
@@ -1029,7 +1053,9 @@ async def run_gatewayd(
         # (an operator running the module by hand).
         if owner_pid > 0:
             owner_liveness = asyncio.create_task(
-                _owner_liveness_sweeper(owner_pid, _OWNER_LIVENESS_INTERVAL_SECS, stop_event),
+                _owner_liveness_sweeper(
+                    owner_pid, owner_start, owner_gone, _OWNER_LIVENESS_INTERVAL_SECS, stop_event
+                ),
                 name="mcp-gateway-owner-liveness",
             )
 
@@ -1226,6 +1252,7 @@ async def _acquire_backend(
     on_queued: Optional[OnQueued] = None,
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
+    queue_session: Optional[Callable[[], str]] = None,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
     the resolver if absent.
@@ -1255,6 +1282,11 @@ async def _acquire_backend(
     called every keepalive tick while waiting), a host-budget charge, and -- for
     a pooled backend -- a resident pool slot. Each is released in reverse on any
     failure before the fork.
+
+    ``queue_session`` answers the asking connection's
+    :func:`~kiro_crew.mcp_gateway.hashing.queue_session_digest`, which names this
+    spawn in the gate snapshot's ``waiting`` list while it queues (see
+    :class:`QueueTag`); ``None`` names no session.
 
     The GATE comes before the budget because the gate waits: a queued waiter
     holding a charge would bill the host for a process that does not exist, and
@@ -1317,7 +1349,16 @@ async def _acquire_backend(
         slot: Any = None
         if admission is not None:
             permit = await admission.gate.acquire(
-                label=label, deadline=wait_deadline, on_queued=on_queued, priority=priority
+                label=label,
+                server=(pool_key.server_name, pool_key.command_args_hash),
+                deadline=wait_deadline,
+                on_queued=on_queued,
+                priority=priority,
+                tag=(
+                    QueueTag(server=pool_key.server_name, session=queue_session)
+                    if queue_session is not None
+                    else QueueTag(server=pool_key.server_name)
+                ),
             )
             try:
                 charge = admission.budget.reserve(label=label, kind=charge_kind)
@@ -1344,11 +1385,12 @@ async def _acquire_backend(
             if permit is not None:
                 # A fork the OS refused is what congestion looks like from
                 # here; a cancellation or any other failure teaches nothing.
-                permit.settle(
-                    OUTCOME_FAILURE
-                    if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError)
-                    else OUTCOME_NEUTRAL
-                )
+                # Refused for want of memory, processes or files, it is the
+                # host's whichever pool asked.
+                if isinstance(exc, OSError) and not isinstance(exc, asyncio.CancelledError):
+                    permit.settle(OUTCOME_FAILURE, host_pressure=exc.errno in _PRESSURE_ERRNOS)
+                else:
+                    permit.settle(OUTCOME_NEUTRAL)
                 permit.release()
             raise
         if admission is not None and charge is not None and permit is not None:
@@ -1367,6 +1409,7 @@ async def _acquire_backend(
                     permit,
                     init_done=backend._init_done_event,
                     init_state=lambda: backend._init_state,
+                    init_refused=lambda: backend._init_refused,
                     process_exited=backend.process.wait,
                     timeout=min(backend.initialize_timeout_secs, SPAWN_PERMIT_INIT_WINDOW_SECS),
                     deadline=backend.initialize_timeout_secs,
@@ -1786,6 +1829,9 @@ def main() -> None:
     from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, pin_gateway_path
 
     pin_gateway_path(os.environ.pop(GATEWAY_PATH_ENV, None))
+    # The gateway's registered MCP dirs, for a backend that declares ``env.PATH``:
+    # gatewayd composes no platform, so they arrive only from the manager.
+    adopt_registered_path_dirs(os.environ.pop(REGISTERED_PATH_DIRS_ENV, None))
     # The in-sandbox marker is the launcher's, for processes it confined. An
     # inherited copy here would make every backend wrap a no-op passthrough
     # (``sandbox_wrap``: "already inside a Kiro Crew sandbox"), so shared

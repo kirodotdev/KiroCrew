@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.dashboard.handlers.cron_shared import (
     _app_caller,
     _audit_app_cron,
+    _cron_unreadable_response,
     _invalid_path_id_response,
     _redacted_grant_map,
     _refuse_foreign_app_job,
@@ -92,6 +93,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # module import order entirely.
     from kiro_crew.apps.cron_sdk import app_owner_name
     from kiro_crew.cron import (  # noqa: F811
+        CronStoreUnreadable,
         _job_tz,
         compute_next_run_ts,
         default_timezone_name,
@@ -128,6 +130,13 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # loop with the store read/hash. The hot per-connection status push and the
     # other mutation handlers keep using the cache-only list_jobs().
     jobs = await state.crons.list_jobs_async(include_disabled=True)
+    # An unreadable store loads as an empty list; answer the write routes'
+    # refusal so the page says so instead of showing no jobs. A missing
+    # file is not unreadable and still lists as empty.
+    try:
+        state.crons.raise_if_store_unreadable()
+    except CronStoreUnreadable as exc:
+        return _cron_unreadable_response(exc)
     # An app token reaches this list route, but like every per-job cron route
     # it sees only the jobs it created, judged by the same host-written
     # ``created_by`` ``app:<name>`` stamp ``_refuse_foreign_app_job`` reads.
@@ -149,8 +158,8 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     elif app:
         jobs = [j for j in jobs if app_owner_name(j.created_by) == app]
         _audit_app_cron(app, "crons.list", "allowed", f"jobs={len(jobs)}")
-    # A crewmate's goal check-ins are controlled only by its Goals tab switches,
-    # so neither the Schedule page nor a crewmate's Schedules tab lists them;
+    # A crewmate's goal check-ins are controlled only by its Proactive switches,
+    # so neither the Schedule page nor a crewmate's schedule list lists them;
     # the store still runs them. The stale-wake job is controlled only by its
     # Feature preview switch, so it is left out too. Only those: every other
     # managed job stays.
@@ -379,6 +388,13 @@ def _get_cron_folders_lock() -> LoopBoundLock:
 async def api_cron_folders(request: web.Request) -> web.Response:
     """GET /api/cron-folders — list all cron folders."""
     state: DashboardState = request.app["state"]
+    if not getattr(state, "_cron_folders_authoritative", True):
+        # A failed boot load left the list empty: re-read the file under the
+        # writers' lock, as they do. A file that still cannot be read is served
+        # as the list stands.
+        async with _get_cron_folders_lock():
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_cron_folders_if_unknown)
     # Serialize a shallow snapshot, not the live list: rename_cron_folder
     # mutates a folder dict's "name" in place, so encoding state._cron_folders
     # by reference could interleave with a concurrent rename and surface a torn

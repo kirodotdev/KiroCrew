@@ -198,6 +198,11 @@ export type AppsData = {
    */
   catalogUnavailable: boolean
   /**
+   * True when that offline listing is the operator's choice (the gateway holds
+   * the store off the network), not a failed read.
+   */
+  catalogFetchSkipped: boolean
+  /**
    * The registries whose latest index fetch failed, as the listing reported
    * them: their apps are missing from the shelf, or shown as last synced.
    */
@@ -314,8 +319,9 @@ export function buildUpdateMap(
  * Whether Update All / the Updates sub-page would touch this Library row: a
  * pending update AND a gateway-managed lifecycle (`app`- and `locked`-
  * lifecycle apps manage their own updates, so the store cannot update them).
+ * The sidebar row's update mark and Update item use the same rule.
  */
-function isUpdatable(
+export function isUpdatable(
   app: Pick<InstalledApp, 'name' | 'lifecycle'>,
   updateMap: ReadonlyMap<string, string>,
 ): boolean {
@@ -379,6 +385,7 @@ export async function registryQueryFn(): Promise<{
   apps: RegistryApp[]
   rawApps: unknown[]
   catalogUnavailable: boolean
+  catalogFetchSkipped: boolean
   registryFetchFailures: RegistryFetchFailure[]
   categoryOrder: string[]
   editorialSections: EditorialBlock[]
@@ -461,6 +468,7 @@ export async function registryQueryFn(): Promise<{
       // with its offline listing; the store's listing notice and its refresh
       // report it.
       catalogUnavailable: res.catalogUnavailable === true,
+      catalogFetchSkipped: res.catalogFetchSkipped === true,
       registryFetchFailures: normalizeRegistryFetchFailures(res.registryStatus),
       categoryOrder: publishedOrder,
       editorialSections: publishedSections,
@@ -485,6 +493,7 @@ export default function useAppsData(): AppsData {
   const { data: registryData, isLoading: registryLoading, error: registryError } = useQuery<{
     apps: RegistryApp[]
     catalogUnavailable: boolean
+    catalogFetchSkipped: boolean
     registryFetchFailures: RegistryFetchFailure[]
     categoryOrder: string[]
     editorialSections: EditorialBlock[]
@@ -705,7 +714,9 @@ export default function useAppsData(): AppsData {
       libraryView(apps, libraryViewRef.current)
         .map(a => ({
           ...a,
-          updateAvailable: updateMap.has(a.name),
+          // Same gate as Update All: a locked or app-managed app has no store
+          // update, so its tile offers none (the update route refuses it).
+          updateAvailable: isUpdatable(a, updateMap),
           _newVersion: updateMap.get(a.name),
         })),
     [apps, updateMap],
@@ -733,6 +744,7 @@ export default function useAppsData(): AppsData {
     sources,
     registriesUnknown: registriesData === undefined,
     catalogUnavailable: registryData?.catalogUnavailable === true,
+    catalogFetchSkipped: registryData?.catalogFetchSkipped === true,
     registryFetchFailures: registryData?.registryFetchFailures ?? NO_FETCH_FAILURES,
     installedApps,
     updatables,

@@ -28,7 +28,6 @@ from kiro_crew.cli_server_peer import (
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.dashboard import tailnet_serve
-from kiro_crew.dashboard.handlers.core import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.dashboard.origin import dashboard_origin, resolve_dashboard_host
 from kiro_crew.dashboard.tailnet import (
     POLICY_OFF_DETAIL,
@@ -37,6 +36,7 @@ from kiro_crew.dashboard.tailnet import (
     tailnet_origin,
 )
 from kiro_crew.dashboard.token_auth import parse_duration
+from kiro_crew.dashboard.urls import DASHBOARD_HTML_NOT_FOUND_MARKER
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.port_resolution import resolve_client_port
 from kiro_crew.preflight import run_preflight_checks
@@ -64,6 +64,31 @@ def _probe_dashboard_health(port: int) -> None:
                 )
     except Exception:
         pass
+
+
+def _print_gateway_id_line(port: int) -> None:
+    """Name, on stderr, the Kiro Crew a sign-in URL is for by a short gateway id.
+
+    The sign-in banner shows the same prefix for the Kiro Crew serving the page
+    when it refuses a URL, so a person can tell which install each one is.
+    Display only: this cookieless ``/api/health`` read is not the peer-verified
+    channel the mint uses, so the id it names vouches for nothing and nothing
+    here acts on it. Any failure, or a reply without a well-formed id (an older
+    gateway), prints nothing.
+    """
+    try:
+        req = urllib.request.Request(f"http://{_CLI_LOOPBACK}:{port}/api/health", method="GET")
+        with loopback_urlopen(req, timeout=2) as resp:  # nosemgrep
+            gateway_id = json.loads(resp.read(65536)).get("gateway_id")
+    except Exception:
+        return
+    # The shape ``kiro_crew.gateway_identity`` mints: uuid4 hex, 32 lowercase characters.
+    if (
+        isinstance(gateway_id, str)
+        and len(gateway_id) == 32
+        and all(c in "0123456789abcdef" for c in gateway_id)
+    ):
+        print(f"This sign-in URL is for the Kiro Crew with id {gateway_id[:8]}.", file=sys.stderr)
 
 
 # How long the token command waits for the gateway to answer. A gateway whose
@@ -265,6 +290,7 @@ def _token(args: argparse.Namespace) -> None:
     _probe_dashboard_health(port)
 
     _emit_session_urls(port, token)
+    _print_gateway_id_line(port)
 
 
 def _emit_session_urls(port: int, token: str) -> None:

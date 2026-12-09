@@ -11,15 +11,15 @@ conversion so both prompt paths share one implementation:
 * :meth:`kiro_crew.acp.client.AcpClient._send_prompt` -- the direct-client path.
 
 Keeping one builder matters: both paths need the same path-to-image
-conversion, so a single implementation stops any channel from shipping a
-filesystem path to the model as text.
+conversion, so a single implementation stops any channel from shipping an
+image to the model as a bare path it cannot see.
 
 Wire shape (per docs/reference/kiro-cli/acp.md):
 
 .. code-block:: json
 
     {"sessionId": "...", "prompt": [
-        {"type": "text",  "text": "look at this [image: shot.png]"},
+        {"type": "text",  "text": "look at this [image: shot.png] /tmp/shot.png"},
         {"type": "image", "data": "<base64>", "mimeType": "image/png"}
     ]}
 """
@@ -35,6 +35,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from kiro_crew import model_registry
 from kiro_crew.acp.sheet_digest import sheet_digests
 from kiro_crew.hooks import (
     is_unc_shape,
@@ -115,6 +116,10 @@ IMAGE_SIZE_NOTE = "[image not attached: image size limit]"
 #: ``promptCapabilities.image``, so the picture is never sent and never taken
 #: as seen.
 IMAGE_UNSUPPORTED_NOTE = "[image not attached: this agent does not accept images]"
+#: Written after a readable picture's path when the selected MODEL cannot read
+#: images even though the harness can carry them (Amazon Ergo). The harness's
+#: handshake flag alone would send a block the model rejects.
+IMAGE_MODEL_UNSUPPORTED_NOTE = "[image not attached: this model does not accept images]"
 #: Written after a picture's path when the session's conversation already holds
 #: the same bytes, so the model knows it has the picture without a second copy.
 ALREADY_SENT_NOTE = "[image not attached: already sent earlier in this conversation]"
@@ -250,6 +255,7 @@ def build_prompt_blocks(
     *,
     allow_image: bool = True,
     agent_accepts_image: bool = True,
+    model: str | None = None,
     max_image_bytes: int = MAX_IMAGE_BYTES,
     max_image_edge: int = MAX_IMAGE_EDGE_PX,
     max_image_b64_bytes: int = MAX_IMAGE_B64_BYTES,
@@ -260,9 +266,10 @@ def build_prompt_blocks(
     """Return ACP prompt blocks for *message*.
 
     Each readable image path found in *message* becomes an ``image`` block and is
-    replaced in the text by ``[image: <name>]`` (followed by its absolute path when
-    the file sits directly in the uploads folder) so the model still sees where the
-    attachment sat in the sentence. The marker lands only where the path grammar
+    replaced in the text by ``[image: <name>]`` followed by its path (absolute when
+    the file sits directly in the uploads folder, as written otherwise) so the
+    model still sees where the attachment sat in the sentence and where the file
+    is saved. The marker lands only where the path grammar
     matched -- never inside a URL's own path or a longer local path that merely
     contains the same characters; a local path quoted as a URL query value
     (``?src=/tmp/a.png``) is a path to the grammar and is rewritten like any
@@ -297,10 +304,13 @@ def build_prompt_blocks(
     attachment) leaves the path in the text untouched. ``agent_accepts_image=False``
     (the agent did not advertise ``promptCapabilities.image``) sends no image
     block either, but follows each readable picture's path with
-    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached; the path
-    stays, so a tool-capable agent can still open the file. The result is always
-    at least one text block, so a caller can pass it straight to
-    ``session/prompt``.
+    ``IMAGE_UNSUPPORTED_NOTE`` so the model knows it was not attached. *model*
+    answers the separate per-model question: a harness can carry an image to a
+    model that cannot read it (Amazon Ergo), and ``model_registry.supports_image``
+    then turns ``agent_accepts_image`` off for this prompt and uses
+    ``IMAGE_MODEL_UNSUPPORTED_NOTE``. The path stays in either case, so a
+    tool-capable agent can still open the file. The result is always at least
+    one text block, so a caller can pass it straight to ``session/prompt``.
 
     Inlined images are downscaled so their longest edge is at most
     ``max_image_edge`` px -- the server-side backstop for Anthropic's many-image
@@ -322,6 +332,15 @@ def build_prompt_blocks(
     user_spans = _user_spans(message)
     # sha256 of each picture this call inlined, staged on *sent_images* below.
     inlined_digests: list[str] = []
+
+    if not agent_accepts_image:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
+    elif model_registry.supports_image(model or "") is False:
+        # The harness can carry images, the selected model cannot read them.
+        agent_accepts_image = False
+        unsupported_note = IMAGE_MODEL_UNSUPPORTED_NOTE
+    else:
+        unsupported_note = IMAGE_UNSUPPORTED_NOTE
 
     if allow_image:
         seen: set[str] = set()
@@ -424,7 +443,7 @@ def build_prompt_blocks(
                 # Never inlined. A bounded sniff decides whether the note is
                 # true, so the whole file is never read just to refuse it.
                 if _sniffs_as_raster(path):
-                    notes[raw] = IMAGE_UNSUPPORTED_NOTE
+                    notes[raw] = unsupported_note
                 continue
             try:
                 size = path.stat().st_size
@@ -459,7 +478,7 @@ def build_prompt_blocks(
             if raw_digest in raw_digests:
                 # The same picture under another name: one block, marked both
                 # places -- a cap never turns a duplicate into a dropped picture.
-                markers[raw] = raw_digests[raw_digest]
+                markers[raw] = raw_digests[raw_digest] + _marker_path_suffix(path, raw)
                 continue
             if sent_images is not None and sent_images.holds(raw_digest):
                 # The conversation already holds these bytes and the backend
@@ -527,9 +546,8 @@ def build_prompt_blocks(
             marker_count[path.name] = marker_count.get(path.name, 0) + 1
             nth = marker_count[path.name]
             marker = f"[image: {path.name}]" if nth == 1 else f"[image: {path.name} ({nth})]"
-            marker += _upload_path_suffix(path)
             images.append({"type": "image", "data": data, "mimeType": out_mime})
-            markers[raw] = marker
+            markers[raw] = marker + _marker_path_suffix(path, raw)
             raw_digests[raw_digest] = marker
             inlined_digests.append(raw_digest)
             prompt_b64_bytes += len(data)
@@ -553,12 +571,15 @@ def build_prompt_blocks(
     return [{"type": "text", "text": str(text)}, *images]
 
 
-def _upload_path_suffix(path: Path) -> str:
-    """`` <absolute path>`` for a picture stored directly in the uploads folder.
+def _marker_path_suffix(path: Path, raw: str) -> str:
+    """`` <path>`` the marker keeps after it, so the agent can open the original.
 
-    A person's pasted picture lives there, and the marker alone hides its path, so
-    a conductor could not hand that picture on to a worker by path. Only that folder
-    qualifies: the path is text the person already sent, so this adds no read reach.
+    The marker alone hides the path, so the agent's file tools could not reach
+    the file and a conductor could not hand it on to a worker by path. A picture
+    stored directly in the uploads folder (one the person pasted) gets its
+    absolute path; any other gets the path as the person wrote it. Either is text
+    the person already sent, so this adds no read reach. A path the screen
+    refuses gets nothing.
     """
     from kiro_crew.config.paths import data_home
     from kiro_crew.hooks import validate_file_path
@@ -566,10 +587,12 @@ def _upload_path_suffix(path: Path) -> str:
     # Both through the house path screen, which refuses a UNC host (and a link to
     # one) before any probe, so neither canonicalization can reach an SMB share.
     real = validate_file_path(str(path))
-    uploads = validate_file_path(str(data_home() / "uploads"))
-    if real is None or uploads is None:
+    if real is None:
         return ""
-    return f" {real}" if Path(real).parent == Path(uploads) else ""
+    uploads = validate_file_path(str(data_home() / "uploads"))
+    if uploads is not None and Path(real).parent == Path(uploads):
+        return f" {real}"
+    return f" {raw}"
 
 
 def _user_spans(message: str) -> list[tuple[int, int]]:

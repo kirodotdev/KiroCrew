@@ -389,7 +389,10 @@ from kiro_crew.git_no_index_diff import (  # noqa: F401 - owner: editor
     no_index_diff,
     patch_hunks,
 )
-from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope  # noqa: F401
+from kiro_crew.git_worktree_scope import (  # noqa: F401
+    git_path_output,
+    worktree_probe_failure_is_empty_scope,
+)
 from kiro_crew.github_runner import validate_provider_executable  # noqa: F401
 from kiro_crew.hooks import (  # noqa: F401
     FileTooLargeError,
@@ -403,6 +406,7 @@ from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
+from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,
@@ -1241,7 +1245,7 @@ async def api_browse_dirs(request: web.Request) -> web.Response:
             return _probe_busy_response(resource="drives", operation="browse_dirs", caller=caller)
         _sel().log_api_access(caller=caller, operation="browse_dirs", outcome="allowed", resources="drives")
         return web.json_response({"path": "", "parent": "", "dirs": drives})
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.
@@ -1293,7 +1297,7 @@ async def api_browse_files(request: web.Request) -> web.Response:
     if owner_denied is not None:
         return owner_denied
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     # Off-loop: realpath then the isdir probe, on a caller-supplied root (the
     # shared resolver answers $HOME for an unnamed one). is_sensitive_path below
     # resolves on its own bounded pool, so it cannot wedge the loop.

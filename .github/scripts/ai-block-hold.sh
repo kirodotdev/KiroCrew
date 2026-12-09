@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The AI review hold: before ci.yml's heavy jobs start, read the verdict the two
 # blocking line reviewers have ALREADY published for this head, and hold the
-# heavy jobs when one of them is a BLOCK. Invoked from the `ai-block-hold` job
-# in .github/workflows/ci.yml with:
+# heavy jobs when one of them is a BLOCK. Invoked from the hold steps of the
+# `lint-gate` job in .github/workflows/ci.yml with:
 #
 #   GH_TOKEN REPO SHA MODE
 #
 # MODE is the repository variable CI_AI_BLOCK_HOLD: `shadow` reads and reports
-# what it would do and always releases; `enforce` holds. The job does not start
+# what it would do and always releases; `enforce` holds. The hold steps skip
 # on any other value, and this script releases on any other value too.
 #
 # ## What counts as a published BLOCK

@@ -273,6 +273,8 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     NATIVE_SUBAGENT_OUTPUT_TAIL,
     NATIVE_SUBAGENT_TERMINAL_KEEP,
     NATIVE_SUBAGENT_TERMINAL_TTL_SECS,
+    SlackChannelAgentMismatch,
+    SlackThreadTaken,
     SlotOrigin,
     _ascii_slot_key,
     _is_genuine_slack_link,

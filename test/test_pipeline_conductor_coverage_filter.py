@@ -72,9 +72,7 @@ def api_pull(number: int, **overrides) -> dict:
     return entry
 
 
-# --------------------------------------------------------------------------- #
 # the reference vocabulary
-# --------------------------------------------------------------------------- #
 
 
 class TestItemReference:
@@ -212,9 +210,7 @@ class TestVocabularyAgreesWithClaimPreflight:
         assert mod.item_reference_re(REPO, ITEM).search(text) is None
 
 
-# --------------------------------------------------------------------------- #
 # the batch answer
-# --------------------------------------------------------------------------- #
 
 
 class TestCoverage:
@@ -345,9 +341,7 @@ class TestCoverage:
         assert found[ITEM][0]["fork"] is False
 
 
-# --------------------------------------------------------------------------- #
 # reading the forge
-# --------------------------------------------------------------------------- #
 
 
 class TestOpenPullRequests:
@@ -529,9 +523,7 @@ class TestErrorSlugs:
         assert mod.parse_pages('{"a": 1} {"b": 2}') == [{"a": 1}, {"b": 2}]
 
 
-# --------------------------------------------------------------------------- #
 # arguments
-# --------------------------------------------------------------------------- #
 
 
 class TestParseItems:
@@ -581,9 +573,7 @@ class TestParseItems:
         assert len(items) == mod.MAX_ITEMS
 
 
-# --------------------------------------------------------------------------- #
 # the command
-# --------------------------------------------------------------------------- #
 
 
 class TestMain:

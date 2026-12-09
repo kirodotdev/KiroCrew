@@ -197,7 +197,7 @@ def test_the_gateway_warning_is_the_explanation(monkeypatch, caplog, tmp_path):
 def test_the_gateway_is_quiet_when_this_account_owns_the_home(caplog, tmp_path):
     with caplog.at_level("WARNING", logger=data_home_owner.__name__):
         data_home_owner.warn_if_data_home_not_owned(tmp_path)
-    assert caplog.text == ""
+    assert [r for r in caplog.records if r.name == data_home_owner.__name__] == []
 
 
 def _start_gateway(monkeypatch, found: data_home_owner.DataHomeAccess) -> object:

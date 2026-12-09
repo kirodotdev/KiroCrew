@@ -1,8 +1,9 @@
 """Arming an update and restarting the gateway.
 
 ``POST /api/update`` (it ARMS the update for the next start and installs nothing),
-its cancel and simulate routes, and the restart ``POST /api/restart`` ends in. The
-apply itself runs at the next start (:mod:`kiro_crew.update_boot_apply`).
+its cancel and simulate routes, the restart ``POST /api/restart`` ends in, and
+``GET /api/restart``'s read of what a restart would cut. The apply itself runs at the
+next start (:mod:`kiro_crew.update_boot_apply`).
 
 Served through :mod:`kiro_crew.dashboard.handlers.updates`, which callers and tests import
 and patch; this module never imports it.
@@ -21,6 +22,7 @@ from aiohttp import web
 
 from kiro_crew import (
     platform_compat,
+    restart_pending,
     shutdown_event,
     update_boot_apply,
     update_next_start,
@@ -149,9 +151,19 @@ async def _restart_gateway(
             await _release_admission(state)
         return False
     state._gateway_restart_in_progress = True
+    claim = object()
+    restart_pending.hold(claim)
     admitted = admission_held
     committed = False
+    held_app_updates: Any = None
     try:
+        # Read with no await since the claim and hold above, which the lease grant and
+        # the cutover read: the callers that skip the route's own check meet it here.
+        overlap = restart_pending.refusal()
+        if overlap is not None:
+            logger.info("Gateway restart refused: %s", overlap[0])
+            state.push_update_progress("error", overlap[1])
+            return False
         state.push_update_progress("restarting", "Restarting server…")
         launcher, exe, refusal = await _resolve_restart_target(resolver)
         if refusal is not None:
@@ -171,6 +183,22 @@ async def _restart_gateway(
                 state.push_update_progress("error", admission.detail())
                 return False
             admitted = getattr(admission, "admitted", None) is True
+        # The exec below skips the gateway shutdown's app-update drain. An
+        # unattended app update between stopping its app and putting it back
+        # gets the same wait shutdown gives it, and the loop starts no other.
+        # One still applying at the deadline refuses the restart: the exec would
+        # end its copy with the old ``installed.json`` already moved aside.
+        # Only a loaded loop can be applying, hence ``sys.modules``.
+        app_updates = sys.modules.get("kiro_crew.apps.auto_update")
+        if app_updates is not None:
+            from kiro_crew.gateway_shutdown_budget import UPDATE_INSTALLER_STOP_SECS
+
+            # Held from here until the exec, or the release below if it returns.
+            held_app_updates = app_updates
+            if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
+                logger.info("Gateway restart refused: an app update is still applying")
+                state.push_update_progress("error", app_updates.RESTART_REFUSED_DETAIL)
+                return False
         # circular import: kiro_crew.dashboard.chat imports from
         # kiro_crew.dashboard.handlers (which re-exports the updates facade), so this
         # must stay inline to avoid an import cycle at module load.
@@ -297,6 +325,9 @@ async def _restart_gateway(
             # keeps serving, so the pause the admission took must not outlive it.
             await _release_admission(state)
         state._gateway_restart_in_progress = False
+        restart_pending.release(claim)
+        if held_app_updates is not None:
+            held_app_updates.release_restart_hold()
 
 
 async def _release_admission(state: DashboardState) -> None:
@@ -608,6 +639,61 @@ async def api_update_simulate(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "status": "simulating"})
 
 
+def _busy_census(state: DashboardState) -> Any:
+    """The census when a restart now would cut running work, else ``None``."""
+    census = _quiescence_of(state, quiet_window_secs=0.0)
+    if census is not None and isinstance(census.busy, int) and census.busy > 0:
+        return census
+    return None
+
+
+def _work_in_flight_response(census: Any, *, status: int) -> web.Response:
+    """The ``work_in_flight`` answer for a busy census, as a response with *status*."""
+    counts = census.payload()
+    # Named for this answer only: the owner gate on both routes that send it admits
+    # the owner and a Shared Crew teammate, who both list every slot and cron job.
+    holders, holders_more = census.named_holders()
+    return web.json_response(
+        {
+            "ok": False,
+            "error": (
+                "Running work would be interrupted by a restart. "
+                "Restart again once it has finished, or confirm to restart anyway."
+            ),
+            "code": "work_in_flight",
+            "turns": counts["turns"],
+            "background": counts["background"],
+            "queued_messages": counts["queued_messages"],
+            "pending_approvals": counts["pending_approvals"],
+            "busy": counts["busy"],
+            "quiet_remaining_secs": counts["quiet_remaining_secs"],
+            "settle_remaining_secs": counts["settle_remaining_secs"],
+            "holders": holders,
+            "holders_more": holders_more,
+            "force_available": True,
+        },
+        status=status,
+    )
+
+
+async def api_gateway_restart_census(request: web.Request) -> web.Response:
+    """GET /api/restart — what a restart now would cut. Restarts nothing.
+
+    For the desktop app's Restart, which stops and respawns the gateway it runs
+    instead of calling ``POST /api/restart``, and so cannot ask with
+    ``{"force": false}``: an idle answer to that restarts in place. Answers the
+    same ``work_in_flight`` body that POST refuses with, as a 200, or
+    ``{"ok": true, "busy": 0}``.
+    """
+    owner_denied = await require_owner_dashboard_request(request, "update.restart_census.read")
+    if owner_denied is not None:
+        return owner_denied
+    census = _busy_census(request.app["state"])
+    if census is None:
+        return web.json_response({"ok": True, "busy": 0})
+    return _work_in_flight_response(census, status=200)
+
+
 async def api_gateway_restart(request: web.Request) -> web.Response:
     """POST /api/restart — restart the gateway process without updating anything.
 
@@ -635,36 +721,13 @@ async def api_gateway_restart(request: web.Request) -> web.Response:
     if isinstance(force, web.Response):
         return force
     if not force:
-        census = _quiescence_of(state, quiet_window_secs=0.0)
-        if census is not None and isinstance(census.busy, int) and census.busy > 0:
-            counts = census.payload()
-            logger.info("Restart refused while work is in flight: %s", counts)
-            # Named for this answer only: the owner gate above admits the owner and
-            # a Shared Crew teammate, who both list every slot and cron job already.
-            holders, holders_more = census.named_holders()
-            return web.json_response(
-                {
-                    "ok": False,
-                    "error": (
-                        "Running work would be interrupted by a restart. "
-                        "Restart again once it has finished, or confirm to restart anyway."
-                    ),
-                    "code": "work_in_flight",
-                    "turns": counts["turns"],
-                    "background": counts["background"],
-                    "queued_messages": counts["queued_messages"],
-                    "pending_approvals": counts["pending_approvals"],
-                    "busy": counts["busy"],
-                    "quiet_remaining_secs": counts["quiet_remaining_secs"],
-                    "settle_remaining_secs": counts["settle_remaining_secs"],
-                    "holders": holders,
-                    "holders_more": holders_more,
-                    "force_available": True,
-                },
-                status=409,
-            )
+        census = _busy_census(state)
+        if census is not None:
+            logger.info("Restart refused while work is in flight: %s", census.payload())
+            return _work_in_flight_response(census, status=409)
 
-    return await _start_gateway_restart(state, force=force)
+    caller = str(request.get("user") or "unknown")
+    return await _start_gateway_restart(state, force=force, refusal_caller=caller)
 
 
 async def _start_gateway_restart(
@@ -674,6 +737,7 @@ async def _start_gateway_restart(
     holds_admission: Callable[[], bool] | None = None,
     hand_over_admission: Callable[[], None] | None = None,
     join_running: bool = False,
+    refusal_caller: str | None = None,
 ) -> web.Response:
     """Answer a restart request: refuse it before the 200, or start the one restart task.
 
@@ -697,6 +761,12 @@ async def _start_gateway_restart(
     preflight would read as held elsewhere, and a caller told 409 there would
     start a second gateway beside one that is about to exec. ``POST /api/restart``
     leaves it off and keeps its own answer order.
+
+    While a worktree removal holds a lease or a cutover is in flight
+    (:func:`kiro_crew.restart_pending.refusal`) it answers ``409`` with that code and
+    writes a denied security event log row for *refusal_caller*; a caller that records
+    its own answers passes ``None``. The task it starts holds
+    :mod:`kiro_crew.restart_pending` until it ends.
     """
     # Refuse a restart that cannot run BEFORE the 200, while the client still
     # holds the request: after it, a refusal reaches the user only as a
@@ -712,6 +782,16 @@ async def _start_gateway_restart(
     if joining:
         # After the last await, so no restart can start between this read and the answer.
         return web.json_response({"ok": True, "status": "restarting", "already_in_progress": True})
+
+    # After the last await, with no await from here to the task's hold below: the lease
+    # grant and the cutover run on this same loop, so either they see the hold or this
+    # check sees their lease or lock.
+    overlap = restart_pending.refusal()
+    if overlap is not None:
+        code, sentence = overlap
+        if refusal_caller is not None:
+            _audit_restart_denied(refusal_caller, code)
+        return web.json_response({"ok": False, "error": sentence, "code": code}, status=409)
 
     held = holds_admission is not None and holds_admission()
     # The admission refusals that need no side effect (the gateway is shutting
@@ -755,8 +835,10 @@ async def _start_gateway_restart(
     task = asyncio.create_task(_restart())
     state._gateway_restart_task = task
     state._background_tasks.add(task)
+    restart_pending.hold(task)
 
     def _restart_done(done: asyncio.Task[None]) -> None:
+        restart_pending.release(done)
         state._background_tasks.discard(done)
         if state._gateway_restart_task is done:
             state._gateway_restart_task = None
@@ -765,6 +847,22 @@ async def _start_gateway_restart(
     if held and hand_over_admission is not None:
         hand_over_admission()
     return web.json_response({"ok": True, "status": "restarting"})
+
+
+def _audit_restart_denied(caller: str, code: str) -> None:
+    """One denied ``update.restart`` row; a failed write never changes the answer."""
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller=caller,
+            operation="update.restart",
+            outcome="denied",
+            source="dashboard",
+            resources=code,
+        )
+    except Exception:  # noqa: BLE001 - audit must not undo the decision
+        logger.debug("SEL audit for update.restart failed", exc_info=True)
 
 
 def _restart_running(state: DashboardState) -> bool:

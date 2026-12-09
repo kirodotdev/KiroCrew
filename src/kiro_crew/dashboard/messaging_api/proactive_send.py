@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         BLOCKS_REMOTE_MEDIA_ERROR,
         CHANNEL_ID_RE,
         CHANNEL_MAX_LEN,
+        CRON_SESSION_RE,
         LINK_WINDOW_SECS,
         OPTIONS_FALLBACK_TEXT,
         SESSION_LINK_ACTION,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         format_overflow,
         generate_token,
         logger,
+        message_target_refusal,
         mint_options_token,
         redact_credentials,
         redact_exfiltration_urls,
@@ -653,6 +655,19 @@ async def _read_send_message(
         )
     if (refused := _reserved_action_refusal(blocks)) is not None:
         return refused
+    # A local grant's session reaches the owner's notification and nothing else, so
+    # a send naming any other destination is refused here, before any leg below can
+    # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
+    # send to the owner's Slack DM, and a grant's session is never a cron.
+    caller = body.get("caller_session")
+    if (
+        refused := message_target_refusal(
+            request,
+            *(body.get(f) for f in ("channel", "user", "session", "channel_type", "target_id")),
+            isinstance(caller, str) and bool(CRON_SESSION_RE.fullmatch(caller)),
+        )
+    ) is not None:
+        return refused
 
     # ── Channel-addressed leg ──
     # Handled before the Slack-shaped validation below, because a Webex room id is
@@ -988,10 +1003,15 @@ async def _deliver_send_message_fallback(
     # Only an attested, non-app caller's key names the publishing crewmate
     # (``attributable_session_key``); a bare TCP or app-token header does not.
     member = await asyncio.to_thread(member_identity_for_session, attribution_session)
-    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted.
+    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted
+    # and not held by Do Not Disturb.
     publisher = None if options else attribution_session or None
     # The link back to the sender stays even then: a question is where it is needed most.
-    session_meta = _publishing_session_meta(state, attribution_session)
+    session_meta: dict[str, Any] | None = _publishing_session_meta(state, attribution_session)
+    # Marked for the dashboard too, so its own quieting of worker chats keeps
+    # this note audible as the publisher mute above does.
+    if options:
+        session_meta = {**(session_meta or {}), "asks_user": True}
     # Two grammars, one call: a Slack-bound ``text`` is written in Slack mrkdwn,
     # while the bell renders Markdown, so Slack links (``<url|label>``) and
     # emphasis arrive broken in the bell. Convert the BELL's copy only — the
@@ -1018,6 +1038,7 @@ async def _deliver_send_message_fallback(
         meta=session_meta,
         member=member,
         publisher_session=publisher,
+        dnd_exempt=bool(options),
     )
     # No widget on either channel path, so a parsed [OPTIONS:] trailer is
     # re-attached as a numbered list rather than dropped: the user still

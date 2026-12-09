@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from kiro_crew.cron_service.schedule import _job_tz
 
@@ -41,6 +41,9 @@ _ALERT_AFTER_DEFAULT = 1
 # What the job's own ``cron-<id>`` tab shows when a run re-creates it after the
 # person closed it: its history (``resume``) or none of it (``fresh``).
 ON_TAB_CLOSE_VALUES = ("resume", "fresh")
+
+#: What :meth:`CronJob.health` reports for a job that needs attention.
+JobHealth = Literal["auto_paused", "error"]
 
 
 def validate_on_tab_close(value: object) -> str:
@@ -212,6 +215,11 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): set by the gateway when THIS run was
+    # skipped before anything ran (its Bot is paused), so the run leaves the
+    # previous run's outcome and the failure count as they were. Reset at the
+    # start of every run.
+    run_skipped: bool = False
     # Runtime-only (never serialized): the end of what THIS script run printed,
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
@@ -241,6 +249,12 @@ class CronJob:
     # repeated result from none. Command and script jobs clear ``last_result``
     # on every result-less exit. Reset at each run start by _run_job_isolated.
     result_produced: bool = False
+    # Runtime-only (never serialized): True once THIS run's "ended without a
+    # result" rows were written into its tab
+    # (dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard), so the
+    # failure handler and the timeout alert write one pair between them.
+    # Reset at each run start by _run_job_isolated.
+    run_ending_written: bool = False
     # Runtime-only, reset by _execute_with_timeout at the start of every run:
     # True once THIS run's failure has been counted via record_failure(). The
     # timeout handler consults it so a run that already recorded its failure
@@ -531,6 +545,30 @@ class CronJob:
         except Exception:
             logger.debug("SEL logging failed in cron auto-pause transition", exc_info=True)
 
+    def health(self) -> JobHealth | None:
+        """``"auto_paused"``, ``"error"`` or ``None``: whether this job needs attention.
+
+        The ONE test of a job's health. ``kirocrew doctor`` asks it of the job it
+        builds from each stored record (:func:`~kiro_crew.cron.unhealthy_jobs_from_disk`)
+        and ``kirocrew cron list`` of each loaded job, so the two commands cannot
+        disagree about which jobs are failing.
+
+        A user's own pause is not a health signal and hides both states; a
+        one-shot its own run parked is not a user pause
+        (:func:`parked_by_its_run`), so its failure still counts. Auto-pause wins
+        over a recorded error: re-triggering a paused job does not un-pause it.
+        """
+        parked = parked_by_its_run(
+            self.schedule.kind, self.user_paused, self.user_pause_requested, self.last_run_ts
+        )
+        if self.user_paused and not parked:
+            return None
+        if self.auto_paused:
+            return "auto_paused"
+        if self.last_status == "error":
+            return "error"
+        return None
+
     def auto_pause_limit(self) -> int | None:
         """Consecutive failures that auto-pause this job, or ``None`` for never.
 
@@ -689,7 +727,7 @@ class CronJob:
     def record_success(self) -> None:
         """Reset the failure counter and lift any execution auto-pause.
 
-        Clearing an auto-pause also re-enables the job: :func:`_job_enabled`
+        Clearing an auto-pause also re-enables the job: ``store._record_is_enabled``
         rebuilds ``enabled`` on load as ``not user_paused and not auto_paused``,
         so leaving it False would pause the job in memory only, until a restart
         silently resumed it. A user pause stays: ``user_paused`` is never changed

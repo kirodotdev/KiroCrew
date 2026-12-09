@@ -241,28 +241,23 @@ class TestApiFileSearchDirs:
             assert by_name["widgets.py"]["kind"] == "file"
 
     @pytest.mark.asyncio
-    async def test_walk_fallback_kinds_dirs_only(self, tmp_path, mock_sel):
+    @pytest.mark.parametrize(
+        "kinds, kind",
+        [
+            pytest.param("dirs", "dir", id="dirs_only"),
+            pytest.param("files", "file", id="files_only"),
+        ],
+    )
+    async def test_walk_fallback_kinds(self, tmp_path, mock_sel, kinds, kind):
         _populate(tmp_path)
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get(
                 "/api/file-search",
-                params={"q": "widgets", "kinds": "dirs", "project": str(tmp_path)},
+                params={"q": "widgets", "kinds": kinds, "project": str(tmp_path)},
             )
             results = (await resp.json())["results"]
             assert results
-            assert all(r["kind"] == "dir" for r in results)
-
-    @pytest.mark.asyncio
-    async def test_walk_fallback_kinds_files_only(self, tmp_path, mock_sel):
-        _populate(tmp_path)
-        async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(
-                "/api/file-search",
-                params={"q": "widgets", "kinds": "files", "project": str(tmp_path)},
-            )
-            results = (await resp.json())["results"]
-            assert results
-            assert all(r["kind"] == "file" for r in results)
+            assert all(r["kind"] == kind for r in results)
 
     @pytest.mark.asyncio
     async def test_unknown_kinds_value_falls_back_to_all(self, tmp_path, mock_sel):

@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from kiro_crew import memory_edit, memory_record_metadata, memory_stores
+from kiro_crew import memory_edit, memory_record_metadata, memory_schema, memory_stores
 from kiro_crew.config import loader
 from kiro_crew.vector_memory import VectorMemoryStore, create_member_database, open_member_database
 
@@ -945,9 +945,9 @@ def record_reads(monkeypatch):
         counts["metadata"] += 1
         return real_metadata(db, record_id)
 
-    def record(row):
+    def record(row, facets=None):
         counts["fingerprint"] += 1
-        return real_record(row)
+        return real_record(row, facets)
 
     monkeypatch.setattr(memory_record_metadata, "get_record_metadata", metadata)
     monkeypatch.setattr(memory_edit, "_record", record)
@@ -1118,3 +1118,38 @@ def test_an_unpaged_read_still_assembles_every_record(store, record_reads):
 
     assert len(rows) == RECORDS and all(row is not None for row in rows)
     assert reads == {"metadata": RECORDS, "fingerprint": RECORDS}
+
+
+@pytest.mark.parametrize("axis", ["scope", "surface", "crew", "session_key"])
+def test_a_facet_only_write_moves_the_record_revision(store, axis):
+    """A stamp that changes only a facet axis makes a revision held before it stale."""
+    if store._lineage != memory_schema.LINEAGE_CREW:
+        pytest.skip("facet axes are stamped on the crew lineage only")
+    store.set_semantic(
+        "user.language",
+        "Chinese",
+        1.0,
+        "user_explicit",
+        facets=memory_schema.MemoryFacets(**{axis: "a"}),
+    )
+    before = memory_edit.list_records(store, {})["entries"][0]
+    assert memory_edit.list_records(store, {})["entries"][0]["revision"] == before["revision"]
+
+    # A model reaffirming the owner's value: the value write is skipped, the stamp is not.
+    store.set_semantic(
+        "user.language",
+        "Chinese",
+        1.0,
+        "consolidation",
+        facets=memory_schema.MemoryFacets(**{axis: "b"}),
+    )
+    after = memory_edit.list_records(store, {})["entries"][0]
+
+    assert (
+        store.db.execute(
+            f"SELECT {axis} FROM memory_items WHERE id = 'key:user.language'"
+        ).fetchone()[0]
+        == "b"
+    )
+    assert after["revision"] != before["revision"]
+    assert set(after) == set(before)

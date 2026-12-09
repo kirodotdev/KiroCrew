@@ -506,6 +506,78 @@ describe('TeamCrewsGroup', () => {
     main.remove()
   })
 
+  it('with the pane calls, pins a relay Crew to the header; its chip opens the Crew while no tab is open (#48753)', async () => {
+    const openPane = vi.fn(async () => ({ ok: true }))
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane, onPaneEvent: () => () => {} }
+    const main = document.createElement('main')
+    main.id = 'main-content'
+    main.getBoundingClientRect = () => ({ x: 236, y: 42, width: 700, height: 500 }) as DOMRect
+    document.body.appendChild(main)
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [crew({ endpointId: 'ep-9', name: 'Lab' })] })
+    vi.spyOn(api, 'listInstances').mockResolvedValue(listResp([]))
+    const store = createTestStore({ instances: { warm: {}, activeId: null, mru: [], unread: {} } })
+    renderWithProviders(<TeamCrewsSwitcher variant="inline" />, { store })
+    const u = userEvent.setup()
+    const group = await openGroup(u)
+    const pin = within(group).getByTestId('relay-crew-pin-ep-9')
+    expect(pin).toHaveAttribute('role', 'menuitemcheckbox')
+    expect(pin).toHaveAttribute('aria-checked', 'false')
+    expect(pin.getAttribute('aria-label')).toBe('Pin Lab to the header')
+    await u.click(pin)
+    // Pinning neither opens the Crew nor closes the menu, and lands in the one pin set.
+    expect(openPane).not.toHaveBeenCalled()
+    expect(within(screen.getByTestId('team-crews-group')).getByTestId('relay-crew-pin-ep-9')).toHaveAttribute('aria-checked', 'true')
+    expect(JSON.parse(localStorage.getItem('mc-crew-switcher-pinned')!)).toEqual(['relay:ep-9'])
+    await u.keyboard('{Escape}')
+    const chips = await screen.findByTestId('crew-chip-row')
+    // The chip is the only Lab entry outside the menu: the group's row stays the menu's one row.
+    await u.click(within(chips).getByText('Lab'))
+    await waitFor(() => expect(openPane).toHaveBeenCalledWith('ep-9', { x: 236, y: 42, width: 700, height: 500 }, { width: window.innerWidth, height: window.innerHeight }, true))
+    await waitFor(() => expect(store.getState().instances.relayActive).toBe('ep-9'))
+    main.remove()
+  })
+
+  it('with the pane calls, an open pinned Crew keeps one chip and its row one pin, and unpinning drops the chip', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane: vi.fn(async () => ({ ok: true })), onPaneEvent: () => () => {} }
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [crew({ endpointId: 'ep-9', name: 'Lab' })] })
+    vi.spyOn(api, 'listInstances').mockResolvedValue(listResp([]))
+    setCrewPins(['relay:ep-9'])
+    const store = createTestStore({
+      instances: { warm: {}, activeId: null, mru: [], unread: {}, relayTabs: [{ id: 'ep-9', name: 'Lab' }], relayLive: ['ep-9'], relayActive: null },
+    })
+    renderWithProviders(<TeamCrewsSwitcher variant="inline" />, { store })
+    const chips = await screen.findByTestId('crew-chip-row')
+    expect(within(chips).getAllByText('Lab')).toHaveLength(1)
+    const u = userEvent.setup()
+    const group = await openGroup(u)
+    expect(within(group).getAllByTestId('relay-crew-pin-ep-9')).toHaveLength(1)
+    // The open tab's own row (with its ×) stays hidden behind the group's row.
+    expect(screen.queryByTestId('crew-close-relay:ep-9')).toBeNull()
+    await u.click(within(group).getByTestId('relay-crew-pin-ep-9'))
+    await u.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByTestId('crew-chip-row')).toBeNull())
+  })
+
+  it('in stable order, pinned relay chips keep pin order whether or not their tab is open', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane: vi.fn(async () => ({ ok: true })), onPaneEvent: () => () => {} }
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({ endpointId: 'ep-a', name: 'Alpha' }), crew({ endpointId: 'ep-b', name: 'Bravo' })],
+    })
+    vi.spyOn(api, 'listInstances').mockResolvedValue(listResp([]))
+    setStableOrder(true)
+    setCrewPins(['relay:ep-a', 'relay:ep-b'])
+    // Bravo's tab is open and Alpha's is not: the open one must not jump ahead.
+    const store = createTestStore({
+      instances: { warm: {}, activeId: null, mru: [], unread: {}, relayTabs: [{ id: 'ep-b', name: 'Bravo' }], relayLive: ['ep-b'], relayActive: null },
+    })
+    renderWithProviders(<TeamCrewsSwitcher variant="inline" />, { store })
+    const chips = await screen.findByTestId('crew-chip-row')
+    await waitFor(() => expect(within(chips).queryByText('Alpha')).toBeTruthy())
+    const text = chips.textContent ?? ''
+    expect(text.indexOf('Alpha')).toBeGreaterThanOrEqual(0)
+    expect(text.indexOf('Alpha')).toBeLessThan(text.indexOf('Bravo'))
+  })
+
   it('gives no row a ×, open or not, and marks the Crew in front current (row 70)', async () => {
     const openPane = vi.fn(async () => ({ ok: true }))
     ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane, closePane: vi.fn(), onPaneEvent: () => () => {} }

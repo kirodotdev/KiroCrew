@@ -217,6 +217,7 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
         declared.discard("config_keys_error")
         declared.discard("credential_masks_errors")
         declared.discard("agent_readonly_dirs_errors")
+        declared.discard("owner_ceilings_errors")
 
         manifest = AppManifest.from_dict(
             {
@@ -238,6 +239,13 @@ class TestBuiltinDeclaredResourcesActuallyRegister:
                 "config_keys": ["probe-owned"],
                 "credentialMasks": ["secrets.json"],
                 "agentReadOnlyDirs": ["notes"],
+                "ownerCeilings": [
+                    {
+                        "file": "probe_policy.json",
+                        "title": "Probe limits",
+                        "fields": [{"key": "mode", "label": "Mode", "type": "text"}],
+                    }
+                ],
                 "platform": {"requiresDesktopApp": True},
                 "permissions": {"storage": True},
                 "ui": {"entry": "ui/dist/index.js"},
@@ -869,6 +877,62 @@ class TestRegisterPrunesUpgradedAwayResources:
         ), "a removed server must be pruned"
         # The still-declared agent survives the prune.
         assert (app_env["kiro_agents"] / "test-app--my-agent.json").is_file()
+
+    def test_an_unreadable_record_keeps_registered_resources(
+        self, tmp_path, app_env, monkeypatch
+    ) -> None:
+        """A record that is valid JSON but not an object is not evidence of a disable.
+
+        Boot skips the app: it neither re-registers nor unregisters it, so its agent
+        config and even a resource a later manifest dropped stay byte-identical. Once
+        the record is repaired, the next boot reconciles the app normally.
+
+        Driven through the real boot pass, ``start_enabled_app_backends``: the skip
+        comes from its ``list_apps`` read, and the per-app reconcile it calls for each
+        admitted app lists nothing itself. A recorder around that reconcile counts the
+        apps boot reconciled.
+        """
+        import kiro_crew.apps.backend as backend_mod
+        from kiro_crew.apps import bridges as bridges_mod
+        from kiro_crew.apps.manager import enable_app
+
+        reconciled: list[str] = []
+        real_reconcile = bridges_mod.reconcile_enabled_app_resources
+
+        def _recording_reconcile(name: str):
+            reconciled.append(name)
+            return real_reconcile(name)
+
+        monkeypatch.setattr(bridges_mod, "reconcile_enabled_app_resources", _recording_reconcile)
+        # The test home holds no prior backend generation; never signal a process.
+        monkeypatch.setattr(backend_mod, "_reap_stale_app_backends", lambda: 0)
+
+        src = _make_app_source(tmp_path)
+        install_app(src)
+        enable_app("test-app")
+        register_app("test-app")
+        agent = app_env["kiro_agents"] / "test-app--my-agent.json"
+        ghost = app_env["kiro_agents"] / "test-app--ghost.json"
+        ghost.write_text("{}", encoding="utf-8")
+        agent_bytes = agent.read_bytes()
+
+        record = app_env["home"] / "apps" / "test-app" / "installed.json"
+        good_record = record.read_bytes()
+        record.write_text("[]", encoding="utf-8")
+
+        backend_mod.start_enabled_app_backends()
+
+        assert reconciled == []
+        assert agent.read_bytes() == agent_bytes
+        assert ghost.exists(), "an unreadable record must not prune or unregister"
+        assert record.read_text(encoding="utf-8") == "[]", "the record is left untouched"
+
+        record.write_bytes(good_record)
+        backend_mod.start_enabled_app_backends()
+
+        assert reconciled == ["test-app"]
+        assert agent.is_file()
+        assert not ghost.exists(), "the repaired app is reconciled on the next boot"
 
 
 class TestRegisterNeverDeletesBeforeReplacement:

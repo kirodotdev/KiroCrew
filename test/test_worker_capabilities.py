@@ -540,3 +540,12 @@ def test_it_is_auto_approved_for_every_conductor_kind():
 
     assert "@kirocrew-dashboard/worker_capabilities" in agent._CONDUCTOR_DASHBOARD_GRANTS
     assert "@kirocrew-dashboard/worker_capabilities" in agent._MEMBER_DASHBOARD_GRANTS
+
+
+def test_the_agent_argument_asks_for_the_dispatch_agent_and_names_the_omitted_answer():
+    """An omitted agent is answered as session_create opens: the Bot's worker for a
+    Bot's chat or conducting worker, else the caller's own agent."""
+    text = tool_mod.worker_capabilities_tool().schema["properties"]["agent"]["description"]
+    assert "The agent you will dispatch with" in text
+    assert "a Bot's chat or conducting worker gets its Bot's worker" in text
+    assert "any other caller its own agent" in text

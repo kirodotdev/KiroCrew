@@ -180,6 +180,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
+  // The OS refused to open a link in the browser (external-scheme.js,
+  // openExternalSafely). Only an http(s) address reaches the page.
+  onExternalOpenFailed: (cb) => {
+    const handler = (_e, url) => {
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) cb(url);
+    };
+    ipcRenderer.on("external-open-failed", handler);
+    return () => ipcRenderer.removeListener("external-open-failed", handler);
+  },
   // The OS session locked (macOS and Windows; see session-lock.js). The page
   // stops a dictation that is still recording.
   onSessionLocked: (cb) => {
@@ -313,6 +322,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("remoteCrewSetupAPI", {
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   available: () => ipcRenderer.invoke("gateway:can-restart"),
   restart: () => ipcRenderer.invoke("gateway:restart"),
+});
+
+// Signs the dashboard back in before the session banner shows, for the gateway
+// this app runs. One call, no argument: the main process mints a token and
+// exchanges it in this window's own session (sign-in-again.js), and resolves
+// only { tokenAccepted, ownerOk }. The token never reaches the page. Absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
+  signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
 });
 
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
@@ -476,8 +494,9 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wakatimeConnectAPI", {
 // External terminal bridge for the Files tab's "Open in external terminal" row
 // and its Settings picker. `detect` resolves { apps: [{id, label}], capable },
 // the allowlisted terminal apps installed on this machine; for a window whose
-// gateway is not this machine's it resolves { apps: [], capable: false }, so the
-// row and the picker stay hidden there. `open` hands the main process the
+// gateway is not this machine's, and on Windows (no allowlisted app), it
+// resolves { apps: [], capable: false }, so the row and the picker stay hidden
+// there. `open` hands the main process the
 // opaque grant the gateway answered POST /api/terminal/external with, and
 // resolves { ok, app?, error? }; the main process redeems the grant at the
 // gateway and starts nothing without it, so no app name, path or argument
@@ -488,7 +507,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("externalTerminalAPI", {
   open: (grant) => ipcRenderer.invoke("external-terminal:open", String(grant || "")),
 });
 
-// Native zoom bridge for the Settings > Display "Zoom Level" stepper.
+// Native zoom bridge for the Settings > Display > Appearance "Zoom Level" stepper.
 // Chromium's per-origin zoom (the thing Cmd/Ctrl +/- changes) is not
 // reachable from page JS, so the renderer round-trips through main.js.
 // All three calls resolve with the applied zoom factor. Absent in plain
@@ -573,6 +592,9 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // Auto-download opt-out (Settings > About). ON by default: a discovered
   // update downloads in the background and installs on the next quit.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
+  // The shell's copy of "Remind me about updates" (Settings > About). ON by
+  // default; off keeps the update-found system notification from being raised.
+  setUpdateReminders: (enabled) => ipcRenderer.invoke("update:set-reminders", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription
   // whenever update_bundled_by_app and update_managed_by align. Fire-and-forget.

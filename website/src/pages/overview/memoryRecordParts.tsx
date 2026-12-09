@@ -14,7 +14,7 @@ import { Badge, Btn, Card, PanelSectionHeader } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtDateTimeNumeric, fmtList } from '../../i18n/format'
 import type { MemoryEditOperation, MemoryRecord, MemoryRecordRevision } from '../../types/memoryEditing'
-import { MemoryStoreAvatar, memoryQueryRetry, useMemoryStores } from './MemoryStoreCard'
+import { MemoryStoreAvatar, StoreNameSentence, memoryQueryRetry, storeDisplayName, useMemoryStores } from './MemoryStoreCard'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 
 export const MEMORY_RECORD_ICONS = { fact: Lightbulb, directive: ShieldCheck, episode: History }
@@ -75,13 +75,13 @@ export function RecordProvenance({ row, source: showSource = true }: { row: Reco
   try { const value = typeof row.derived_from === 'string' ? JSON.parse(row.derived_from) : row.derived_from; if (value && typeof value === 'object' && !Array.isArray(value)) origin = value } catch { /* Older rows carry a plain source reference. */ }
   const source = origin?.store || origin?.source_store
   const summary = stores.data?.stores.find(item => item.name === source)
-  const label = source === 'default' ? t('pages.kiroCrewAgentsPage.global_memory_v1') : summary?.owner_member || source
+  const label = summary ? storeDisplayName(summary) : source === 'default' ? t('memoryPage.global_memory') : source
   const reference = origin?.item_id || origin?.source_key || row.metadata?.source_ref || (!origin && row.derived_from)
   // A copied item's key is an identity, even when it resembles a source tag.
   // Only known bare fallback tags share the readable writer labels above.
   const referenceLabelKey = !origin?.item_id && !origin?.source_key && typeof reference === 'string' ? sourceLabelKey(reference) : undefined
   if (!showSource && typeof label !== 'string') return null
-  return <div className="space-y-2">{showSource && <RecordSource row={row} />}{typeof label === 'string' && <div className="flex min-w-0 items-center gap-2 text-[13px]"><MemoryStoreAvatar summary={summary} size={22} /><span className="break-words">{t('memoryEditing.copy_origin', { source: label })}</span></div>}{showSource && typeof reference === 'string' && <p className="break-words text-[12px] text-muted [overflow-wrap:anywhere]">{t('memoryEditing.original_reference')}: {referenceLabelKey ? t(referenceLabelKey) : reference}</p>}</div>
+  return <div className="space-y-2">{showSource && <RecordSource row={row} />}{typeof label === 'string' && <div className="flex min-w-0 items-center gap-2 text-[13px]"><MemoryStoreAvatar summary={summary} size={22} /><span data-testid="record-copy-origin" className="break-words">{summary ? <StoreNameSentence render={slot => t('memoryEditing.copy_origin', { source: slot })} summary={summary} /> : t('memoryEditing.copy_origin', { source: label })}</span></div>}{showSource && typeof reference === 'string' && <p className="break-words text-[12px] text-muted [overflow-wrap:anywhere]">{t('memoryEditing.original_reference')}: {referenceLabelKey ? t(referenceLabelKey) : reference}</p>}</div>
 }
 
 export function RecallEvidence({ data }: { data: RecallResult }) {
@@ -125,8 +125,10 @@ export function RecallEvidence({ data }: { data: RecallResult }) {
 
 export function RecordHistory({ store, row, onProposal, onKeepCurrent, onRestore }: { store: string; row: MemoryRecord; onProposal: (proposal: MemoryRecord, operation: 'set' | 'forget') => void; onKeepCurrent: () => void; onRestore: (revisionId: number) => void }) {
   const { t } = useTranslation()
+  // Under ['memory-records', store], so every re-read of this store's records (the
+  // page's re-read, a memory card applied, an edit here) re-reads this history with it.
   const history = useInfiniteQuery({
-    queryKey: ['memory-record-history', store, row.kind, row.id], initialPageParam: 0,
+    queryKey: ['memory-records', store, 'history', row.kind, row.id], initialPageParam: 0,
     queryFn: ({ pageParam }) => api.memoryRecordHistory(store, row, 25, pageParam),
     getNextPageParam: (last, pages) => last.has_more ? pages.reduce((count, page) => count + page.entries.length, 0) : undefined,
     retry: memoryQueryRetry,

@@ -477,6 +477,9 @@ def _doctor_service_launch() -> None:
     # A link target is whatever its writer chose, so a path that carries a
     # control character is shown escaped; an ordinary one stays copyable.
     shown = real if real.isprintable() else render._safe_display(real)
+    if not os.path.exists(real):
+        print(f"  service runs: ⚠  {shown} (not found)")
+        return
     if checkout is None:
         print(f"  service runs: ✅ {shown}")
         return
@@ -611,10 +614,16 @@ def _doctor_source_checkout(repo: Path) -> None:
         print("  branch:      ⚠️  could not check (git failed)")
         return
 
-    # Default branch as recorded at clone time (refs/remotes/origin/HEAD).
+    # Default branch as recorded at clone time (refs/remotes/origin/HEAD), read in full:
+    # beside a local branch named `origin/main`, git shortens it to `remotes/origin/main`.
     # `git remote show` would be authoritative but hits the network.
-    default_ref = cli_doctor._git_line(repo, "rev-parse", "--abbrev-ref", "origin/HEAD")
-    default_branch = default_ref.split("/", 1)[1] if default_ref and "/" in default_ref else None
+    remote_prefix = "refs/remotes/origin/"
+    default_ref = cli_doctor._git_line(repo, "symbolic-ref", "--quiet", remote_prefix + "HEAD")
+    default_branch = (
+        default_ref[len(remote_prefix) :]
+        if default_ref and default_ref.startswith(remote_prefix)
+        else None
+    )
 
     if default_branch is None:
         # Fresh clones always have origin/HEAD; only manual remote surgery
@@ -623,7 +632,9 @@ def _doctor_source_checkout(repo: Path) -> None:
         print(f"  branch:      ⚠️  {branch} (could not determine default branch)")
         return
 
-    behind = cli_doctor._git_line(repo, "rev-list", "--count", f"HEAD..origin/{default_branch}")
+    behind = cli_doctor._git_line(
+        repo, "rev-list", "--count", f"HEAD..refs/remotes/origin/{default_branch}"
+    )
 
     if branch == default_branch:
         if behind is None or not behind.isdigit():

@@ -63,7 +63,7 @@ def _shell(command: str) -> AcpEvent:
     )
 
 
-def _write(path: Path) -> AcpEvent:
+def _write(path: Path | str) -> AcpEvent:
     return _kas_builtin_flow(
         "fs_write", title="Write", kind="edit", raw_input={"path": str(path), "content": "x"}
     )
@@ -525,6 +525,52 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
     spec["toolsSettings"]["write"]["deniedPaths"] = ["secret/**"]
     out, grant = _project("", **spec)
     assert grant is None
+
+
+_windows_only = pytest.mark.skipif(
+    sys.platform != "win32", reason="the local-drive alias fold is identity off Windows"
+)
+
+
+def _alias(prefix: str, path: Path) -> str:
+    """*path* spelled with a Windows local-drive alias *prefix* (``//?/`` with ``/``)."""
+    return prefix + (str(path).replace("\\", "/") if prefix == "//?/" else str(path))
+
+
+@_windows_only
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\.\\", "//?/"])
+def test_an_alias_of_a_write_a_deny_covers_is_refused_on_windows(
+    tmp_path: Path, prefix: str
+) -> None:
+    """``\\\\?\\C:\\...``, ``\\\\.\\C:\\...`` and ``//?/C:/...`` open the plain file, so
+    a deny that covers the plain spelling refuses each of them."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
+    target = _alias(prefix, tmp_path / "autopilot" / "secret" / "key.txt")
+    verdict = _judge(_write(target), out, grant)
+    assert (verdict.action, verdict.tier) == (TOOL_DENY, "spec-denies")
+
+
+@_windows_only
+@pytest.mark.parametrize(
+    "target",
+    [
+        lambda t: "\\\\?\\" + str(t / "autopilot" / "run-report.md"),
+        lambda t: "\\\\?\\" + str(t / "autopilot" / "secret" / "key.txt."),
+        lambda t: "\\\\?\\UNC\\server\\share\\autopilot\\secret\\key.txt",
+    ],
+    ids=["no-deny-covers-it", "trailing-dot", "verbatim-unc"],
+)
+def test_an_alias_whose_plain_spelling_no_deny_covers_is_not_refused_or_granted_on_windows(
+    tmp_path: Path, target: Any
+) -> None:
+    """An alias whose plain spelling no deny covers, a name only the verbatim spelling
+    reaches, and a UNC target are not refused by the deny, and the grant does not
+    answer them either."""
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    out, grant = _project(str(tmp_path), **_write_spec(tmp_path))
+    verdict = _judge(_write(target(tmp_path)), out, grant)
+    assert verdict.tier != "spec-denies" and verdict.action != TOOL_AUTO_APPROVE
 
 
 # ── plumbing ──────────────────────────────────────────────────────────────────

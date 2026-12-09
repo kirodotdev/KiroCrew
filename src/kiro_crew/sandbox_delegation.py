@@ -7,6 +7,8 @@ name here stays readable and patchable as ``kiro_crew.sandbox.<name>``.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import logging
 import os
@@ -28,7 +30,7 @@ from kiro_crew.sandbox_tiers import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -37,8 +39,10 @@ logger = logging.getLogger("kiro_crew.sandbox")
 
 # ── Backend: macOS sandbox-exec ──
 
-# kiro-cli >= 2.13 ships its own internal agent sandbox, toggled by the
-# "sandbox" key in this settings file. On macOS its in-process seatbelt init
+# kiro-cli >= 2.13 runs under its own internal agent sandbox, toggled by the
+# "sandbox" key in this settings file. The reader of that key is the ``aim sandbox``
+# launcher in front of the kiro-cli binary (``AmazonSettings.getSandboxStatus``),
+# which applies the sandbox before kiro-cli starts. On macOS that seatbelt init
 # cannot nest inside Kiro Crew's sandbox-exec wrap — the kernel returns EPERM
 # even under an (allow default) outer profile. Exactly one sandbox layer can be
 # active per spawn, so on macOS the layers are mutually exclusive:
@@ -46,6 +50,8 @@ logger = logging.getLogger("kiro_crew.sandbox")
 # kiro's internal sandbox OFF -> Kiro Crew's seatbelt ON (unchanged default)
 # (``~/.kiro/settings`` is the kiro-cli backend's own directory, distinct from
 # Kiro Crew's data home ``~/.kiro/crew``; the filename is the literal kiro-cli ships.)
+# Anchored at ``$HOME`` and never at ``KIRO_HOME``: the launcher resolves this file
+# under the user's home whatever ``KIRO_HOME`` says, so this is the copy it reads.
 _KIRO_INTERNAL_SETTINGS_PATH = "~/.kiro/settings/amazon-internal.json"
 _KIRO_INTERNAL_SANDBOX_KEY = "sandbox"
 
@@ -56,22 +62,47 @@ _kiro_delegation_warned = False
 # One warning per process for a settings file holding several JSON values.
 _kiro_settings_concat_warned = False
 
+# The characters the launcher's JSON tokenizer skips as blank: code points 1-32.
+_LAUNCHER_BLANKS = "".join(map(chr, range(1, 33)))
+
+
+def _unique_keys_object(pairs: "list[tuple[str, object]]") -> dict[str, object]:
+    """A JSON object's members, raising ``ValueError`` on a repeated key.
+
+    The switch's reader parses with a JSON library that refuses an object
+    repeating a key and then treats the switch as off. ``json`` would keep the
+    last value instead, so a file whose later ``sandbox`` member says ``true``
+    would delegate while kiro-cli runs with no sandbox of its own.
+    """
+    members: dict[str, object] = {}
+    for key, value in pairs:
+        if key in members:
+            raise ValueError(f"duplicate key {key!r}")
+        members[key] = value
+    return members
+
 
 def _first_json_value(text: str) -> object:
-    """The file's first JSON value, the way kiro-cli reads it.
+    """The file's first JSON value, the way kiro-cli's launcher reads it.
 
-    kiro-cli takes the first object of a file that holds several JSON values
+    The launcher takes the first object of a file that holds several JSON values
     one after another (seen on a host whose file read ``{"sandbox": true}``
     followed by two ``{"sandbox": false}`` lines: kiro-cli started its own
     sandbox). ``json.loads`` rejects such a file, which read the switch as off
     while kiro-cli had it on, so both sandboxes engaged and every spawn died on
     the nesting EPERM. Only a run of whole JSON values is accepted this way;
     anything else after the first value still raises ``ValueError``, so a
-    damaged file keeps resolving toward Kiro Crew's own sandbox.
+    damaged file keeps resolving toward Kiro Crew's own sandbox. A repeated key
+    in any object of the first value raises ``ValueError`` too, as it does for
+    the launcher (:func:`_unique_keys_object`).
     """
     global _kiro_settings_concat_warned
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_keys_object)
+    # Skip only what the launcher's tokenizer skips before the first value (code
+    # points 1-32). ``str.lstrip`` also drops Unicode spaces such as U+00A0, which
+    # the launcher refuses, and reading such a file as on would leave no sandbox.
+    first, end = decoder.raw_decode(text, len(text) - len(text.lstrip(_LAUNCHER_BLANKS)))
     decoder = json.JSONDecoder()
-    first, end = decoder.raw_decode(text, len(text) - len(text.lstrip()))
     rest = text[end:].lstrip()
     if not rest:
         return first
@@ -88,15 +119,30 @@ def _first_json_value(text: str) -> object:
     return first
 
 
+def _sandbox_value_is_on(value: object) -> bool:
+    """Whether the launcher reads this ``sandbox`` value as on.
+
+    The launcher calls ``optBoolean("sandbox", false)``: a JSON boolean is taken
+    as it is, a string equal to ``"true"`` or ``"false"`` ignoring case is
+    converted, and anything else (a number, ``null``, another word) is the
+    default, off. Only the two "on" forms are True here.
+    """
+    return value is True or (isinstance(value, str) and value.lower() == "true")
+
+
 def kiro_internal_sandbox_enabled() -> bool:
     """True when kiro-cli's own internal agent sandbox is enabled.
 
-    Reads the ``"sandbox"`` key from ``~/.kiro/settings/amazon-internal.json``
-    (kiro-cli >= 2.13). A file holding several JSON values is read by its
-    first, as kiro-cli reads it (:func:`_first_json_value`). Absent file,
-    missing key, or parse failure all return
-    False, which keeps Kiro Crew's own sandbox engaged — failure resolves
-    toward our audited isolation layer, never toward no isolation.
+    Reads the ``"sandbox"`` key from ``$HOME/.kiro/settings/amazon-internal.json``
+    (kiro-cli >= 2.13), the copy kiro-cli's launcher reads whatever ``KIRO_HOME``
+    says. A file holding several JSON values is read by its first, as the
+    launcher reads it (:func:`_first_json_value`). The value is read as the
+    launcher's ``optBoolean("sandbox", false)`` reads it: JSON ``true`` or the
+    string ``"true"`` in any letter case is on (:func:`_sandbox_value_is_on`).
+    Absent file, missing key, any other value, a repeated key, a top level that
+    is not an object, or parse failure all return False, which keeps Kiro Crew's
+    own sandbox engaged — failure resolves toward our audited isolation layer,
+    never toward no isolation.
 
     Deliberately uncached: it is one small-file read per spawn, and caching
     would make a settings flip require a gateway restart (mirrors the
@@ -116,7 +162,7 @@ def kiro_internal_sandbox_enabled() -> bool:
             # Valid-but-non-object JSON ([], "str", null, 123) must also
             # resolve toward Kiro Crew's own sandbox, not raise.
             return False
-        return bool(data.get(_KIRO_INTERNAL_SANDBOX_KEY, False))
+        return _sandbox_value_is_on(data.get(_KIRO_INTERNAL_SANDBOX_KEY))
     except (OSError, ValueError, RuntimeError):
         # OSError covers missing file / EACCES / PermissionError (sensitive
         # or symlinked target refused by hooks); ValueError covers JSON
@@ -245,6 +291,27 @@ def sandbox_init_remediation(layer: str, *, corroborated: bool) -> str:
     )
 
 
+#: The folder the gateway's own Connect helper is being spawned in, set only by
+#: :func:`connect_helper_spawn`; :func:`delegated_workspace_exposes_sealed_target` reads it.
+_CONNECT_HELPER_WORKSPACE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "kirocrew_connect_helper_workspace", default=None
+)
+
+
+@contextlib.contextmanager
+def connect_helper_spawn(work_dir: "str | os.PathLike[str]") -> "Iterator[None]":
+    """Mark the calling task's spawns as the Connect helper's, started in *work_dir*.
+
+    Scoped to the calling task, as ``contextvars`` are. What it changes:
+    :func:`delegated_workspace_exposes_sealed_target`.
+    """
+    token = _CONNECT_HELPER_WORKSPACE.set(os.fspath(work_dir))
+    try:
+        yield
+    finally:
+        _CONNECT_HELPER_WORKSPACE.reset(token)
+
+
 def delegated_workspace_exposes_sealed_target(
     work_dir: "str | os.PathLike[str] | None",
 ) -> str | None:
@@ -272,6 +339,18 @@ def delegated_workspace_exposes_sealed_target(
     paths. Where Kiro Crew's launcher does wrap the child every seal holds
     regardless of workspace, so this returns ``None`` and keeps ``$HOME``-rooted
     workspaces working there.
+
+    One exception, for the gateway's own Connect helper: inside
+    :func:`connect_helper_spawn`, a workspace that IS the folder it names (one of the
+    workspace's spellings equals it exactly) is not refused for the default home's
+    ``run/``. That folder is the one the gateway created for the helper under
+    ``run/connections-warm``, and it holds no launcher or run-marker; every other target
+    still applies. The pass is keyed on the caller because no agent code runs in the
+    gateway's own context, while a pass keyed on a path or a marker file would be
+    forgeable: a delegated shell can learn the live folder's name. The tasks the helper's
+    spawn creates (reader, stderr, exit-watch, cleanup) keep the value after the ``with``
+    exits; exact equality with that folder is what keeps this harmless, so it must never
+    become a containment check.
 
     Deliberately NOT conditioned on what the config currently CONTAINS. An agent
     does not need to swap a field it can create: given a writable path and no
@@ -386,6 +465,9 @@ def delegated_workspace_exposes_sealed_target(
         raw_work = os.fspath(work_dir)
         work_spellings = _spellings(raw_work)
         work_disk = _disk_spellings(raw_work)
+        helper = _CONNECT_HELPER_WORKSPACE.get()
+        if helper is not None and _norm(helper) in work_spellings:
+            targets = [target for target in targets if target != default_run]
     except Exception:
         return _reason((targets or install_targets)[0], "workspace path could not be resolved")
     # The install directory refuses only a workspace AT or INSIDE it. A workspace that

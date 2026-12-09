@@ -1,54 +1,67 @@
-"""Keep Kiro's Chromium off an edition's sign-in hosts, and sign a site in for one origin.
+"""Help Kiro's Chromium sign a site in when the site sends it to an edition's sign-in host.
 
-Some sites send the browser to a company sign-in service (the "sign-in host") that
-the agent cannot use itself. An edition that can sign a site in out of band has two
-OPTIONAL provider methods (:class:`~kiro_crew.platform.interfaces.BrowserCredentialProvider`,
-read with ``getattr``): ``sign_in_hosts()``, the hosts the browser must never reach,
-and ``sign_in_for_origin(target, origin, sign_in_url, *, site_cookies)``, which
-answers the cookies the SITE sets for that one origin once signed in. The public
-Default has neither, so nothing here runs there.
+Some sites send the browser to a company sign-in service (the "sign-in host"). An
+edition that can sign a site in out of band has two OPTIONAL provider methods
+(:class:`~kiro_crew.platform.interfaces.BrowserCredentialProvider`, read with
+``getattr``): ``sign_in_hosts()``, the hosts of that service, and
+``sign_in_for_origin(target, origin, sign_in_url, *, site_cookies)``, which answers the
+cookies the SITE sets for that one origin once signed in. The public Default has
+neither, so nothing here runs there.
 
-**When.** :func:`declared_hosts` is non-empty only for a provider with both methods
-and a valid host; the supervisor turns the guard on after each credential apply on
-Kiro's own Chromium with ``browser.credentials.enabled`` on, and off otherwise.
+**An assist, never a block.** The guard never refuses a request. When a tab's main
+frame goes to a sign-in host with a ``GET`` (a site's redirect, or a script that moved
+the page there), the request is held while the background signer is asked for the
+site the tab is leaving. When it signs, the held request is dropped and the page is
+opened again with the site's new cookies. When it cannot sign, for ANY reason, the
+held request goes on to the sign-in host, so the browser signs in there with its own
+session, which an edition's bulk ``cookies()`` seeds (as the browser did before the
+signer existed). Before that request goes on, and on a main-frame ``401``, the
+supervisor re-pulls the edition's cookies when their source changed, so a session the
+person renewed on this machine replaces an expired one in the browser.
 
-**Where.** ``Fetch.enable`` on the relay's own session of every agent tab (the one
-the relay adopts for focus emulation, ``CdpRelay._adopt_once``), for the tab's life:
-a site's token can run out at any time and the page then sends itself to sign in.
-Two kinds of pattern (:func:`patterns`): every ``Document`` response, to catch a 3xx
-whose ``Location`` is a sign-in host; and every request to a sign-in host, of any
-resource type. Both are failed, so the browser never sends a request to a sign-in
-host and the sign-in host never sets a cookie in it. Only a tab's main frame is
-signed; a frame is blocked only. A main-frame ``fetch`` or XHR to a sign-in host is
-blocked, and reported as ``page_request_blocked`` unless it signs (below).
+**A step at the sign-in service.** When the sign-in service then sends the tab, by its
+own server redirect, to another sign-in host, a provider with the OPTIONAL
+``sign_in_hop`` may answer that one step (:mod:`kiro_crew.browser_harness.sign_in_hop`,
+:meth:`SignInGuard._hop`): the tab is redirected to the callback it names, and the
+browser finishes the rest itself. Without it, or when it does not answer, the step
+goes on as the browser's own.
 
-**Which origin.** The origin of the URL whose response redirected (or, for a
-script that went to the sign-in host itself, the page the tab is on), never the
-sign-in URL. It must be ``https``, in BOTH ``domains()`` and
-``browser.credentials.domains``, not a sign-in host, and either the host the agent's
-own ``navigate`` asked for (:meth:`SignInGuard.begin`), a host that an HTTP redirect
-of that navigation's own requests led to from a listed host it may sign
-(:meth:`SignInGuard._follow_chain`), or a host already signed in this browser context
-(a renewal). Anything else is ``origin_not_requested``.
+**Which requests are held.** Only a tab's main-frame ``GET`` to a sign-in host. Every
+other request goes on at once: a frame's, a form the page posts there (the signer gets
+only a URL, so it could never send the form's body), the agent's own ``navigate`` to a
+sign-in host, a hop from a sign-in host's own page, any request while the person holds
+the tab, and any bounce of a host the signer was asked about in that browser context
+within :data:`RETRY_WINDOW_S` for the same tab and op, or for :data:`SIGNS_PER_WINDOW`
+tabs and ops (a site that bounces again goes to the browser's own sign-in, never to a
+loop of signs; the agent's next ``navigate`` of the site is asked again). A main-frame
+``fetch`` or XHR to a sign-in host goes
+on too, and may sign the origin it names (below).
 
-**A page's own request.** A main-frame ``fetch`` or XHR to a sign-in host is failed,
-and signs nothing unless the provider has the OPTIONAL third method
+**Which origin.** The site the tab is leaving: the host that answered with the
+redirect to the sign-in host, or for a script move the page the tab is on; never the
+sign-in URL. It must be ``https``, not a sign-in host, pass the caller's URL gate, the
+live sign-in switch and the governance ceiling. No domain list narrows it
+(``domains()`` and ``browser.credentials.domains`` scope only the bulk cookie pull).
+
+**A landing.** An ``ok`` answer may name ``landing``, the ``https`` URL a sign-in whose
+result is a one-time value in the URL ends on. The tab opens it instead of its page,
+only when its host is the origin's, one the tab's op asked for or the page the tab
+showed before it moved, not a sign-in host, and the caller's URL gate passes.
+
+**A page's own request.** A main-frame ``fetch`` or XHR to a sign-in host goes on, and
+signs nothing unless the provider has the OPTIONAL third method
 ``page_request_origin(sign_in_url) -> str | None``, which reads the origin that URL
-signs in (the API host a console calls). That origin is then signed for itself when
-it passes every check above plus the caller's URL gate, whichever page names it
-(:meth:`SignInGuard._sign_page_request`). The provider gets no sign-in URL for it
-(``""``, ``target.reason == "page_request"``): the page built that URL, so the
-provider starts its own sign-in at the origin.
+signs in (the API host a console calls). That origin is then signed for itself when it
+passes the checks above (:meth:`SignInGuard._sign_page_request`); the provider gets no
+sign-in URL for it (``""``, ``target.reason == "page_request"``).
 
-**Which cookies.** Each one the provider returns must name ``origin``'s host
-exactly (or no domain): it is written host-only (``url=origin``), ``secure``, as a
-session cookie, into that tab's browser context, then read back by name. A cookie
-for any other host is dropped (``cross_host`` when none is left), so a sign-in for
-one site never reaches another. After each op and each sign every cookie on a
-sign-in host is deleted (:meth:`SignInGuard.sweep`).
+**Which cookies.** Each one the provider returns must name ``origin``'s host exactly
+(or no domain): it is written host-only (``url=origin``), ``secure``, as a session
+cookie, into that tab's browser context, then read back by name. A cookie for any
+other host is dropped (``cross_host`` when none is left).
 
-**Values never leave.** The agent and the SEL row get the host, the outcome and a
-fixed reason code; never a URL, a cookie name or a value.
+**Values never leave the sign-in block.** The op's ``sign_in`` block and the SEL row get
+the host, the outcome and a fixed reason code; never a URL, a cookie name or a value.
 """
 
 from __future__ import annotations
@@ -57,13 +70,23 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote, urljoin, urlsplit
 
-from kiro_crew.browser_harness import credentials
-from kiro_crew.browser_harness.budgets import SIGN_IN_PROVIDER_S
+from kiro_crew.browser_harness import credentials, sign_in_guard_hop
+from kiro_crew.browser_harness.budgets import CREDENTIAL_WORST_S, SIGN_IN_PROVIDER_S
+from kiro_crew.browser_harness.sign_in_urls import (
+    _as_sent,
+    _header,
+    _join,
+    _set_cookie_pairs,
+    classify,
+    digest,
+    host_of,
+    origin_of,
+    patterns,
+)
 from kiro_crew.config.sections_browser import CREDENTIAL_DOMAIN_PATTERN
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -82,8 +105,6 @@ _PAGE_REQUEST_TYPES = frozenset({"Fetch", "XHR"})
 OUTCOME_SIGNED_IN = "signed_in"
 OUTCOME_NOT_SIGNED = "not_signed"
 OUTCOME_HELD = "held"
-#: A main-frame ``fetch``/XHR to a sign-in host: failed, never signed, only reported.
-PAGE_REQUEST_BLOCKED = "page_request_blocked"
 
 #: The codes a provider may answer; anything else reads as ``other``.
 PROVIDER_REASONS = frozenset(
@@ -97,45 +118,57 @@ PROVIDER_REASONS = frozenset(
     }
 )
 
-#: What the agent is told per reason. Generic: an edition names its own service
-#: in the provider's ``message``.
+#: What the agent is told per reason. Generic: an edition names its own service in
+#: the provider's ``message``. A sign that did not land always let the page go on to
+#: the sign-in host, so each note says what the browser then did.
 REASON_TEXT = {
     "not_signed_in": "ask the person to sign in again on this machine",
     "device_check_failed": "signing in again will not help; the person must fix the device check",
-    "signer_missing": "this machine cannot sign in to this site by itself",
-    "signer_timeout": "the sign-in timed out; try again later",
-    "refused": "this site cannot be signed in to automatically",
-    "other": "could not sign in automatically",
-    "origin_not_requested": "the page was sent to sign in for a site the agent did not open",
-    PAGE_REQUEST_BLOCKED: (
-        "the page's own request to sign in was blocked and is never signed, "
-        "so parts of the page may not load"
-    ),
-    "provider_timeout": "the sign-in timed out; try again later",
-    "provider_failed": "could not sign in automatically",
-    "provider_bad_shape": "could not sign in automatically",
-    "cross_host": "the sign-in answered for another site, so nothing was set",
-    "readback_missing": "the browser did not keep the sign-in",
-    "still_redirected": "the site asked to sign in again right after signing in",
+    "signer_missing": "this machine cannot sign in to this site by itself; the browser signs in",
+    "signer_timeout": "the sign-in timed out; the browser signs in by itself",
+    "refused": "the browser signs in to this site by itself",
+    "other": "the browser signs in to this site by itself",
+    "provider_timeout": "the sign-in timed out; the browser signs in by itself",
+    "provider_failed": "the browser signs in to this site by itself",
+    "provider_bad_shape": "the browser signs in to this site by itself",
+    "cross_host": "the sign-in answered for another site; the browser signs in by itself",
+    "readback_missing": "the browser did not keep the sign-in; it signs in by itself",
     "nav_failed": "signed in, but the page was not opened again; open it yourself",
     "moved_on": "signed in; the page was left where the last action took it",
     "resubmit": "signed in; the form was not sent, so send it again",
+    "reopen_cap": (
+        "signed in after the most re-opens one navigate makes, "
+        "so the page was not opened again; open it yourself"
+    ),
+    "rate_cap": "this page asked to sign in more often than allowed; the browser signs in by itself",
 }
-#: The ``origin_not_requested`` note for the one case opening the site cures: the host
-#: was neither asked for nor signed in this context.
-_OPEN_IT_NOTE = (
-    "the page was sent to sign in for a site the agent did not open; "
-    "open that site yourself, then this page again"
-)
+#: The reason of a new host that signed only after ``sign_in.REOPENS_MAX`` re-opens.
+REOPEN_CAP = "reopen_cap"
+#: The reason of the row a tab's sign-in step or page-request cap writes when it stops
+#: the provider answering (``sign_in_guard_hop.HOPS_MAX``, ``FETCHES_MAX``).
+RATE_CAP = "rate_cap"
 
-#: A host signed in a context this recently that bounces again is not re-signed.
-RENEW_WINDOW_S = 30.0
+#: After the signer was asked for a host in a browser context by one tab's op, signed
+#: or not, that host's bounces in the same op go on to the sign-in host for this long
+#: without asking it again: the browser's own session signs them, and a site that
+#: bounces right after a sign never loops through the signer.
+RETRY_WINDOW_S = 30.0
+#: The most tabs' ops the signer is asked for one host by in a browser context within
+#: :data:`RETRY_WINDOW_S`: an agent that opens a site again, or one sign-in host
+#: serving several sites in turn, is asked again, but never without bound.
+SIGNS_PER_WINDOW = 3
 #: The statuses a browser follows as a redirect: with a ``Location`` header, CDP's
 #: ``Fetch.requestPaused`` marks a redirect response by one of these.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+#: Hosts of one tab's redirect chain the guard keeps.
+_CHAIN_CAP = 16
 #: Outcomes kept per tab until an op reads them.
 _OUTCOME_CAP = 8
 _MESSAGE_CAP = 200
+#: The longest landing URL a provider may name: the ``navigate`` op's own URL cap
+#: (``ops._URL_MAX``). A longer one is refused whole, never cut (its one-time value
+#: would be lost). The same cap bounds the bounced page's URL the guard keeps.
+LANDING_MAX_CHARS = 4096
 _HOST = re.compile(CREDENTIAL_DOMAIN_PATTERN)
 
 
@@ -160,133 +193,6 @@ def declared_hosts(provider: Any) -> tuple[str, ...]:
     return tuple(sorted(out))
 
 
-def patterns(hosts: Sequence[str]) -> list[dict[str, str]]:
-    """The ``Fetch.enable`` patterns: every document response, every sign-in-host request."""
-    return [{"urlPattern": "*", "resourceType": "Document", "requestStage": "Response"}] + [
-        # Any scheme and port; ``classify`` keeps the exact host, so a longer name
-        # this wildcard also matches goes on.
-        {"urlPattern": f"*://{host}*", "requestStage": "Request"}
-        for host in hosts
-    ]
-
-
-def host_of(url: Any) -> str:
-    """*url*'s host, lowercase, one trailing dot dropped (``host.`` is ``host``)."""
-    try:
-        host = (urlsplit(url).hostname or "").lower() if isinstance(url, str) else ""
-    except ValueError:
-        return ""
-    return _bare(host)
-
-
-def _bare(host: str) -> str:
-    """*host* without one trailing dot: ``host.`` names the same host."""
-    return host[:-1] if host.endswith(".") else host
-
-
-def origin_of(url: Any) -> str:
-    """``https://host[:port]`` of an ``https`` *url*, else ``""``."""
-    try:
-        parts = urlsplit(url) if isinstance(url, str) else None
-        port = parts.port if parts is not None else None
-    except ValueError:
-        return ""
-    if parts is None or parts.scheme != "https" or not parts.hostname or "@" in parts.netloc:
-        return ""
-    host = parts.hostname.lower()
-    return f"https://{host}" + (f":{port}" if port and port != 443 else "")
-
-
-def classify(event: Mapping[str, Any], hosts: Sequence[str]) -> tuple[str, str]:
-    """``("continue" | "block" | "sign", sign_in_url)`` for one ``Fetch.requestPaused``."""
-    request = event.get("request") or {}
-    url = str(request.get("url") or "")
-    status = event.get("responseStatusCode")
-    if status is None:
-        if host_of(url) not in hosts:
-            return "continue", ""
-        return ("sign" if event.get("resourceType") == "Document" else "block"), url
-    if isinstance(status, int) and 300 <= status < 400:
-        location = _header(event, "location")
-        to = _join(url, location) if location else ""
-        if to and host_of(to) in hosts:
-            return "sign", to
-    return "continue", ""
-
-
-def _join(url: str, location: str) -> str:
-    """*location* resolved against *url*; ``""`` for one ``urljoin`` cannot parse."""
-    try:
-        return urljoin(url, location)
-    except ValueError:
-        return ""
-
-
-#: What a browser strips from both ends of a URL it parses (C0 controls and space),
-#: and what it removes from anywhere in it (tab and newlines).
-_URL_TRIM = "".join(map(chr, range(0x21)))
-_URL_DROP = str.maketrans("", "", "\t\n\r")
-
-
-def _as_sent(url: str) -> str:
-    """The URL a browser requests for *url* (the navigate's, or a resolved
-    ``Location``), to compare with the URL of a request it did send, which is compared
-    as it is and never rewritten; ``""`` when it does not parse or carries a user name.
-
-    Only what every browser does to such a URL is applied: both ends trimmed of
-    controls and space, tab and newlines removed, the fragment dropped, scheme and
-    host lowercase, a default port and an empty path dropped or made ``/``, an empty
-    ``?`` kept, and a control character, space or non-ASCII character in the path or
-    query percent-encoded as UTF-8. So the result is either the request the browser
-    sends, or a spelling it never sends (one it would rewrite in another way, such as
-    a bracket it encodes or a dot segment), which matches no request and fails closed.
-    Two requests the browser sent differently never compare equal."""
-    text = url.strip(_URL_TRIM).translate(_URL_DROP).split("#", 1)[0]
-    try:
-        parts = urlsplit(text)
-        port = parts.port
-        path = _encode_unsafe(parts.path or "/")
-        query = _encode_unsafe("?" + parts.query) if "?" in text else ""
-    except (ValueError, UnicodeError):
-        return ""
-    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower()
-    if not scheme or not host or "@" in parts.netloc:
-        return ""
-    if ":" in host:
-        host = f"[{host}]"
-    if port is not None and port != {"https": 443, "http": 80}.get(scheme):
-        host = f"{host}:{port}"
-    return f"{scheme}://{host}{path}{query}"
-
-
-def _encode_unsafe(part: str) -> str:
-    """*part* with each character no browser sends as it is (a control character, a
-    space, DEL, anything past ASCII) percent-encoded as UTF-8, and the rest kept."""
-    return "".join(ch if " " < ch < "\x7f" else quote(ch, safe="") for ch in part)
-
-
-def _header(event: Mapping[str, Any], name: str) -> str:
-    for item in event.get("responseHeaders") or []:
-        if isinstance(item, Mapping) and str(item.get("name", "")).lower() == name:
-            return str(item.get("value") or "")
-    return ""
-
-
-def _set_cookie_pairs(event: Mapping[str, Any]) -> list[dict[str, str]]:
-    """``name=value`` of each ``Set-Cookie`` on the paused response (CDP joins them by newline)."""
-    out = []
-    for item in event.get("responseHeaders") or []:
-        if not isinstance(item, Mapping) or str(item.get("name", "")).lower() != "set-cookie":
-            continue
-        for line in str(item.get("value") or "").split("\n"):
-            pair = line.split(";", 1)[0]
-            if "=" in pair:
-                name, value = pair.split("=", 1)
-                if name.strip():
-                    out.append({"name": name.strip(), "value": value.strip()})
-    return out
-
-
 def fence(raw: Any, origin: str) -> list[dict[str, Any]]:
     """The provider's cookies that name *origin*'s host exactly, as host-only CookieParams."""
     host = host_of(origin)
@@ -308,12 +214,47 @@ def fence(raw: Any, origin: str) -> list[dict[str, Any]]:
     return out
 
 
+def _request_header(request: Mapping[str, Any], name: str) -> str:
+    """A paused request's header *name* (any case), ``""`` when it has none."""
+    headers = request.get("headers")
+    if not isinstance(headers, Mapping):
+        return ""
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == name:
+            return str(value)
+    return ""
+
+
+def _final_document(event: Mapping[str, Any]) -> bool:
+    """A document answer that is not a redirect: the page the tab now shows."""
+    status = event.get("responseStatusCode")
+    return (
+        event.get("resourceType") == "Document"
+        and isinstance(status, int)
+        and not 300 <= status < 400
+    )
+
+
 async def _never_denied(_keys: list[str]) -> bool:
     return False
 
 
 #: A session whose ``Fetch.enable`` was sent but not answered: it may intercept.
 _UNKNOWN: tuple[str, ...] = ("",)
+
+
+@dataclass
+class _Signed:
+    """A sign that landed, and what the tab needs to open its page again."""
+
+    outcome: dict[str, Any]
+    page_url: str
+    method: str
+    shown: str
+    origin: str
+    landing: str
+    ops_at: int
+    during: bool
 
 
 @dataclass
@@ -334,18 +275,20 @@ class SignInGuard:
     #: Whether the person holds *target* (takeover); the supervisor wires the live hub.
     held: Callable[[str], bool] = lambda _target: False
     #: ``browser.credentials`` as it is NOW (the supervisor's reader), asked before the
-    #: provider and again before a write, so a switch turned off or a domain removed
-    #: since the last apply stops a sign.
+    #: provider and again before a write, so a switch turned off since the last apply
+    #: stops a sign.
     settings_of: Callable[[Any], credentials.CredentialSettings] | None = None
     #: Whether the ceiling denies browsing for any of these session keys.
     browse_denied: Callable[[list[str]], Awaitable[bool]] = field(default=_never_denied)
+    #: The supervisor's re-pull of the edition's cookies when their source changed
+    #: (``HarnessSupervisor.refresh_credentials_if_source_changed``), or ``None``.
+    refresh: Callable[[], Awaitable[Any]] | None = None
     #: Off while ``reconcile`` has unhooked it; a sign in flight then writes nothing.
     active: bool = True
     #: Bumped by every ``reconcile``: a sign that began under older settings is dropped.
     generation: int = 0
     #: The sign-in hosts each session's ``Fetch`` holds now, by session id (``None`` is
-    #: the browser target): what has really been sent, never what is wanted. A session
-    #: not here holds none.
+    #: the browser target): what has really been sent, never what is wanted.
     _fetch: dict[str | None, tuple[str, ...]] = field(default_factory=dict)
     #: Serializes every ``Fetch.enable`` / ``Fetch.disable`` this guard sends.
     _fetch_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -360,12 +303,6 @@ class SignInGuard:
     _requested: dict[str, set[str]] = field(default_factory=dict)
     #: Tabs an agent ``navigate`` runs on: that op opens the page again, not the guard.
     _navigating: set[str] = field(default_factory=set)
-    #: Tab -> the URL its running ``navigate`` asked for, as sent (:func:`_as_sent`):
-    #: where its redirect chain starts, and starts again for the op's re-open.
-    _navigate_url: dict[str, str] = field(default_factory=dict)
-    #: Tab -> the one URL, as sent, whose answer is the next of that navigation's
-    #: redirect chain (``_follow_chain``); none once the chain has ended.
-    _chain_next: dict[str, str] = field(default_factory=dict)
     #: The host a ``tabs new`` asked for, and its caller; the next adopted tab gets them.
     _expect_new: str = ""
     _expect_caller: str = ""
@@ -373,8 +310,7 @@ class SignInGuard:
     _expect_url: str = ""
     #: Tab -> the runtime session key of the last op's caller on it (governance's key).
     _callers: dict[str, str] = field(default_factory=dict)
-    #: Tab -> the URL gate of the last op's caller on it (``OpContext.url_allowed``): a
-    #: renewal signs and re-opens only a page that caller may open.
+    #: Tab -> the URL gate of the last op's caller on it (``OpContext.url_allowed``).
     _gates: dict[str, Callable[[str], bool]] = field(default_factory=dict)
     #: Tab -> origins of URLs its caller's gate passed (the op's request, the tab's page):
     #: a same-origin sign-in hop (``/login``) is that origin's, whatever its path.
@@ -382,22 +318,49 @@ class SignInGuard:
     #: Tab -> how many ops have started on it: a renewal re-opens only if none did since.
     _ops: dict[str, int] = field(default_factory=dict)
     _new_tabs: list[str] = field(default_factory=list)
-    _signed: dict[tuple[str, str], float] = field(default_factory=dict)
-    #: When a page's own request last asked the provider for each (context, host),
-    #: signed or not: a page that retries every few seconds asks at most once a window.
+    #: When the signer was last asked for each (context, host), signed or not.
+    _asked: dict[tuple[str, str], float] = field(default_factory=dict)
+    #: (context, host) -> when the signer was last asked for it by each (tab, op),
+    #: within :data:`RETRY_WINDOW_S`.
+    _asked_ops: dict[tuple[str, str], dict[tuple[str, int], float]] = field(default_factory=dict)
+    #: When a page's own request last asked the provider for each (context, host).
     _page_asked: dict[tuple[str, str], float] = field(default_factory=dict)
     _inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(default_factory=dict)
-    #: Tabs whose page the guard is re-opening: their landing is judged by the gate.
-    _reopening: set[str] = field(default_factory=set)
-    #: A page request's sign per (context, host): its own, so a navigate's sign never
-    #: joins it and one tab's cut never cancels another's. In ``_pending`` too.
+    #: A page request's sign per (context, host): its own, so a bounce's sign never
+    #: joins it and one tab's cut never cancels another's.
     _page_inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any]]] = field(
         default_factory=dict
     )
     #: Tabs waiting on each sign in ``_inflight``.
     _waiters: dict[tuple[str, str], list[str]] = field(default_factory=dict)
-    _pending: dict[str, set[asyncio.Task[None]]] = field(default_factory=dict)
+    _pending: dict[str, set[asyncio.Task[Any]]] = field(default_factory=dict)
+    #: Tab -> how many signs have started on it, and the event a waiter for the next
+    #: one holds (:meth:`next_sign`).
+    _signs_started: dict[str, int] = field(default_factory=dict)
+    _sign_started: dict[str, asyncio.Event] = field(default_factory=dict)
     _outcomes: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: Tab -> the host of the last main-frame document that answered without a redirect.
+    _shown_host: dict[str, str] = field(default_factory=dict)
+    #: Tab -> the URL its last main-frame redirect named (a :func:`digest` of it as the
+    #: browser sends it), the URL that answered with it (empty past
+    #: :data:`LANDING_MAX_CHARS`) and that request's method.
+    _redirected: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    #: Tab -> a :func:`digest` of the callback its last sign-in step was answered with
+    #: (:meth:`_hop`): that request is the provider's own answer, never a new step.
+    _hopped: dict[str, str] = field(default_factory=dict)
+    #: Tab -> the hosts whose main-frame redirects led here since the page it last showed
+    #: (at most :data:`_CHAIN_CAP`): a sign-in step's callback may return to one.
+    _chain: dict[str, list[str]] = field(default_factory=dict)
+    #: Tab -> when its sign-in steps were asked for, within :data:`RETRY_WINDOW_S`.
+    _hop_times: dict[str, list[float]] = field(default_factory=dict)
+    #: Tab -> when its page's own requests were answered on the page it shows, within
+    #: :data:`RETRY_WINDOW_S`; a page that lands starts it again.
+    _fetch_times: dict[str, list[float]] = field(default_factory=dict)
+    #: Tab -> when its page's own requests were answered on any page, within
+    #: :data:`RETRY_WINDOW_S`; a landing never starts it again.
+    _fetch_window: dict[str, list[float]] = field(default_factory=dict)
+    #: (tab, ``via``, host) -> when that cap last wrote its :data:`RATE_CAP` row.
+    _capped_at: dict[tuple[str, str, str], float] = field(default_factory=dict)
 
     # ── the relay's hooks ──
 
@@ -407,7 +370,6 @@ class SignInGuard:
         opener = self.relay.opener_of(target_id)
         if opener in self._callers:
             self.note_caller(target_id, self._callers[opener], self._gates.get(opener))
-            # Only origins the opener's own gate passed: a popup's same-origin login hop.
             self._gated.setdefault(target_id, set()).update(self._gated.get(opener, ()))
         # A ``tabs new`` tab has no opener; a popup never takes that op's host or chat.
         if self._expect_new and not opener:
@@ -416,16 +378,14 @@ class SignInGuard:
             self.note_caller(target_id, self._expect_caller, self._expect_gate)
             self._pass_gate(target_id, self._expect_url)
             self._expect_new = ""
-        # Nothing while the guard is being turned off; else the hosts it holds.
         await self._set_fetch(session_id, self.hosts if self.active or self._want else ())
 
     async def _set_fetch(self, session_id: str | None, hosts: tuple[str, ...]) -> None:
         """Make *session_id* hold *hosts* (``()``: none), unless it already does.
 
-        One transition at a time for the whole guard (an adoption's enable and a
-        reconcile's disable never interleave). Before an enable is sent the session
-        is marked unknown, so an enable that is cut or still unanswered is never
-        read as "holds nothing": the next run disables or re-enables it."""
+        One transition at a time for the whole guard. Before an enable is sent the
+        session is marked unknown, so an enable that is cut or still unanswered is
+        never read as "holds nothing": the next run disables or re-enables it."""
         async with self._fetch_lock:
             if self._fetch.get(session_id, ()) == hosts:
                 return
@@ -439,23 +399,17 @@ class SignInGuard:
                 self._fetch.pop(session_id, None)
 
     async def on_browser_paused(self, msg: dict[str, Any]) -> None:
-        """A request the browser-wide block paused: a target with no guarded session yet
-        (a popup before the relay adopts it, a worker, a cross-process frame). Only
-        sign-in-host patterns reach here; each is failed, none is signed."""
+        """A request the browser-wide pattern paused: a target with no guarded session
+        yet (a popup before the relay adopts it, a worker, a cross-process frame). Each
+        goes on as it is, none is signed."""
         event = msg.get("params") or {}
         request_id = event.get("requestId")
         if not isinstance(request_id, str):
             return
-        blocked = host_of((event.get("request") or {}).get("url")) in self.hosts
-        method = "Fetch.failRequest" if blocked else "Fetch.continueRequest"
-        params = {
-            "requestId": request_id,
-            **({"errorReason": "BlockedByClient"} if blocked else {}),
-        }
         try:
-            await self.relay.send(method, params)
+            await self.relay.send("Fetch.continueRequest", {"requestId": request_id})
         except Exception:  # noqa: BLE001 - a request whose target closed needs no answer
-            logger.debug("browser sign-in: browser-wide %s not answered", method, exc_info=True)
+            logger.debug("browser sign-in: browser-wide continue not answered", exc_info=True)
 
     async def on_event(self, target_id: str, session_id: str, msg: dict[str, Any]) -> None:
         if msg.get("method") != "Fetch.requestPaused":
@@ -464,48 +418,267 @@ class SignInGuard:
         request_id = event.get("requestId")
         if not isinstance(request_id, str):
             return
+        main = event.get("frameId") == target_id
+        if main and event.get("resourceType") == "Document":
+            # Remembered before any answer: the request a redirect leads to then knows
+            # which site it left.
+            self._note_document(target_id, event)
+            if event.get("responseStatusCode") == 401:
+                await self._renew_seeded()
         action, sign_in_url = classify(event, self.hosts)
-        await self._follow_chain(target_id, event)
-        if action == "continue" and self._off_gate_landing(target_id, event):
-            # A page the guard re-opened went on to one its caller may not open.
-            await self._answer(
-                session_id,
-                "Fetch.failRequest",
-                {"requestId": request_id, "errorReason": "BlockedByClient"},
-            )
-            return
-        if action == "continue":
-            await self._answer(session_id, "Fetch.continueRequest", {"requestId": request_id})
-            return
-        task = None
+        task: asyncio.Task[Any] | None = None
+        page_request = False
+        #: Set once the held bounce's request was answered, by whichever step did.
+        answered: list[bool] = []
+        if action == "block" and main and event.get("resourceType") in _PAGE_REQUEST_TYPES:
+            origin = self._fetch_origin(target_id, event)
+            if origin:
+                fetch = asyncio.ensure_future(
+                    self._answer_page(
+                        target_id, session_id, request_id, sign_in_url, origin, answered
+                    )
+                )
+                pending = self._pending.setdefault(target_id, set())
+                pending.add(fetch)
+                fetch.add_done_callback(pending.discard)
+                await asyncio.wait({fetch})
+                if answered:
+                    return
         if (
             action == "block"
-            and event.get("frameId") == target_id
+            and main
             and event.get("resourceType") in _PAGE_REQUEST_TYPES
             and callable(getattr(self.provider, PAGE_REQUEST_METHOD, None))
         ):
-            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url))
-        elif action == "sign" and event.get("frameId") == target_id:
+            during = target_id in self._navigating
+            task = asyncio.ensure_future(self._sign_page_request(target_id, sign_in_url, during))
+            page_request = True
+        elif action == "sign" and main and self._takes(target_id, event, sign_in_url):
             # Taken now, before any await: an op that starts meanwhile is a move.
-            bounce = (self._ops.get(target_id, 0), target_id in self._navigating)
+            ops_at, during = self._ops.get(target_id, 0), target_id in self._navigating
             task = asyncio.ensure_future(
-                self._sign(target_id, session_id, event, sign_in_url, bounce)
+                self._bounce(
+                    target_id, session_id, request_id, event, sign_in_url, ops_at, during, answered
+                )
             )
-        elif event.get("frameId") == target_id and event.get("resourceType") in ("Fetch", "XHR"):
-            self._note_page_request(target_id, host_of(sign_in_url))
-        if task is not None:
-            # Registered before the request is answered, so an op's ``settle`` that
-            # runs as soon as its navigation fails still sees this sign, and its
-            # ``end`` cuts it.
-            pending = self._pending.setdefault(target_id, set())
-            pending.add(task)
-            task.add_done_callback(pending.discard)
-        reason = "Aborted" if event.get("responseStatusCode") is not None else "BlockedByClient"
+        if task is None:
+            if action == "sign" and main:
+                step = asyncio.ensure_future(
+                    self._hop_or_go_on(
+                        target_id, session_id, request_id, event, sign_in_url, answered
+                    )
+                )
+                # Waited for by an op's ``settle`` and cut by its ``end``, but not a
+                # sign that re-opens the page: the browser goes on along its own chain.
+                pending = self._pending.setdefault(target_id, set())
+                pending.add(step)
+                step.add_done_callback(pending.discard)
+                await asyncio.wait({step})
+                if not answered:
+                    await self._continue(session_id, request_id)
+            else:
+                await self._continue(session_id, request_id)
+            return
+        self._register(target_id, task)
+        if page_request:
+            await self._continue(session_id, request_id)
+        await asyncio.wait({task})
+        if not page_request and not answered:
+            # Cut before it answered (``end`` or ``halt`` before its first step): the
+            # bounce goes on.
+            await self._continue(session_id, request_id)
+
+    async def _bounce(
+        self,
+        target_id: str,
+        session_id: str,
+        request_id: str,
+        event: Mapping[str, Any],
+        sign_in_url: str,
+        ops_at: int,
+        during: bool,
+        answered: list[bool],
+    ) -> None:
+        """Ask the signer for the held bounce's site, then answer the bounce: dropped
+        when it signed (the page is opened again), else sent on to the sign-in host.
+        A sign that is cut (``end``, ``halt``) or fails lets it go on too; each answer
+        is marked in *answered*, so :meth:`on_event` answers one this never reached."""
+        try:
+            signed = await self._sign(target_id, event, sign_in_url, ops_at, during)
+        except asyncio.CancelledError:
+            await self._continue(session_id, request_id)
+            answered.append(True)
+            raise
+        except Exception:  # noqa: BLE001 - the browser signs in by itself
+            logger.debug("browser sign-in: sign failed", exc_info=True)
+            signed = None
+        if signed is None:
+            await self._hop_or_go_on(
+                target_id, session_id, request_id, event, sign_in_url, answered
+            )
+            return
         await self._answer(
-            session_id, "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
+            session_id, "Fetch.failRequest", {"requestId": request_id, "errorReason": "Aborted"}
         )
-        if task is not None:
-            await task
+        answered.append(True)
+        await self._after_sign(target_id, session_id, signed)
+
+    async def _go_on(
+        self, session_id: str, request_id: str, answered: list[bool] | None = None
+    ) -> None:
+        """Send a bounce on to the sign-in host, after a fresh seeded session if the
+        edition's source changed; answered even when the re-pull is cut."""
+        try:
+            await self._renew_seeded()
+        finally:
+            await self._continue(session_id, request_id)
+            if answered is not None:
+                answered.append(True)
+
+    def _register(self, target_id: str, task: asyncio.Task[Any]) -> None:
+        """Registered before the request is answered, so an op's ``settle`` that runs
+        as soon as its navigation fails still sees this sign, and its ``end`` cuts it."""
+        pending = self._pending.setdefault(target_id, set())
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+        self._signs_started[target_id] = self._signs_started.get(target_id, 0) + 1
+        started = self._sign_started.pop(target_id, None)
+        if started is not None:
+            started.set()
+
+    def _takes(self, target_id: str, event: Mapping[str, Any], sign_in_url: str) -> bool:
+        """Whether this main-frame bounce to a sign-in host is held for the signer: a
+        redirect there, or the page's own ``GET`` there."""
+        method = str((event.get("request") or {}).get("method") or "GET").upper()
+        response = event.get("responseStatusCode") is not None
+        return (
+            self.active
+            # A form the page posts there: the signer could never send its body.
+            and (response or method == "GET")
+            # The agent's own navigate to the sign-in host itself.
+            and host_of(sign_in_url) not in self._requested.get(target_id, ())
+            # A hop from a sign-in host's own page: no signer signs a sign-in host.
+            and self._bounce_host(target_id, event) not in self.hosts
+            and not self._held(target_id)
+        )
+
+    def _hop_hosts(self, target_id: str, event: Mapping[str, Any]) -> tuple[str, ...]:
+        """:func:`sign_in_guard_hop.hop_hosts`."""
+        return sign_in_guard_hop.hop_hosts(self, target_id, event)
+
+    async def _hop_or_go_on(
+        self,
+        target_id: str,
+        session_id: str,
+        request_id: str,
+        event: Mapping[str, Any],
+        sign_in_url: str,
+        answered: list[bool],
+    ) -> None:
+        """:func:`sign_in_guard_hop.hop_or_go_on`."""
+        return await sign_in_guard_hop.hop_or_go_on(
+            self, target_id, session_id, request_id, event, sign_in_url, answered
+        )
+
+    async def _hop(
+        self,
+        target_id: str,
+        session_id: str,
+        request_id: str,
+        hop_url: str,
+        hosts: tuple[str, ...],
+        answered: list[bool],
+    ) -> None:
+        """:func:`sign_in_guard_hop.hop`."""
+        return await sign_in_guard_hop.hop(
+            self, target_id, session_id, request_id, hop_url, hosts, answered
+        )
+
+    def _fetch_origin(self, target_id: str, event: Mapping[str, Any]) -> str:
+        """:func:`sign_in_guard_hop.fetch_origin`."""
+        return sign_in_guard_hop.fetch_origin(self, target_id, event)
+
+    async def _answer_page(
+        self,
+        target_id: str,
+        session_id: str,
+        request_id: str,
+        url: str,
+        origin: str,
+        answered: list[bool],
+    ) -> None:
+        """:func:`sign_in_guard_hop.answer_page`."""
+        return await sign_in_guard_hop.answer_page(
+            self, target_id, session_id, request_id, url, origin, answered
+        )
+
+    def _callback_hosts(self, target_id: str) -> tuple[str, ...]:
+        """:func:`sign_in_guard_hop.callback_hosts`."""
+        return sign_in_guard_hop.callback_hosts(self, target_id)
+
+    async def _renew_seeded(self) -> None:
+        """Have the supervisor re-pull the edition's cookies if their source changed,
+        so a session renewed on this machine is in the browser before it signs in.
+        Bounded, and never raises."""
+        if self.refresh is None:
+            return
+        try:
+            await asyncio.wait_for(self.refresh(), CREDENTIAL_WORST_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the browser signs in with what it holds
+            logger.debug("browser sign-in: credential re-pull failed", exc_info=True)
+
+    async def _continue(self, session_id: str, request_id: str) -> None:
+        await self._answer(session_id, "Fetch.continueRequest", {"requestId": request_id})
+
+    def _note_document(self, target_id: str, event: Mapping[str, Any]) -> None:
+        """Remember what a main-frame document answer says about the tab's page: the
+        host of a page it shows, or the redirect it names and the URL that named it."""
+        request = event.get("request") or {}
+        url = str(request.get("url") or "")
+        status = event.get("responseStatusCode")
+        if status is None:
+            return
+        if _final_document(event):
+            self._shown_host[target_id] = host_of(url)
+            self._redirected.pop(target_id, None)
+            self._hopped.pop(target_id, None)
+            self._chain.pop(target_id, None)
+            self._fetch_times.pop(target_id, None)
+            return
+        location = _header(event, "location")
+        to = _join(url, location) if location and status in _REDIRECT_STATUSES else ""
+        if to:
+            kept = url if len(url) <= LANDING_MAX_CHARS else ""
+            method = str(request.get("method") or "GET").upper()
+            self._redirected[target_id] = (digest(_as_sent(to)), kept, method)
+            chain = self._chain.setdefault(target_id, [])
+            if host_of(url) and host_of(url) not in chain:
+                chain.append(host_of(url))
+                del chain[:-_CHAIN_CAP]
+        else:
+            self._redirected.pop(target_id, None)
+
+    def _followed(self, target_id: str, event: Mapping[str, Any]) -> tuple[str, str] | None:
+        """``(url, method)`` of the page this bounce leaves when that page answered with
+        a redirect (this answer itself, or the one this request follows), else ``None``."""
+        request = event.get("request") or {}
+        url = str(request.get("url") or "")
+        if event.get("responseStatusCode") is not None:
+            return url, str(request.get("method") or "GET").upper()
+        followed = self._redirected.get(target_id)
+        if followed is not None and followed[0] == digest(url):
+            return followed[1], followed[2]
+        return None
+
+    def _bounce_host(self, target_id: str, event: Mapping[str, Any]) -> str:
+        """The host of the page a bounce leaves: the host that answered with the
+        redirect, or for a script move the tab's last page."""
+        followed = self._followed(target_id, event)
+        if followed is not None:
+            return host_of(followed[0])
+        return self._shown_host.get(target_id, "")
 
     async def _answer(self, session_id: str, method: str, params: dict[str, Any]) -> None:
         try:
@@ -513,80 +686,20 @@ class SignInGuard:
         except Exception:  # noqa: BLE001 - a request whose tab closed needs no answer
             logger.debug("browser sign-in: %s not answered", method, exc_info=True)
 
-    async def _follow_chain(self, target_id: str, event: Mapping[str, Any]) -> None:
-        """While the agent's own ``navigate`` runs, a main-frame HTTP redirect in that
-        navigation's own chain, answered by a host the op may sign (the one it asked
-        for, or one an earlier redirect in it added), adds the host it leads to, when
-        both hosts are ``https`` and each passes :meth:`_allowed_now`: both domain
-        lists, never a sign-in host, the ceiling.
-
-        The chain is one request at a time: its first answer is the one to the URL the
-        op asked for, and each next one is the answer to the exact URL the last
-        redirect named, a ``GET`` compared as the browser sent it. Any other answer
-        (another URL, a ``POST``, an earlier page's own navigation) is not this
-        navigation's and adds nothing. The first answer of the chain that does not
-        extend it ends it for the rest of the op: a page that loads (and may then move
-        itself, even to the same URL), or a redirect from or to a host off the lists.
-        Only the op's own re-open of its URL (:meth:`restart_chain`) starts it again.
-        The bounce to a sign-in host leaves it as it is, since that answer is failed and
-        the navigation goes nowhere. A frame adds nothing. An added host is signed only
-        for itself, through every check a sign makes."""
-        requested = self._requested.get(target_id)
-        expected = self._chain_next.get(target_id)
-        if requested is None or not expected:
-            return
-        if event.get("frameId") != target_id or event.get("resourceType") != "Document":
-            return
-        status = event.get("responseStatusCode")
-        if status is None or classify(event, self.hosts)[0] == "sign":
-            return  # a request, or the bounce to sign-in: neither moves the navigation
-        request = event.get("request") or {}
-        url = str(request.get("url") or "")
-        if url != expected or str(request.get("method") or "GET").upper() != "GET":
-            return  # another navigation's answer, compared as the browser sent it
-        location = _header(event, "location")
-        to = _join(url, location) if location else ""
-        linked = (
-            isinstance(status, int)
-            and status in _REDIRECT_STATUSES
-            and host_of(url) in requested
-            and bool(origin_of(url) and origin_of(to))
-            and await self._allowed_now(target_id, host_of(url))
-            and await self._allowed_now(target_id, host_of(to))
-        )
-        current = self._requested.get(target_id) is requested
-        if not current or self._chain_next.get(target_id) != expected:
-            return  # the op, or the chain, that saw this answer has moved on
-        if linked:
-            requested.add(host_of(to))
-            self._chain_next[target_id] = _as_sent(to)
-        else:
-            self._chain_next.pop(target_id, None)
-
     # ── what an op sees ──
 
     def begin(self, target_id: str, requested_url: str) -> None:
         """An agent ``navigate`` to *requested_url* starts on *target_id*."""
         self._requested[target_id] = {host_of(requested_url)}
         self._navigating.add(target_id)
-        self._navigate_url[target_id] = _as_sent(requested_url)
-        self._chain_next.pop(target_id, None)
-        self.restart_chain(target_id)
         self._pass_gate(target_id, requested_url)
-
-    def restart_chain(self, target_id: str) -> None:
-        """The running ``navigate`` on *target_id* requests its URL (again, for the op's
-        re-open): that request's answer is the first of its redirect chain."""
-        asked = self._navigate_url.get(target_id)
-        if asked and target_id in self._navigating:
-            self._chain_next[target_id] = asked
 
     def _pass_gate(self, target_id: str, url: str) -> None:
         if self._gate_allows(target_id, url):
             self._gated.setdefault(target_id, set()).add(origin_of(url))
 
     def allow(self, target_id: str, requested_url: str) -> None:
-        """*requested_url*'s host may be signed on *target_id*; the guard re-opens it."""
+        """*requested_url* is the agent's own on *target_id* (a ``tabs new`` that reuses it)."""
         self._requested.setdefault(target_id, set()).add(host_of(requested_url))
         self._pass_gate(target_id, requested_url)
 
@@ -615,8 +728,7 @@ class SignInGuard:
             self._ops[target_id] = self._ops.get(target_id, 0) + 1
         if gate is not None:
             self._gates[target_id] = gate
-            # Passes are the old gate's: the new one judges again (a revoked site).
-            self._gated.pop(target_id, None)
+            self._gated.pop(target_id, None)  # the new gate judges again
         if caller_key:
             if self._callers.get(target_id, caller_key) != caller_key:
                 self._gated.pop(target_id, None)  # another caller's passes are not this one's
@@ -630,19 +742,38 @@ class SignInGuard:
 
     def end(self, target_id: str) -> None:
         """The op on *target_id* ended (or was cut by a takeover): its signs end with it,
-        so none re-opens a page the person has moved on from."""
+        so none re-opens a page the person has moved on from. A bounce a cut sign held
+        goes on to the sign-in host."""
         self._requested.pop(target_id, None)
         self._navigating.discard(target_id)
-        self._navigate_url.pop(target_id, None)
-        self._chain_next.pop(target_id, None)
+        self._signs_started.pop(target_id, None)
+        self._sign_started.pop(target_id, None)
         for task in self._pending.pop(target_id, set()):
             task.cancel()
 
-    async def settle(self, target_id: str) -> None:
-        """Wait (bounded) for a sign in flight on *target_id*'s tab."""
+    async def settle(self, target_id: str, timeout: float | None = None) -> None:
+        """Wait (bounded, and by *timeout* when shorter) for a sign in flight on
+        *target_id*'s tab."""
         tasks = set(self._pending.get(target_id, ()))
         if tasks:
-            await asyncio.wait(tasks, timeout=SIGN_IN_PROVIDER_S + 2)
+            bound = SIGN_IN_PROVIDER_S + 2
+            await asyncio.wait(tasks, timeout=bound if timeout is None else min(bound, timeout))
+
+    def signs_started(self, target_id: str) -> int:
+        """How many signs have started on *target_id*'s tab so far."""
+        return self._signs_started.get(target_id, 0)
+
+    async def next_sign(self, target_id: str, after: int, timeout: float) -> bool:
+        """Wait up to *timeout* for a sign to start on *target_id*'s tab once
+        :meth:`signs_started` passed *after*; whether one did."""
+        if self.signs_started(target_id) > after:
+            return True
+        started = self._sign_started.setdefault(target_id, asyncio.Event())
+        try:
+            await asyncio.wait_for(started.wait(), max(0.0, timeout))
+        except asyncio.TimeoutError:
+            pass
+        return self.signs_started(target_id) > after
 
     def take(self, target_id: str) -> list[dict[str, Any]]:
         """The outcomes on *target_id* since the last take."""
@@ -651,54 +782,53 @@ class SignInGuard:
     # ── signing ──
 
     async def _sign(
-        self,
-        target_id: str,
-        session_id: str,
-        event: Mapping[str, Any],
-        sign_in_url: str,
-        bounce: tuple[int, bool],
-    ) -> None:
+        self, target_id: str, event: Mapping[str, Any], sign_in_url: str, ops_at: int, during: bool
+    ) -> _Signed | None:
+        """Ask the signer for the site this bounce leaves; what the tab needs to open
+        its page again when it signed, else ``None`` (the bounce goes on)."""
         try:
             info = await self.relay.send("Target.getTargetInfo", {"targetId": target_id})
         except Exception:  # noqa: BLE001 - a tab already gone has nothing to sign
-            return
-        tab = info.get("targetInfo") or {}
-        # The relay's own name for the tab's context: ``""`` is the default one.
-        context = self.relay.context_of(target_id)
-        response = event.get("responseStatusCode") is not None
-        page_url = str((event.get("request") or {}).get("url") if response else tab.get("url"))
+            return None
+        shown = str((info.get("targetInfo") or {}).get("url") or "")
+        followed = self._followed(target_id, event)
+        page_url, method = followed if followed is not None else (shown, "GET")
+        # The redirect's own ``Set-Cookie``: dropped with it when the sign lands.
+        set_cookies = _set_cookie_pairs(event)
         origin = origin_of(page_url)
-        key = (context, host_of(origin))
-        ops_at_bounce, during = bounce
-        self._pass_gate(target_id, str(tab.get("url")))  # the page the tab shows
-        if not (
-            self._gate_allows(target_id, page_url)
-            or origin_of(page_url) in self._gated.get(target_id, ())
-        ):
-            # The caller may not open this page (an app's own sites): nothing is signed.
-            told = {
-                "outcome": OUTCOME_NOT_SIGNED,
-                "provider": credentials.provider_name(self.provider),
-                "host": host_of(origin) or "-",
-                "reason": "origin_not_requested",
-            }
-            _audit(told)
-            self._record(target_id, told)
-            return
+        host = host_of(origin)
+        context = self.relay.context_of(target_id)
+        key = (context, host)
+        self._pass_gate(target_id, shown)  # the page the tab shows
+        if not origin or not self._allowed(host) or self._recently_asked(key, target_id):
+            return None
+        gated = self._gate_allows(target_id, page_url) or origin in self._gated.get(target_id, ())
+        if not gated or not await self._allowed_now(target_id, host):
+            return None
         shared = self._inflight.get(key)
+        # Only the tab whose bounce started the sign opens its landing: a one-time
+        # value opened twice is refused by the site the second time.
+        starter = shared is None
         if shared is None:
             shared = asyncio.ensure_future(
-                self._audited(self._sign_once(target_id, key, origin, sign_in_url, event, page_url))
+                self._audited(
+                    self._sign_once(
+                        target_id, key, origin, page_url, sign_in_url, set_cookies, during
+                    )
+                )
             )
             self._inflight[key] = shared
         self._waiters.setdefault(key, []).append(target_id)
+        op = self._op_of(target_id)
         try:
             outcome = dict(await asyncio.shield(shared))
+            if not starter:
+                # A tab that joined the sign was asked too: its own next bounce in
+                # this op goes on, as the starter's does.
+                self._asked_ops.setdefault(key, {})[op] = self._asked.get(key, time.monotonic())
         except asyncio.CancelledError:
             if len(self._waiters[key]) == 1:
-                # The last tab waiting on it was cut (``end``, a stop): the sign writes
-                # nothing after that. Another tab still waiting keeps it going.
-                shared.cancel()
+                shared.cancel()  # the last tab waiting on it was cut: it writes nothing
             raise
         finally:
             self._waiters[key].remove(target_id)
@@ -706,66 +836,119 @@ class SignInGuard:
                 del self._waiters[key]
                 if self._inflight.get(key) is shared:
                     del self._inflight[key]
+        offered = str(outcome.pop("landing", "")) if starter else ""
+        outcome.pop("landing", None)
         # The shared sign is no tab's: each tab is held, or not, on its own.
-        if outcome["outcome"] == OUTCOME_HELD and not self._held(target_id):
+        if outcome["outcome"] == OUTCOME_SIGNED_IN and self._held(target_id):
+            outcome = {**outcome, "outcome": OUTCOME_HELD}
+        elif outcome["outcome"] == OUTCOME_HELD and not self._held(target_id):
             outcome = {**outcome, "outcome": OUTCOME_NOT_SIGNED, "reason": "other"}
-        # A second tab that bounced while the first one's sign ran shares its cookies,
-        # and is opened again the same way.
-        reopen = outcome["outcome"] == OUTCOME_SIGNED_IN and target_id not in self._navigating
-        if reopen and not await self._allowed_now(target_id, outcome["host"]):
-            # A tab that shared another tab's sign is judged against its own caller.
-            outcome = {**outcome, "outcome": OUTCOME_NOT_SIGNED, "reason": "origin_not_requested"}
-        elif reopen and self._held(target_id):
+        if outcome["outcome"] == OUTCOME_SIGNED_IN:
+            # The shared sign was judged for the tab that started it: this tab's own
+            # caller, URL gate and ceiling are read again before it is opened.
+            gated = self._gate_allows(target_id, page_url) or origin in self._gated.get(
+                target_id, ()
+            )
+            if not gated or not await self._allowed_now(target_id, host):
+                outcome = {**outcome, "outcome": OUTCOME_NOT_SIGNED, "reason": "other"}
+        if outcome["outcome"] != OUTCOME_SIGNED_IN:
+            self._record(target_id, outcome)
+            return None
+        landing = self._landing_for(target_id, origin, offered)
+        if landing is None and not outcome.get("count"):
+            # A landing this tab may not open, from a sign that wrote no cookie: it
+            # signed nothing this tab can use, so the bounce goes on.
+            self._record(target_id, {**outcome, "outcome": OUTCOME_NOT_SIGNED, "reason": "other"})
+            return None
+        return _Signed(outcome, page_url, method, shown, origin, landing or "", ops_at, during)
+
+    async def _after_sign(self, target_id: str, session_id: str, signed: _Signed) -> None:
+        """Open the tab's page again after a sign, or say why it was not."""
+        outcome = signed.outcome
+        if signed.during:
+            # The agent's navigate opens its page again (``sign_in.run_op``, bounded).
+            outcome["during_navigate"] = True
+            if signed.landing:
+                outcome["landing"] = signed.landing
+            self._record(target_id, outcome)
+            return
+        landing = signed.landing
+        withdrawn = bool(landing) and self._landing_for(target_id, signed.origin, landing) is None
+        if withdrawn:
+            landing = ""  # the caller's gate narrowed meanwhile: the page itself instead
+        if self._held(target_id):
             outcome["outcome"] = OUTCOME_HELD  # signed, but the person's page is left alone
-        elif reopen and self._ops.get(target_id, 0) != ops_at_bounce:
-            # An op ran on the tab while it was signed (a click, a navigate): its page
-            # stands. A page's own redirect or an error page the block left is no move.
-            outcome["reason"] = "moved_on"
-        elif reopen and str((event.get("request") or {}).get("method") or "GET") != "GET":
-            # A form post that bounced: a GET would drop what it sent. The cookies stand;
-            # the agent sends it again.
-            outcome["reason"] = "resubmit"
-        elif reopen and self.active:
+        elif self._ops.get(target_id, 0) != signed.ops_at:
+            outcome["reason"] = "moved_on"  # an op ran on the tab while it was signed
+        elif withdrawn and not outcome.get("count"):
+            outcome["reason"] = "nav_failed"  # a sign whose only result was that landing
+        elif signed.method != "GET" and not landing:
+            outcome["reason"] = "resubmit"  # a form post that bounced: a GET would drop it
+        elif self.active:
+            same_origin = signed.shown if origin_of(signed.shown) == signed.origin else ""
+            url = landing or next(
+                (
+                    u
+                    for u in (signed.page_url, same_origin)
+                    if u and self._gate_allows(target_id, u)
+                ),
+                "",
+            )
             try:
-                # The page itself when the caller's gate allows it; else the same-origin
-                # page the tab showed (a login hop's start), which now carries the cookies.
-                # Neither: ``nav_failed``, the page is the agent's to open.
-                shown = str(tab.get("url"))
-                url = next(
-                    (
-                        u
-                        for u in (page_url, shown if origin_of(shown) == origin else "")
-                        if u and self._gate_allows(target_id, u)
-                    ),
-                    "",
-                )
                 if not url:
                     raise LookupError("no page the caller may open")
-                self._reopening.add(target_id)
                 went = await self.relay.send("Page.navigate", {"url": url}, session_id)
                 if isinstance(went, Mapping) and went.get("errorText"):
                     raise RuntimeError("the page did not load")  # as ``ops.navigate_to``
             except Exception:  # noqa: BLE001 - the cookies stand; the page is the agent's
                 outcome["reason"] = "nav_failed"
-        if during:
-            outcome["during_navigate"] = True  # the op's navigate re-runs (``sign_in``)
         self._record(target_id, outcome)
 
-    async def _sign_page_request(self, target_id: str, sign_in_url: str) -> None:
+    def _op_of(self, target_id: str) -> tuple[str, int]:
+        return target_id, self._ops.get(target_id, 0)
+
+    def _recently_asked(self, key: tuple[str, str], target_id: str) -> bool:
+        """The signer was asked for *key* by *target_id*'s current op within the
+        window, or by :data:`SIGNS_PER_WINDOW` tabs' ops. A site that bounces again
+        in the same op (a second sign-in of its own after the first landed) goes on;
+        the agent's next ``navigate`` of it, or another tab, is asked again."""
+        now = time.monotonic()
+        seen = {
+            op: at for op, at in self._asked_ops.get(key, {}).items() if now - at < RETRY_WINDOW_S
+        }
+        self._asked_ops[key] = seen
+        return self._op_of(target_id) in seen or len(seen) >= SIGNS_PER_WINDOW
+
+    def _landing_for(self, target_id: str, origin: str, landing: str) -> str | None:
+        """The provider's *landing* when *target_id*'s caller may open it, ``""`` when
+        it named none, ``None`` when it may not: an ``https`` URL on *origin*'s own host,
+        a host the tab's op asked for, or the page the tab showed before it moved, never
+        a sign-in host, that the caller's URL gate passes."""
+        if not landing:
+            return ""
+        host = host_of(landing)
+        own = (
+            host == host_of(origin)
+            or host in self._requested.get(target_id, ())
+            or host == self._shown_host.get(target_id)
+        )
+        if (
+            own
+            and origin_of(landing)
+            and self._allowed(host)
+            and self._gate_allows(target_id, landing)
+        ):
+            return landing
+        return None
+
+    async def _sign_page_request(self, target_id: str, sign_in_url: str, during: bool) -> None:
         """A main-frame ``fetch`` or XHR of *target_id*'s page went to a sign-in host:
         sign in the origin the provider's ``page_request_origin`` reads from that URL.
 
-        Any page the caller's URL gate passes may name one. The named origin must be a
-        bare ``https://host``, not a sign-in host, in both domain lists, and pass the
-        caller's URL gate, the live settings and the ceiling. The page's URL is only
-        read for that name: the provider gets no sign-in URL (``""``) and starts its own
-        sign-in at the origin. The request stays failed and nothing is re-opened; the
-        page's own retry carries the cookie. A refused name is reported as
-        ``page_request_blocked``, as without the method; a host asked within the
-        window, or in flight, is neither asked again nor reported."""
-
-        def refused() -> None:
-            self._note_page_request(target_id, host_of(sign_in_url))
+        The named origin must be a bare ``https://host``, not a sign-in host, and pass
+        the caller's URL gate, the live settings and the ceiling. The provider gets no
+        sign-in URL (``""``) and starts its own sign-in at the origin. The request
+        itself has gone on. Each (context, host) is asked at most once a window."""
 
         try:
             named = getattr(self.provider, PAGE_REQUEST_METHOD)(sign_in_url)
@@ -774,24 +957,23 @@ class SignInGuard:
         host = host_of(named)
         origin = f"https://{host}"
         # A well-formed host name only: a backslash or other character a browser
-        # reads as a separator must never pass the domain lists by its suffix.
+        # reads as a separator must never name one host and sign another.
         valid = bool(_HOST.fullmatch(host)) and not host.replace(".", "").isdigit()
         if not valid or not isinstance(named, str) or named.rstrip("/") != origin:
-            return refused()
+            return
         try:
             info = await self.relay.send("Target.getTargetInfo", {"targetId": target_id})
         except Exception:  # noqa: BLE001 - a tab already gone has nothing to sign
             return
         page_url = str((info.get("targetInfo") or {}).get("url") or "")
-        context = self.relay.context_of(target_id)
-        key = (context, host)
+        key = (self.relay.context_of(target_id), host)
 
         def waiting() -> bool:
-            """Asked or signed within the window, or in flight now."""
+            """Asked within the window, or in flight now."""
             last = max(
-                self._signed.get(key, -RENEW_WINDOW_S), self._page_asked.get(key, -RENEW_WINDOW_S)
+                self._asked.get(key, -RETRY_WINDOW_S), self._page_asked.get(key, -RETRY_WINDOW_S)
             )
-            return time.monotonic() - last < RENEW_WINDOW_S or key in self._page_inflight
+            return time.monotonic() - last < RETRY_WINDOW_S or key in self._page_inflight
 
         if waiting():
             return
@@ -802,10 +984,8 @@ class SignInGuard:
             or not self._gate_allows(target_id, origin + "/")
             or not await self._allowed_now(target_id, host)
         ):
-            return refused()
-        # Read again after the awaits: another request for this host may have been
-        # asked, and finished, while this one waited.
-        if waiting():
+            return
+        if waiting():  # read again after the awaits
             return
         shared = asyncio.ensure_future(
             self._audited(self._sign_named(target_id, key, origin, page_url))
@@ -816,13 +996,14 @@ class SignInGuard:
         finally:
             if self._page_inflight.get(key) is shared:
                 del self._page_inflight[key]
+        if during and outcome["outcome"] == OUTCOME_SIGNED_IN:
+            outcome = {**outcome, "during_navigate": True}  # the op's navigate re-runs
         self._record(target_id, outcome)
 
     async def _sign_named(
         self, target_id: str, key: tuple[str, str], origin: str, page_url: str
     ) -> dict[str, Any]:
-        """The provider's work for a page request's *key*: the checks again after the
-        provider's wait, then the same fenced write as any sign."""
+        """The provider's work for a page request's *key*, then the same fenced write."""
         context, host = key
         self._page_asked[key] = time.monotonic()
         told = {
@@ -832,29 +1013,24 @@ class SignInGuard:
             "via": REASON_PAGE_REQUEST,
         }
         generation = self.generation
-        cookies, reason, message = await self._ask(
-            target_id, context, origin, "", {}, why=REASON_PAGE_REQUEST
+        cookies, _landing, reason, message = await self._ask(
+            context, origin, "", REASON_PAGE_REQUEST
         )
         if reason is not None:
             return {**told, "reason": reason, **({"message": message} if message else {})}
-        # The awaited read first, then the flags it could have raced with.
-        allowed = await self._allowed_now(target_id, host)
-        if (
-            not allowed
-            or not self.active
-            or generation != self.generation
-            or self._held(target_id)
-            # The tab's caller, and its URL gate, may have changed meanwhile.
-            or not self._gate_allows(target_id, page_url)
-            or not self._gate_allows(target_id, origin + "/")
-        ):
-            return {**told, "reason": "origin_not_requested"}
-        if not cookies:
+
+        def gated() -> bool:
+            return self._gate_allows(target_id, page_url) and self._gate_allows(
+                target_id, origin + "/"
+            )
+
+        may = await self._still_may(target_id, host, generation, gated)
+        if self._held(target_id):  # asked after the last await: a takeover during it counts
+            return {**told, "outcome": OUTCOME_HELD, "reason": None}
+        if not may or not cookies:
             return {**told, "reason": "other"}
         if not await self._write(context, cookies, host):
             return {**told, "reason": "readback_missing"}
-        self._signed[key] = time.monotonic()
-        await self.sweep()
         return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
 
     @staticmethod
@@ -864,72 +1040,77 @@ class SignInGuard:
         _audit(outcome)
         return outcome
 
-    def _live_waiter(self, key: tuple[str, str], first: str) -> str | None:
-        """A tab still waiting on the sign for *key* that the person does not hold."""
-        return next((t for t in self._waiters.get(key, [first]) if not self._held(t)), None)
-
     async def _authorizer(
-        self, key: tuple[str, str], first: str, origin: str, page_url: str
-    ) -> tuple[str | None, bool]:
-        """``(tab, any_unheld)``: a waiting tab the person does not hold whose own
-        caller may sign *origin* now (governance, settings, URL gate), else ``None``."""
-        for tab in list(self._waiters.get(key, [first])):
+        self, key: tuple[str, str], host: str, origin: str, page_url: str, generation: int
+    ) -> str | None:
+        """A tab still waiting on the sign for *key*, not held, whose own caller may sign
+        *origin* now (URL gate, switch, ceiling), else ``None``."""
+        for tab in list(self._waiters.get(key, [])):
             if self._held(tab):
                 continue
-            gated = self._gate_allows(tab, page_url) or origin in self._gated.get(tab, ())
-            if gated and await self._allowed_now(tab, key[1]) and not self._held(tab):
-                return tab, True
-        # Asked after the awaits above: a takeover during them counts.
-        return None, self._live_waiter(key, first) is not None
+
+            def gated(tab: str = tab) -> bool:
+                return self._gate_allows(tab, page_url) or origin in self._gated.get(tab, ())
+
+            if await self._still_may(tab, host, generation, gated) and not self._held(tab):
+                if tab in self._waiters.get(key, []):
+                    return tab
+        return None
+
+    async def _still_may(
+        self, target_id: str, host: str, generation: int, gated: Callable[[], bool]
+    ) -> bool:
+        """After the provider's wait: the switch, the ceiling, the caller's URL gate
+        (*gated*) and a newer apply win over its answer. The awaited read first, then
+        the flags it could have raced with."""
+        allowed = await self._allowed_now(target_id, host)
+        return allowed and self.active and generation == self.generation and gated()
 
     async def _sign_once(
         self,
         target_id: str,
         key: tuple[str, str],
         origin: str,
-        sign_in_url: str,
-        event: Mapping[str, Any],
         page_url: str,
+        sign_in_url: str,
+        set_cookies: list[dict[str, str]],
+        during: bool,
     ) -> dict[str, Any]:
-        """The provider's work for *key*, shared by every tab waiting on it; authorised
-        on behalf of a waiting tab the person does not hold."""
+        """The provider's work for *key*, shared by every tab waiting on it."""
         context, host = key
-        name = credentials.provider_name(self.provider)
-        told = {"outcome": OUTCOME_NOT_SIGNED, "provider": name, "host": host or "-"}
-        # Held is asked after every await: a takeover can land during any of them.
-        who, unheld = await self._authorizer(key, target_id, origin, page_url)
-        if not unheld:
-            return {**told, "outcome": OUTCOME_HELD, "reason": None}
-        if who is None or not self.active:
-            return {**told, "reason": "origin_not_requested"}
-        if not (
-            host in self._requested.get(target_id, ())
-            or host in self._requested.get(who, ())
-            or (context, host) in self._signed
-        ):
-            return {**told, "reason": "origin_not_requested", "message": _OPEN_IT_NOTE}
-        signed_at = self._signed.get((context, host))
-        if signed_at is not None and time.monotonic() - signed_at < RENEW_WINDOW_S:
-            return {**told, "reason": "still_redirected"}
+        told = {
+            "outcome": OUTCOME_NOT_SIGNED,
+            "provider": credentials.provider_name(self.provider),
+            "host": host or "-",
+        }
         generation = self.generation
-        cookies, reason, message = await self._ask(target_id, context, origin, sign_in_url, event)
-        if reason is not None:
-            return {**told, "reason": reason, **({"message": message} if message else {})}
-        # Asked again after the provider's wait: a takeover, the switch turned off, or
-        # a domain removed meanwhile wins over the answer. The awaited read first,
-        # then the flags it could have raced with.
-        who, unheld = await self._authorizer(key, target_id, origin, page_url)
-        if not unheld:
-            return {**told, "outcome": OUTCOME_HELD, "reason": None}
-        if who is None or not self.active or generation != self.generation:
-            return {**told, "reason": "origin_not_requested"}
-        if not cookies:
-            return {**told, "reason": "other"}
-        if not await self._write(context, cookies, host):
-            return {**told, "reason": "readback_missing"}
-        self._signed[(context, host)] = time.monotonic()
-        await self.sweep()
-        return {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
+        try:
+            cookies, landing, reason, message = await self._ask(
+                context, origin, sign_in_url, "navigate" if during else "renew", set_cookies
+            )
+            if reason is not None:
+                return {**told, "reason": reason, **({"message": message} if message else {})}
+
+            # Authorised for a tab still waiting on it, by that tab's own caller: the
+            # tab that started the sign may have been cut meanwhile.
+            who = await self._authorizer(key, host, origin, page_url, generation)
+            # Asked after the last await, so a takeover during it counts: a sign every
+            # waiting tab's person holds writes nothing.
+            waiting = self._waiters.get(key, [])
+            if waiting and all(self._held(t) for t in waiting):
+                return {**told, "outcome": OUTCOME_HELD, "reason": None}
+            if who is None:
+                return {**told, "reason": "other"}
+            if not cookies and not landing:
+                return {**told, "reason": "other"}
+            if cookies and not await self._write(context, cookies, host):
+                return {**told, "reason": "readback_missing"}
+        finally:
+            self._asked[key] = time.monotonic()
+            self._asked_ops.setdefault(key, {})[self._op_of(target_id)] = self._asked[key]
+        done = {**told, "outcome": OUTCOME_SIGNED_IN, "reason": None, "count": len(cookies)}
+        # Judged per tab in ``_sign``; never audited, never told.
+        return {**done, "landing": landing} if landing else done
 
     def _gate_allows(self, target_id: str, url: str) -> bool:
         """The tab caller's URL gate on *url*; no gate recorded is the op route's own."""
@@ -950,51 +1131,23 @@ class SignInGuard:
             target_id = self.relay.opener_of(target_id)
         return False
 
-    def _off_gate_landing(self, target_id: str, event: Mapping[str, Any]) -> bool:
-        """While a page the guard re-opened loads: is this main-frame document one its
-        caller's URL gate refuses? The re-open ends at the first final answer."""
-        if target_id not in self._reopening or event.get("frameId") != target_id:
-            return False
-        if event.get("resourceType") != "Document" or event.get("responseStatusCode") is None:
-            return False
-        status = event.get("responseStatusCode")
-        if not (isinstance(status, int) and 300 <= status < 400):
-            self._reopening.discard(target_id)
-        url = str((event.get("request") or {}).get("url") or "")
-        if self._gate_allows(target_id, url):
-            return False
-        self._reopening.discard(target_id)
-        return True
-
-    def _sign_in_cookie(self, domain: str) -> bool:
-        """A cookie on a sign-in host, or a domain cookie one would be sent that no
-        listed site owns (a parent domain outside both domain lists)."""
-        host = _bare(credentials.cookie_host(domain))
-        if host in self.hosts:
-            return True
-        listed = credentials.domain_allowed(host, self.declared) and credentials.domain_allowed(
-            host, self.allowed
-        )
-        dotted = domain.strip().startswith(".")  # host-only: never sent to a subdomain
-        return dotted and not listed and credentials._covers_any(_bare(domain.strip()), self.hosts)
-
     def _allowed(self, host: str) -> bool:
-        """May *host* be signed at all: not a sign-in host, in both domain lists."""
-        return (
-            bool(host)
-            and host not in self.hosts
-            and credentials.domain_allowed(host, self.declared)
-            and credentials.domain_allowed(host, self.allowed)
-        )
+        """May *host* be signed at all: a host, and not a sign-in host."""
+        return bool(host) and host not in self.hosts
 
     async def _allowed_now(self, target_id: str, host: str) -> bool:
-        """:meth:`_allowed`, against the settings as they are now when a reader is wired,
+        """:meth:`_allowed`, while the sign-in switch is on now when a reader is wired,
         and only while the governance ceiling allows browsing (the gateway's and the
         owning chat's): a sign runs outside any op's own gate."""
+        return self._allowed(host) and await self._may_act(target_id)
+
+    async def _may_act(self, target_id: str) -> bool:
+        """A chat owns *target_id*, the ceiling allows browsing for it and the gateway,
+        and the sign-in switch is on now when a reader is wired."""
         if target_id not in self._callers:
             return False  # no chat to judge it for: nothing is signed on its behalf
         keys = ["", self._callers[target_id]]
-        if not self._allowed(host) or await self.browse_denied(keys):
+        if await self.browse_denied(keys):
             return False
         if self.settings_of is None:
             return True
@@ -1002,23 +1155,20 @@ class SignInGuard:
             now = await asyncio.to_thread(self.settings_of, self.provider)
         except Exception:  # noqa: BLE001 - settings that cannot be read allow nothing
             return False
-        return now.enabled and credentials.domain_allowed(host, now.domains)
+        return bool(now.enabled)
 
     async def _ask(
         self,
-        target_id: str,
         context: str,
         origin: str,
         sign_in_url: str,
-        event: Mapping[str, Any],
-        why: str = "",
-    ) -> tuple[list[dict[str, Any]], str | None, str | None]:
-        """The provider's answer, fenced: ``(cookies, reason, message)``."""
-        site_cookies = tuple(
-            await self._jar_pairs(context, host_of(origin)) + _set_cookie_pairs(event)
-        )
-        reason = why or ("navigate" if target_id in self._requested else "renew")
-        target = credentials.Target("kiro_chromium", self.headless, reason)
+        why: str,
+        set_cookies: list[dict[str, str]] | None = None,
+    ) -> tuple[list[dict[str, Any]], str, str | None, str | None]:
+        """The provider's answer, fenced: ``(cookies, landing, reason, message)``. The
+        provider gets the site's own cookies: the context's jar plus *set_cookies*."""
+        site_cookies = tuple(await self._jar_pairs(context, host_of(origin)) + (set_cookies or []))
+        target = credentials.Target("kiro_chromium", self.headless, why)
         method = getattr(self.provider, SIGN_METHOD)
         try:
             answer = await asyncio.wait_for(
@@ -1026,12 +1176,12 @@ class SignInGuard:
                 SIGN_IN_PROVIDER_S,
             )
         except asyncio.TimeoutError:
-            return [], "provider_timeout", None
+            return [], "", "provider_timeout", None
         except Exception as exc:  # noqa: BLE001 - its text could carry a secret; reduced to a code
             logger.warning("browser sign-in: provider failed (%s)", type(exc).__name__)
-            return [], "provider_failed", None
+            return [], "", "provider_failed", None
         if not isinstance(answer, Mapping) or not isinstance(answer.get("ok"), bool):
-            return [], "provider_bad_shape", None
+            return [], "", "provider_bad_shape", None
         if not answer["ok"]:
             code = answer.get("reason")
             message = answer.get("message")
@@ -1042,7 +1192,12 @@ class SignInGuard:
                 text = (
                     "".join(ch for ch in clean if ch.isprintable()).strip()[:_MESSAGE_CAP] or None
                 )
-            return [], (code if code in PROVIDER_REASONS else "other"), text
+            return [], "", (code if code in PROVIDER_REASONS else "other"), text
+        landing = answer.get("landing")
+        if landing is not None and not (
+            isinstance(landing, str) and origin_of(landing) and len(landing) <= LANDING_MAX_CHARS
+        ):
+            return [], "", "provider_bad_shape", None
         raw = answer.get("cookies")
         kept = fence(raw, origin)
         if raw and not kept:
@@ -1053,8 +1208,8 @@ class SignInGuard:
                 and str(c.get("domain")).strip().lower() != host_of(origin)
                 for c in raw
             )
-            return [], ("cross_host" if elsewhere else "provider_bad_shape"), None
-        return kept, None, None
+            return [], "", ("cross_host" if elsewhere else "provider_bad_shape"), None
+        return kept, landing or "", None, None
 
     async def _jar_pairs(self, context: str, host: str) -> list[dict[str, str]]:
         scope = {"browserContextId": context} if context else {}
@@ -1090,64 +1245,10 @@ class SignInGuard:
         }
         return all((c["name"], c["path"], c["value"]) in held for c in cookies)
 
-    def _note_page_request(self, target_id: str, host: str) -> None:
-        """Tell the next op a page's own request to *host* was blocked; once per host,
-        since such a page retries every few seconds."""
-        if any(
-            o.get("reason") == PAGE_REQUEST_BLOCKED and o.get("host") == host
-            for o in self._outcomes.get(target_id, ())
-        ):
-            return
-        self._record(
-            target_id,
-            {
-                "outcome": OUTCOME_NOT_SIGNED,
-                "provider": credentials.provider_name(self.provider),
-                "host": host,
-                "reason": PAGE_REQUEST_BLOCKED,
-            },
-        )
-
     def _record(self, target_id: str, outcome: dict[str, Any]) -> None:
         held = self._outcomes.setdefault(target_id, [])
         held.append(outcome)
         del held[:-_OUTCOME_CAP]
-
-    # ── clean-up ──
-
-    async def sweep(self) -> int:
-        """Delete every cookie on a sign-in host, in every context the relay knows."""
-        removed = 0
-        for context in ("", *self.relay.session_context_ids()):
-            scope = {"browserContextId": context} if context else {}
-            try:
-                got = await self.relay.send("Storage.getCookies", scope)
-            except Exception:  # noqa: BLE001 - best effort; the next op sweeps again
-                continue
-            gone = [
-                {
-                    "name": c["name"],
-                    "value": "",
-                    # A host-only cookie (no leading dot) is named by its URL: a
-                    # ``domain`` would address a domain cookie instead.
-                    **(
-                        {"domain": c["domain"]}
-                        if c["domain"].startswith(".")
-                        else {"url": f"https://{c['domain']}"}
-                    ),
-                    "path": c.get("path") or "/",
-                    # A ``__Host-`` / ``__Secure-`` cookie is only replaced by a secure one.
-                    "secure": c.get("secure") is True,
-                    "expires": 1,
-                }
-                for c in got.get("cookies") or []
-                if isinstance(c, Mapping)
-                and isinstance(c.get("name"), str)
-                and isinstance(c.get("domain"), str)
-                and self._sign_in_cookie(c["domain"])
-            ]
-            removed += len(await credentials._set_cookies(self.relay, gone, context))
-        return removed
 
 
 async def _keys_browse_denied(keys: list[str]) -> bool:
@@ -1179,6 +1280,7 @@ def prepare(
     settings: credentials.CredentialSettings,
     choice: Any,
     settings_of: Callable[[Any], credentials.CredentialSettings] | None = None,
+    refresh: Callable[[], Awaitable[Any]] | None = None,
 ) -> SignInGuard | None:
     """The guard for *relay*, with what it should do set but nothing sent yet.
 
@@ -1196,6 +1298,8 @@ def prepare(
         guard.held, guard.browse_denied = _tab_held, _keys_browse_denied
     guard.generation += 1
     guard.provider, guard.settings_of, guard.allowed = provider, settings_of, settings.domains
+    if refresh is not None:
+        guard.refresh = refresh
     guard._want, guard.settled = hosts, False
     # On only once every session holds the hosts; off at once (signs stop).
     guard.active = bool(hosts) and guard.active
@@ -1224,7 +1328,7 @@ async def converge(guard: SignInGuard) -> bool:
             )
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - no domains: nothing is signed, all still blocked
+        except Exception:  # noqa: BLE001 - no domains: every host is unlisted
             guard.declared = ()
     sessions: list[str | None] = [None, *relay.adopted_sessions().values()]
     for gone in [s for s in guard._fetch if s not in sessions]:
@@ -1289,14 +1393,13 @@ async def halt(guard: SignInGuard | None, relay: Any) -> SignInGuard | None:
 
 
 def told(outcomes: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The op result's ``sign_in`` block: the last outcome, with the agent's text. A
-    sign outranks a blocked page request reported for the same op."""
+    """The op result's ``sign_in`` block: the last outcome, with the agent's text."""
     if not outcomes:
         return None
-    signs = [o for o in outcomes if o.get("reason") != PAGE_REQUEST_BLOCKED]
-    last = dict((signs or outcomes)[-1])
+    last = dict(outcomes[-1])
     last.pop("count", None)
     last.pop("during_navigate", None)
+    last.pop("landing", None)  # a URL: the block names hosts only
     reason = last.get("reason")
     if reason:
         last["note"] = last.pop("message", None) or REASON_TEXT.get(reason, REASON_TEXT["other"])
@@ -1334,6 +1437,7 @@ __all__ = [
     "OUTCOME_SIGNED_IN",
     "PAGE_REQUEST_METHOD",
     "PROVIDER_REASONS",
+    "RATE_CAP",
     "REASON_TEXT",
     "SIGN_METHOD",
     "SignInGuard",

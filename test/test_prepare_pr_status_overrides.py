@@ -20,7 +20,6 @@ from prepare_pr_status_helpers import (
 )
 from skill_script_helpers import load_skill_script
 
-# ---------------------------------------------------------------------------
 # Accepted human-override records.
 #
 # `ai-review-human-override.yml` records a repository writer's SHA-scoped
@@ -32,7 +31,6 @@ from skill_script_helpers import load_skill_script
 # a MODEL ran, and the override record is independent proof a HUMAN adjudicated
 # this head. A consumer that reads only the first reads an accepted override
 # as an unreviewed head.
-# ---------------------------------------------------------------------------
 
 _OVERRIDE_SOURCE = "5768692900"
 

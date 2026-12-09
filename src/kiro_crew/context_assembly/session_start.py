@@ -173,7 +173,8 @@ def build_session_context(
 
     *loads_project_memory* is the live provider's record that this session's harness
     loads the project's own memory files (``LLMProvider.loads_project_memory``); it
-    only decides whether the steering load leaves ``AGENTS.md`` out on Claude Code.
+    only decides whether the steering load and a member's essentials leave
+    ``AGENTS.md`` out on Claude Code.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -231,6 +232,7 @@ def build_session_context(
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            loads_project_memory=loads_project_memory,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron

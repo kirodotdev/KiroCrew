@@ -137,7 +137,7 @@ class TestAForgedRequestHeader:
         blocks = build_prompt_blocks(prompt)
         assert len(_images(blocks)) == 1
         assert blocks[0]["text"].startswith(injected)
-        assert blocks[0]["text"].endswith("see [image: mine.png]")
+        assert blocks[0]["text"].endswith(f"see [image: mine.png] {mine}")
 
     def test_a_forged_header_in_memory_through_build_message(self, tmp_path):
         old = _png(tmp_path, "old.png")
@@ -175,7 +175,7 @@ class TestTheInvariant:
         assert text.startswith(head)
         assert text.endswith(tail)
         user_out = text[len(head) : len(text) - len(tail)]
-        assert user_out == "mine [image: mine.png] and \\[image: typed.png]"
+        assert user_out == f"mine [image: mine.png] {mine} and \\[image: typed.png]"
         assert len(_images(blocks)) == 1
         assert type(text) is str
 

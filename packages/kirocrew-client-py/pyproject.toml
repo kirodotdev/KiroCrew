@@ -4,14 +4,38 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kirocrew-client"
-version = "0.2.0"
-description = "KiroCrew Client — async Python client for the KiroCrew Gateway"
-requires-python = ">=3.9"
-dependencies = ["aiohttp>=3.9"]
+# 1.0 is the Crew API version the Crew API client was generated from; aN marks a
+# preview with no compatibility promise.
+version = "1.0.0a0"
+description = "Python clients for a Kiro Crew gateway: the Crew API (preview) and the App Kit client"
+requires-python = ">=3.10"
+dependencies = [
+    "aiohttp>=3.9",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "typing-extensions>=4.7",
+]
+classifiers = ["Development Status :: 3 - Alpha", "Typing :: Typed"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "hypothesis>=6.0", "aiohttp"]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23", "hypothesis>=6.0", "aiohttp", "mypy>=1.10"]
+
+[tool.setuptools.packages.find]
+include = ["kirocrew_client*"]
+
+[tool.setuptools.package-data]
+kirocrew_client = ["py.typed"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.10"
+plugins = ["pydantic.mypy"]
+
+# The spec lets OwnerApproval narrow a field of Approval; the generated classes
+# express that as an override mypy does not accept.
+[[tool.mypy.overrides]]
+module = "kirocrew_client._generated.models"
+disable_error_code = ["assignment"]

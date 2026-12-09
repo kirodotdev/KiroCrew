@@ -1,7 +1,7 @@
 /**
- * Capture page: a Bot's Sessions list with the switches that keep Bot sessions in
- * the person's Sessions list (the all-Bots switch and this Bot's own).
- * `?global=1` turns the all-Bots switch on, `?own=1` this Bot's.
+ * Capture page: a Bot's Sessions list with this Bot's own switch that keeps its
+ * sessions in the person's Sessions list.
+ * `?global=1` turns the all-Bots setting (Settings only) on, `?own=1` this Bot's.
  * The components are the real ones; the API reads are fixtures (no gateway).
  * `?phone=1` fills the viewport instead of a 380px card.
  * `?theme=light` for the light palette, `?lang=zh-CN` for Chinese.

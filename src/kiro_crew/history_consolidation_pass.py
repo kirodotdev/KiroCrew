@@ -761,7 +761,7 @@ async def _consolidate(
             keys.append(
                 '"history_entry": A concise paragraph (2-5 sentences) summarizing '
                 "what happened. Use local time [YYYY-MM-DD HH:MM]. Focus on "
-                "decisions, outcomes, facts. Use user's real name if known. "
+                "decisions, outcomes, facts. "
                 "If nothing worth remembering happened (no decision, outcome or "
                 'fact), return an empty string "" and never a placeholder such as '
                 '"No substantive conversation occurred". A scheduled or automated '
@@ -929,6 +929,9 @@ async def _consolidate(
         # agree. Only enforce changes the prompt; off and shadow ask today's text.
         from kiro_crew import memory_tier_policy as _tier_policy
 
+        # Local, so the facade serves no constant its owners do not define.
+        from kiro_crew.constants import MAX_SHORT_STRING
+
         tier_mode = _tier_policy.configured_mode() if include_history else _tier_policy.MODE_OFF
         if include_history:
             keys.append(
@@ -948,6 +951,8 @@ async def _consolidate(
                 "drops the whole lesson. OMIT it when unsure and for anything that "
                 "applies everywhere -- a scoped lesson is withheld outside its "
                 "repository. "
+                f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
+                "a longer lesson is refused whole, never shortened, so state it briefly. "
                 "Empty [] if no corrections. Skip general preferences. "
                 f"Max {_MAX_LESSONS_PER_CONSOLIDATION} items. "
                 "IMPORTANT: Only extract lessons that the user did NOT explicitly ask "
@@ -962,12 +967,14 @@ async def _consolidate(
         # whole session is judged as a unit. It is therefore intentionally
         # absent from this consolidation prompt's keys.
 
+        from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
         prompt_parts = [
             "You are a memory consolidation agent. Process this conversation "
             f"and return a JSON object with these keys:\n\n{numbered}",
+            f"\n\n## The Person\n{PERSON_FACTS_RULE}",
         ]
         if has_vector:
             prompt_parts.append(f"\n\n## Current Semantic Memory\n{semantic_json}")
@@ -1055,7 +1062,10 @@ async def _consolidate(
         # to the V1 (_write_structured_memory / _save_lessons) and V2
         # (apply_consolidation) write paths -- so a misfiled lesson gets the
         # lessons path's dedup and checks instead of a duplicate semantic row.
+        # A new name fact no user turn of the span holds is dropped for both paths.
         result = _reroute_lesson_semantic_keys(result, self._logger)
+        held = frozenset(semantic_snapshot) if has_vector else frozenset()
+        result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
 
         # Kind routing's enforce labels: one label call on the fenced items,
         # before the writes and before the write-boundary check below, so a
@@ -1064,11 +1074,42 @@ async def _consolidate(
 
         if vector_store is not None and routing_mode == _kinds.MODE_ENFORCE:
             label_kw = {"memory_store": store_name} if member_memory else {}
-            result = await _kinds.label_enforce_kinds(
-                result,
-                _withhold_unseen_deletes(result, semantic_visible, None)[0],
-                lambda prompt: self._call_llm(prompt, session_key=key, **label_kw),
-            )
+            unsent: list[_ConsolidationNotDispatched] = []
+
+            async def _label_call(prompt: str) -> object:
+                try:
+                    return await self._call_llm(prompt, session_key=key, **label_kw)
+                except _ConsolidationNotDispatched as exc:
+                    unsent.append(exc)
+                    raise
+
+            try:
+                result = await _kinds.label_enforce_kinds(
+                    result,
+                    _withhold_unseen_deletes(result, semantic_visible, None)[0],
+                    _label_call,
+                )
+            except _kinds.KindLabelUnavailable as exc:
+                # Writing unlabelled items would store every status as a fact.
+                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                    # That charge would abandon the span and every other item with it.
+                    self._logger.warning(
+                        "Consolidation for %s writes the span without its routed items: %s",
+                        key,
+                        exc,
+                    )
+                    result = _kinds.without_routed(result)
+                else:
+                    self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
+                    if not include_history:
+                        return _CONSOLIDATION_EMPTY
+                    if unsent:
+                        # Nothing was billed: back off as the main call does, uncharged.
+                        await self._note_environment_failure(key, str(unsent[0]))
+                        return None
+                    if not await self._note_failed_attempt(key, attempted, str(exc), lease):
+                        return _CONSOLIDATION_REFUSED
+                    return None
 
         # The lesson quotes: under the tier policy's enforce the answer's quotes are
         # checked and scored here, before the write-boundary check below, as the
@@ -1393,7 +1434,7 @@ async def _consolidate(
 
             def _record_origin() -> None:
                 with self._publication_hold_checked(key, commit_state) as publication:
-                    if record_origin_gate(origin_store, origin, session_key=key):
+                    if record_origin_gate(origin_store, origin):
                         publication.mark_committed()
 
             await _run_in_memory_background_pool(_record_origin)

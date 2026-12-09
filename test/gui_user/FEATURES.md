@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 260 | 42 | 158 | 12 | 25 | 23 |
+| **All features** | 255 | 42 | 157 | 11 | 22 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 15 | 3 | 5 | 1 | 5 | 1 |
+| Apps & App Store (`apps`) | 10 | 3 | 4 | 0 | 2 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
@@ -62,7 +62,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 153 · P3 60. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -242,7 +242,6 @@ Priorities: P0 10 · P1 37 · P2 153 · P3 60. Deduped from 387 raw records.
 | P0 | `apps-discover` | As a user, I want to browse the App Store storefront, open an app's detail page and enable it, so that the app appears in my sidebar and I can extend the dashboard. | `/apps` | apps-installed | smoke | 4 |
 | P1 | `app-command-bar-launch` | As a keyboard user, I want to press Cmd/Ctrl+K, type a command, and jump to an app or setting, so that I navigate without leaving the keyboard. | `/chat` | rich | smoke | 3 |
 | P1 | `apps-library` | As a user, I want installed apps as launchpad tiles with rail pinning and disabled apps in their own section below, so that I can launch and organise apps. | `/apps/library` | apps-installed | smoke | 3 |
-| P2 | `app-file-explorer-browse` | As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard. | `/file-explorer` | rich | nightly | 4 |
 | P2 | `app-workflows-validate-run` | As an orchestrator, I want to validate a dynamic-workflow script and run it, so that I watch phases and agent events stream without arbitrary Python executing. | `/workflows` | apps-installed | nightly | 5 |
 | P2 | `apps-detail` | As a user, I want one app's manifest, config, permissions and uninstall in one page, so that I can audit and manage it. | `/apps/library` | apps-installed | nightly | 3 |
 | P2 | `apps-installed-app-page` | As a user, I want an app's own UI served inside the dashboard and builtin apps to claim their own top-level routes, so that I use them without leaving. | `/apps` | apps-installed | nightly | 2 |
@@ -408,7 +407,7 @@ Priorities: P0 10 · P1 37 · P2 153 · P3 60. Deduped from 387 raw records.
 | P2 | `settings-security-docs-section` | As an operator, I want to open Settings > Security > Docs, so that I can find links to the security documentation. | `/settings/security/docs` | minimal | nightly | 2 |
 | P2 | `settings-security-governance-section` | As a governed user, I want to see the active governance policy and its scopes (access, io, channels, modes), so that I know which controls an admin has set. | `/settings/security/governance` | minimal | nightly | 2 |
 | P2 | `settings-security-layers-section` | As an operator, I want to read the enforced security layers list, so that I understand what protections apply. | `/settings/security/layers` | minimal | nightly | 2 |
-| P2 | `settings-security-mobile-login-link` | As a user, I want to generate a one-time mobile login link from Settings > Security, so that I can sign in on my phone. | `/settings/security/approval` | minimal | nightly | 3 |
+| P2 | `settings-security-mobile-login-link` | As a user, I want to generate a one-time mobile login link from the left rail's Connect your phone dialog, so that I can sign in on my phone. | `/settings/security/approval` | minimal | nightly | 3 |
 | P2 | `settings-security-rules-custom-deny` | As an operator, I want to add a regex to Your custom denies in Settings > Security > Rules and remove it again, so that the PreToolUse gate blocks commands I choose. | `/settings/security/rules` | minimal | nightly | 5 |
 | P2 | `settings-security-tailnet` | As an operator, I want to expose the dashboard over my tailnet, so that I can reach it from other devices. | `/settings/security/tailnet` | minimal | nightly | 3 |
 | P2 | `settings-security-trusted-apps-toggle` | As an operator, I want to decide whether third-party apps run their own code without asking, so that I balance convenience against safety. | `/settings/security/apps` | apps-installed | nightly | 3 |
@@ -436,7 +435,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | Tier | Id | Feature | Title | Why |
 |---|---|---|---|---|
 | native-only | `chat-browser-panel` | browser-panel | Live browser card in the chat | The frames come from a real browser the gateway drives; on the fake-ACP, no-network target the card never leaves its empty state, so only the Settings > Browser surface is web-renderable here. |
-| native-only | `app-crew-companion-reminders` | apps | Crew Companion: set break interval and add a reminder | Requires the Electron desktop app and its companion process; the target has no Electron. Degradable to web-only only for the offline landing state and cached Memories. |
 | native-only | `settings-channels-imessage-configure` | channels | Configure iMessage channel (enable, allowed handles, service, DB path) | Requires the macOS Messages database; form rendering is degradable to web-only but the channel cannot start on Linux. |
 | native-only | `standalone-crash-report-notice` | notifications | Crash report notice | Driven by Electron IPC (crash-reports:get/reveal) and the OS file manager; the target has no Electron shell, so the banner never appears and there is no web-only degradation. |
 | native-only | `computer-use-live-view-pip` | computer-use | Live view PiP mirrors screenshots the agent already read | Depends on a macOS/Windows accessibility capture and a model that invokes computer_get_state; neither exists on the Linux fake-ACP target. |
@@ -457,9 +455,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | needs-secret | `artifacts-remote` | artifacts | Remote artifacts | Browsing requires a live provider account and network; no fixture stands in for it. |
 | needs-secret | `app-auto-improvement-run` | apps | Auto-Improvement: connect a GitHub repo, calibrate ruler, view findings | Primary flow depends on an authenticated gh CLI and a real GitHub repo to clone, measure, and draft PRs against; the empty setup panel alone could be checked nightly but is not the primary flow. |
 | needs-secret | `app-aws-control-drive` | apps | AWS Control: view account health and browse the S3 cloud drive | Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials. |
-| needs-secret | `app-code-review-sage-review-pr` | apps | Code Review Sage: add a repo and review a pull request | Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub. |
-| needs-secret | `app-issue-radar-connect-triage` | apps | Issue Radar: connect a repository and triage issues | Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them. |
-| needs-secret | `app-ops-mission-control-board` | apps | Ops Mission Control: configure a provider and work an incident on the board | Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider. |
 | needs-secret | `chat-channel-mirroring` | channels | Channel mirroring | Linking requires a real messaging-provider token to list channel targets; the menu shell alone renders without one. |
 | needs-secret | `settings-channel-connect-slack` | channels | Connect Slack in the Slack channel panel | Requires real bot tokens; form rendering is nightly-testable. |
 | needs-secret | `settings-channels-feishu-wecom-configure` | channels | Configure Feishu / WeCom channels | Requires real platform app credentials to verify a connection. |

@@ -26,6 +26,8 @@ import { useNavigate } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import ErrorNotice from './ErrorNotice'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog, escapeFromOpenMenu } from './chat-input/escapeOwners'
 import { AppApiProvider } from '../app-sdk'
 import { importAppBundle } from './appBundleImport'
 import { i18nT } from '../i18n/t'
@@ -169,9 +171,30 @@ export default function SessionControlHost({
     [bundlePath, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
   )
 
-  // Close on outside click / Escape, matching the sibling pill popovers. Not
-  // while its Crew is hidden behind a remote one (components/overlayRoot): closing
-  // discards the draft, and those keys belong to the Crew in front.
+  // Close on Escape through the page-wide Escape stack (#25202), ranked with
+  // the sibling pill popovers (menu): the popover is the surface the user
+  // opened last, so one press closes only it, not also a flyout, a panel or a
+  // card under it. The stack stands the layer down while its Crew is hidden
+  // behind a remote one (components/overlayRoot): closing discards the draft,
+  // and those keys belong to the Crew in front.
+  useEscapeLayer(!!anchorRect, e => {
+    // A press from inside another dialog in front (a Modal the control
+    // opened) is that dialog's.
+    if (escapeFromAnotherDialog(e, popRef.current)) return 'yield'
+    // An open menu or listbox (the control's own) answers its Escape off the stack.
+    if (escapeFromOpenMenu(e)) return 'yield'
+    // An IME user presses Escape to cancel a composition candidate, not to
+    // dismiss the dialog — and closing here unmounts the control, discarding
+    // an unsaved draft with nothing to restore it. The latch owns that
+    // distinction (and the stopPropagation/preventDefault split that goes
+    // with declining a key), so a declined Escape must simply not close.
+    if (!imeLatch.claimKey(e)) return 'yield'
+    onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
+  // Close on outside click, matching the sibling pill popovers. Not while its
+  // Crew is hidden behind a remote one, for the same reason as Escape.
   const crewHidden = useLocalCrewHidden()
   useEffect(() => {
     if (crewHidden) return
@@ -183,23 +206,9 @@ export default function SessionControlHost({
       if (target?.closest?.('[data-session-control-chip]')) return
       if (popRef.current && !popRef.current.contains(e.target as Node)) onClose()
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      // An IME user presses Escape to cancel a composition candidate, not to
-      // dismiss the dialog — and closing here unmounts the control, discarding
-      // an unsaved draft with nothing to restore it. The latch owns that
-      // distinction (and the stopPropagation/preventDefault split that goes
-      // with declining a key), so a declined Escape must simply not close.
-      if (!imeLatch.claimKey(e)) return
-      onClose()
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [onClose, imeLatch, crewHidden])
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [onClose, crewHidden])
 
   const subscribeFn = useCallback((event: string, cb: (data: unknown) => void) => {
     const handler = (e: Event) => cb((e as CustomEvent).detail)
@@ -251,8 +260,9 @@ export default function SessionControlHost({
         // (`useKeyboardShortcuts.ts:763`, "Digits keep firing in inputs"), and a
         // slot switch unmounts this host — so Ctrl/Alt+digit while typing in a
         // control would switch chats and discard an unsaved draft with nothing to
-        // restore it. Isolate every key here EXCEPT Escape, which must still
-        // reach the document listener above that closes the popover.
+        // restore it. Isolate every key here EXCEPT Escape: the stack layer
+        // above answers it on document capture first, and an Escape it
+        // declined (IME, another dialog) must still reach its owner.
         //
         // This sits on the dialog rather than on the window handler because the
         // control's own key handlers are React descendants and therefore already

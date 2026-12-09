@@ -51,6 +51,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import reserve_new_generation
 from kiro_crew.messaging.dispatch import (
@@ -199,9 +200,10 @@ class WeixinDispatcher:
             attachments_dropped=len(inbound.attachments or ()),
             attachment_names=attachment_names(inbound.attachments or []),
         )
-        # Weixin dispatches inline on its long-lived poll task. A task-done lease
-        # would therefore stay held until disconnect and defer every later update;
-        # this scope releases exactly when this one callback returns.
+        # The transport's receive() awaits this inline on its caller's task, which
+        # may be long-lived. A task-done lease could therefore stay held until
+        # disconnect and defer every later update; this scope releases exactly
+        # when this one callback returns.
         async with hold_inbound_callback(
             self.sessions,
             channel_type="weixin",
@@ -471,6 +473,7 @@ class WeixinDispatcher:
             sessions=self.sessions,
             ctx_builder=self.ctx_builder,
         )
+        self._conv.record_turn_end(user_id, time.time())
 
     async def _uploads_restricted(self, session_key: str) -> bool:
         """True when this session must not ship local file bytes to Weixin.
@@ -732,7 +735,7 @@ class WeixinDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(user_id)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(
@@ -775,7 +778,7 @@ class WeixinDispatcher:
                 logger.debug("weixin: manual /compact declined — %s compacts itself", unsupported)
                 await self._say(user_id, compact_unsupported_reply_zh(unsupported))
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(

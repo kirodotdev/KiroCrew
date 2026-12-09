@@ -41,6 +41,9 @@ vi.mock('../api/client', async () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL } from '../api/apiError'
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 import { probe, status } from './KiroPrerequisiteGateTestUtils'
 
 describe('KiroPrerequisiteGate agent choice', () => {
@@ -279,6 +282,36 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(await screen.findByText('Dashboard loaded')).toBeInTheDocument()
     // The usage reading named the old harness's login (#36156): dropped with the switch.
     expect(queryClient.getQueryData(['kiro-usage'])).toBeUndefined()
+  })
+
+  // The gate is drawn before the app, and a new tab opens the gate again, so its
+  // notices say the way forward without an in-app link (as main.tsx mounts it:
+  // outside InAppLinksProvider).
+  it.each([
+    ['config_unreadable', unreadable, "config.json can't be read, so nothing was saved. Fix the file, then try again."],
+    // No control on the gate opens the app without the save, so the line names no place.
+    ['file_pending_review', pendingReview, 'This settings file was changed outside Kiro Crew, so nothing was saved.'],
+  ] as const)('a %s refusal of Use <agent> says why, with no link the gate would cover', async (_code, refusal, sentence) => {
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status())
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe(), probe({ id: 'codex', policy_id: 'codex' })],
+    })
+    vi.mocked(api.patchConfig).mockRejectedValue(refusal())
+    renderWithProviders(
+      <KiroPrerequisiteGate><div>Dashboard loaded</div></KiroPrerequisiteGate>,
+      { outsideApp: true },
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Use Claude Code/ }))
+    const notice = await screen.findByTestId('other-agent-switch-error')
+    expect(notice).toHaveTextContent(sentence)
+    expect(notice).not.toHaveTextContent('Could not save the agent choice')
+    expect(notice).not.toHaveTextContent('Settings → Security')
+    expect(within(notice).queryByRole('link', { name: /Open the note in Notifications|Review the change/ })).toBeNull()
+    expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
+    // The Use button stays the retry.
+    expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
   })
 
   it('keeps a failed switch in the row of the agent it was attempted for, naming the save as what failed', async () => {
@@ -854,6 +887,31 @@ describe('KiroPrerequisiteGate agent choice', () => {
     const selectedRow = screen.getByRole('radio', { name: 'OpenAI Codex' }).closest('label')
     expect(within(selectedRow!).getByText("Host can't sandbox")).toBeInTheDocument()
     expect(within(selectedRow!).queryByText('Sandbox turned off')).not.toBeInTheDocument()
+  })
+
+  it('says an agent native Windows cannot run does not run there, and names the way forward', async () => {
+    // The probe row's `platform` cause: no host check or wait can change the
+    // answer, so neither "right now" nor `kirocrew doctor` is offered.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      platform: 'Windows',
+      sandbox_backend_available: false,
+      unsandboxed_exec_permitted: true,
+      sandbox_blocked_backends: ['goose'],
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'goose', policy_id: 'goose', sandbox_refusal: 'platform' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'goose' }))
+    expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
+    const detail = screen.getByTestId('other-agent-detail')
+    expect(within(detail).getByText(
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, so goose does not run here. Choose an agent here that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+    )).toBeInTheDocument()
+    expect(detail).not.toHaveTextContent('right now')
+    expect(detail).not.toHaveTextContent('kirocrew doctor')
   })
 
   it('lets a non-enforced agent start on a backend-less host that permits unsandboxed exec', async () => {

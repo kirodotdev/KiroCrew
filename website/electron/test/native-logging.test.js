@@ -22,6 +22,7 @@ const {
   MAX_REDACT_BYTES,
   REDACT_CHUNK_BYTES,
 } = require("../native-logging");
+const { fakeFs } = require("./native-logging-test-helpers");
 
 // Reference grammar for the byte matcher, kept in the test as an oracle: the
 // module ships only the byte form, and this regex is what it must agree with.
@@ -32,198 +33,6 @@ function redactTokensInText(text) {
 
 const LIVE = path.join("/logs", NATIVE_LOG_BASENAME);
 const PREV = path.join("/logs", NATIVE_LOG_PREVIOUS_BASENAME);
-
-/**
- * fs double over an in-memory file set, recording renames.
- * `present` lists paths that exist; `throwOn` makes renameSync fail.
- *
- * Also models the things the credential-hygiene path needs: file CONTENT (so a
- * redaction can be observed), file MODE (so a tightening can be), `wx` create
- * semantics on BOTH `openSync` and `writeFileSync` (so "must not truncate an
- * existing log" and "must not follow a planted temp path" are testable),
- * DESCRIPTORS with per-fd read positions (so the streaming pass and
- * `fchmodSync` can be driven), and SYMLINKS via `links` — an entry there is
- * visible to `lstatSync` as a non-regular file, which is what the symlink guard
- * has to reject. Every write is recorded in `writes` with its flag, so the
- * exclusive-create contract can be asserted directly rather than inferred.
- * `contents` seeds bodies for paths in `present`; `throwReadOn` makes a read of
- * that path fail, which is the fail-soft case.
- */
-function fakeFs({
-  present = [],
-  throwOn = null,
-  contents = {},
-  throwReadOn = null,
-  throwWriteOn = null,
-  links = {},
-  shortWriteTo = null,
-} = {}) {
-  const files = new Set(present);
-  const renames = [];
-  const unlinked = [];
-  const writes = [];
-  const body = new Map(Object.entries(contents));
-  const modes = new Map();
-  const symlinks = new Map(Object.entries(links));
-  const inos = new Map();
-  const handles = new Map();
-  let nextIno = 1;
-  let nextFd = 10;
-  for (const p of present) modes.set(p, 0o644); // what Chromium's umask leaves
-  for (const p of present) inos.set(p, nextIno++);
-  for (const p of symlinks.keys()) files.add(p);
-
-  const enoent = (p) => {
-    const err = new Error(`ENOENT: no such file or directory, open '${p}'`);
-    err.code = "ENOENT";
-    return err;
-  };
-  const statFor = (p, isFile) => ({
-    size: Buffer.byteLength(body.get(p) || "", "latin1"),
-    ino: inos.get(p) || 0,
-    isFile: () => isFile,
-    isSymbolicLink: () => !isFile,
-  });
-
-  const api = {
-    files,
-    renames,
-    unlinked,
-    writes,
-    body,
-    modes,
-    symlinks,
-    inos,
-    handles,
-    existsSync: (p) => files.has(p),
-    renameSync(from, to) {
-      if (throwOn) throw new Error(throwOn);
-      // Windows refuses to replace a file this process still holds open (EPERM),
-      // which POSIX allows: modelled always, so every rename path is held to it.
-      if ([...handles.values()].some((h) => h.path === to)) {
-        const err = new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`);
-        err.code = "EPERM";
-        throw err;
-      }
-      renames.push({ from, to });
-      files.delete(from);
-      files.add(to);
-      for (const map of [body, modes, inos]) {
-        if (map.has(from)) {
-          map.set(to, map.get(from));
-          map.delete(from);
-        }
-      }
-      // A rename MOVES a symlink rather than resolving it, which is exactly how a
-      // planted live-log link becomes the retained generation.
-      if (symlinks.has(from)) {
-        symlinks.set(to, symlinks.get(from));
-        symlinks.delete(from);
-      }
-    },
-    unlinkSync(p) {
-      unlinked.push(p);
-      files.delete(p);
-      body.delete(p);
-      modes.delete(p);
-      inos.delete(p);
-      symlinks.delete(p);
-    },
-    openSync(p, flag, mode) {
-      const f = String(flag);
-      const creating = f.includes("w") || f.includes("a") || f.includes("x");
-      if (f.includes("x") && files.has(p)) {
-        const err = new Error(`EEXIST: file already exists, open '${p}'`);
-        err.code = "EEXIST";
-        throw err;
-      }
-      if (!creating && !files.has(p)) throw enoent(p);
-      if (creating) {
-        files.add(p);
-        body.set(p, "");
-        if (!inos.has(p)) inos.set(p, nextIno++);
-        if (mode !== undefined) modes.set(p, mode);
-      }
-      const fd = nextFd++;
-      handles.set(fd, { path: p, pos: 0, buf: Buffer.from(body.get(p) || "", "latin1") });
-      return fd;
-    },
-    closeSync(fd) {
-      handles.delete(fd);
-    },
-    lstatSync(p) {
-      if (symlinks.has(p)) return statFor(p, false);
-      if (!files.has(p)) throw enoent(p);
-      return statFor(p, true);
-    },
-    statSync(p) {
-      if (!files.has(p) && !symlinks.has(p)) throw enoent(p);
-      return statFor(p, true);
-    },
-    fstatSync(fd) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      return statFor(h.path, true);
-    },
-    fchmodSync(fd, mode) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      modes.set(h.path, mode);
-    },
-    readSync(fd, buffer, offset, length) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      if (throwReadOn && h.path === throwReadOn) throw new Error("EIO");
-      const n = h.buf.copy(buffer, offset, h.pos, Math.min(h.pos + length, h.buf.length));
-      h.pos += n;
-      return n;
-    },
-    writeSync(fd, data, offset, length) {
-      const h = handles.get(fd);
-      if (!h) throw new Error("EBADF");
-      if (throwWriteOn && h.path === throwWriteOn) throw new Error("ENOSPC");
-      // Mirrors the real signature: a Buffer plus an offset/length window, and a
-      // return count that MAY be short. `shortWriteTo` makes it short on purpose.
-      let text;
-      let count;
-      if (Buffer.isBuffer(data)) {
-        const start = offset || 0;
-        const span = length === undefined ? data.length - start : length;
-        const allowed = shortWriteTo === h.path ? Math.max(1, Math.floor(span / 2)) : span;
-        // latin1 throughout the double, so every byte maps 1:1 to one code unit and
-        // a non-UTF-8 byte survives the in-memory representation unchanged. A utf8
-        // round-trip here would corrupt exactly what the byte-exactness test checks.
-        text = data.subarray(start, start + allowed).toString("latin1");
-        count = allowed;
-      } else {
-        text = String(data);
-        count = Buffer.byteLength(text, "latin1");
-      }
-      writes.push({ path: h.path, flag: "fd", mode: modes.get(h.path), bytes: count });
-      body.set(h.path, (body.get(h.path) || "") + text);
-      return count;
-    },
-    readFileSync(p) {
-      if (throwReadOn && p === throwReadOn) throw new Error("EIO");
-      return body.get(p) || "";
-    },
-    writeFileSync(p, data, opts) {
-      if (throwWriteOn && p === throwWriteOn) throw new Error("ENOSPC");
-      const flag = opts && opts.flag !== undefined ? String(opts.flag) : "w";
-      writes.push({ path: p, flag, mode: opts && opts.mode });
-      if (flag.includes("x") && files.has(p)) {
-        const err = new Error(`EEXIST: file already exists, open '${p}'`);
-        err.code = "EEXIST";
-        throw err;
-      }
-      files.add(p);
-      body.set(p, Buffer.isBuffer(data) ? data.toString("latin1") : String(data));
-      if (!inos.has(p)) inos.set(p, nextIno++);
-      if (opts && opts.mode !== undefined && !modes.has(p)) modes.set(p, opts.mode);
-    },
-  };
-  return api;
-}
 
 /**
  * Make a double report an over-cap size on the DESCRIPTOR, which is where the
@@ -333,6 +142,141 @@ describe("rotateNativeLog", () => {
     assert.equal(fs.files.has(LIVE), true, "the live log must survive a failed rotate");
     assert.equal(lines.length, 1);
     assert.match(lines[0], /EPERM/);
+  });
+});
+
+// On Windows another program's handle on a file refuses every rename of it or
+// onto it with EPERM or EBUSY until it closes. That hold is usually brief, so
+// one attempt must not cost the whole launch its log, and a hold that outlasts
+// the retry must read as "in use", not as a folder the app may not write.
+describe("rotateNativeLog while another program holds a log open", () => {
+  const PROBE = `${LIVE}.probe.tmp`;
+  // The holder has `held` open for the first `releaseAfter` renames that touch it.
+  const heldFs = (code, { held = PREV, releaseAfter = Infinity, body = "evidence\n" } = {}) => {
+    const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: body } });
+    const rename = fs.renameSync;
+    fs.attempts = 0;
+    fs.renameSync = (from, to) => {
+      if (from === held || to === held) {
+        fs.attempts += 1;
+        if (fs.attempts <= releaseAfter) {
+          const err = new Error(`${code}: rename '${from}' -> '${to}'`);
+          err.code = code;
+          throw err;
+        }
+      }
+      return rename(from, to);
+    };
+    return fs;
+  };
+  const rotate = (fs, platform) => {
+    const sleeps = [];
+    const out = rotateNativeLog(LIVE, { fs, platform, sleep: (ms) => sleeps.push(ms) });
+    return { out, sleeps };
+  };
+
+  it("retries a brief Windows hold and rotates once it is released", () => {
+    for (const code of ["EPERM", "EBUSY"]) {
+      const fs = heldFs(code, { releaseAfter: 2 });
+      const { out, sleeps } = rotate(fs, "win32");
+      assert.equal(out.rotated, true, code);
+      assert.equal(out.blocked, false, code);
+      assert.equal(fs.attempts, 3, code);
+      assert.deepEqual(sleeps, [50, 50], code);
+    }
+  });
+
+  it("rotates on the first attempt with no wait when nothing holds the log", () => {
+    const fs = heldFs("EPERM", { releaseAfter: 0 });
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.rotated, true);
+    assert.equal(fs.attempts, 1);
+    assert.deepEqual(sleeps, []);
+  });
+
+  it("blocks after the bounded retry and names a held file as in use", () => {
+    const fs = heldFs("EPERM");
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.blocked, true);
+    assert.equal(out.cause, "in_use");
+    assert.equal(fs.attempts, 10);
+    assert.equal(sleeps.length, 9);
+    assert.equal(fs.files.has(LIVE), true, "the live log must survive a failed rotate");
+    assert.equal(fs.files.has(PROBE), false, "the folder probe must not be left behind");
+  });
+
+  it("keeps no_access for a Windows EPERM in a folder that refuses a new file", () => {
+    const fs = heldFs("EPERM");
+    const open = fs.openSync;
+    fs.openSync = (p, flag, mode) => {
+      if (p === PROBE) {
+        const err = new Error(`EPERM: open '${p}'`);
+        err.code = "EPERM";
+        throw err;
+      }
+      return open(p, flag, mode);
+    };
+    assert.equal(rotate(fs, "win32").out.cause, "no_access");
+  });
+
+  it("does not let a probe file left by an earlier launch answer no_access", () => {
+    const fs = heldFs("EPERM");
+    fs.files.add(PROBE);
+    assert.equal(rotate(fs, "win32").out.cause, "in_use");
+    assert.equal(fs.files.has(PROBE), false);
+  });
+
+  it("does not retry EACCES or EROFS, nor EPERM off Windows", () => {
+    for (const [code, platform] of [
+      ["EACCES", "win32"],
+      ["EROFS", "win32"],
+      ["EPERM", "linux"],
+      ["EPERM", "darwin"],
+    ]) {
+      const fs = heldFs(code);
+      const { out, sleeps } = rotate(fs, platform);
+      assert.equal(out.blocked, true, `${code} on ${platform}`);
+      assert.equal(out.cause, "no_access", `${code} on ${platform}`);
+      assert.equal(fs.attempts, 1, `${code} on ${platform}`);
+      assert.deepEqual(sleeps, [], `${code} on ${platform}`);
+    }
+  });
+
+  // A log that carries a token is redacted through a temp file renamed onto
+  // chromium.log before the rotation, so a holder on chromium.log refuses that
+  // rename first.
+  it("retries redaction's rename onto a held chromium.log, then rotates the clean copy", () => {
+    const fs = heldFs("EPERM", { held: LIVE, releaseAfter: 2, body: TOKENED_LINE });
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.rotated, true);
+    assert.equal(fs.attempts, 4, "three onto chromium.log, then one rotation");
+    assert.deepEqual(sleeps, [50, 50]);
+    assert.match(fs.body.get(PREV), /token=\[REDACTED\]/);
+  });
+
+  it("keeps a chromium.log held through the retry untouched and names it in use", () => {
+    const fs = heldFs("EPERM", { held: LIVE, body: TOKENED_LINE });
+    const { out, sleeps } = rotate(fs, "win32");
+    assert.equal(out.blocked, true);
+    assert.equal(out.cause, "in_use");
+    assert.equal(fs.attempts, 10);
+    assert.equal(sleeps.length, 9);
+    assert.equal(fs.body.get(LIVE), TOKENED_LINE, "the un-rotated evidence must survive verbatim");
+    assert.equal(fs.files.has(`${LIVE}.redact.tmp`), false);
+    assert.equal(fs.files.has(PROBE), false);
+  });
+
+  // Windows refuses to replace a read-only file with the same EPERM a holder
+  // gives, and closing programs never clears that one.
+  it("names a read-only destination no_access, not in use, for either rename", () => {
+    const previous = heldFs("EPERM");
+    previous.files.add(PREV);
+    previous.modes.set(PREV, 0o444);
+    assert.equal(rotate(previous, "win32").out.cause, "no_access", "chromium.previous.log read-only");
+
+    const live = heldFs("EPERM", { held: LIVE, body: TOKENED_LINE });
+    live.modes.set(LIVE, 0o444);
+    assert.equal(rotate(live, "win32").out.cause, "no_access", "chromium.log read-only");
   });
 });
 
@@ -1384,7 +1328,9 @@ describe("initNativeLogging verdict line", () => {
 // they attach is from an earlier session. It crosses into the renderer, so it is
 // a code from a closed set, never a sentence, a path or an fs error's message.
 describe("initNativeLogging fileLogOffCause", () => {
-  const init = (fs) => initNativeLogging({ logsDir: "/logs", appendSwitch: () => {}, fs });
+  // Pinned off Windows: there an EPERM rename is retried and the folder probed,
+  // which the describe block above covers.
+  const init = (fs) => initNativeLogging({ logsDir: "/logs", appendSwitch: () => {}, fs, platform: "linux" });
   const failingRename = (code) => {
     const fs = fakeFs({ present: [LIVE], contents: { [LIVE]: "evidence\n" } });
     fs.renameSync = () => {

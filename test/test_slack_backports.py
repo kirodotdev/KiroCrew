@@ -11,10 +11,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import os
-import stat
-import tempfile
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -43,7 +39,6 @@ from kiro_crew.slack.format import SLACK_MSG_LIMIT, TRUNCATION_NOTICE
 from kiro_crew.slack.handler import _THINKING
 from kiro_crew.slack.renderer import SlackRenderer
 from kiro_crew.slack.transport import SLACK_CAPABILITIES
-from kiro_crew.testing.wait import await_until, default_timeout
 
 #: A one-pixel PNG: real leading bytes, so the extractor's magic-byte allowlist
 #: accepts it the way it would accept a chart the agent rendered.
@@ -111,18 +106,13 @@ class _FakeSlack:
         self.calls.append(("set_thread_status", {"status": status}))
 
     async def upload_file(self, channel, thread_ts, file, filename, title) -> None:
-        # Read through the path Slack was handed, exactly as files_upload_v2 does.
-        with open(file, "rb") as fh:
-            data = fh.read()
         self.uploads.append(
             {
                 "channel": channel,
                 "thread_ts": thread_ts,
-                "path": file,
-                "dir_mode": stat.S_IMODE(os.stat(os.path.dirname(file)).st_mode),
                 "filename": filename,
                 "title": title,
-                "data": data,
+                "data": file,
             }
         )
         if self.upload_raises:
@@ -214,76 +204,30 @@ class TestOutboundUploads:
 
         assert rejections == []
         assert slack.uploads[0]["data"] == PNG
-        assert slack.uploads[0]["path"] != str(swapped)
 
     @pytest.mark.asyncio
-    async def test_the_staged_copy_is_owner_only_and_removed(self, tmp_path) -> None:
+    async def test_uploading_images_hands_no_work_to_threads(self, monkeypatch) -> None:
+        # Each image goes to the client as its bytes: no worker-thread hop, and no
+        # path for the SDK to open and read on the event loop.
+        hops: list[object] = []
+        real_to_thread = asyncio.to_thread
+
+        async def counting_to_thread(fn, /, *args, **kwargs):
+            hops.append(fn)
+            return await real_to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", counting_to_thread)
         slack = _FakeSlack()
-        file = OutboundFile(path="/tmp/chart.png", data=PNG, alt="", mime="image/png")
+        files = [
+            OutboundFile(path=f"/ws/c{i}.png", data=PNG + bytes([i]), alt="", mime="image/png")
+            for i in range(5)
+        ]
 
-        await upload_outbound_files(slack, "C1", "t1", [file])
+        rejections = await upload_outbound_files(slack, "C1", "t1", files)
 
-        staged = slack.uploads[0]["path"]
-        assert not os.path.exists(staged), "the staged bytes outlived the upload"
-        if os.name == "posix":
-            assert slack.uploads[0]["dir_mode"] == 0o700
-
-    @pytest.mark.asyncio
-    async def test_cancels_during_the_staging_mkdtemp_still_remove_the_dir(
-        self, monkeypatch
-    ) -> None:
-        """Two cancels land while the mkdtemp thread is held, and the thread makes the
-        dir only after both were delivered. Each step is queued on the loop behind
-        the one before it, so the order is fixed rather than raced against a timer."""
-        loop = asyncio.get_running_loop()
-        ceiling = default_timeout()
-        entered = asyncio.Event()
-        finished = asyncio.Event()
-        release = threading.Event()
-        made: list[str] = []
-        real_mkdtemp = tempfile.mkdtemp
-
-        def _held_mkdtemp(*args, **kwargs):
-            if kwargs.get("prefix") != "kirocrew-slack-upload-":
-                return real_mkdtemp(*args, **kwargs)
-            try:
-                loop.call_soon_threadsafe(entered.set)
-                assert release.wait(timeout=ceiling), "never released"
-                path = real_mkdtemp(*args, **kwargs)
-                made.append(path)
-                return path
-            finally:
-                loop.call_soon_threadsafe(finished.set)
-
-        monkeypatch.setattr(tempfile, "mkdtemp", _held_mkdtemp)
-
-        def _second_cancel_then_release() -> None:
-            # Runs after the first cancel was delivered; the release is queued
-            # behind the second one, so the thread returns only after both.
-            task.cancel()
-            loop.call_soon(release.set)
-
-        file = OutboundFile(path="/tmp/chart.png", data=PNG, alt="", mime="image/png")
-        task = asyncio.ensure_future(upload_outbound_files(_FakeSlack(), "C1", "t1", [file]))
-        try:
-            try:
-                await await_until(entered, what="the staging mkdtemp thread")
-            finally:
-                task.cancel()
-                loop.call_soon(_second_cancel_then_release)
-            with pytest.raises(asyncio.CancelledError):
-                await await_until(task, what="the cancelled upload")
-            # Without the settle the thread outlives the task; wait for it to return.
-            await await_until(finished, what="the staging mkdtemp thread's return")
-
-            assert made, "the mkdtemp thread never made the staging dir"
-            leaked = [p for p in made if os.path.exists(p)]
-            assert not leaked, f"a cancel during mkdtemp leaked the staging dir: {leaked}"
-        finally:
-            release.set()
-            for path in made:
-                with contextlib.suppress(OSError):
-                    os.rmdir(path)
+        assert rejections == []
+        assert hops == []
+        assert [upload["data"] for upload in slack.uploads] == [f.data for f in files]
 
     @pytest.mark.asyncio
     async def test_the_filename_comes_from_the_sniffed_type(self, tmp_path) -> None:
@@ -648,7 +592,8 @@ def _memo(**over) -> dict:
 async def _drain(orch: MagicMock) -> None:
     for _ in range(3):
         await asyncio.sleep(0)
-    tasks = list(orch._handler_tasks) + list(ev._bg_tasks)
+    # A finished task can belong to an earlier test's closed loop, which gather refuses.
+    tasks = [t for t in (*orch._handler_tasks, *ev._bg_tasks) if not t.done()]
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 

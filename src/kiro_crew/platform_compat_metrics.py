@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes.util
+import functools
 import logging
 import os
 import sys
@@ -20,7 +21,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable, Mapping, NamedTuple, Optional
 
-from kiro_crew.platform_compat_identity import _windows_process_handle_identity, process_matches
+from kiro_crew.platform_compat_identity import process_matches
 from kiro_crew.platform_compat_liveness import process_thread_count
 from kiro_crew.platform_compat_native import (
     _PROCESS_QUERY_LIMITED_INFORMATION,
@@ -40,11 +41,7 @@ from kiro_crew.platform_compat_proctable import (
     _proc_cpu_jiffies,
     _proc_status_rss_kb,
 )
-from kiro_crew.platform_compat_winproc import (
-    _open_process_termination_handle,
-    close_process_handle,
-    descendant_termination_handles,
-)
+from kiro_crew.platform_compat_winproc import windows_lineage_tree_pids
 
 if IS_POSIX:
     import resource
@@ -318,6 +315,13 @@ def proc_rss_bytes() -> int:
 HEAP_TRIM_INTERVAL_SECONDS = 10 * 60.0
 HEAP_TRIM_RSS_THRESHOLD_BYTES = 1536 * 1024 * 1024
 HEAP_TRIM_LOG_THRESHOLD_BYTES = 16 * 1024 * 1024
+# A gateway counts as quiet while its own CPU stays under this many cores; one
+# trim runs once it has been quiet this long after work. The RSS floor for that
+# pass is lower than the periodic one: a quiet trim costs nothing on the request
+# path, and a gateway without a local embedding model rarely reaches 1.5 GB.
+HEAP_TRIM_IDLE_SECONDS = 30.0
+HEAP_TRIM_IDLE_CPU_CORES = 0.1
+HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES = 512 * 1024 * 1024
 # Must remain below the heartbeat interval.  A queued or wedged default-executor
 # worker forfeits this maintenance pass instead of starving the liveness beat.
 HEAP_TRIM_TIMEOUT_SECONDS = 2.0
@@ -438,6 +442,32 @@ def limit_malloc_arenas(
         return MallocArenaCap()
 
 
+#: Arena cap handed to Crew's own KAS engine (Node) as ``MALLOC_ARENA_MAX``.
+#: Paired runs (default / 2 / default again, 3-7 rounds, one engine per session,
+#: 1-4 sessions loading 14-66 MB histories) on 4-core/16 GB and 8-core/32 GB
+#: hosts: each engine 15-31 MiB smaller after its sessions close, smaller or
+#: inside the default's own spread while idle or loaded, and session ready and
+#: history load times inside the default's own spread.
+ENGINE_MALLOC_ARENA_MAX = 2
+
+
+def engine_malloc_arena_env(env: dict[str, str]) -> None:
+    """Cap glibc malloc arenas in a child about to be spawned, through *env*.
+
+    The child is another program (Crew's KAS engine, a Node process), so
+    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` once at the
+    child's first allocation. Processes that child spawns in turn inherit it.
+    An operator's own ``MALLOC_ARENA_MAX`` (any value, empty included) or
+    ``glibc.malloc.arena_max`` tunable is left as it is. Set only on Linux;
+    a non-glibc libc ignores the variable.
+    """
+    if not IS_LINUX or "MALLOC_ARENA_MAX" in env:
+        return
+    if "glibc.malloc.arena_max" in env.get("GLIBC_TUNABLES", ""):
+        return
+    env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
+
+
 def log_malloc_arena_cap(result: MallocArenaCap) -> None:
     """Log *result* once logging is configured; silent when nothing was asked."""
     if result.applied:
@@ -455,6 +485,7 @@ def trim_heap_if_needed(
     *,
     rss_reader: Callable[[], int | None] | None = None,
     trimmer: Callable[[], bool] | None = None,
+    threshold: int = HEAP_TRIM_RSS_THRESHOLD_BYTES,
 ) -> int:
     """Return bytes released from a large Linux gateway heap.
 
@@ -471,7 +502,7 @@ def trim_heap_if_needed(
         before = read_rss()
         if before is None:
             return 0
-        if before < HEAP_TRIM_RSS_THRESHOLD_BYTES:
+        if before < threshold:
             return 0
         if not (trimmer or _malloc_trim)():
             return 0
@@ -492,6 +523,12 @@ class HeapTrimMaintainer:
     thread; ``_inflight`` prevents another from being submitted until that
     worker returns. If cancellation wins before the worker starts, maintenance
     remains disabled for this object, which is the safe failure mode.
+
+    Besides the periodic pass, one trim runs when the gateway goes quiet after
+    work: its own CPU stayed under ``HEAP_TRIM_IDLE_CPU_CORES`` for
+    ``HEAP_TRIM_IDLE_SECONDS``. Busy work leaves free pages inside the heap;
+    trimming while requests run makes the next ones fault those pages back in,
+    so the quiet moment is when giving them back costs nothing.
     """
 
     def __init__(
@@ -499,11 +536,31 @@ class HeapTrimMaintainer:
         *,
         clock: Callable[[], float] = time.monotonic,
         trim: Callable[[], int] = trim_heap_if_needed,
+        idle_trim: Callable[[], int] | None = None,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         self._clock = clock
         self._trim = trim
-        self._next_trim = clock() + HEAP_TRIM_INTERVAL_SECONDS
+        self._idle_trim = idle_trim or _idle_heap_trim
+        self._cpu_clock = cpu_clock
+        now = clock()
+        self._next_trim = now + HEAP_TRIM_INTERVAL_SECONDS
         self._inflight = False
+        # Boot is work, so the first quiet stretch after it owes a trim.
+        self._idle_owed = True
+        self._quiet_since = now
+        self._last_tick = now
+        self._last_cpu = cpu_clock()
+
+    def _idle_due(self, now: float) -> bool:
+        """Track quiet ticks; true once a quiet stretch after work is long enough."""
+        cpu = self._cpu_clock()
+        span = now - self._last_tick
+        if span > 0 and (cpu - self._last_cpu) / span >= HEAP_TRIM_IDLE_CPU_CORES:
+            self._idle_owed = True
+            self._quiet_since = now
+        self._last_tick, self._last_cpu = now, cpu
+        return self._idle_owed and now - self._quiet_since >= HEAP_TRIM_IDLE_SECONDS
 
     async def maybe_trim(self) -> int:
         """Return bytes released, or zero when skipped, timed out, or failed."""
@@ -511,13 +568,17 @@ class HeapTrimMaintainer:
             if not IS_LINUX:
                 return 0
             now = self._clock()
-            if now < self._next_trim or self._inflight:
+            idle = self._idle_due(now)
+            if self._inflight or (now < self._next_trim and not idle):
                 return 0
             self._next_trim = now + HEAP_TRIM_INTERVAL_SECONDS
+            self._idle_owed = False
             self._inflight = True
             try:
                 return await asyncio.wait_for(
-                    asyncio.to_thread(self._run_trim),
+                    asyncio.to_thread(
+                        functools.partial(self._run_trim, self._idle_trim if idle else self._trim)
+                    ),
                     timeout=HEAP_TRIM_TIMEOUT_SECONDS,
                 )
             except (asyncio.TimeoutError, TimeoutError):
@@ -527,12 +588,17 @@ class HeapTrimMaintainer:
             logger.debug("gateway heap trim failed", exc_info=True)
             return 0
 
-    def _run_trim(self) -> int:
+    def _run_trim(self, trim: Callable[[], int]) -> int:
         """Worker-thread wrapper that releases the single in-flight slot."""
         try:
-            return self._trim()
+            return trim()
         finally:
             self._inflight = False
+
+
+def _idle_heap_trim() -> int:
+    """The quiet-time pass: the same trim with the lower idle RSS floor."""
+    return trim_heap_if_needed(threshold=HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES)
 
 
 def proc_peak_rss_bytes() -> int:
@@ -890,33 +956,18 @@ def proc_subtree_sample(
     if IS_WINDOWS:
         if type(pid) is not int or pid <= 1 or not (rss or jiffies):
             return SubtreeSample(-1, 0, None, None)
-        root_handle = _open_process_termination_handle(pid)
-        descendants: dict[int, int] = {}
         rss_bytes: int | None = None
         cpu_nanos = 0
-        try:
-            identity = (
-                None if root_handle is None else _windows_process_handle_identity(root_handle)
-            )
-            # An unanchored root, or one whose identity shows a recycled PID, is
-            # measured alone rather than as an unvalidated tree.
-            if identity is not None and identity[0] == pid:
-                try:
-                    descendants = descendant_termination_handles(pid, root_handle=root_handle)
-                except Exception:
-                    # Enumeration failed (transient snapshot race): the root alone.
-                    descendants = {}
-            for member in (pid, *descendants):
+        # An unanchored root, one whose identity shows a recycled PID, or a failed
+        # enumeration (a transient snapshot race) is measured alone rather than
+        # as an unvalidated tree.
+        with windows_lineage_tree_pids(pid) as tree:
+            for member in tree or (pid,):
                 member_rss = proc_rss_bytes_for_pid(member) if rss else None
                 if member_rss is not None:
                     rss_bytes = (rss_bytes or 0) + member_rss
                 if jiffies:
                     cpu_nanos += proc_cpu_nanos_for_pid(member) or 0
-        finally:
-            for handle in descendants.values():
-                close_process_handle(handle)
-            if root_handle is not None:
-                close_process_handle(root_handle)
         # CPU in ticks of 100 Hz, the clock rate callers assume where
         # ``SC_CLK_TCK`` does not exist, so their CPU math holds.
         rss_kb = -1 if rss_bytes is None else rss_bytes // 1024

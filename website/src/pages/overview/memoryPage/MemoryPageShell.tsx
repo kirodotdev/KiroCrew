@@ -6,6 +6,7 @@
  */
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { MemoryJumpContext, type MemoryJump } from './memoryJump'
+import { GraphTabShown } from './graphTabShown'
 import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Copy, ListChecks, MoreHorizontal, Plus, Settings, Sparkles, X } from 'lucide-react'
@@ -32,7 +33,7 @@ const TABS: [MemoryPageTab, string][] = [
   ['failures', 'memoryPage.tab_failures'], ['audit', 'memoryPage.tab_audit'], ['settings', 'memoryPage.tab_settings'],
 ]
 
-export default function MemoryPageShell({ id, label, botName, switcher, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
+export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
   /** The store's id: Test recall reads it, and it keeps this store's tab underline apart from another store's as it slides. */
   id: string
   /** The store's name: the tab list's accessible name and the phone sheet's title. */
@@ -41,6 +42,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
   botName?: string
   /** The store switcher, at the left of the header row. */
   switcher: ReactNode
+  /** A phone's row under the header for what the switcher has no room for. */
+  switcherLine?: ReactNode
   /** Store notices (a refused store list, a missing database), under the header row. */
   notices?: ReactNode
   /** The embedded count line, shown while vector memory is on. */
@@ -116,7 +119,10 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
       <div className="flex min-w-0 items-center justify-between gap-1.5 sm:gap-2">
         <div className="min-w-0">{switcher}</div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {canCreate && <Btn primary className="min-h-11 sm:min-h-9" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" />{t('memoryPage.new_memory')}</Btn>}
+          {/* A phone shows the icon only, as other phone headers do, so the store's name keeps the row's room. */}
+          {canCreate && (phone
+            ? <Btn primary aria-label={t('memoryPage.new_memory')} title={t('memoryPage.new_memory')} className="min-h-11 min-w-11 justify-center" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" aria-hidden="true" /></Btn>
+            : <Btn primary className="min-h-11 sm:min-h-9" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" />{t('memoryPage.new_memory')}</Btn>)}
           {more && (phone
             ? <IconButton aria-label={t('memoryPage.more_actions')} aria-haspopup="dialog" className={moreButtonClass} onClick={() => setSheetOpen(true)}><MoreHorizontal className="lucide-inline" aria-hidden="true" /></IconButton>
             : <DropdownMenu>
@@ -128,6 +134,7 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
             </DropdownMenu>)}
         </div>
       </div>
+      {switcherLine}
       {embedded}
       {notices}
     </header>
@@ -139,19 +146,19 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
       <div className="relative mb-4">
       <TabsList ref={tabRowRef} aria-label={t('memoryV2.title', { member: label })} className={phone ? 'overflow-x-auto overflow-y-hidden scrollbar-none' : undefined}>
         {TABS.filter(([key]) => !hidden(key)).map(([key, text]) => {
-          // A phone shows the text tabs and a gear for Settings at the end of the rule.
-          const gear = phone && key === 'settings'
           if (key === 'audit') return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}><span {...uiLocation('memory.audit-tab')}>{t('memoryPage.tab_audit')}</span></TabsTrigger>
-          return <TabsTrigger key={key} value={key} aria-label={gear ? t(text) : undefined} className={gear ? 'ml-auto w-11 shrink-0' : phone ? 'shrink-0' : undefined}>
-            {gear ? <Settings className="lucide-inline" aria-hidden="true" /> : t(text)}
+          // A phone shows the text tabs and a gear for Settings at the end of the rule.
+          if (key === 'settings') return <TabsTrigger key={key} value={key} aria-label={phone ? t('memoryPage.tab_settings') : undefined} className={phone ? 'ml-auto w-11 shrink-0' : undefined}>
+            <span {...uiLocation('memory.settings-tab')}>{phone ? <Settings className="lucide-inline" aria-hidden="true" /> : t('memoryPage.tab_settings')}</span>
           </TabsTrigger>
+          return <TabsTrigger key={key} value={key} className={phone ? 'shrink-0' : undefined}>{t(text)}</TabsTrigger>
         })}
       </TabsList>
       {phone && tabEdges.left && <div aria-hidden="true" className="pointer-events-none absolute bottom-px left-0 top-0 w-8 bg-gradient-to-r from-bg to-transparent" />}
       {phone && tabEdges.right && <div aria-hidden="true" className="pointer-events-none absolute bottom-px right-0 top-0 w-8 bg-gradient-to-l from-bg to-transparent" />}
       </div>
       {panel('memories', memories({ selecting, setSelecting, openTab: open, jump, newLesson: canCreate ? rule => setCreating({ rule }) : undefined }))}
-      {panel('graph', panels.graph)}
+      {panel('graph', <GraphTabShown.Provider value={shown === 'graph'}>{panels.graph}</GraphTabShown.Provider>)}
       {!hidden('profile') && panel('profile', panels.profile)}
       {panel('recovery', panels.recovery)}
       {panel('failures', panels.failures)}

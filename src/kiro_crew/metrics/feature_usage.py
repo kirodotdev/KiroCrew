@@ -59,7 +59,9 @@ gateway fills off the event loop, so labelling with them reads no file either.
 **Recording never changes the result of what it measures.** Every function here
 swallows its own failures after a debug log, and each call site records only
 after the action it measures has committed. Recording is an in-memory add: no
-disk write, no network call, no log line.
+network call, no log line, and no disk write except the feature-day count
+(``kiro_crew.feature_days``), which queues at most one ``milestones.json`` write
+per feature per local day per process, and none while usage data is off.
 """
 
 from __future__ import annotations
@@ -68,6 +70,7 @@ import functools
 import logging
 import math
 import re
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +117,16 @@ def _emit(name: str, attrs: dict[str, str | int | bool | float]) -> None:
         logger.debug("feature counter emit failed for %s", name, exc_info=True)
 
 
+def _feature_day(feature: str) -> None:
+    """Count *feature* in ``kirocrew.feature.used`` (``kiro_crew.feature_days``); never raises."""
+    try:
+        from kiro_crew.feature_days import record_feature
+
+        record_feature(feature)
+    except Exception:  # telemetry must never break the measured path
+        logger.debug("feature day failed for %s", feature, exc_info=True)
+
+
 # -- memory.recalled ----------------------------------------------------------
 
 #: ``tool``: an explicit ``memory_recall`` call. ``context``: memory placed into
@@ -130,6 +143,8 @@ def record_memory_recalled(path: str, *, hit: bool) -> None:
         MEMORY_RECALLED,
         {"path": path if path in MEMORY_PATH_VALUES else OTHER, "hit": _bool(hit)},
     )
+    if path == "tool" and hit:
+        _feature_day("memory_recall")
 
 
 def recall_payload_hit(payload: object) -> bool:
@@ -181,7 +196,10 @@ def record_context_composition(blocks: object, receipts: object) -> None:
         tiers = [rec[kind] for kind in LESSON_RECEIPT_KINDS if kind in rec]
         if tiers:
             any_id = any(isinstance(t, dict) and t.get("ids") for t in tiers)
-            _emit(LESSON_INJECTED, {"hit": _bool(any_id or _positive(sizes.get("lessons")))})
+            lesson_hit = bool(any_id or _positive(sizes.get("lessons")))
+            _emit(LESSON_INJECTED, {"hit": _bool(lesson_hit)})
+            if lesson_hit:
+                _feature_day("lesson")
     except Exception:
         logger.debug("context composition counters failed", exc_info=True)
 
@@ -240,7 +258,6 @@ BUILTIN_SKILL_IDS: tuple[str, ...] = (
     "living-ui",
     "living-ui-blocks",
     "llm-council",
-    "ops-mission-control",
     "pipeline-conductor",
     "remote-crew-microvm",
     "security-conductor",
@@ -285,6 +302,74 @@ APP_PRIVATE = "private"
 #: first fill.
 _public_app_ids: dict[str, str] = {}
 
+#: Each personal app (installed, no public id) mapped to its ``personal.<16 hex>``
+#: id (:mod:`kiro_crew.metrics.personal_app_ids`). Filled with the public ids, and
+#: only while :func:`personal_ids_wanted`; empty otherwise.
+_personal_app_ids: dict[str, str] = {}
+
+#: Whether the running recorder has a destination that lists the ``personal``
+#: namespace and ``telemetry.personal_app_ids`` is on. Set by the recorder build.
+_personal_ids_wanted = False
+
+#: Whether this process has ever labelled personal apps with ``personal.<id>``.
+_personal_ids_ever_wanted = False
+
+#: Serializes the personal-install scan, record update, and in-memory publication.
+_personal_app_ids_refresh_lock = threading.Lock()
+
+
+def set_personal_ids_wanted(wanted: bool) -> threading.Thread | None:
+    """Record whether personal apps are labelled ``personal.<id>`` (the recorder build).
+
+    Turning it on from off starts a daemon thread that refills the app ids, since a
+    refresh that ran while it was off left the personal map empty. The recorder
+    install calls this under its lock, maybe on the event loop, so the install
+    records are read on that thread. Returns the thread, or ``None`` when no refresh
+    starts.
+    """
+    global _personal_ids_wanted, _personal_ids_ever_wanted, _personal_app_ids
+    was_wanted = _personal_ids_wanted
+    _personal_ids_wanted = bool(wanted)
+    if not _personal_ids_wanted:
+        if _personal_app_ids:
+            _personal_app_ids = {}
+        return None
+    _personal_ids_ever_wanted = True
+    if was_wanted:
+        return None
+    thread = threading.Thread(
+        target=refresh_public_app_ids, name="personal-app-ids-refresh", daemon=True
+    )
+    thread.start()
+    return thread
+
+
+def personal_ids_wanted() -> bool:
+    """Whether personal apps are labelled ``personal.<id>`` rather than ``private``."""
+    return _personal_ids_wanted
+
+
+def personal_ids_ever_wanted() -> bool:
+    """Whether this process has ever labelled personal apps with ``personal.<id>``."""
+    return _personal_ids_ever_wanted
+
+
+def _refresh_personal_app_ids(public: dict[str, str]) -> None:
+    """Fill :data:`_personal_app_ids` from the install records. Off the loop; never raises."""
+    global _personal_app_ids
+    with _personal_app_ids_refresh_lock:
+        if not _personal_ids_wanted:
+            # Rebound only when filled: a refresh with ids off leaves the module as it was.
+            if _personal_app_ids:
+                _personal_app_ids = {}
+            return
+        try:
+            from kiro_crew.metrics import personal_app_ids
+
+            _personal_app_ids = personal_app_ids.ids_for(personal_app_ids.personal_installs(public))
+        except Exception:
+            logger.debug("personal app ids refresh failed", exc_info=True)
+
 
 def refresh_public_app_ids() -> dict[str, str] | None:
     """Re-read which apps have a public id. Reads the install records: call off the loop.
@@ -307,6 +392,7 @@ def refresh_public_app_ids() -> dict[str, str] | None:
         logger.debug("public app ids refresh failed", exc_info=True)
         return None
     _public_app_ids = ids
+    _refresh_personal_app_ids(ids)
     return ids
 
 
@@ -314,7 +400,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
     """*app*'s public id: a shipped built-in's or a store install's name, else ``private``.
 
     An app from a registry the edition named has ``<namespace>.<name>`` instead
-    (``store_origin.PublicAppIds.names``). Not a string is ``other``. Whether an
+    (``store_origin.PublicAppIds.names``). A personal app is ``personal.<16 hex>``
+    instead of ``private`` while :func:`personal_ids_wanted`, once the last refresh
+    read its record. Not a string is ``other``. Whether an
     install came from the store is read from its install record, so an app the
     store later delists keeps its id. Reads only memory. *ids* is a map
     :func:`refresh_public_app_ids` returned; default the last one filled.
@@ -323,7 +411,9 @@ def app_public_id(app: object, ids: dict[str, str] | None = None) -> str:
         return OTHER
     known = _public_app_ids if ids is None else ids
     if app not in known:
-        return APP_PRIVATE
+        # A personal app's random id, while a destination asks for them; only a
+        # destination that lists ``personal`` is sent it (``destination_filter``).
+        return _personal_app_ids.get(app, APP_PRIVATE) if _personal_ids_wanted else APP_PRIVATE
     names = getattr(known, "names", None)
     return names.get(app, app) if isinstance(names, dict) else app
 
@@ -371,6 +461,7 @@ def record_app_installed(app: object, via: object, ids: dict[str, str] | None = 
             "entity_version": app_public_version(app, ids),
         },
     )
+    _feature_day("app_install")
 
 
 def record_app_updated(app: object, via: object, ids: dict[str, str] | None = None) -> None:
@@ -581,6 +672,7 @@ def record_app_opened(app: object, surface: object) -> None:
             "surface": _closed(surface, APP_OPENED_SURFACE_VALUES),
         },
     )
+    _feature_day("app_open")
 
 
 def record_app_foreground(app: object, surface: object, seconds: int) -> None:
@@ -645,6 +737,8 @@ def record_channel_message(session_key: object, *, admitted: bool, automation: b
             "automation": _bool(automation),
         },
     )
+    if admitted and not automation:
+        _feature_day("channel_message")
 
 
 # -- ui.control.clicked -------------------------------------------------------
@@ -664,12 +758,15 @@ UI_CONTROL_VALUES: tuple[str, ...] = (
 
 def ui_control_label(control: object) -> str:
     """*control* when it is in :data:`UI_CONTROL_VALUES`, else ``other``."""
-    return control if isinstance(control, str) and control in UI_CONTROL_VALUES else OTHER
+    return _closed(control, UI_CONTROL_VALUES)
 
 
 def record_ui_control_clicked(control: object) -> None:
     """One click on an agent-rendered control."""
-    _emit(UI_CONTROL_CLICKED, {"control": ui_control_label(control)})
+    label = ui_control_label(control)
+    _emit(UI_CONTROL_CLICKED, {"control": label})
+    if label != OTHER:
+        _feature_day("followup_card")
 
 
 # -- onboarding.step ----------------------------------------------------------

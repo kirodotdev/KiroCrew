@@ -37,11 +37,26 @@ def _local_turn_generation_for(slot: _ChatSlot) -> int:
     return max(1, slot._turn_generation)
 
 
-# Keys of the opening row copied into the marker: the row's identity, its
-# attachment lists and, for an inject, the kind that makes the classifier
-# count it as a turn opener. Everything else about the row is recomputed by
-# ``_ChatSlot.append`` or belongs to the process that wrote it.
-_LOCAL_TURN_PROMPT_META_KEYS = ("mid", "files", "dirs", "injectKind")
+# Keys of the opening row copied into the marker: the row's identity (``mid`` and
+# the client's ``sendId``), its attachment lists, for an inject the kind that
+# makes the classifier count it as a turn opener, and the marks that say whose
+# text the row is. Mirrors ``_LOCAL_TURN_PROMPT_META_KEYS`` in
+# ``slot_persistence/turn_marker.py``, which re-checks each one at restore.
+# Everything else about the row is recomputed by ``_ChatSlot.append``, belongs to
+# the process that wrote it, or grants the row something (the person-typed mark).
+_LOCAL_TURN_PROMPT_META_KEYS = (
+    "mid",
+    "files",
+    "dirs",
+    "injectKind",
+    "sendId",
+    "textInjected",
+    "cardOrigin",
+    "slackText",
+    "turnActor",
+    "appLabel",
+    "author",
+)
 
 
 #: Roles whose row opens a turn by itself. ``inject`` opens one only with a
@@ -105,10 +120,11 @@ def _local_turn_opening_row(
     save-and-trim, or a test stub with an empty window).
 
     The copy carries what ``_ChatSlot.append`` needs to re-create the row as
-    the loader would: role, content, the ordering ``ts`` and the identity
-    ``mid`` plus the attachment lists. It does NOT carry the
-    generation, the turn actor or any directive flag -- the restored row is a
-    transcript row again, not an admission. A copy outside
+    the loader would: role, content, the ordering ``ts``, the identity ``mid``
+    and ``sendId``, the attachment lists and the marks that say whose text it
+    is. It does NOT carry the generation, the person-typed mark or any
+    directive flag -- the restored row is a transcript row again, not an
+    admission. A copy outside
     ``local_turn_prompt_within_bounds`` (serialized size, attachment count,
     per-field length) is not carried at all.
     """

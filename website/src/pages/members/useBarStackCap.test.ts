@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest'
-import { BAR_TOUCH_TARGET_PX, barStackMaxWidth, type Span } from './useBarStackCap'
+import { describe, it, expect, vi, onTestFinished } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { BAR_TOUCH_TARGET_PX, barStackMaxWidth, chipRowBudget, useBarStackCap, type Span } from './useBarStackCap'
+import { useCrewChipRowBudget } from '../../components/crewChipRowFit'
 
 // Control boxes measured on the Bots page phone bar (B035 repro, Chromium,
 // coarse pointer). The drawer toggle is 34px wide; with a remote crew the
@@ -54,5 +56,81 @@ describe('barStackMaxWidth', () => {
 
   it('never goes negative', () => {
     expect(barStackMaxWidth(100, { left: 0, right: 200 }, [box(90)], [])).toBe(0)
+  })
+})
+
+describe('chipRowBudget', () => {
+  // B039 repro, Chromium: pinned chips are 34px with a 4px gap from x=42, and
+  // the drawer toggle sits 28px past the row (the caret and its gap). Each chip
+  // moves the toggle and the header's left edge with it.
+  const bar = (rowWidth: number) => {
+    const toggle = 42 + rowWidth + 28
+    return { toggle: box(toggle), header: { left: toggle, right: toggle + 200 } }
+  }
+  const budget = (width: number, rowWidth: number) => {
+    const { toggle, header } = bar(rowWidth)
+    return chipRowBudget(rowWidth, width / 2, CHIP_MIN, header, [toggle])
+  }
+
+  it('is the same whatever width the row has when measured, so the fit settles', () => {
+    for (const width of [360, 390, 414, 500]) {
+      expect(new Set([0, 34, 72, 110].map(row => budget(width, row))).size).toBe(1)
+    }
+  })
+
+  it('leaves the toggle touch target clear of the floor, and room for as many chips as fit', () => {
+    // 34px per chip plus the 4px gap after each but the last.
+    const whole = (b: number) => (b < 34 ? 0 : 1 + Math.floor((b - 34) / 38))
+    expect([360, 390, 414, 500].map(width => whole(budget(width, 72)))).toEqual([0, 0, 1, 2])
+    for (const width of [360, 390, 414, 500]) {
+      const n = whole(budget(width, 72))
+      const row = n === 0 ? 0 : 34 * n + 4 * (n - 1)
+      const floor = { left: width / 2 - CHIP_MIN / 2, right: width / 2 + CHIP_MIN / 2 }
+      expect(overlaps(hit(bar(row).toggle), floor)).toBe(false)
+    }
+  })
+
+  it('never goes negative', () => {
+    expect(chipRowBudget(0, 100, CHIP_MIN, { left: 90, right: 200 }, [box(90)])).toBe(0)
+  })
+})
+
+describe('useBarStackCap', () => {
+  it("publishes the shell chip row's budget while the bar is on, and withdraws it after", () => {
+    // jsdom lays nothing out: the boxes are the 390px bar with two pinned chips.
+    const el = (tag: string, id: string, ...kids: HTMLElement[]) => {
+      const node = document.createElement(tag)
+      node.dataset.testid = id
+      node.append(...kids)
+      return node
+    }
+    const shell = el(
+      'div',
+      'shell',
+      el('div', 'topbar-lead', el('div', 'crew-chip-row')),
+      el('header', 'bar', el('div', 'lead', el('button', 'toggle')), el('div', 'trail')),
+    )
+    document.body.appendChild(shell)
+    const boxes: Record<string, [number, number]> = { 'crew-chip-row': [42, 114], bar: [142, 390], toggle: [142, 176] }
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const [left, right] = boxes[this.getAttribute('data-testid') ?? ''] ?? [0, 0]
+      return { left, right, width: right - left, top: 0, bottom: 34, height: 34, x: left, y: 0, toJSON: () => ({}) } as DOMRect
+    })
+    const docEl = document.documentElement
+    Object.defineProperty(docEl, 'clientWidth', { configurable: true, value: 390 })
+    onTestFinished(() => {
+      spy.mockRestore()
+      delete (docEl as { clientWidth?: number }).clientWidth
+      shell.remove()
+    })
+    const ref = (id: string) => ({ current: shell.querySelector<HTMLElement>(`[data-testid="${id}"]`) })
+    const { result, rerender } = renderHook(
+      ({ on }) => ({ cap: useBarStackCap(on, ref('bar'), ref('lead'), ref('trail')), budget: useCrewChipRowBudget() }),
+      { initialProps: { on: true } },
+    )
+    // 195 - 56 - 4 - 181 leaves -46px, so the 72px row may keep 26px: no chip.
+    expect(result.current.budget).toBe(26)
+    act(() => rerender({ on: false }))
+    expect(result.current.budget).toBeNull()
   })
 })

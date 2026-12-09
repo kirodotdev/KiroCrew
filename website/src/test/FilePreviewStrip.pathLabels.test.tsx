@@ -37,9 +37,9 @@ describe('FilePreviewStrip disambiguates same-basename tiles by visible label', 
   it('renders distinct visible labels for two same-basename files', () => {
     render(<FilePreviewStrip files={[A, B]} onRemove={() => {}} />)
     // The bare basename is NOT shown twice: each tile widens to its parent.
-    expect(screen.queryAllByText('report.txt')).toHaveLength(0)
-    expect(screen.getByText('2024/report.txt')).toBeInTheDocument()
-    expect(screen.getByText('2023/report.txt')).toBeInTheDocument()
+    // A long label is drawn as a head and a tail span (middle ellipsis), so
+    // the whole label is the text of the tile's label element.
+    expect(screen.getAllByTestId('attach-tile-label').map(l => l.textContent)).toEqual(['2024/report.txt', '2023/report.txt'])
   })
 
   it('keeps a unique basename as a bare basename (no needless widening)', () => {
@@ -76,6 +76,6 @@ describe('FilePreviewStrip disambiguates same-basename tiles by visible label', 
     // ...and the same full path is the pointer-hover title.
     expect(group).toHaveAttribute('title', A)
     // The widened label lives inside that group.
-    expect(within(group).getByText('2024/report.txt')).toBeInTheDocument()
+    expect(within(group).getByTestId('attach-tile-label').textContent).toBe('2024/report.txt')
   })
 })

@@ -20,6 +20,7 @@ from typing import Any
 # live only in that module, so each is read off it at call time and a patch on
 # ``onboarding_import.<name>`` reaches this module too.
 from kiro_crew import onboarding_scan
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.onboarding_plan import (
     _MAX_WORKSPACES,
     _add_db_directive,
@@ -125,7 +126,9 @@ def _scan_lineage_install(scan: _Scan) -> None:
     if not has_memory_db:
         _add_memories(scan, [root / "memory"])
     schedule_paths = [
-        path for path in (root / "crons.json", root / "cron" / "jobs.json") if path.is_file()
+        path
+        for path in (root / _CRONS_FILE, root / "crons.json", root / "cron" / "jobs.json")
+        if path.is_file()
     ]
     _add_json_schedules(scan, schedule_paths, root)
     settings: dict[str, Any] = {}

@@ -46,6 +46,8 @@ _RETRYABLE_CODES = frozenset({"model_list_unavailable", "model_list_revalidating
 # when a session starts, not by waiting.
 _NOT_RECORDED = "model list not recorded yet for this account; start a chat, then try again"
 _AUTO = "auto"
+# The description ``/api/models`` gives a configured default it adds itself.
+_ADDED_DEFAULT = "Configured default"
 
 
 def configured_default() -> str:
@@ -147,6 +149,66 @@ def _fetch(port: int) -> tuple[object | None, str]:
         return None, f"gateway not running (cannot reach dashboard on port {port})"
     except ValueError:
         return None, "gateway returned an unreadable answer"
+
+
+def unoffered_model_error(name: str) -> str:
+    """Why *name* is not a ``--model`` the running gateway offers, or ``""``.
+
+    The text is what ``kirocrew models NAME`` prints, as one line, plus a pointer
+    to ``kirocrew models``. ``""`` judges nothing: the list could not be read (no
+    gateway, signed out, ownership not verified), it is empty, or it holds only
+    ``auto``, which the session's own pin guard does not trust as the account's
+    list either (``session_handle_model_selection.set_model``), and the configured
+    default the gateway adds itself while the backend has advertised no list
+    (Strands never does; the others until their first session).
+    """
+    payload, error = _fetch(_client_port(None))
+    if payload is None or error:
+        return ""
+    rows = model_rows(payload, "")
+    names = [str(r["name"]) for r in rows]
+    if not any(
+        str(r["name"]).strip().lower() != _AUTO and r["description"] != _ADDED_DEFAULT for r in rows
+    ):
+        return ""
+    valid, closest = check_name(name, names)
+    return "" if valid or _session_would_run(name, names) else unoffered_text(name, closest)
+
+
+def _session_would_run(name: str, names: list[str]) -> bool:
+    """Whether a session would run *name* as one of the listed *names*.
+
+    Both sides are first taken to the id a session is sent
+    (``KiroCrewConfig.acp_effective_model``: ``opus-4.8-1m`` is sent to kiro as
+    ``claude-opus-4.8``), then folded the way ``AcpSessionProvider.set_model``
+    accepts an explicit pick (another letter case, the catalog spelling, the
+    bare half of a pair-id harness's ``<model>[<effort>]`` rows), so a name the
+    session would run is not refused.
+    """
+    from kiro_crew.agent_sdk.drivers.acp import resolve_pin_spelling_on
+    from kiro_crew.config import KiroCrewConfig
+
+    try:
+        cfg = KiroCrewConfig.load()
+    except Exception:
+        return bool(resolve_pin_spelling_on(name, names, backend=""))
+    backend = str(cfg.agent.acp_backend or "")
+
+    def sent(model: str) -> str:
+        return cfg.acp_effective_model(None, model, global_model="") or model
+
+    return bool(
+        resolve_pin_spelling_on(name, names, backend=backend)
+        or resolve_pin_spelling_on(sent(name), [sent(n) for n in names], backend=backend)
+    )
+
+
+def unoffered_text(name: str, closest: list[str] | None = None) -> str:
+    """The one-line refusal for a ``--model`` the backend does not offer."""
+    text = f"{safe_terminal_line(name)} is not a model this backend offers"
+    if closest:
+        text += " (closest: " + ", ".join(safe_terminal_line(c) for c in closest) + ")"
+    return text + "; run `kirocrew models` to list the names it offers"
 
 
 def _models(args: argparse.Namespace) -> int:

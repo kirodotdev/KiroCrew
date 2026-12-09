@@ -323,6 +323,7 @@ def moved_note(config: Any, crew: str) -> dict[str, str] | None:
             f"a new conversation. To keep a bot on {kas}, set " + ROUTE
         ),
         "url": f"/members?member={quote(crew)}",
+        "harness": chosen,
     }
 
 
@@ -332,7 +333,14 @@ async def deliver_moved(state: Any, config: Any, crew: str) -> bool:
     if note is None:
         return False
     try:
-        state.notify(NOTE_KIND, note["title"], note["body"], url=note["url"], channel=NOTE_CHANNEL)
+        state.notify(
+            NOTE_KIND,
+            note["title"],
+            note["body"],
+            url=note["url"],
+            channel=NOTE_CHANNEL,
+            i18n={"id": "bots_follow_settings_harness", "params": {"harness": note["harness"]}},
+        )
     except Exception:  # noqa: BLE001 - the claim is spent; the Settings line still says it
         logger.warning("could not deliver the moved bots notice", exc_info=True)
         return False

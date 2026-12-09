@@ -324,6 +324,7 @@ def spawn(
     failover_from: str | None = None,
     label: str = "",
     isolate: str = "",
+    require: "tuple[str, ...] | list[str]" = (),
     _execution_context: dict | None = None,
     _parent_spawn_policy: "ParentSpawnPolicy | None" = None,
     _parent_project_dirs: "list[str] | None" = None,
@@ -376,6 +377,7 @@ def spawn(
         failover_from=failover_from,
         label=label,
         isolate=isolate,
+        require=require,
         _execution_context=_execution_context,
         _parent_spawn_policy=_parent_spawn_policy,
         _parent_project_dirs=_parent_project_dirs,
@@ -448,6 +450,7 @@ async def _check_agent_off_loop(
     app: str = "",
     execution_context: "Mapping[str, Any] | None" = None,
     prevalidated: bool = False,
+    conversation_key: str = "",
 ) -> "AgentCheck | None":
     """The gate's two agent-directory checks for *agent*, on a worker thread.
 
@@ -455,9 +458,10 @@ async def _check_agent_off_loop(
     run will use, keyed by their inputs so the gate uses the answer only for
     the same ``(agent, cwd, app)`` (``AgentCheck``). An explicit *cwd* is
     canonicalized here exactly as the gate resolves it (``validate_cwd``
-    against the configured roots), and the app is the one the gate settles
-    on (the captured *execution_context*'s app wins over the caller's, as
-    ``resolve_spawn_execution`` does), so the keys match. None when there is
+    against the configured roots, then, for a continuation, its
+    *conversation_key*'s own run directory), and the app is the one the gate
+    settles on (the captured *execution_context*'s app wins over the caller's,
+    as ``resolve_spawn_execution`` does), so the keys match. None when there is
     nothing to check, or when the cwd will be refused anyway."""
     if prevalidated:
         return None
@@ -478,7 +482,11 @@ async def _check_agent_off_loop(
             except Exception:
                 roots = []  # the gate fails closed the same way
             resolved, err = validate_cwd(cwd, roots)
-            if err:
+            if err and conversation_key:
+                from kiro_crew.session_work_dir import conversation_run_dir
+
+                resolved = conversation_run_dir(cwd, conversation_key)
+            if not resolved:
                 return None
             effective = resolved
         checked = named or _inherited_member_agent(selection_kind, template_id, effective)
@@ -505,7 +513,23 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
     ``spawn`` start the run with ``_store_accepted=True`` -- the SQLite
     lock wait never blocks the loop, and the caller is still acked only
     once the row exists. Without a durable store this is plain ``spawn``.
+
+    The same holds for the run's folder. A start that ``spawn`` confirmed
+    hands its ``state.json`` write to a worker thread (``_log_spawned``), and
+    this call answers only once that write has landed and its outcome is on
+    the record: the caller reads a seeded run, or ``memory_unavailable`` on
+    ``info.error``.
     """
+    info = await self._spawn_async_start(task, **kwargs)
+    if info is not None:
+        await self._await_spawn_record(info)
+    return info
+
+
+async def _spawn_async_start(
+    self: SubagentManager, task: str, **kwargs: Any
+) -> SubagentInfo | None:
+    """:func:`spawn_async` up to the started (or queued, or refused) run."""
     # Snapshot loop-owned policy inputs before reading a missing durable
     # carrier. The admission gate below still runs on-loop after the await.
     if (
@@ -655,6 +679,7 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
             app=str(kwargs.get("app") or ""),
             execution_context=kwargs.get("_execution_context"),
             prevalidated=bool(kwargs.get("_agent_prevalidated")),
+            conversation_key=str(kwargs.get("conversation_key") or ""),
         )
     # The memory read's re-entry re-runs the policy gates and the agent
     # check; the parent's declaration and the agent answer read off the

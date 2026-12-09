@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, waitFor, act, fireEvent, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import userEvent from '@testing-library/user-event'
+import { pressMouse } from './mousePress'
 
 /**
  * Companion to integration/MemoryTab.integration.test.tsx (which drives the tab
@@ -104,7 +105,7 @@ afterEach(() => {
 
 /** Open one of the page's tabs. Radix selects a tab on a primary-button mousedown. */
 function openTab(name: 'Memories' | 'Profile' | 'Recovery' | 'Failures' | 'Settings') {
-  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
+  pressMouse(screen.getByRole('tab', { name }), { button: 0, ctrlKey: false })
 }
 
 /** The Save button inside the card whose heading contains `heading`.
@@ -1053,18 +1054,18 @@ describe('MemoryTab — manual consolidation', () => {
     expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe(reply)
   })
 
-  it('says what the button does, under it, before it is ever pressed', async () => {
+  it('says what the button does, in one line under the row, before it is ever pressed', async () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     openTab('Settings')
-    await screen.findByRole('button', { name: /Summarize now/i })
+    const button = await screen.findByRole('button', { name: /Summarize now/i })
     // Load-bearing for the blind reader: hesitant over "summarize WHAT" without
-    // it, willing to press with it. Static text under the row, not part of the
-    // button's name.
+    // it. A line, not an info button: Save and Summarize now are the row's two
+    // controls already.
     const help = screen.getByTestId('summarize-now-help')
-    expect(help.textContent).toBe(
-      'Summarize now writes the facts, decisions and lessons from your sessions into memory; the sessions themselves stay untouched.',
-    )
-    expect(help.closest('button')).toBeNull()
+    expect(help).toHaveTextContent('Saves the facts, decisions and lessons from your sessions into memory. The sessions are not changed.')
+    expect(within(help).queryByRole('button')).toBeNull()
+    expect(button.contains(help)).toBe(false)
+    expect(button.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('keeps the failure notice until it is dismissed', async () => {

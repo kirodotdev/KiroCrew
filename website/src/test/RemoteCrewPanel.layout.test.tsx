@@ -48,6 +48,8 @@ vi.mock('../api/client', () => {
   }
 })
 import { api, ApiError } from '../api/client'
+vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
+import { isEmbeddedPane } from '../lib/embedded'
 
 const ssh = (over: Record<string, unknown>) => ({
   id: 'm1', name: 'dev-box', connection_method: 'ssh' as const, ssh_host: 'dev-box.internal',
@@ -84,6 +86,7 @@ const row = (name: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(isEmbeddedPane).mockReturnValue(false)
   localStorage.clear()
   sessionStorage.clear()
   vi.mocked(api.cloudProvisioners).mockResolvedValue({
@@ -99,6 +102,8 @@ beforeEach(() => {
     ssm_reachable: true, session_manager_plugin: true, note: '', detail: '',
   } as never)
   vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+  // vi.fn() answers outlive a test (restoreMocks covers spies only), so each test starts with no relay Crews.
+  vi.mocked(api.relayViewerCrews).mockResolvedValue({ crews: [] } as never)
   vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB as never)
   vi.mocked(api.instancesVersions).mockResolvedValue({ local_version: '1.0.0', instances: [] } as never)
   vi.mocked(api.listInstances).mockResolvedValue(list([CONNECTED]))
@@ -130,6 +135,61 @@ describe('Remote Crew sections', () => {
     expect(within(settings).getByRole('switch', { name: /Auto-connect crews/i })).toBeInTheDocument()
     expect(within(settings).getByTestId('default-destination-crew')).toBeInTheDocument()
     expect(within(mine).queryByTestId('default-destination-crew')).not.toBeInTheDocument()
+  })
+
+  it('lists the person\'s own relay Crews as rows of My Crews, and only the shared ones under Shared with me', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(async () => ({ ok: true })) }
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [
+        {
+          endpointId: 'ep-p', name: 'home-desk', crewType: 'PERSONAL', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-p.relay.example',
+        },
+        {
+          endpointId: 'ep-1', name: 'Platform Team', crewType: 'TEAM', presence: 'CONNECTED',
+          relayConnectionStatus: 'CONNECTED', crewUrl: 'https://ep-1.relay.example',
+        },
+      ],
+    } as never)
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    const own = await within(mine).findByTestId('shared-crew-row')
+    expect(own).toHaveTextContent('home-desk')
+    expect(own).toHaveTextContent('Private')
+    // The instance list and the launches have loaded, so the empty text is judged on all three kinds.
+    await waitFor(() => expect(within(mine).queryByText('Loading…')).not.toBeInTheDocument())
+    expect(within(mine).getByTestId('panel-section-header').textContent).toMatch(/^My Crews1\b/)
+    expect(within(mine).queryByText(/No crews yet/)).not.toBeInTheDocument()
+
+    const shared = screen.getByRole('region', { name: 'Shared with me' })
+    const sharedRows = within(shared).getAllByTestId('shared-crew-row')
+    expect(sharedRows).toHaveLength(1)
+    expect(sharedRows[0]).toHaveTextContent('Platform Team')
+  })
+
+  it('does not say My Crews is empty while the person\'s own relay Crews are unknown: the read failed', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    vi.mocked(api.relayViewerCrews).mockRejectedValue(new ApiError(502, 'Bad Gateway', JSON.stringify({ code: 'SERVICE_ERROR' })))
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    // The failed read has rendered, and the instance list and the launches have loaded.
+    const shared = await screen.findByRole('region', { name: 'Shared with me' })
+    expect(await within(shared).findByTestId('shared-crews-refresh-failed')).toHaveTextContent("Couldn't load your Shared Crews.")
+    await waitFor(() => expect(within(mine).queryByText('Loading…')).not.toBeInTheDocument())
+    expect(within(mine).getByTestId('panel-section-header').textContent).toMatch(/^My Crews0\b/)
+    expect(within(mine).queryByText(/No crews yet/)).not.toBeInTheDocument()
+  })
+
+  it('says My Crews is empty once the relay list has answered with none of the person\'s own', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([]))
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const mine = await screen.findByRole('region', { name: 'My Crews' })
+    expect(await within(mine).findByText(/No crews yet/)).toBeInTheDocument()
+    expect(api.relayViewerCrews).toHaveBeenCalled()
   })
 })
 
@@ -210,6 +270,22 @@ describe('Crew rows', () => {
     expect(within(details).getByRole('button', { name: 'Diagnose build-farm' })).toBeInTheDocument()
     expect(within(details).getByRole('button', { name: /Edit settings/ })).toBeInTheDocument()
     expect(within(details).getByRole('button', { name: 'Remove build-farm' })).toBeInTheDocument()
+    // The icon picker sits behind the `crewIconPicker` chunk's dynamic import, so
+    // this waits for that chunk to load, not for the default 1000ms.
+    expect(
+      await within(details).findByRole('button', { name: /^Change the icon for build-farm/ }, { timeout: 5000 }),
+    ).toBeInTheDocument()
+  })
+
+  it('offers no icon picker inside an embedded pane, whose switcher draws the host\'s icons', async () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(true)
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+    const r = await waitFor(() => row('build-farm'))
+    await u.click(within(r).getByRole('button', { name: 'Show details for build-farm' }))
+    const details = within(r).getByTestId('crew-row-details')
+    expect(within(details).getByText('Port')).toBeInTheDocument()
+    expect(within(details).queryByText('Icon')).not.toBeInTheDocument()
   })
 
   it('gives each state one main action: Open, Diagnose, Connect, Sign in, Update', async () => {

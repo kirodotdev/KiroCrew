@@ -600,6 +600,7 @@ async def test_a_strict_path_cookie_caller_must_be_the_owner(local_only: bool) -
 NAMED_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("PUT", "/api/notifications/channels/settings"),
+        ("PUT", "/api/notifications/dnd"),
         ("POST", "/api/upload"),
         ("POST", "/api/stt/prepare"),
         ("POST", "/api/stt/prewarm"),
@@ -639,29 +640,6 @@ def _host_untouched(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 def test_every_named_route_is_registered() -> None:
     missing = [f"{m} {p}" for m, p, handler, _ in NAMED_ROWS if handler is None]
     assert missing == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_host_untouched")
-@pytest.mark.parametrize(
-    ("method", "path", "handler", "match_info"), GATED + FOLLOWUP_ROWS + NAMED_ROWS
-)
-async def test_a_session_that_is_neither_owner_nor_teammate_is_refused(
-    method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), "other", method, path, match_info)
-    assert await _refused(handler, request)
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_host_untouched")
-@pytest.mark.parametrize("who", ("owner", *TEAMMATES))
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), FOLLOWUP_ROWS + NAMED_ROWS)
-async def test_followup_and_named_routes_admit_the_owner_and_each_teammate(
-    who: str, method: str, path: str, handler, match_info: dict
-) -> None:
-    request = _request(_app(), who, method, path, match_info)
-    assert await _past_gate(handler, request)
 
 
 @pytest.mark.asyncio
@@ -914,9 +892,12 @@ def test_every_spec_read_route_is_registered() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_steering_stopped")
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), SPEC_READ_ROWS)
-async def test_spec_read_refuses_a_session_that_is_neither_owner_nor_teammate(
+@pytest.mark.usefixtures("_host_untouched", "_steering_stopped")
+@pytest.mark.parametrize(
+    ("method", "path", "handler", "match_info"),
+    GATED + FOLLOWUP_ROWS + NAMED_ROWS + SPEC_READ_ROWS,
+)
+async def test_a_session_that_is_neither_owner_nor_teammate_is_refused(
     method: str, path: str, handler, match_info: dict
 ) -> None:
     request = _request(_app(), "other", method, path, match_info)
@@ -924,10 +905,12 @@ async def test_spec_read_refuses_a_session_that_is_neither_owner_nor_teammate(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_steering_stopped")
+@pytest.mark.usefixtures("_host_untouched", "_steering_stopped")
 @pytest.mark.parametrize("who", ("owner", *TEAMMATES))
-@pytest.mark.parametrize(("method", "path", "handler", "match_info"), SPEC_READ_ROWS)
-async def test_spec_read_admits_the_owner_and_each_teammate(
+@pytest.mark.parametrize(
+    ("method", "path", "handler", "match_info"), FOLLOWUP_ROWS + NAMED_ROWS + SPEC_READ_ROWS
+)
+async def test_followup_named_and_spec_read_routes_admit_the_owner_and_each_teammate(
     who: str, method: str, path: str, handler, match_info: dict
 ) -> None:
     request = _request(_app(), who, method, path, match_info)
@@ -1130,3 +1113,64 @@ def test_every_route_of_the_walked_families_is_judged_or_placed() -> None:
     assert sorted(walked - rows - ELSEWHERE.keys()) == []
     assert sorted(ELSEWHERE.keys() - walked) == []
     assert sorted(ELSEWHERE.keys() & rows) == []
+
+
+# --- the Kiro profile change is the machine owner's ----------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", TEAMMATES)
+async def test_a_teammate_cannot_change_the_owners_kiro_profile(
+    who: str, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A teammate with owner rights lists no profile, stores no pick and is offered no control.
+
+    The machine owner's own choice is waiting, so the pick the teammate sends names a
+    real login and a listed profile: only the caller differs.
+    """
+    from test_kas_login_profile_change import _FRA, _US, _signed_in, _stored, _us_and_frankfurt
+    from test_kas_login_service import _service
+
+    from kiro_crew.dashboard.handlers import kas_login
+
+    audited: list[tuple] = []
+
+    async def _audit(_request: Any, *args: str, **_kwargs: str) -> None:
+        audited.append(args)
+
+    monkeypatch.setattr(kas_login, "_audit", _audit)
+    vault = tmp_path / "kas"
+    vault.mkdir()
+    _signed_in(vault)
+    service, session = _service(vault, responses=_us_and_frankfurt())
+    app = _app()
+    app["kas_login_service"] = service
+    choice = await service.begin_profile_choice()
+    listed = len(session.calls)
+
+    def _poll(caller: str, body: dict) -> Any:
+        monkeypatch.setattr(kas_login, "_read_json", AsyncMock(return_value=body))
+        return _request(app, caller, "POST", "/api/kas-login/poll")
+
+    begin = _request(app, who, "POST", "/api/kas-login/profiles")
+    assert await _refused(kas_login.api_kas_login_begin_profile_choice, begin)
+    assert len(session.calls) == listed
+    pick = {"login_id": choice["login_id"], "profile_arn": _FRA}
+    assert await _refused(kas_login.api_kas_login_poll, _poll(who, pick))
+    assert _stored(vault).profile_arn == _US
+    assert audited == [
+        ("kas_login_begin_profile_choice", "denied"),
+        ("kas_login_poll", "denied"),
+    ]
+    status = await kas_login.api_kas_login_status(_request(app, who, "GET", "/api/kas-login"))
+    assert json.loads(status.body)["can_change_profile"] is False
+    # A sign-in's own poll is not narrowed: the teammate still reaches the service.
+    unknown = await kas_login.api_kas_login_poll(_poll(who, {"login_id": "not-a-login"}))
+    assert json.loads(unknown.body)["code"] == "unknown_login_id"
+
+    # The machine owner is offered the change, and the waiting pick is still theirs.
+    status = await kas_login.api_kas_login_status(_request(app, "owner", "GET", "/api/kas-login"))
+    assert json.loads(status.body)["can_change_profile"] is True
+    stored = await kas_login.api_kas_login_poll(_poll("owner", pick))
+    assert json.loads(stored.body)["status"] == "authorized"
+    assert _stored(vault).profile_arn == _FRA

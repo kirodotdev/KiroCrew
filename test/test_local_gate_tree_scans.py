@@ -36,7 +36,7 @@ def gate():
 @pytest.fixture(autouse=True)
 def _frontend_toolchain_present(gate, _floor_monkeypatch):
     """A plan under test must not depend on whether this host has Node or ran ``npm ci``."""
-    _floor_monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: True, raising=False)
+    _floor_monkeypatch.setattr(gate, "frontend_install_problem", lambda: None)
     _floor_monkeypatch.setattr(
         importlib.import_module("run_scoped_tests"),
         "_node_launcher",

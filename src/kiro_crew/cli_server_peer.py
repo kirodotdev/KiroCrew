@@ -166,7 +166,7 @@ def _connected_unix_peer_is_recorded_gateway(sock, port: int) -> bool:
 
 # Remedy appended to every connection-bound refusal. The recorded identity the
 # proof checks (run/gateway-<port>.pid + .start) is written best-effort at boot:
-# run_marker.write_marker skips the write when it cannot take its lock, and then
+# run_marker.write_identity_record and write_marker skip it without their lock, and then
 # a healthy gateway is refused here. The refusal is the intended trade for an
 # owner-minting credential; this line gives the operator the remedy.
 _REPUBLISH_IDENTITY_HINT = (

@@ -11,7 +11,7 @@ import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
 import type { ClientTransport } from './transport'
 
-export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTransport) {
+export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: ClientTransport) {
   /**
    * The one confirmation for a restart that would cut running work. Every
    * caller of `restartGateway` gets it from here: the gateway answers with what
@@ -59,6 +59,19 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
     }
   }
 
+  /**
+   * The same question for a restart that does not go through `/api/restart`
+   * (the desktop app's own stop and respawn): `GET /api/restart` reads what is
+   * running and restarts nothing. Resolves when nothing is, or the person
+   * confirms; a "no" throws `WorkConfirmDeclined`. A read that fails asks
+   * nothing, as the POST restarts when its census cannot be read: the restart
+   * is the person's own act, and the gateway may be what is broken.
+   */
+  const confirmRestartIfWorkRunning = async (): Promise<void> => {
+    const work = asWorkInFlight(await get('/api/restart').then(j).catch(() => null))
+    if (work) await confirmRestartUnderWork(work)
+  }
+
   const lifecycle = {
     // Update
     /** `manual` (a click in About) POSTs, so the owner's git config may sign the fetch in. */
@@ -87,6 +100,7 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
      */
     setUpdateChannel: (channel: string) => post('/api/update/channel', { channel }).then(j) as Promise<UpdateCheckResult>,
     restartGateway,
+    confirmRestartIfWorkRunning,
     // In-app wheel update step-up: arming records the request and returns the
     // host command to run; the approval nonce never reaches this client.
     //
