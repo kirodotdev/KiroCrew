@@ -1,6 +1,7 @@
 import { Archive, CircleCheck, Code, ExternalLink } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { i18nT } from '../i18n/t'
+import { cn } from '../lib/utils'
 import type { ChatSlot, CodeChannelInfo } from '../types'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
 
@@ -153,17 +154,38 @@ function RowMark({ info }: { info: CodeChannelInfo }) {
 }
 
 const HEADER_CHIP =
-  'inline-flex min-w-0 max-w-full shrink items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] no-underline pointer-events-auto transition-colors motion-reduce:transition-none'
+  'inline-flex max-w-full shrink-0 items-center justify-center gap-1 rounded-md border px-2 py-0.5 text-[11px] no-underline pointer-events-auto transition-colors motion-reduce:transition-none'
+
+/** Width tiers, as literal class names so the build generates each one. They
+ *  read the header row (`@container/chathead`), the row the Under load chip's
+ *  tiers read. The chip never shrinks, so the title truncates instead: below
+ *  its tier it drops its words and the link glyph to the Slack mark alone,
+ *  and from its tier it shows them whole, so no chip shows a fragment of a
+ *  word. `long` is the tier for a code channel name past
+ *  `LONG_CHANNEL_NAME` (Slack allows 80 characters). Both thresholds are
+ *  estimates of the widest form beside the header's controls, not
+ *  measurements: `header-slack-chip-narrow` capture shows them. The `cn()` wrap keeps the i18n
+ *  literal-string gate (`eslint.i18n.strict.config.js`) from reading an
+ *  `@[…]/chathead:` class list as copy, as in `ConcurrencyCutChip`. */
+const HEADER_TIERS = {
+  fit: { words: cn('hidden min-w-0 items-center gap-1 @[40rem]/chathead:inline-flex'), glyph: cn('hidden shrink-0 text-muted @[40rem]/chathead:inline') },
+  long: { words: cn('hidden min-w-0 items-center gap-1 @[64rem]/chathead:inline-flex'), glyph: cn('hidden shrink-0 text-muted @[64rem]/chathead:inline') },
+}
+const LONG_CHANNEL_NAME = 24
 
 /** A header chip: the Slack mark, the visible text, then the link glyph. The
- *  same chip pattern as the header's other chips (`ChatHeaderChips`). */
-function HeaderChip({ href, title, testId, tone, children }: {
-  href: string; title: string; testId: string; tone: string; children: ReactNode
+ *  same chip pattern as the header's other chips (`ChatHeaderChips`). The
+ *  visible text is drawn for the eye; `name` stays the chip's accessible
+ *  name at every width. */
+function HeaderChip({ href, title, testId, tone, name, long = false, children }: {
+  href: string; title: string; testId: string; tone: string; name: string; long?: boolean; children: ReactNode
 }) {
+  const tier = long ? HEADER_TIERS.long : HEADER_TIERS.fit
   const body = (
     <>
       <SlackMark size={11} />
-      {children}
+      <span aria-hidden="true" className={tier.words} data-testid={`${testId}-words`}>{children}</span>
+      <span className="sr-only">{name}</span>
     </>
   )
   if (!href) {
@@ -173,7 +195,7 @@ function HeaderChip({ href, title, testId, tone, children }: {
     <a href={href} target="_blank" rel="noopener noreferrer" {...LINK_HANDLERS} data-testid={testId} title={title}
       className={`${HEADER_CHIP} ${tone} hover:text-text hover:border-accent focus-ring`}>
       {body}
-      <ExternalLink size={10} className="shrink-0 text-muted" aria-hidden="true" data-testid="code-channel-link-glyph" />
+      <ExternalLink size={10} className={tier.glyph} aria-hidden="true" data-testid="code-channel-link-glyph" />
       <span className="sr-only">{i18nT('components.codeChannelBadge.opens_in_slack')}</span>
     </a>
   )
@@ -194,21 +216,22 @@ function HeaderLink({ info }: { info: CodeChannelInfo }) {
       href={url}
       testId="code-channel-badge-header"
       tone={tone}
+      long={name.length > LONG_CHANNEL_NAME}
+      // What the chip is comes first, so a screen reader hears it before the name.
+      name={[i18nT('components.codeChannelBadge.label'), name, StateIcon ? state : ''].filter(Boolean).join(' ')}
       title={lines(
         i18nT('components.codeChannelBadge.about'),
         statusHint(info.status),
         url ? codeChannelOpenHint(info) : '',
       )}
     >
-      {/* Read first, so a screen reader hears what the chip is before its name. */}
-      <span className="sr-only">{i18nT('components.codeChannelBadge.label')}</span>
       {name
-        ? <span className="truncate min-w-0 max-w-[32ch]" dir="auto" data-testid="code-channel-name">{name}</span>
+        ? <span className="whitespace-nowrap" dir="auto" data-testid="code-channel-name">{name}</span>
         : <span className="shrink-0 whitespace-nowrap">{i18nT('components.codeChannelBadge.label_short')}</span>}
       {StateIcon && (
-        <span className={`inline-flex min-w-0 items-center gap-0.5 ${stateTone}`} data-testid="code-channel-status">
+        <span className={`inline-flex shrink-0 items-center gap-0.5 ${stateTone}`} data-testid="code-channel-status">
           <StateIcon size={10} className="shrink-0" aria-hidden="true" />
-          <span className="truncate min-w-0 whitespace-nowrap">{state}</span>
+          <span className="whitespace-nowrap">{state}</span>
         </span>
       )}
     </HeaderChip>
@@ -289,11 +312,14 @@ export function SlackThreadLink({ slot }: { slot?: SlackLinkSlot | null }) {
       href={href}
       testId="slack-thread-link-header"
       tone={paused ? 'border-border border-dashed bg-bg-elevated/60 text-muted' : 'border-border bg-accent-subtle text-text'}
+      name={paused
+        ? `${i18nT('components.codeChannelBadge.thread_label')} ${i18nT('components.codeChannelBadge.thread_paused')}`
+        : i18nT('components.codeChannelBadge.thread_label')}
       title={lines(i18nT('components.codeChannelBadge.thread_open'), paused ? i18nT('components.codeChannelBadge.thread_paused_hint') : '')}
     >
-      <span className="truncate min-w-0 whitespace-nowrap">{i18nT('components.codeChannelBadge.thread_label')}</span>
+      <span className="whitespace-nowrap">{i18nT('components.codeChannelBadge.thread_label')}</span>
       {paused && (
-        <span className="truncate min-w-0 whitespace-nowrap text-muted" data-testid="slack-thread-paused">
+        <span className="whitespace-nowrap text-muted" data-testid="slack-thread-paused">
           {i18nT('components.codeChannelBadge.thread_paused')}
         </span>
       )}

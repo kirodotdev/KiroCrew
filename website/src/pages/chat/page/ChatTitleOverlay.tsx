@@ -251,10 +251,11 @@ export default function ChatTitleOverlay({
         <ChatHeaderChips slotKey={activeSlot} />
         {/* The session's Slack link sits right before Pop out (Return in a
             pop-out window), the other link-out: its box grows into the free
-            space and shrinks like the title, so a short row truncates the
-            chip, never the controls. Empty, it is hidden and the controls'
-            ml-auto takes the space. */}
-        <div className="flex min-w-0 grow items-center justify-end empty:hidden">
+            space but never shrinks, so the title truncates instead and a
+            short row narrows the chip to its Slack mark (`HeaderChip`'s
+            tiers), never the controls. Empty, it is hidden and the
+            controls' ml-auto takes the space. */}
+        <div className="flex shrink-0 grow items-center justify-end empty:hidden">
           {/* A waiting jump's spinner with no pinned card to sit in: its own
               spot after the title, set apart from the trailing controls by the
               row's free space, so neither the title nor those controls move. */}
