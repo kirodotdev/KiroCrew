@@ -1521,7 +1521,7 @@ def canonical_key(name: str) -> str | None:
     return None
 
 
-def is_family_alias_of(model_id: str, key: str) -> bool:
+def _is_family_alias_of(model_id: str, key: str) -> bool:
     """True when *model_id* is a version-less alias (``opus``) that row *key* lists.
 
     Mirrors ``isFamilyAliasOf`` in ``website/src/providers/modelRegistry.ts``. A
@@ -1563,7 +1563,7 @@ def is_model_downgrade(requested: str, served: str) -> bool:
     if (req_canon or req_fold) == (res_canon or res_fold):
         return False
     if req_canon is not None and res_canon is not None:
-        if is_family_alias_of(res, req_canon) or is_family_alias_of(req, res_canon):
+        if _is_family_alias_of(res, req_canon) or _is_family_alias_of(req, res_canon):
             return False
         return req_canon != res_canon
     p_req = _RAW_ROUTING_PREFIX_RE.sub("", req_fold)
