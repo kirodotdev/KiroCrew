@@ -165,17 +165,34 @@ def kas_slot_needs_person(slot_key: str) -> bool:
         router = getattr(_kas_router, "_ROUTER", None)
         if router is None:
             return False
-        for row in router.rows():
-            if not isinstance(row, dict) or row.get("slotKey") != slot_key:
-                continue
-            controls = row.get("controls")
-            if isinstance(controls, dict) and controls.get("needsAttention"):
-                return True
-            if row.get("blocking"):
-                return True
+        return any(_run_needs_person(row, slot_key) for row in router.rows())
     except Exception:
         return False
-    return False
+
+
+def _run_needs_person(row: Any, slot_key: str) -> bool:
+    """Whether one run row of *slot_key*'s chat waits on a person (:func:`kas_slot_needs_person`)."""
+    if not isinstance(row, dict) or row.get("slotKey") != slot_key:
+        return False
+    controls = row.get("controls")
+    attention = isinstance(controls, dict) and controls.get("needsAttention")
+    return bool(attention or row.get("blocking"))
+
+
+def kas_slots_needing_person() -> frozenset[str]:
+    """The slot keys :func:`kas_slot_needs_person` answers True for, from one read of the rows.
+
+    Empty with no router; an error reading the rows raises, for a caller that logs it.
+    """
+    from kiro_crew.kas_workflows import router as _kas_router
+
+    router = getattr(_kas_router, "_ROUTER", None)
+    needing: set[str] = set()
+    for row in router.rows() if router is not None else ():
+        key = row.get("slotKey") if isinstance(row, dict) else None
+        if isinstance(key, str) and key and _run_needs_person(row, key):
+            needing.add(key)
+    return frozenset(needing)
 
 
 def resolved_row_identity(slot: Any) -> str:
