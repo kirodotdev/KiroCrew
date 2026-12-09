@@ -60,7 +60,7 @@ def _mock_proc(rc: int = 0, stderr: bytes = b""):
 
 
 @pytest.fixture(autouse=True)
-def _every_pinned_wheel_fits_this_host(monkeypatch):
+def _every_pinned_wheel_fits_this_host(_floor_monkeypatch):
     """Answer the pinned-wheel host check with "fits", so the download path runs on any host.
 
     The check reads this machine's platform tags, and a developer's macOS 14 or old-glibc
@@ -68,7 +68,9 @@ def _every_pinned_wheel_fits_this_host(monkeypatch):
     """
     from kiro_crew import provisioning_wheels
 
-    monkeypatch.setattr(provisioning_wheels, "require_pinned_wheel_for_host", lambda dist: None)
+    _floor_monkeypatch.setattr(
+        provisioning_wheels, "require_pinned_wheel_for_host", lambda dist: None
+    )
 
 
 @pytest.fixture(autouse=True)

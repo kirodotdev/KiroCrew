@@ -127,10 +127,6 @@ _embedding_setup_status: dict[str, object] = {"step": "idle", "error": ""}
 _faiss_install_lock = LoopBoundLock()
 
 
-class _FaissSkipped(Exception):
-    """The faiss-cpu download is skipped before it starts; the reason is already set."""
-
-
 # ModelDownloadManager.status steps → the setup_step vocabulary the shipped
 # frontend polling loop terminates on ("done" / "error" / "idle"). New-style
 # steps are additionally exposed raw as download_step for newer frontends.
@@ -1066,25 +1062,19 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": f"{pip_err}. Click Enable to retry."}, status=500
                 )
+            # Imported before the try below, whose except clauses name NoPinnedWheel.
+            from kiro_crew.provisioning_wheels import (
+                FAISS_REQUIREMENT,
+                NoPinnedWheel,
+                pip_download_args,
+                require_pinned_wheel_for_host,
+                reset_staging_dir,
+            )
+
             try:
-                from kiro_crew.provisioning_wheels import (
-                    FAISS_REQUIREMENT,
-                    NoPinnedWheel,
-                    pip_download_args,
-                    require_pinned_wheel_for_host,
-                    reset_staging_dir,
-                )
                 from kiro_crew.sandbox_site_prefix import provisioning_staging_dir
 
-                try:
-                    await asyncio.to_thread(require_pinned_wheel_for_host, "faiss-cpu")
-                except NoPinnedWheel as exc:
-                    # Same fall-through as a failed download, with the reason pip
-                    # would not have given: the card shows it as setup_warning.
-                    logger.info("Skipping faiss-cpu download: %s", exc)
-                    faiss_warning = f"faiss not available: {str(exc)[:200]}"
-                    raise _FaissSkipped from exc
-
+                await asyncio.to_thread(require_pinned_wheel_for_host, "faiss-cpu")
                 _staging = provisioning_staging_dir("faiss-cpu")
                 try:
                     await asyncio.to_thread(reset_staging_dir, _staging)
@@ -1131,7 +1121,11 @@ async def api_memory_enable_embeddings(request: web.Request) -> web.Response:
                 )
                 cleanup = None
                 sandboxed_argv = None
-            except _FaissSkipped:
+            except NoPinnedWheel as exc:
+                # Same fall-through as a failed download, with the reason pip
+                # would not have given: the card shows it as setup_warning.
+                logger.info("Skipping faiss-cpu download: %s", exc)
+                faiss_warning = f"faiss not available: {str(exc)[:200]}"
                 cleanup = None
                 sandboxed_argv = None
             if sandboxed_argv is not None:
