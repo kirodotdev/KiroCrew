@@ -34,12 +34,12 @@ def test_the_notice_shows_once_per_chat_and_never_hides_another_notice(monkeypat
     for provider in starts[:2]:
         chat_runner._surface_startup_notice(MagicMock(), first, provider)
     chat_runner._surface_startup_notice(MagicMock(), other, starts[2])
-    chat_runner._surface_startup_notice(MagicMock(), first, _provider("cloud_session_replaced"))
+    chat_runner._surface_startup_notice(MagicMock(), first, _provider("another_notice"))
 
     assert [(slot.key, kw["meta"]["kind"]) for slot, kw in rows] == [
         ("t1", HIDDEN_SCRATCH_CWD_NOTICE),
         ("t2", HIDDEN_SCRATCH_CWD_NOTICE),
-        ("t1", "cloud_session_replaced"),
+        ("t1", "another_notice"),
     ]
     # Every provider's notice is consumed, shown or not, so none lingers.
     assert all(provider.startup_notice is None for provider in starts)

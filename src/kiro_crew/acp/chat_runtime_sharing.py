@@ -289,7 +289,7 @@ def chat_sharing_ineligible_reason(
     """WHY this session may not share a chat runtime, or ``""`` when it may.
 
     ``remote_workspace`` is True for a start placed in a session environment (a
-    remote workspace or a Kiro Cloud sandbox): that placement is attached to the
+    remote workspace): that placement is attached to the
     PROCESS, so a second session on it would run in the first one's environment.
     ``kas_engine_ready`` is :func:`kas_chat_sharing_ready`, read by the caller off
     the loop; it is asked only for a KAS start. ``member_shares_root`` is True

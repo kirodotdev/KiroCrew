@@ -518,7 +518,7 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
     # sent to a URL that answers with the HTML app.
     parsed = urlparse(ref.url)
     browse_idx = parsed.path.find("/browse/")
-    context_path = "" if is_cloud else (parsed.path[:browse_idx] if browse_idx > 0 else "")
+    context_path = parsed.path[:browse_idx] if not is_cloud and browse_idx > 0 else ""
     base_url = f"https://{ref.host}{context_path}"
     # `*all` adds every field, custom ones included; `expand=names,schema` maps
     # each field id to the display name the panel shows and to its type.

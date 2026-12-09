@@ -1430,7 +1430,6 @@ def test_the_mcp_reinjection_reload_keeps_the_persons_kind(layout):
     class _Runtime:
         acp_backend = "kas"
         _agent = "proj"
-        is_cloud_sandbox = False
 
         def is_alive(self):
             return True

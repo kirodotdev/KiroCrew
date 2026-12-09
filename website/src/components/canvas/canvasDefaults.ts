@@ -10,13 +10,14 @@
  */
 
 import { toHex } from './colorMath'
+import { shapeLook } from './shapeLook'
 import { alignOf, emphasisOf, fontSizeOf, lookOf, textStyleOf, toSwatch, type Shape, type ShapeKind, type Swatch } from './canvasModel'
 
 export type StyleGroup = 'shape' | 'sticky' | 'text'
 export const STYLE_GROUPS: readonly StyleGroup[] = ['shape', 'sticky', 'text']
 
 export type ShapeStyle = Partial<Pick<Shape,
-  'color' | 'hex' | 'fill' | 'weight' | 'border' | 'borderColor' | 'borderHex' | 'ink' | 'inkHex' | 'fontSize' | 'bold' | 'italic' | 'underline' | 'strike' | 'align'>>
+  'color' | 'hex' | 'fill' | 'weight' | 'border' | 'borderColor' | 'borderHex' | 'ink' | 'inkHex' | 'fontSize' | 'bold' | 'italic' | 'underline' | 'strike' | 'align' | 'shadow'>>
 export type CanvasDefaults = Partial<Record<StyleGroup, ShapeStyle>>
 
 /** The group a kind's new objects take their default from; null for a section. */
@@ -53,6 +54,8 @@ export function readStyle(group: StyleGroup, o: Obj): ShapeStyle {
     ...(color && !hex && color !== builtinColor(kind) ? { color } : {}),
     ...(hex ? { hex } : {}),
     ...(look.fill ? { fill: look.fill } : {}),
+    // No shadow is built in, so only a shadow that is on is part of the look.
+    ...(o.shadow === true ? { shadow: true } : {}),
     ...(group === 'shape' ? {
       ...(look.weight ? { weight: look.weight } : {}),
       ...(look.border ? { border: look.border } : {}),
@@ -73,9 +76,11 @@ export function sharedGroup(shapes: readonly Shape[]): StyleGroup | null {
 export function sharedStyle(shapes: readonly Shape[]): { group: StyleGroup; style: ShapeStyle } | null {
   const group = sharedGroup(shapes)
   if (!group) return null
-  const style = readStyle(group, shapes[0] as unknown as Obj)
+  // A shape saved before the shadow option has none stored and still shows one: read what is drawn.
+  const styleOf = (s: Shape) => readStyle(group, { ...s, shadow: group !== 'text' && shapeLook(s).shadow || (s.kind === 'sticky' && s.shadow !== false) } as unknown as Obj)
+  const style = styleOf(shapes[0])
   const key = JSON.stringify(style)
-  return shapes.every(s => JSON.stringify(readStyle(group, s as unknown as Obj)) === key) ? { group, style } : null
+  return shapes.every(s => JSON.stringify(styleOf(s)) === key) ? { group, style } : null
 }
 
 /** The defaults stored in a file, or undefined when it holds none it can use. */
@@ -108,5 +113,6 @@ export function withDefault(defaults: CanvasDefaults | undefined, group: StyleGr
  */
 export function newShapeStyle(defaults: CanvasDefaults | undefined, kind: ShapeKind): Pick<Shape, 'color'> & ShapeStyle {
   const group = groupOf(kind)
-  return { color: builtinColor(kind), ...(group ? defaults?.[group] : undefined) }
+  // A new solid shape or sticky starts with no shadow; only shapes from before the option keep theirs.
+  return { color: builtinColor(kind), ...(kind === 'text' || kind === 'section' ? {} : { shadow: false }), ...(group ? defaults?.[group] : undefined) }
 }
