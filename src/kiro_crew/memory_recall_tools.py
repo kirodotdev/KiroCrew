@@ -68,6 +68,7 @@ from kiro_crew import (
     memory_v2,
 )
 from kiro_crew.memory_recall_filters import _stored_instant, as_of_now
+from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
 
 logger = logging.getLogger(__name__)
 
@@ -734,12 +735,19 @@ def browse_rows(rows: Iterable[dict], prefix: str) -> tuple[list[dict], bool]:
 # ---- the reply ----------------------------------------------------------------------
 
 
+#: A sentence end in a recalled row: a Latin or spaced mark before whitespace or the
+#: end, a spaceless mark, or a line break.
+_SENTENCE_END_RE = re.compile(
+    rf"[.!?{SPACED_SENTENCE_ENDS}](?:\s|$)|[{SPACELESS_SENTENCE_ENDS}]|\n"
+)
+
+
 def cut_text(text: str, limit: int = ROW_CHARS) -> str:
     """*text* whole up to *limit* characters, else cut at the last sentence end before it."""
     if len(text) <= limit:
         return text
     head = text[:limit]
-    ends = [m.end() for m in re.finditer(r"[.!?](?:\s|$)|[。！？]|\n", head)]
+    ends = [m.end() for m in _SENTENCE_END_RE.finditer(head)]
     cut = ends[-1] if ends and ends[-1] >= limit // 2 else limit
     return head[:cut].rstrip() + " … [cut]"
 

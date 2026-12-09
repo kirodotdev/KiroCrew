@@ -256,6 +256,8 @@ class AcpSessionProvider(LLMProvider):
         # Set by a dashboard MCP write on a re-injecting host; applied at the
         # next turn boundary (``apply_pending_mcp_reinjection``).
         self._mcp_reinject_pending: bool = False
+        # True from that mark's consumption until its apply returns.
+        self._mcp_reinject_applying: bool = False
         # A shared KAS sub-agent's tenancy from its bind to its shutdown
         # (``hold_shared_session``); None otherwise.
         self._session_claim: str | None = None

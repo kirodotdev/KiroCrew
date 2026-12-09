@@ -442,6 +442,16 @@ export default function CrewmateSwitcher({
  *  The column floats over the conversation, so nothing else moves. */
 const PILL_SPRING = { duration: 0.22, ease: [0.2, 0.8, 0.2, 1] as const }
 
+/** The listed rows, other than the open Bot, that carry an unread reply. */
+export function unreadOthers(
+  members: MemberRosterRow[],
+  activeName: string,
+  signals: (m: MemberRosterRow) => MemberSignals = rowOnlySignals,
+): MemberRosterRow[] {
+  return rosterPopulation(members, { search: '', chosen: activeName })
+    .filter((m) => m.name !== activeName && signals(m).unread)
+}
+
 /**
  * The unread column under the switcher chip (issue #19045): one small pill per
  * crewmate with an unread message who is not the open one, in roster order --
@@ -477,14 +487,7 @@ export function CrewmateUnreadColumn({
 }) {
   const { t } = useTranslation()
   const reduced = useReducedMotion()
-  const population = useMemo(
-    () => rosterPopulation(members, { search: '', chosen: activeName }),
-    [members, activeName],
-  )
-  const unreadRows = useMemo(
-    () => population.filter((m) => m.name !== activeName && signals(m).unread),
-    [population, activeName, signals],
-  )
+  const unreadRows = useMemo(() => unreadOthers(members, activeName, signals), [members, activeName, signals])
   const pills = unreadRows.slice(0, UNREAD_PILLS)
   const rest = unreadRows.length - pills.length
   const unreadLabel = t('pages.membersPage.unread_message')

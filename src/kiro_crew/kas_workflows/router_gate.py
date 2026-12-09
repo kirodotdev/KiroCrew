@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
 from kiro_crew.kas_workflows.router_base import PendingApproval
+from kiro_crew.kas_workflows.step_identity import with_chat_session_rules
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -166,13 +167,21 @@ async def _step_refusal(
         return f"input screen: {reason}", False, event
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
+    # Judged under the key the chat's own turn is judged under, not the slot name
+    # the router's maps are keyed by.
+    chat = _chat_identity(self, slot_key)
+    provider = self._slot_provider.get(slot_key)
     try:
+        # With what the chat's own session stamps on its agent's requests: the agent
+        # file's limits only Kiro Crew's gate applies. On a copy, so a held step's
+        # re-check reads the chat's session as it is then.
+        judged = with_chat_session_rules(provider, event, params)
         verdict = await self._gate(
-            event,
-            slot_key,
-            provider=self._slot_provider.get(slot_key),
+            judged,
+            chat[2] if chat else "",
+            provider=provider,
             agent=self.mirror.step_agent(*owner) or "",
-            chat=_chat_identity(self, slot_key),
+            chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
         )
@@ -291,28 +300,85 @@ async def _audit_person_answer(
 
 
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
-    """The owning chat's approval mode now, or None when it cannot be read."""
+    """The owning chat's approval mode now for *workflow_id*'s steps, or None when unreadable."""
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
     if reader is None:
         return None
     try:
-        return reader()[0]
+        return reader(_from_channel(self, workflow_id))[0]
     except Exception:  # noqa: BLE001
         return None
 
 
-def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str] | None:
-    """The chat's ``(agent, app)`` now; None with no reader, or one that raised or misanswered."""
+def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
+    """Whether channel content started *workflow_id*: its kept origin, True with none.
+
+    A run gets an origin only when this router sees it start: the launch route's
+    own start, or its first notification (:func:`_note_first_sight`). A run it
+    first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
+    record of this gateway names, counts as channel content's, the side that
+    keeps the ``--approval yolo`` grant from its steps.
+    """
+    return self._run_from_channel.get(workflow_id, True)
+
+
+def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:
+    """Keep whether channel content started *workflow_id*, for the run's whole life.
+
+    Bounded like the run routes; the oldest goes first, and a run whose entry
+    went counts as channel content's again (:func:`_from_channel`). An id longer
+    than the mirror holds (``MAX_RUN_ID_CHARS``) is not kept: no step of such a run
+    is routed, and no entry counts as channel content's.
+    """
+    from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
+    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
+
+    if len(workflow_id) > MAX_RUN_ID_CHARS:
+        return
+    self._run_from_channel.pop(workflow_id, None)
+    self._run_from_channel[workflow_id] = from_channel
+    while len(self._run_from_channel) > MAX_ROUTED_RUNS:
+        self._run_from_channel.pop(next(iter(self._run_from_channel)))
+
+
+def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Keep the origin of a run the mirror did not hold before its notification just read.
+
+    A run the chat's model starts shows first this way, while the turn that
+    started it still runs: Kiro Agent sends its ``run_start`` once the model's
+    ``run_workflow`` call has completed, before that turn's ``turn_end`` and its
+    prompt's answer. The chat's turn reader says whether channel content reached
+    that turn; a run the mirror would not hold, one whose chat is not known, a
+    chat with no reader, or a reader that raises, counts as channel content's.
+    """
+    slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
+    reader = self._slot_turn_channel.get(slot_key) if slot_key else None
+    try:
+        from_channel = True if reader is None else reader() is not False
+    except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
+        logger.debug("chat turn's channel content unreadable for %s", slot_key, exc_info=True)
+        from_channel = True
+    _note_run_origin(self, workflow_id, from_channel=from_channel)
+
+
+def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str, str] | None:
+    """The chat's ``(agent, app, session key)`` now.
+
+    None with no reader, or one that raised or misanswered; a session key that is
+    not a non-empty string misanswers.
+    """
     reader = self._slot_identity.get(slot_key) if slot_key else None
     if reader is None:
         return None
     try:
-        agent, app = reader()
+        agent, app, session_key = reader()
     except Exception:  # noqa: BLE001 -- an identity that cannot be read refuses
         logger.warning("workflow step's chat identity could not be read", exc_info=True)
         return None
-    return (agent, app) if isinstance(agent, str) and isinstance(app, str) else None
+    if not all(isinstance(value, str) for value in (agent, app, session_key)):
+        return None
+    return (agent, app, session_key) if session_key else None
 
 
 def _record_step_grant(self: KasWorkflowRouter, session_id: str, grant_key: str) -> None:
@@ -368,14 +434,17 @@ def _retained_event(event: Any) -> Any:
     return kept
 
 
-async def recheck_pending(self: KasWorkflowRouter) -> int:
-    """Re-decide held approvals under their chats' CURRENT approval mode.
+async def recheck_pending(self: KasWorkflowRouter, approving: Collection[str] = ()) -> int:
+    """Judge held approvals again after a chat's approval mode changed.
 
-    A step that asked while its chat was in Normal waits for a person. If
-    the person then switches the chat to Trust, that held step must follow
-    the switch like every later step does, not keep waiting. Called when a
-    chat's approval mode changes (the dashboard's mode route and approval
-    card), so the change lands at once. Returns how many were answered here.
+    Called on every change (the dashboard's mode route and a press on one of the
+    chat's own permission requests). Every held tool approval whose chat's mode
+    changed since it was last judged meets every admission check again, and a
+    refusal rejects it. *approving* names the chats (slot keys) whose own held
+    calls the change approved (``slot_approval._sweep_pending_approvals``, the mode
+    set to Trust or YOLO): a held step of one of those chats that now reads Trust
+    is approved too, whether or not its mode changed. A change to Trust reads, and
+    a press on one request, approve no held step. Returns how many were answered here.
     """
     answered = 0
     for stale in [k for k in self._decided_under if k not in self._pending]:
@@ -386,9 +455,10 @@ async def recheck_pending(self: KasWorkflowRouter) -> int:
             continue
         if approval.gate_held or key in self._answering:
             continue  # a held rule covers it, or a person is answering it
+        approve = (self.slot_of(approval.workflow_id) or "") in approving
         mode = self._current_mode(approval.workflow_id)
-        if mode == self._decided_under.get(key):
-            continue  # nothing changed since this one was last decided
+        if not approve and mode == self._decided_under.get(key):
+            continue  # nothing changed since this one was last judged
         self._decided_under[key] = mode
         refusal, held = await self._recheck_refusal(approval)
         if self._pending.get(key) is not approval or key in self._answering:
@@ -411,6 +481,8 @@ async def recheck_pending(self: KasWorkflowRouter) -> int:
                 approval.raw_command,
             )
             continue
+        if not approve or mode != router_base.MODE_TRUST:
+            continue  # held: only a change that approved its chat's held calls approves it
         self._pending.pop(key, None)
         self._sweeping[key] = approval
         ok = False

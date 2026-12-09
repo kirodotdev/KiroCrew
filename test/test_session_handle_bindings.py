@@ -480,7 +480,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "steer_needs_loss_recovery": ("property", False, "a6632a57e602", "session_handle_class"),
     "store_config_options": ("function", False, "83d029971996", "session_handle_model_selection"),
     "absorb_config_options": ("function", False, "8174d98869b1", "session_handle_model_selection"),
-    "settle_kas_model_select": ("function", True, "b60c5fea256e", "session_handle_model_selection"),
+    "settle_kas_model_select": ("function", True, "053390182dd7", "session_handle_model_selection"),
     "store_session_config": ("function", False, "83d029971996", "session_handle_model_selection"),
     "stream_command": ("function", "agen", "07d1ae72fdc6", "session_handle_turn"),
     "supports_config_option": ("function", False, "b86d69c93890", "session_handle_model_selection"),

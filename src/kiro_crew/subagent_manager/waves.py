@@ -219,6 +219,9 @@ class WaveDigestCoordinator(ManagerComponent):
         self._manager._batch_owner.pop(batch_id, None)
         self._manager._batch_progress_ts.pop(batch_id, None)
         self._manager._reports_in_flight.pop(batch_id, None)
+        held = self._manager._dismissed_held_infos
+        for _id in [i for i, info in held.items() if info.batch_id == batch_id]:
+            held.pop(_id, None)
 
     def record_lost_submission_impl(
         self,
@@ -488,12 +491,18 @@ class WaveDigestCoordinator(ManagerComponent):
         wave whose OLDEST hold is past the deadline."""
         from .. import subagent as _facade
 
+        held = self._manager._dismissed_held_infos
+        for _id, _info in list(held.items()):
+            if _info._digest_held_at <= 0.0 or _id in self._manager._teardown_cancelled_ids:
+                held.pop(_id, None)  # released by its chunk, or skipped below for good
         if _facade.DIGEST_HOLD_SECS <= 0 or self._manager._on_done is None:
             return []  # deadline disabled — count-trigger-only
         oldest: dict[str, float] = {}
         parents: dict[str, str] = {}
         totals: dict[str, int] = {}
-        for info in list(self._manager._agents.values()):
+        # A dismissed card's record left ``_agents`` (operator-mutable), but its
+        # result still waits for a chunk, so its hold still ages here.
+        for info in [*held.values(), *self._manager._agents.values()]:
             _bid = info.batch_id
             if not _bid or info._digest_held_at <= 0.0:
                 continue

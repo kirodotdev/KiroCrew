@@ -208,11 +208,11 @@ class KnowledgeHarnessUnavailable(RuntimeError):
 
     LTS only (RFC D6): KAS is the floor and the Kiro CLI harness is being
     retired, so an LTS build never falls back to it. The pool runs on KAS through
-    the gateway's background runtime (:class:`SessionWorker`), and on Kiro CLI
-    only when the user picked Kiro CLI (``agent.acp_backend`` ``"kiro"``) and the
-    remote ``agent_backend`` policy allows it. Otherwise (a backend neither path
-    can run, or no session manager to reach KAS through) it refuses before any
-    process.
+    the gateway's background runtime (:class:`SessionWorker`) or, on a ``"kas"``
+    pick, its own KAS process, and on Kiro CLI only when the user picked Kiro CLI
+    (``agent.acp_backend`` ``"kiro"``) and the remote ``agent_backend`` policy
+    allows it. Otherwise (a backend no path can run, or no session manager to
+    reach KAS through) it refuses before any process.
     """
 
     code = "knowledge_harness_unavailable"
@@ -483,6 +483,7 @@ def _get_acp_backend(
     A backend that passes the first and fails the second (KAS) is still returned
     when *sessions*, the gateway's session manager, runs its shared background
     runtime on it: the pool then runs each chunk there (:class:`SessionWorker`).
+    In the gateway a ``"kas"`` pick also runs on a KAS process the pool owns.
 
     The pool reads raw ``config.json``, which never passed the loader's
     normalizer, so the stored vocabulary is translated first (``"kiro"`` is Kiro
@@ -514,9 +515,10 @@ def _get_acp_backend(
         )
         return _kiro_fallback(f"{_label(resolved)} does not honor a zero-tool spec")
     if not capabilities_for(resolved).acp_client_spawnable:
-        # KAS needs ``AcpRuntime``, which the gateway's background runtime already
-        # runs; the pool uses that runtime (``SessionWorker``) when it is on this backend.
-        if _session_path_serves(resolved, sessions):
+        # KAS needs ``AcpRuntime``: the background runtime's when it is on KAS
+        # (``SessionWorker``), else on a "kas" pick the pool's own (``llm_pool_runtime``).
+        own = _extraction_pick.own_runtime_runs(pick, resolved, sessions)
+        if own or _session_path_serves(resolved, sessions):
             return resolved
         _log_capability_fallback(resolved, declared, "is not acp_client_spawnable")
         return _kiro_fallback(f"{_label(resolved)} cannot run the knowledge pool's client")
@@ -1471,6 +1473,7 @@ class LLMPool:
         # pool built before the manager exists still finds it. Without it a backend
         # the pool cannot spawn a client for falls back as before.
         self._sessions = sessions
+        self._kas_runtime: Any = None  # The pool's own KAS process (``llm_pool_runtime``).
         self._effort = _normalize_effort(effort)
         # Workload-bound effort resolution: when ``effort_key`` is set, the
         # effort is re-resolved from the config read in ``start()`` (explicit
@@ -1691,15 +1694,10 @@ class LLMPool:
                     backend_key=self._backend_key,
                 )
             else:
-                # Only returned when the session manager's background runtime runs it.
-                from kiro_crew.knowledge.llm_pool_session import SessionWorker
+                # The background runtime's (``SessionWorker``) or the pool's own KAS process.
+                from kiro_crew.knowledge.llm_pool_runtime import kas_worker
 
-                worker = SessionWorker(
-                    sessions,
-                    backend=acp_backend,
-                    effort=self._effort,
-                    backend_key=self._backend_key,
-                )
+                worker = kas_worker(self, sessions, acp_backend)
         try:
             await worker.start()
         except KnowledgeSpecUnconfirmed as exc:

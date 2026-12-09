@@ -37,6 +37,8 @@ export interface InstallStreamResult {
    * proof (`updateApp(name, 'registry:' + name, trustRepository)`).
    */
   trustRepository?: string
+  /** On a `git_unavailable` refusal: git's download page for the gateway host's OS. */
+  downloadUrl?: string
   needsClientInstall?: boolean
   clientInstall?: { shell?: string; postInstall?: string }
 }

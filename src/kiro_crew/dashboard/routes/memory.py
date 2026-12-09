@@ -40,6 +40,7 @@ def register(app: web.Application) -> None:
 
     # Vector Memory (Semantic)
     app.router.add_get("/api/memory/records", handlers.api_memory_records)
+    app.router.add_post("/api/memory/records", handlers.api_memory_records)
     app.router.add_post("/api/memory/records/refresh", handlers.api_memory_records_refresh)
     app.router.add_get("/api/memory/records/history", handlers.api_memory_record_history)
     app.router.add_post("/api/memory/bulk/preview", handlers.api_memory_bulk_preview)
@@ -68,7 +69,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/memory/graph/overview", handlers.api_memory_graph_overview)
     app.router.add_get("/api/memory/graph/nodes", handlers.api_memory_graph_nodes)
     app.router.add_get("/api/memory/graph/search", handlers.api_memory_graph_search)
-    app.router.add_get("/api/memory/graph/select", handlers.api_memory_graph_select)
+    app.router.add_post("/api/memory/graph/select", handlers.api_memory_graph_select)
     app.router.add_post("/api/memory/promote", handlers.api_memory_promote)
 
     # Memory store administration (owner-gated; handlers/memory_admin.py).

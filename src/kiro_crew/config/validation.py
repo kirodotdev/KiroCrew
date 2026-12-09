@@ -875,6 +875,14 @@ def validate_config_data(data: dict) -> dict:
         memory["inject_lessons_per_turn"] = inject_lessons_per_turn_mode_from(
             memory["inject_lessons_per_turn"]
         )
+    # 3f. A stage whose ``shadow`` mode is gone reads a stored ``shadow`` as its
+    # default, ``enforce``; mapped here so the enum check does not warn on every load.
+    if isinstance(memory, dict):
+        from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
+
+        for name in SHADOW_RETIRED_STAGES:
+            if memory.get(name) == "shadow":
+                memory[name] = "enforce"
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

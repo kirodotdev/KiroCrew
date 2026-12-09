@@ -76,7 +76,9 @@ def _hermetic_git(monkeypatch) -> dict[str, str]:
 
 
 def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    subprocess.run(
+        ["git", *args], cwd=cwd, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+    )
 
 
 def _seed_repo(repo: Path) -> None:

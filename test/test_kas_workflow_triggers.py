@@ -233,7 +233,10 @@ async def _held_step(tmp_path, mode: list[str]):
         {"workflowId": "w1", "nodeId": "a", "type": "step", "sessionId": "step-1"},
     )
     router.note_chat_session(
-        "chat-1", ChatProvider(chat_rt), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        ChatProvider(chat_rt),
+        lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     sink.on_step_request(
         12,
@@ -276,7 +279,7 @@ async def test_with_the_switch_off_a_held_step_keeps_waiting(tmp_path, monkeypat
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
     mode[0] = "trust"
 
-    assert await triggers.recheck_step_approvals() == 0
+    assert await triggers.recheck_step_approvals({"chat-1"}) == 0
     assert len(router.approvals()) == 1
     assert chat_rt.responses == []
 
@@ -289,9 +292,24 @@ async def test_a_chat_switched_to_trust_releases_its_held_step(tmp_path, monkeyp
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
     mode[0] = "trust"
 
-    assert await triggers.recheck_step_approvals() == 1
+    assert await triggers.recheck_step_approvals({"chat-1"}) == 1
     assert router.approvals() == []
     assert chat_rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "yes"}})]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_in_trust_whose_held_calls_were_not_approved_keeps_its_held_step(
+    tmp_path, monkeypatch
+):
+    mode = ["normal"]
+    router, chat_rt = await _held_step(tmp_path, mode)
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    mode[0] = "trust"
+
+    assert await triggers.recheck_step_approvals({"chat-2"}) == 0
+    assert len(router.approvals()) == 1
+    assert chat_rt.responses == []
 
 
 @pytest.mark.asyncio
@@ -300,7 +318,7 @@ async def test_a_failing_recheck_answers_zero(monkeypatch):
         def approvals(self):
             return [{"key": "k"}]
 
-        async def recheck_pending(self):
+        async def recheck_pending(self, approving=()):
             raise RuntimeError("runtime gone")
 
     monkeypatch.setattr(router_mod, "_ROUTER", _Broken())

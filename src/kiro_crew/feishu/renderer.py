@@ -90,6 +90,9 @@ class FeishuRenderer(Renderer):
         # useful.
         pass
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._buf.append(text)
         self._tool = ""  # text resumed -> clear transient tool footer

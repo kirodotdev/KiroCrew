@@ -239,6 +239,17 @@ def _is_fault_terminal(stop_reason: str) -> bool:
     return stop_reason == STOP_REASON_REFUSAL or stop_reason.startswith(_ERROR_STOP_PREFIX)
 
 
+def _is_error_terminal(stop_reason: str) -> bool:
+    """The ``error:`` family the ACP layer synthesises, bar a failed compaction.
+
+    A failed compaction is left out because the ACP compaction-status path has
+    already told the user, so a second notice would repeat it.
+    """
+    return stop_reason.startswith(_ERROR_STOP_PREFIX) and stop_reason != (
+        STOP_REASON_COMPACTION_FAILED
+    )
+
+
 def empty_turn_notice(
     accumulated: str,
     *,
@@ -952,7 +963,10 @@ class TurnDriver:
             nonlocal echo_held
             held, echo_held = echo_held, ""
             if not is_echo(held):
-                await emit_text(held)
+                # A placeholder and the start of another that never ended: the
+                # start is the text.
+                cut = echo_prefix_len(held)
+                await emit_text(held[cut:].lstrip() if cut else held)
 
         def steer_entered_turn() -> bool:
             try:
@@ -998,13 +1012,23 @@ class TurnDriver:
                             continue
                     if not fed_raw:
                         held = echo_held + payload
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         payload = held[cut:].lstrip() if cut else held
+                        if cut and payload and could_be_echo(payload):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     await emit_text(payload)
                     continue
                 # An inline steer marker is a consumption echo: a steer is in
@@ -1593,6 +1617,23 @@ class TurnDriver:
                         OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
                     )
                     accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
+                    # An ``error:`` terminal after text: what streamed is the start
+                    # of an answer the turn never finished, and the textless verdict
+                    # above is owed only when nothing streamed. It is the textless
+                    # verdict of a turn that did work, so it never says resend.
+                    # The renderer may word it for its users; the returned text
+                    # keeps the driver's sentence, as the textless verdict does.
+                    self.empty_turn_notice = ""
+                    notice = empty_turn_notice(
+                        "", completed=True, stop_reason=event.stop_reason or "", productive=True
+                    )
+                    await self.renderer.dispatch(
+                        OutputEvent(
+                            kind=TEXT_CHUNK, text="\n\n" + self.renderer.localize_notice(notice)
+                        )
+                    )
+                    accumulated += "\n\n" + notice
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice

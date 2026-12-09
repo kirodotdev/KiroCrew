@@ -442,7 +442,7 @@ class Task:
     result: str = ""  # updated during streaming (partial results visible)
     verification: str = ""  # VerificationStatus value; "" until a verdict exists (see Test verification)
     resume_hint: str = ""  # "resume, do not restart" after a death that may have run the prompt
-    superseded: bool = False  # a revised plan replaced it; execute_plan never resets it
+    superseded: bool = False  # a revised plan replaced it; execute_plan and retry_from_task never reset it
     requires_approval: bool = False
     force_approval: bool = False  # blocks even in YOLO mode
     status_file: str = ""  # where the step reports its own outcome (see Declared step status)
@@ -505,7 +505,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_tasks` cleaned in `finally` block (no leaks)
 - `start_background()` and `execute_plan()` enforce `_MAX_CONCURRENT_TASKS` before changing run state, so rejected admission cannot leave a partially started run. With a task admission attached (below) the guard is skipped: the lane meters the steps, so an over-limit run queues instead of being refused.
 - Replanned steps also reset sessions after execution (no leaks in `_try_replan`)
-- Installing a revised plan marks every failed step (a parallel group can fail more than the one handed to `_try_replan`) and the original plan's steps that never started `superseded` (the latter also `PENDING` → `SKIPPED`); `execute_plan` never resets a superseded step, so a later resume runs only the revised plan. The failed step keeps `FAILED` and its error; `superseded` is persisted in `runs.json`
+- Installing a revised plan marks every failed step (a parallel group can fail more than the one handed to `_try_replan`) and the original plan's steps that never started `superseded` (the latter also `PENDING` → `SKIPPED`); `execute_plan` never resets a superseded step, so a later resume runs only the revised plan. The failed step keeps `FAILED` and its error, and the review chat (`to-chat`) still lists it but reads the run's outcome only from the steps that were not superseded; `superseded` is persisted in `runs.json`
 
 ## Durable task queue (`taskq.adapters.runner`)
 
@@ -669,7 +669,12 @@ from the moment they serve) and again at the store-ready boundary, and the
 store getter is live — an attach that armed a sweep with no store would adopt
 on the loop pass after the store landed, concurrently with the sweep the second
 attach arms, and two sweeps over one set of rows can settle a row the other has
-already handed back to its run:
+already handed back to its run. The store-ready attach does not wait for workflow
+recovery, so a sweep that reaches its resumes while attachment is still deferred
+holds them until the service attaches (`await_workflow_attachment`) instead of
+having `execute_plan` refuse them as `workflow_initializing`; after a failed
+initialization, or a deferral made once the gateway is stopping, each resume is
+refused and logged, and the run stays `paused`:
 
 | Row | Verdict |
 |---|---|
@@ -712,6 +717,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 - User can resume manually from dashboard
 - Persisted via `runs.json` — status survives restart
 - With a task admission attached, a git-coordinated run is resumed automatically from its checkpoint by the adoption sweep (§ Durable task queue); one without a worktree stays paused for the user
+- A step that fails once the stop began, in a run still `running`, sends no `Error: Task N/M failed` notice and extracts no failure lesson: the restart runs it again. A step of a run the operator was pausing or cancelling, and a step that fails with no stop, still notify and learn
 
 ### Force Approval Gates
 
@@ -814,7 +820,9 @@ on the calling thread. Three rules keep this predictable:
   An embedder or test that passes an explicit `max_parallel_steps=2` or
   `workspace_dir=...` is therefore not overridden by a `config.json` that never
   mentioned them, and writing a field back to its construction-time value
-  restores the constructor's target exactly.
+  restores the constructor's target exactly. Clearing `workspace_dir` returns to the
+  per-run folders under the base `work_dir` the runner was handed, as a restart with
+  the field cleared does, even when the runner was built with a workspace.
 - **A rejected `workspace_dir` keeps the current target.** The validator's
   `ValueError` (sensitive / credential path, already SEL-audited) is logged at
   WARNING and the previous work dir stays in force.
@@ -911,8 +919,8 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
 Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
-Settings > Display > View): `POST /api/taskrunner` answers 409 `app_disabled`
-("Task Runner is turned off. Turn it on in Settings > Display > View to start
+Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
+("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
 answer these starts gave while Task Runner was the built-in app `projects`, whose
 record's off state the boot cleanup carried into the setting
@@ -1004,9 +1012,11 @@ error `The step reported failure in <file>: <reason>`, quoting a `reason`,
 `error` or `message` string from the file, redacted and bounded. A file that is
 missing, unreadable, outside the work directory once symlinks resolve, larger
 than `STATUS_FILE_MAX_BYTES`, not valid JSON or not a JSON object fails it the
-same way, because the step said it would write it. The gateway reads it, not the
-step, so the read goes through `hooks.safe_read_file_bytes_nolink` held to the work
-directory: a sensitive path (`~/.aws/credentials` in a work directory that is the
+same way, because the step said it would write it. The bytes go to `json.loads`
+whole, so UTF-8, UTF-16 or UTF-32, with or without a byte-order mark, is read as
+written. The gateway reads it, not the step, so the read goes through
+`hooks.safe_read_file_bytes_nolink` held to the work directory: a sensitive
+path (`~/.aws/credentials` in a work directory that is the
 home directory), a hardlinked inode, or a FIFO or other non-regular file is refused
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
@@ -1032,8 +1042,9 @@ never runs for it, and this covers the review-rejected retry too: the step retur
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
 Runner page shows on the step; a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
-names the question. No failure notice or lesson follows, and the
-workflow service is told the step failed, as for a denied approval. `_try_replan` plans
+names the question. No failure notice or lesson follows, and, as for a denied approval,
+the workflow run gets no finish for the step: Resume runs it again under the same agent
+id, so it reads as a step a pause cut (`workflows.md`). `_try_replan` plans
 nothing for a `paused` run (a denied approval's pause included), so the steps after it
 never start, and a sibling still queued behind `taskrunner.max_parallel_steps`, or still
 waiting for its runner-lane slot, does not start once the run has left `running`
@@ -1125,11 +1136,11 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
 | Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
-| Task completed | Task completed | Steps passed/failed, elapsed, tokens, work dir, full step list |
+| Task completed | Task completed | Steps passed/failed, elapsed, tokens, folder (for a git run, the repository its branch is in: the run's worktree is removed as it ends), full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
-| Process died | Error: Task N: process died | Recovery count |
+| Process died | Error: Task N: process died | Recovery count; for the death that fails the step, the give-up reason |
 | Resumed after a restart | Resumed after a gateway restart | The run continues from its checkpoint |
 | Lesson learned | Lesson learned | Rule text |
 | Replan started | Re-planning (attempt N/2) | Failed step title + error |
@@ -1209,6 +1220,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 `git_coord.py`; a non-git folder runs in place without initializing a repository:
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
+- **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry.
@@ -1300,11 +1312,15 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 2. **Git context** (git runs) — `git_coord.get_state_summary()` (log + diff stat)
 3. **Working memory** (whenever non-empty, git or not) — `run.memory.summary()`
 4. **Full Execution Plan (follow strictly)** — every task by group, passed ones
-   marked done and the current one marked, with dependencies and a short description
+   marked done and the current one marked, with dependencies and a short description;
+   a step a revised plan replaced (`superseded`) is left out
 5. **Original Context** (`run.original_input`) or else **Original Spec**
    (`run.spec_content`), first 2000 characters
 6. **Current Task (N/M)** — title and description
 7. **Previous Attempt Failed** (attempt > 1 with an error) — the previous error
+   (a process death or a dependency wait re-runs the same attempt, so the re-run
+   keeps the error that attempt started with; a death adds its own line, quoting
+   only the re-run attempt's own partial output)
 8. **Resume (do not restart)** (whenever `resume_hint` is set, at any attempt) —
    the instruction to inspect current repository and session state first
 9. **Instructions** — the closing rules, git or non-git variant
@@ -1331,7 +1347,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
 - **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success
+- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
@@ -1515,7 +1531,8 @@ task entry carries its `resume_hint` (see Step Prompt Context) and its declared
 `status_file` (see Declared step status), restored on load so they survive a
 gateway restart; the `/api/taskrunner` status payload does not expose them. Each
 task entry also carries its `verification` verdict (see Test verification), which
-the status payload does return. There is
+the status payload does return, and its `created_at`, `started_at` and
+`finished_at` step times (a row written before them loads as never stamped). There is
 no private sidecar, hidden directory or separate public projection. Incognito and
 Temporary runs are omitted according to their captured mode; cron runs are also
 excluded from this registry. Restored records reuse their captured identity,

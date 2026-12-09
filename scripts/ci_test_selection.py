@@ -243,6 +243,24 @@ def name_patterns(
     )
 
 
+def grep_rows(out: str) -> list[tuple[str, str]]:
+    """``git grep --null`` output as ``(path, line)`` rows.
+
+    A path ends at its NUL and is printed verbatim, so it can hold a newline or a
+    code point ``str.splitlines`` breaks at (U+2028). The line after it ends at a
+    newline and holds no NUL, since ``-I`` skips binary files. So the output is cut
+    at NULs, never into lines.
+    """
+    parts = out.split("\0")
+    rows = []
+    path = parts[0]
+    for part in parts[1:]:
+        line, _, next_path = part.partition("\n")
+        rows.append((path, line))
+        path = next_path
+    return rows
+
+
 def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None) -> set[str]:
     """Tracked files under the test paths that name one of `modules`.
 
@@ -285,8 +303,7 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
         raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
     hits: set[str] = set()
     continued: set[str] = set()
-    for row in done.stdout.splitlines():
-        path, _, line = row.partition("\0")
+    for path, line in grep_rows(done.stdout):
         if path in hits or (wanted is not None and path not in wanted):
             continue
         if confirm.search(line):

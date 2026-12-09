@@ -1,7 +1,8 @@
 """The workflow service's startup.
 
-The readiness gate installed before the bind, the off-boot restore after credential
-publication, and its cancellation at shutdown.
+The readiness gate installed before the bind, the off-boot restore and the KAS
+workflow hooks install after credential publication, and their cancellation at
+shutdown.
 """
 
 from __future__ import annotations
@@ -21,6 +22,52 @@ if TYPE_CHECKING:
         authorize_and_add_nudge,
         logger,
     )
+
+
+async def _install_kas_workflow_hooks(state: DashboardState) -> None:
+    """Give the KAS workflow router this gateway's hooks, its modules loaded off the loop.
+
+    Installed on every start, switch on or off, because ``agent.kas_workflows`` can be
+    turned on while the gateway runs. Importing the handlers, the triggers and the
+    router (14 modules, about 60 ms) between the bind and the ``KIROCREW_READY``
+    publish would sit on the gateway's boot path (``no-new-work-on-gateway-boot-path``),
+    so a worker thread imports them and only the install runs on the loop. The
+    workflow routes open after this has ended (:func:`_initialize_workflow_service`),
+    and a dashboard chat's session start waits for it
+    (``kas_workflows.chat.note_dashboard_wiring``). Nothing is installed once the
+    shutdown has begun. A failure is logged and stops nothing else.
+    """
+
+    def _import_in_thread() -> None:
+        from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter  # noqa: F401
+        from kiro_crew.dashboard.kas_workflow_triggers import (  # noqa: F401
+            install_kas_workflow_triggers,
+        )
+        from kiro_crew.kas_workflows.router import install_turn_starter  # noqa: F401
+
+    try:
+        await asyncio.to_thread(_import_in_thread)
+        if state.workflow_startup_stopping:
+            return
+        # Loaded by the thread above, so these imports only read sys.modules.
+        from kiro_crew.dashboard.handlers.kas_workflows import (
+            observe_turn_starter,
+            start_kas_boot_recovery,
+        )
+        from kiro_crew.dashboard.kas_workflow_triggers import install_kas_workflow_triggers
+        from kiro_crew.kas_workflows.router import install_turn_starter
+
+        # A KAS workflow run's end is shown in its chat as an observe turn; the
+        # router (created only on first use) sends it through the chat slots.
+        install_turn_starter(observe_turn_starter(state))
+        # Bell notes for held asks, the outcome/note rows and the run-change
+        # frames on /api/ws reach the dashboard only through these hooks.
+        install_kas_workflow_triggers(state)
+        # Reattach this gateway's own interrupted runs once KAS's owner window
+        # has passed; it gates itself on the backend and the KAS switch.
+        start_kas_boot_recovery(state)
+    except Exception:  # noqa: BLE001 -- the gateway runs on without them
+        logger.warning("KAS workflow hooks not installed", exc_info=True)
 
 
 async def _initialize_workflow_service(state: DashboardState) -> None:
@@ -158,6 +205,11 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
             session_port=WorkflowSessionPort(state),
             timeout_secs=_wf_timeout_secs,
         )
+        # The workflow routes open only once the KAS workflow router has this
+        # gateway's hooks, or their install has failed (_install_kas_workflow_hooks).
+        kas_hooks = state.kas_workflow_hooks_task
+        if kas_hooks is not None and not kas_hooks.done():
+            await asyncio.wait({kas_hooks})
         # Cancellation cannot stop a to_thread worker. Even if the factory
         # finishes while shutdown drains it, its result must remain unpublished.
         if (
@@ -230,7 +282,22 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
         if state.task_runner is not None:
             state.task_runner.defer_workflow_attachment()
 
+    async def _cancel_and_drain(task: asyncio.Task[None] | None) -> None:
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        drain = asyncio.gather(task, return_exceptions=True)
+        while not drain.done():
+            try:
+                await asyncio.shield(drain)
+            except asyncio.CancelledError:
+                pass
+
     async def _workflow_shutdown(_app: web.Application) -> None:
+        # A hooks install still running ends first, so nothing is installed after
+        # the uninstall below.
+        await _cancel_and_drain(state.kas_workflow_hooks_task)
         # The KAS workflow router owns a session-less query process for catalog
         # and history reads; it is stopped here with the workflow service.
         from kiro_crew.dashboard.handlers.kas_workflows import cancel_kas_boot_recovery
@@ -244,17 +311,7 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
             await close_router()
         except Exception:  # noqa: BLE001 -- shutdown must reach the drain below
             logger.debug("KAS workflow router close failed", exc_info=True)
-        task = state.workflow_startup_task
-        if task is None:
-            return
-        if not task.done():
-            task.cancel()
-        drain = asyncio.gather(task, return_exceptions=True)
-        while not drain.done():
-            try:
-                await asyncio.shield(drain)
-            except asyncio.CancelledError:
-                pass
+        await _cancel_and_drain(state.workflow_startup_task)
 
     app.middlewares.append(_workflow_ready)
     app.on_shutdown.append(_workflow_stop_publication)
@@ -263,28 +320,21 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
 
 
 def _kick_workflow_initialization(state: DashboardState) -> None:
-    """Called only after listener bind and successful credential publication."""
+    """Called only after listener bind and successful credential publication.
+
+    It runs before the ``KIROCREW_READY`` publish, so it only starts the KAS workflow
+    hooks install and the workflow service's restore as tracked tasks.
+    """
     if state.workflow_startup_task is not None or state.workflow_startup_stopping:
         return
-    # A KAS workflow run's end is shown in its chat as an observe turn; the
-    # router (created only on first use) sends it through the chat slots.
-    try:
-        from kiro_crew.dashboard.handlers.kas_workflows import (
-            observe_turn_starter,
-            start_kas_boot_recovery,
-        )
-        from kiro_crew.dashboard.kas_workflow_triggers import install_kas_workflow_triggers
-        from kiro_crew.kas_workflows.router import install_turn_starter
+    # Already loaded by the server import (chat_regenerate, chat_rewind, tool_approval).
+    from kiro_crew.kas_workflows.chat import note_dashboard_wiring
 
-        install_turn_starter(observe_turn_starter(state))
-        # Bell notes for held asks, the outcome/note rows and the run-change
-        # frames on /api/ws reach the dashboard only through these hooks.
-        install_kas_workflow_triggers(state)
-        # Reattach this gateway's own interrupted runs once KAS's owner window
-        # has passed; it gates itself on the backend and the KAS switch.
-        start_kas_boot_recovery(state)
-    except Exception:  # noqa: BLE001 -- a run's end then goes unshown, nothing else
-        logger.debug("KAS workflow observe starter not installed", exc_info=True)
+    hooks = asyncio.create_task(_install_kas_workflow_hooks(state), name="kas-workflow-hooks")
+    state.kas_workflow_hooks_task = hooks
+    state._background_tasks.add(hooks)
+    hooks.add_done_callback(state._background_tasks.discard)
+    note_dashboard_wiring(hooks)
     task = asyncio.create_task(_initialize_workflow_service(state), name="workflow-initialization")
     state.workflow_startup_task = task
     state._background_tasks.add(task)

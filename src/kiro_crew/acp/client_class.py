@@ -691,6 +691,9 @@ class AcpClient:
         self.accepts_elicitation: bool = False
         self._pending_elicitations: dict[str | int, ElicitationRequest] = {}
         self._stderr_lines: deque[str] = deque(maxlen=20)
+        # When and what the newest stderr line was that classify_provider_error
+        # calls retryable; the stale-turn cutoff ends a turn with it.
+        self._retryable_stderr_line: tuple[float, str] | None = None
         # Latched on this process's FIRST non-thinking text chunk, tool call or
         # tool result, cleared with the rest of the process state on respawn:
         # the registration-throttle death classification is refused once work

@@ -1182,8 +1182,8 @@ class TestRunChatAutoApproveRungs:
 class TestRunChatApprovalWindow:
     @pytest.mark.asyncio
     async def test_a_trust_reads_press_rechecks_held_step_approvals(self, tmp_path):
-        """The card's Trust-reads press changes the chat's mode, so held Kiro
-        Workflows steps are re-decided under it once."""
+        """A Trust-reads answer changes the chat's mode, so held Kiro Workflows
+        steps are judged again once, with no chat whose held calls it approved."""
         state, client = _runner_state(tmp_path)
         slot = _slot()
         _set_stream(client, [_permission(), _complete()])

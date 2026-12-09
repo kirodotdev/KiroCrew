@@ -1139,8 +1139,14 @@ def get_lessons_context(
         authored: list[tuple[dict, str]] = []
         untagged: list[tuple[dict, str]] = []
         experiences: list[tuple[dict, str]] = []
+        # Same width guard as the render memo: a pass wider than the memo cannot hit it.
+        tier_of = (
+            _stored_lesson_applies
+            if len(ranked) <= _LESSON_RENDER_CACHE_SIZE
+            else _stored_lesson_applies.__wrapped__
+        )
         for entry in ranked:
-            applies = _lesson_applies(json.loads(entry[0]["value_json"]))
+            applies = tier_of(entry[0]["value_json"])
             if applies == LESSON_APPLIES_ON_TOPIC:
                 experiences.append(entry)
             elif applies == LESSON_APPLIES_UNSTATED:
@@ -1399,6 +1405,18 @@ def _lesson_render_fields(key: str, value_json: object) -> tuple[str, str | None
     if not text:
         return ("", None)
     return (text, _lesson_scope(decoded))
+
+
+@functools.lru_cache(maxsize=_LESSON_RENDER_CACHE_SIZE)
+def _stored_lesson_applies(value_json: str) -> str:
+    """The authored tier of one stored lesson value, memoised per stored text.
+
+    Only rows that already decoded for the render memo reach the tier split, and
+    the tier is a pure function of the stored text, so the text itself is the key:
+    a row whose value changes hashes to a different entry. An entry keeps the tier
+    string alone, never the decoded value a caller could change.
+    """
+    return _lesson_applies(json.loads(value_json))
 
 
 #: Request words in ``lesson_keywords``' stop list and words of two letters or
@@ -1747,7 +1765,8 @@ def _shared_lesson_stems(
             # CJK-heavy stores show up in the ranking profile.
             sizes.append(len(set(re.findall(r"\w+", normalized_text)) | parts))
         else:
-            # No parts: ``tokens`` is the memo's own entry, which carries the count.
+            # No parts: ``tokens`` is the row tokenizer's own result, which carries
+            # the count whether or not the scan fits the memo.
             sizes.append(_text_scoring._row_distinct_words(tokens, normalized_text))
         for token in shared:
             document_frequency[token] = document_frequency.get(token, 0) + 1

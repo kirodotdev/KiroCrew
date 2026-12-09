@@ -7,7 +7,7 @@
     "@agentclientprotocol/claude-agent-acp": "0.113.0",
     "@agentclientprotocol/codex-acp": "2.12.1",
     "@deepseek-ai/dsh": "0.2.2-rc.5",
-    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@earendil-works/pi-coding-agent": "1.7.0",
     "@strands-agents/cli": "0.6.0",
     "opencode-ai": "1.19.6",
     "pi-acp": "0.0.35"

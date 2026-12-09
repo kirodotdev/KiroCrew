@@ -75,3 +75,17 @@ STEP_LIMIT_TURN_NOTICE = (
     f"⚠️ This turn hit {STEP_LIMIT_WHAT}, so it stopped before it finished. "
     f"{EMPTY_TURN_CONTINUE}"
 )
+
+
+def is_after_text_notice(text: str) -> bool:
+    """Whether *text* is a sentence the channel driver posts after a turn's text.
+
+    These close a turn cut off part way, so a renderer that holds the turn's
+    last text back as the reply shows such a sentence after that text, never
+    in its place.
+    """
+    text = text.strip()
+    head, tail = EMPTY_TURN_NOTICE_ERROR_AFTER_WORK.split("{reason}")
+    return text in (UNFINISHED_TURN_NOTICE, STEP_LIMIT_TURN_NOTICE) or (
+        text.startswith(head) and text.endswith(tail)
+    )

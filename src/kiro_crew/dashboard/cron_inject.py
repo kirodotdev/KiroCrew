@@ -35,6 +35,7 @@ from kiro_crew.dashboard.state import (
     row_mid,
 )
 from kiro_crew.dashboard.tab_marks import seed_tab_marks
+from kiro_crew.dashboard.transcript_binding import seed_project_line
 from kiro_crew.history import append_rows_if_absent_off_loop, latest_transcript_ts
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -702,9 +703,10 @@ def _bind_cron_slot(
 
     ``stored_line`` is the transcript's readable metadata line
     (:func:`stored_cron_line`), read off the loop by the caller. A tab minted
-    again after a close is filed back in its folder and takes its pin, tags and
-    colour, so its first save does not write the tab unfiled and unmarked over
-    the person's choices; the job's own folder still wins.
+    again after a close is filed back in its folder and takes its pin, tags,
+    colour and project directory, so its first save does not write the tab
+    unfiled, unmarked or without its directory over the person's choices; the
+    job's own folder still wins.
     """
     link_key = session_key or f"cron:{job.id}"
     name = cron_tab_name(link_key)
@@ -745,6 +747,9 @@ def _bind_cron_slot(
         # serializing its empty in-memory set and erasing the real tombstones. A
         # later readable restore clears the flag. Link + hydration move together.
         slot.linked_session_key = link_key
+        # ``stored_line`` is the ``cron:{id}`` line, so a run's own tab takes nothing.
+        if link_key == f"cron:{job.id}":
+            take_stored_created_at(slot, stored_line)
         # A cron link is exempt from the channel class, so this records nothing in
         # practice. It is here so EVERY assignment site reaches the recorder and the
         # derived pin needs no exception for this one.
@@ -899,7 +904,7 @@ def inject_cron_result_to_dashboard(
     job's ``cron:{id}`` tab.
 
     ``stored_line`` is :func:`_bind_cron_slot`'s: the line a tab minted again
-    takes its folder, pin, tags and colour from.
+    takes its folder, pin, tags, colour and project directory from.
 
     ``run_ts`` is the epoch that identifies a run which recorded no result
     (:mod:`kiro_crew.dashboard.cron_run_ending`). The job's
@@ -1337,8 +1342,9 @@ async def stored_cron_line(state: DashboardState, job_id: str) -> dict[str, Any]
     """Off-loop read of the job's closed tab's metadata line; ``{}`` if unread.
 
     Read only while the job has no tab, the one case :func:`_bind_cron_slot`
-    mints it and needs the line's folder, pin, tags and colour. A failed or
-    unreadable read answers ``{}``: the tab lands unfiled and unmarked.
+    mints it and needs the line's folder, pin, tags, colour and project
+    directory. A failed or unreadable read answers ``{}``: the tab lands unfiled
+    and unmarked.
     """
     log = state.conversation_log
     if log is None or state.get_slot(f"cron-{job_id}") is not None:
@@ -1350,11 +1356,23 @@ async def stored_cron_line(state: DashboardState, job_id: str) -> dict[str, Any]
     return meta if readable and isinstance(meta, dict) else {}
 
 
+def take_stored_created_at(slot: Any, line: Mapping[str, Any] | None) -> None:
+    """Give a tab just linked to the job's transcript that transcript's ``created_at``.
+
+    A tab opened again after a close binds the same transcript, so it shows the
+    same creation time, not the moment the tab was built.
+    """
+    created = (line or {}).get("created_at")
+    if isinstance(created, str) and created:
+        slot.created_at = created
+
+
 def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:
     """File a just-minted cron tab and mark it as the closed tab's *line* left it.
 
     A folder deleted since, or one this tab's store may not sit in, is dropped:
-    the tab lands unfiled, as it does for the job's own folder.
+    the tab lands unfiled, as it does for the job's own folder. The line's
+    project directory is seeded as a restore seeds it: a live alias's one wins.
     """
     folder = line.get("folder_id")
     memory_store = str(getattr(slot, "memory_store", "") or "")
@@ -1366,6 +1384,7 @@ def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, An
         slot.folder_id = folder
     if line:
         seed_tab_marks(state, slot, line)
+        seed_project_line(state, slot, dict(line))
 
 
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
@@ -1506,18 +1525,26 @@ def hydrate_slot_from_history(
     """
     if hidden[0]:
         slot._disk_older_count, slot._disk_older_durable_count = hidden
+    # Only rows a reused slot held BEFORE this replay are skipped. Checking the
+    # growing window would drop a replayed row that repeats an earlier one (a
+    # second "yes"), and the next save would then write it ahead of the window.
+    held = {m.get("content") for m in slot.messages}
     for msg in messages[-50:]:
         role = msg.get("role", "assistant")
         content = msg.get("content", "")
         if not content:
             continue
         content = redact_display_content(content)
-        if any(m.get("content") == content for m in slot.messages):
+        if content in held:
             continue
+        ts = msg.get("ts")
         slot.append(
             role,
             content,
             f"msg msg-{'a' if role == 'assistant' else 'u'}",
+            # The row's own time, as _load_rehydrated_window replays it: the save
+            # writes the window back, so a missing ts would stamp the reopen's time.
+            ts=ts if isinstance(ts, str) else "",
             broadcast=False,
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
             mint_mid=False,

@@ -137,6 +137,56 @@ def test_a_fold_the_batch_did_not_move_publishes_nothing():
     assert crew_log.fold_session_warm(SESSION).revisions["tools"] == tools_before
 
 
+@pytest.mark.parametrize("turns", [1, 3])
+def test_a_value_a_reader_folded_first_is_still_published(turns):
+    """MUTATION-SENSITIVE: a reader that mints before the worker's pass leaves ``changed``
+    empty for that fold, and the worker must still publish the value."""
+    seen = _events()
+    handle = _log()
+    _wake(SESSION, "turn/completed", _turn(handle, 1))
+    for turn in range(2, turns + 2):
+        seq = _turn(handle, turn)
+        seen.clear()
+        read = crew_log.read_projection(SESSION, "status")  # the reader wins the race
+        assert "status" not in crew_log.fold_session_warm(SESSION).changed
+
+        _wake(SESSION, "turn/completed", seq)
+
+        status = [event for event in seen if event.fold == "status"]
+        assert [event.revision for event in status] == [
+            read.revision
+        ], f"turn {turn}: the live subscriber was handed {status} for revision {read.revision}"
+        assert status[0].value == read.value and status[0].seq == seq
+
+
+def test_a_value_already_published_is_not_sent_again():
+    """The worker compares with what IT published, so a second pass sends nothing."""
+    seen = _events()
+    handle = _log()
+    seq = _turn(handle, 1)
+    crew_log.read_projection(SESSION, "status")
+    _wake(SESSION, "turn/completed", seq)
+    assert seen, "the first pass published nothing"
+    seen.clear()
+
+    eager._advance_session(SESSION)
+
+    assert seen == [], f"an unmoved fold was sent twice: {[event.fold for event in seen]}"
+
+
+def test_the_published_session_revisions_are_bounded_and_dropped_on_close(monkeypatch):
+    monkeypatch.setattr(eager, "_SESSION_PUBLISHED_CAP", 2)
+    units = [f"{SESSION}-{index}" for index in range(3)]
+    handles = [_log(unit) for unit in units]
+    for unit, handle in zip(units, handles):
+        _wake(unit, "turn/completed", _turn(handle, 1))
+    assert [key[1] for key in eager._session_published] == units[1:]
+
+    closed = handles[2].append("session/closed", {"reason": "done"}, src=GATEWAY)
+    _wake(units[2], "session/closed", int(closed.seq))
+    assert [key[1] for key in eager._session_published] == units[1:2]
+
+
 def test_each_revision_of_one_fold_is_higher_than_the_last():
     seen = _events()
     handle = _log()

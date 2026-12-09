@@ -588,7 +588,7 @@ owner's `user_paused`. Run state the fire path hands the next run as input
 is sealed as its own component: a persistent job's `last_result`, which the fire
 path frames with `cron_prior_result_context` in `src/kiro_crew/cron_service/identity.py` and
 prepends to the prompt, and the `acked_items` the Slack cron turn in
-`src/kiro_crew/slack/gateway_runtime/cron_turn.py` appends to it, which
+`src/kiro_crew/slack/gateway_runtime/cron_turn.py` passes ahead of it, which
 `ack_job` in `src/kiro_crew/cron_service/service/job_writes.py` records. Only the gateway's own result
 and acknowledgement writers reseal that component. Display and timing state
 stays outside the seal. An admitted update reseals the digest, and an update

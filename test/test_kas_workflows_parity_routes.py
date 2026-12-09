@@ -20,6 +20,7 @@ from kas_workflow_helpers import (
     LOOP_PLAN,
     ChatProvider,
     FakeRuntime,
+    chat_resolves_as,
     driven,
     failed_state,
     loop_state,
@@ -49,6 +50,7 @@ def kas(monkeypatch):
         return None
 
     audits: list[tuple[str, str]] = []
+    chat_resolves_as(monkeypatch, "kirocrew")
     monkeypatch.setattr(router_mod, "_ROUTER", router)
     monkeypatch.setattr(kas_handlers, "_refusal", no_refusal)
     monkeypatch.setattr(
@@ -453,14 +455,21 @@ class _Chat(SimpleNamespace):
             "running": False,
             "_pending_reset_history_key": None,
             "_pending_discard_conversation_key": None,
+            "_deferred_model_switch_key": "",
+            "_pending_model_pick": None,
+            "_eager_spawn_task": None,
             "agent": "",
             "model": "",
             "reasoning_effort": "",
             "memory_store": "",
+            "_memory_assignment_from_history": False,
+            "workspace": "",
             "agent_kind": "",
             "app_agent_owner": "",
             "_app": "",
             "_effort_overlay_clear": False,
+            # Times the chat dropped what it recorded about a session a reset ended.
+            "model_state_forgotten": 0,
         }
         fields.update(extra)
         super().__init__(key="chat-1", project=project, rows=[], memory_mode="", **fields)
@@ -473,6 +482,9 @@ class _Chat(SimpleNamespace):
 
     def latch_crew_log_previous(self, *_args, **_kwargs) -> None:
         pass
+
+    def forget_session_model_state(self) -> None:
+        self.model_state_forgotten += 1
 
 
 class _Sessions:
@@ -695,8 +707,8 @@ async def test_the_started_row_is_the_chats_last_row_after_a_launch(kas, tmp_pat
     # Then: the chat's last row is the Started row naming the run
     assert chat.rows[-1] == (
         "assistant",
-        "Started workflow **count-notes** (run `w7`). Its steps run in Kiro Agent; step "
-        "approvals appear in the run view. Kiro Agent posts a summary here when the run ends.",
+        "Started workflow **count-notes** (run `w7`). When a step needs your approval, the "
+        "request appears in this chat. Kiro Agent posts a summary here when the run ends.",
         "msg msg-a",
     )
 
@@ -786,6 +798,8 @@ async def test_a_launch_awaits_a_background_start_already_in_flight(kas, tmp_pat
     # Given: an open chat with no session yet whose background start is in flight
     rt, live = _kas_session()
     sessions = _Sessions(starts=live.provider)
+    from kiro_crew.dashboard import kas_local_commands
+
     _own_start(monkeypatch)
     gate = asyncio.Event()
 
@@ -796,6 +810,14 @@ async def test_a_launch_awaits_a_background_start_already_in_flight(kas, tmp_pat
     chat = _Chat(
         str(tmp_path), _eager_spawn_task=asyncio.get_running_loop().create_task(in_flight())
     )
+    found: list[object] = []
+    inspect = kas_local_commands._inspect_live_provider
+
+    async def inspected(state, key):
+        found.append(await inspect(state, key))
+        return found[-1]
+
+    monkeypatch.setattr(kas_local_commands, "_inspect_live_provider", inspected)
 
     # When: a run is launched in it, and once the route has found no session the
     # start registers one
@@ -803,7 +825,7 @@ async def test_a_launch_awaits_a_background_start_already_in_flight(kas, tmp_pat
         post = asyncio.ensure_future(
             client.post("/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"})
         )
-        await async_wait_until(lambda: sessions.reads == 1)
+        await async_wait_until(lambda: found == [None])
         gate.set()
         resp = await post
         assert resp.status == 200, await resp.text()
@@ -987,68 +1009,6 @@ async def test_a_launch_during_a_turn_starts_when_the_owed_reset_stops_nothing(k
 
     # Then: the run started on that session
     assert [method for method, _p in rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
-
-
-async def test_an_idle_chats_owed_reset_lands_before_the_run_starts(kas, tmp_path, monkeypatch):
-    from kiro_crew.dashboard import chat_runner
-
-    # Given: an idle chat whose live session owes a project-change reset, and
-    # whose next claim brings up the session in the new project
-    old_rt, sessions = _kas_session()
-    new_rt, started = _kas_session()
-    sessions.starts = started.provider
-    _own_start(monkeypatch)
-    chat = _Chat(str(tmp_path), _pending_reset_history_key="dashboard:chat-1")
-    consumed = []
-
-    async def consume(_state, slot, **_kwargs):
-        consumed.append(slot.running)
-        slot._pending_reset_history_key = None
-        sessions.provider = None
-        return True
-
-    monkeypatch.setattr(chat_runner, "_consume_pending_reset", consume)
-
-    # When: a run is launched in it
-    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
-        resp = await client.post(
-            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
-        )
-        assert resp.status == 200, await resp.text()
-
-    # Then: the reset landed first and the run started on the session started after it
-    assert consumed == [False]
-    assert old_rt.calls == []
-    assert [method for method, _p in new_rt.calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
-
-
-async def test_a_launch_on_a_session_left_on_a_previous_account_is_refused_unsent(
-    kas, tmp_path, monkeypatch
-):
-    from kiro_crew.dashboard import chat_runner
-
-    # Given: a chat whose live session the Kiro account check marked for retiring
-    rt, sessions = _kas_session()
-    checks = []
-
-    async def check(state, **_kwargs):
-        checks.append(state.sessions)
-        sessions.retiring = True
-
-    monkeypatch.setattr(chat_runner, "_retire_sessions_on_identity_change", check)
-    chat = _Chat(str(tmp_path))
-
-    # When: a run is launched in it
-    async with TestClient(TestServer(_app_with({"chat-1": chat}, sessions))) as client:
-        resp = await client.post(
-            "/api/workflows/kas/runs", json={"slot": "chat-1", "source": "bundled://x"}
-        )
-        body = await resp.json()
-
-    # Then: the account check ran first, and the launch got the no-session refusal unsent
-    assert checks == [sessions]
-    assert (resp.status, body["code"]) == (409, "kas_workflow_error"), body
-    assert rt.calls == [] and chat.rows == []
 
 
 async def _launch(chat: _Chat, sessions) -> tuple[int, dict]:

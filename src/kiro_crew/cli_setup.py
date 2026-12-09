@@ -373,9 +373,11 @@ def _setup(
         # so the exit point is deterministic — naming the steps it did not
         # finish and the command that finishes them. Bare `input()` calls still
         # exist in some steps and traceback the old way; converting them all is
-        # a sweep for its own change.
+        # a sweep for its own change. Exit 1 so a provisioning script can tell
+        # a setup that stopped from one that finished.
         command = rerun_command(agent_only=agent_only, clean=clean, slack=slack, whatsapp=whatsapp)
         print(abort_message(str(exc), progress, command))
+        sys.exit(1)
 
 
 def _setup_impl(
@@ -1224,7 +1226,7 @@ class _SetupAborted(Exception):
     The wizard is a sequential chain of interactive prompts; if stdin closes at
     ANY prompt, every subsequent bare ``input()`` would traceback. Callers use
     ``_input_or_skip`` for guarded prompts (workspace, slash-command, timezone);
-    the top-level ``_setup`` catches this and exits cleanly, so a
+    the top-level ``_setup`` catches this and exits with code 1, so a
     ``kirocrew setup < /dev/null`` — or a Windows console quirk that closes
     stdin — surfaces one clean message instead of a stack trace.
     """

@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -60,6 +60,14 @@ def find_doc_by_content_hash(
     return dict(row) if row else None
 
 
+def _now_stamp() -> str:
+    """Local time with its offset, so the stamp names one instant even in a repeated hour.
+
+    The first ten characters stay the local calendar day the added-day filters read.
+    """
+    return datetime.now(timezone.utc).astimezone().isoformat()
+
+
 def add_item(
     self: KnowledgeStore,
     title,
@@ -74,7 +82,7 @@ def add_item(
     content_hash=None,
 ) -> str:
     item_id = str(uuid4())
-    now = datetime.now().isoformat()
+    now = _now_stamp()
     tags_json = json.dumps(tags or [])
     self.db.execute("BEGIN IMMEDIATE")
     try:
@@ -139,7 +147,7 @@ _ITEM_COLUMNS = {
 def update_item(self: KnowledgeStore, item_id, **fields):
     if not fields:
         return
-    fields["updated_at"] = datetime.now().isoformat()
+    fields["updated_at"] = _now_stamp()
     safe = {k: v for k, v in fields.items() if k in self._ITEM_COLUMNS}
     if not safe:
         return

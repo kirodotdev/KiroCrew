@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "adopted_wheel_copy_check.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "pr-hygiene.yml"
@@ -101,17 +103,22 @@ class TestDetection:
         names = ["caf\u00e9.py", 'say"hi".py', "tab\there.py"]
         paths = [f"src/kiro_crew/apps/builtins/papyrus/{name}" for name in names]
         run = {"cwd": tmp_path, "check": True, "capture_output": True, "text": True}
-        subprocess.run(["git", "init", "-q", "-b", "main"], **run)
-        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "base"], **run)
+        subprocess.run(["git", "init", "-q", "-b", "main"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+        subprocess.run(
+            ["git", "commit", "-q", "--allow-empty", "-m", "base"],
+            **run,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
         for path in paths:
             (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / path).write_text("x = 1\n", encoding="utf-8")
-        subprocess.run(["git", "add", "-A"], **run)
-        subprocess.run(["git", "commit", "-q", "-m", "copy"], **run)
+        subprocess.run(["git", "add", "-A"], **run, timeout=FALLBACK_TIMEOUT_SECS)
+        subprocess.run(["git", "commit", "-q", "-m", "copy"], **run, timeout=FALLBACK_TIMEOUT_SECS)
         ns = subprocess.run(
             ["git", "diff", "--name-status", "--no-renames", "HEAD^1", "HEAD"],
             encoding="utf-8",
             **run,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
         assert mod.changed_apps(ns, mod.load_pins([_pins("papyrus")])) == {"papyrus": sorted(paths)}
 
@@ -404,6 +411,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

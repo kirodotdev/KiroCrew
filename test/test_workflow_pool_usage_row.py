@@ -17,11 +17,19 @@ exact record ``_build_token_record`` produced (same technique as
 
 from __future__ import annotations
 
+import asyncio
+import functools
+
 import pytest
 
 import kiro_crew.dashboard.handlers.usage as usage_mod
 import kiro_crew.workflows.agent_exec as agent_exec
 import kiro_crew.workflows.agent_pool as agent_pool
+from kiro_crew.acp.types import TurnUsage
+from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_COMPLETE, AcpTimeoutError
+from kiro_crew.llm_helpers_parts.turn_stream import unfinished_turn_error
+from kiro_crew.llm_helpers_parts.turn_usage import _TURN_BILLED_ATTR
+from kiro_crew.providers import LLMEvent
 from kiro_crew.workflows.agent_exec import build_agent_fn
 from kiro_crew.workflows.agent_pool import build_pooled_agent_fn
 
@@ -224,3 +232,89 @@ async def test_a_cut_off_cold_step_still_writes_its_row(captured_rows, stopped_s
         await fn("slow", {})
 
     assert [r["slot"] for r in captured_rows] == ["wf:wf_cut_cold:0"]
+
+
+_BILLED = 7.25
+
+
+def _bill(provider):
+    """What stream_and_collect's ``finally`` leaves on the provider for the turn."""
+    setattr(provider, _TURN_BILLED_ATTR, (None, TurnUsage(credits=_BILLED)))
+
+
+@pytest.fixture
+def unfinished_stream(monkeypatch):
+    """A turn that was billed, then the backend never finished it; ``ok`` returns."""
+
+    async def stream(provider, message, **kw):
+        if message == "ok":
+            return "fine"
+        _bill(provider)
+        raise unfinished_turn_error(LLMEvent(kind=EVENT_COMPLETE, stop_reason="timeout"), "half")
+
+    monkeypatch.setattr(agent_exec, "stream_and_collect", stream)
+    monkeypatch.setattr(agent_pool, "stream_and_collect", stream)
+
+
+def _rows(captured_rows):
+    return [(str(r["slot"]).split(":")[0], r["credits"]) for r in captured_rows]
+
+
+async def test_a_cold_step_whose_turn_raised_writes_its_row(captured_rows, unfinished_stream):
+    fn = build_agent_fn(FakeSessions(), run_id="wf_raise_cold", default_model="m1")
+
+    with pytest.raises(AcpTimeoutError):
+        await fn("slow", {})
+
+    assert _rows(captured_rows) == [("wf", _BILLED)]
+
+
+async def test_a_pooled_step_whose_turn_raised_writes_its_row(captured_rows, unfinished_stream):
+    fn, pool = build_pooled_agent_fn(FakeSessions(), run_id="wf_raise_pool", default_model="m1")
+    try:
+        with pytest.raises(AcpTimeoutError):
+            await fn("slow", {})
+    finally:
+        await pool.shutdown()
+
+    assert _rows(captured_rows) == [("wf-pool", _BILLED)]
+
+
+async def test_an_unpooled_step_whose_turn_raised_writes_its_row(captured_rows, unfinished_stream):
+    fn, pool = build_pooled_agent_fn(
+        FakeSessions(), run_id="wf_raise_unp", default_model="m1", max_identities=1
+    )
+    try:
+        await fn("ok", {})
+        await fn("ok", {"model": "m2"})
+        captured_rows.clear()
+        with pytest.raises(AcpTimeoutError):
+            await fn("slow", {"model": "m3"})
+    finally:
+        await pool.shutdown()
+
+    assert _rows(captured_rows) == [("wf-unpooled", _BILLED)]
+
+
+async def test_a_pooled_step_cut_by_the_per_task_bound_writes_its_row(captured_rows, monkeypatch):
+    """The pool's own ``wait_for`` cuts a turn that never ends: it was billed too."""
+
+    async def stream(provider, message, **kw):
+        _bill(provider)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent_pool, "stream_and_collect", stream)
+    # The turn never ends, so only the bound ends it; its length never decides the outcome.
+    bounded = functools.partial(
+        agent_pool.WorkerPool,
+        default_timeout=0.001,
+    )  # flake-ok: a never-ending turn always hits the bound
+    monkeypatch.setattr(agent_pool, "WorkerPool", bounded)
+    fn, pool = build_pooled_agent_fn(FakeSessions(), run_id="wf_bound", default_model="m1")
+    try:
+        with pytest.raises(TimeoutError):
+            await fn("slow", {})
+    finally:
+        await pool.shutdown()
+
+    assert _rows(captured_rows) == [("wf-pool", _BILLED)]

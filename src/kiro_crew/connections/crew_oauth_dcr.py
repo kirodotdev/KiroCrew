@@ -685,11 +685,13 @@ def _client_auth(client: Client, form: dict[str, str]) -> Any:
     """Add the client's credentials to *form*; the Basic header when that is the method."""
     import aiohttp
 
+    # Beside Basic too (RFC 6749 §3.2.1): some token endpoints read the id only
+    # from the form and answer ``invalid_client`` without it.
+    form["client_id"] = client.client_id
     if client.auth_method == "client_secret_basic" and client.client_secret:
         # RFC 6749 §2.3.1: both halves form-encoded before Basic.
         quote = urllib.parse.quote_plus
         return aiohttp.BasicAuth(quote(client.client_id), quote(client.client_secret))
-    form["client_id"] = client.client_id
     if client.auth_method == "client_secret_post" and client.client_secret:
         form["client_secret"] = client.client_secret
     return None
@@ -831,7 +833,13 @@ async def listen(state: str, handler: Handler, *, slug: str = "", loopback: bool
             await runner.setup()
             try:
                 await web.TCPSite(runner, "127.0.0.1", DCR_CALLBACK_PORT).start()
-            except OSError:
+            except OSError as exc:
+                logger.warning(
+                    "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                    slug or "unknown",
+                    DCR_CALLBACK_PORT,
+                    exc.errno,
+                )
                 await runner.cleanup()
                 raise CrewOAuthError("callback_port_busy") from None
             _listener["runner"] = runner

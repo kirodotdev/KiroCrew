@@ -76,9 +76,24 @@ USER_UNKNOWN_REASON = (
     "Set Remote user in Edit settings."
 )
 NOT_INSTALLED_REASON = (
-    "Kiro Crew isn't installed for user {user} on this instance. Run the install there "
-    "as that user, or set Remote kirocrew path in Edit settings."
+    "Kiro Crew isn't installed for user {user} on this instance. Open a shell on it "
+    "({shell}), switch to that user "
+    "(sudo -iu {user}), then run the one-line install: "
+    "curl -fsSL https://download.crew.kiro.dev/cli.sh | sh, then kirocrew service install. "
+    "Or set Remote kirocrew path in Edit settings. EC2 guide (Way 2, AWS SSM Session "
+    "Manager): https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/"
+    "remote-crew-on-ec2.md"
 )
+
+
+def not_installed_reason(user: str, target: str, profile: str = "", region: str = "") -> str:
+    """:data:`NOT_INSTALLED_REASON` for *user*, its shell command with the crew's profile and Region."""
+    shell = f"aws ssm start-session --target {target}"
+    if profile:
+        shell += f" --profile {profile}"
+    if region:
+        shell += f" --region {region}"
+    return NOT_INSTALLED_REASON.format(user=user, shell=shell)
 
 
 def _redacted_tail(text: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
@@ -109,7 +124,9 @@ def _redacted_tail(text: str, limit: int = _OUTPUT_TAIL_CHARS) -> str:
     return _redacted_output_tail(text, limit)
 
 
-def _mint_failure_cause(result: cloud_ssm.CommandResult, run_as: str) -> str:
+def _mint_failure_cause(
+    result: cloud_ssm.CommandResult, run_as: str, target: str, profile: str, region: str
+) -> str:
     """The sentence naming a failed mint's cause and its setting, or ``""`` when unsure.
 
     sudo refuses an unknown *run_as* before any remote command runs. Not installed
@@ -120,7 +137,7 @@ def _mint_failure_cause(result: cloud_ssm.CommandResult, run_as: str) -> str:
     if "sudo: unknown user" in stderr:
         return USER_UNKNOWN_REASON.format(user=run_as)
     if NO_LAUNCHER_MARKER in stderr:
-        return NOT_INSTALLED_REASON.format(user=run_as)
+        return not_installed_reason(run_as, target, profile, region)
     return ""
 
 
@@ -223,7 +240,7 @@ async def mint_remote_token_ssm(
         raise TokenMintError(f"SSM send-command failed for {target}: {e}") from e
 
     if not result.ok:
-        cause = _mint_failure_cause(result, run_as)
+        cause = _mint_failure_cause(result, run_as, target, profile, region)
         raise TokenMintError(
             (f"{cause} " if cause else "") + f"remote token mint on {target} over SSM exited "
             f"status={result.status} code={result.exit_code}: "
