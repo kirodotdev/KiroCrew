@@ -3,7 +3,7 @@
 import type { UiGuidePlan } from './types'
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:6e535763f73192084c6009753cd6a3965bd73ec286a79d40308c01d3012c3b73"
+export const GUIDE_BUILD_DIGEST = "sha256:546858e6d57632862a0a925e4c3c23a52efe25a94a49aaeb3620d0a029881530"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -108,6 +108,8 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "members.switcher.unread-more",
   "memory.audit-tab",
   "memory.more-actions",
+  "memory.settings-tab",
+  "memory.summarize-now",
   "memory.test-recall",
   "notifications.clear-all",
   "notifications.detail.mark-unread",
@@ -320,6 +322,10 @@ export const GUIDE_REVEAL_SCOPES = {
   "tab:agents.section-model": {
     "kind": "tab",
     "revealer": "agents.section-model"
+  },
+  "tab:memory.settings-tab": {
+    "kind": "tab",
+    "revealer": "memory.settings-tab"
   }
 } as const
 
@@ -2559,6 +2565,46 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "desktop:memory.more-actions",
             "location": "memory.more-actions",
             "label_key": "memoryPage.more_actions"
+          }
+        ]
+      }
+    ]
+  },
+  "memory.settings-tab": {
+    "version": 2,
+    "label_key": "memoryPage.tab_settings",
+    "placements": [
+      {
+        "id": "any",
+        "route": "/settings/memory?store=default",
+        "steps": [
+          {
+            "id": "any:memory.settings-tab",
+            "location": "memory.settings-tab",
+            "label_key": "memoryPage.tab_settings"
+          }
+        ]
+      }
+    ]
+  },
+  "memory.summarize-now": {
+    "version": 2,
+    "label_key": "pages.overview.memoryTab.summarize_now",
+    "placements": [
+      {
+        "id": "any",
+        "route": "/settings/memory?store=default",
+        "steps": [
+          {
+            "id": "any:memory.settings-tab",
+            "location": "memory.settings-tab",
+            "label_key": "memoryPage.tab_settings",
+            "scope": "tab:memory.settings-tab"
+          },
+          {
+            "id": "any:memory.summarize-now",
+            "location": "memory.summarize-now",
+            "label_key": "pages.overview.memoryTab.summarize_now"
           }
         ]
       }

@@ -144,7 +144,9 @@ def _poll_backoff(self: TelegramClient, attempt: int, reason: str) -> float:
     """
     if attempt == _STATUS_FAILURE_THRESHOLD:
         self._notify_status(False, reason)
-    return min(1.0 * (2 ** (attempt - 1)), _POLL_BACKOFF_MAX_S)
+    # Cap the exponent before the power: an unbounded streak would make
+    # ``2 ** 1024`` too large for a float and raise OverflowError.
+    return min(1.0 * (2 ** min(attempt - 1, 16)), _POLL_BACKOFF_MAX_S)
 
 
 async def _polling_loop(self: TelegramClient) -> None:

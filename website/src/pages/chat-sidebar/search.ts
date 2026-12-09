@@ -31,6 +31,8 @@ export function sessionSearchScan(d: unknown): SessionSearchScan | null {
 export interface SidebarSearchHits {
   ranks: Map<string, number>
   snippets: Map<string, string>
+  /** The spans of each snippet the query matched (UTF-16 units), for the rows that have them. */
+  marks: Map<string, Array<[number, number]>>
   scan: SessionSearchScan | null
 }
 
@@ -39,11 +41,12 @@ export interface SidebarSearchHits {
  *  its snippet. A remote row (`instance_id`) names a session on another gateway and
  *  is skipped: its key is not a local key. */
 export function sidebarSearchHits(
-  sessions: { key: string; snippet?: unknown; instance_id?: string }[],
+  sessions: { key: string; snippet?: unknown; marks?: unknown; instance_id?: string }[],
   scan: SessionSearchScan | null,
 ): SidebarSearchHits {
   const ranks = new Map<string, number>()
   const snippets = new Map<string, string>()
+  const marks = new Map<string, Array<[number, number]>>()
   sessions.forEach((s, i) => {
     if (s.instance_id) return
     const key = s.key.replace(/^dashboard_/, '')
@@ -51,8 +54,10 @@ export function sidebarSearchHits(
     ranks.set(key, i)
     const snippet = typeof s.snippet === 'string' ? s.snippet.trim() : ''
     if (snippet) snippets.set(key, snippet)
+    // The spans name the snippet as the server sent it, so a snippet the trim changed has none.
+    if (snippet && snippet === s.snippet && Array.isArray(s.marks)) marks.set(key, s.marks as Array<[number, number]>)
   })
-  return { ranks, snippets, scan }
+  return { ranks, snippets, marks, scan }
 }
 
 /**

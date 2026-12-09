@@ -963,7 +963,10 @@ class TurnDriver:
             nonlocal echo_held
             held, echo_held = echo_held, ""
             if not is_echo(held):
-                await emit_text(held)
+                # A placeholder and the start of another that never ended: the
+                # start is the text.
+                cut = echo_prefix_len(held)
+                await emit_text(held[cut:].lstrip() if cut else held)
 
         def steer_entered_turn() -> bool:
             try:
@@ -1009,13 +1012,23 @@ class TurnDriver:
                             continue
                     if not fed_raw:
                         held = echo_held + payload
+                        # Whole placeholders before the last one are done with: the
+                        # hold stays at the size of one, however many it opens with.
+                        start, cut = 0, echo_prefix_len(held)
+                        while cut and (more := echo_prefix_len(held, start + cut)):
+                            start, cut = start + cut, more
+                        held = held[start:]
                         if could_be_echo(held):
                             echo_held = held
                             continue
-                        echo_held = ""
                         # The placeholder, then the model's own words after it.
-                        cut = echo_prefix_len(held)
                         payload = held[cut:].lstrip() if cut else held
+                        if cut and payload and could_be_echo(payload):
+                            # The placeholder, then the start of another one: held
+                            # until it ends or stops matching.
+                            echo_held = held
+                            continue
+                        echo_held = ""
                     await emit_text(payload)
                     continue
                 # An inline steer marker is a consumption echo: a steer is in

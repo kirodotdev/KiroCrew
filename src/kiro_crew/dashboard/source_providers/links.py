@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlparse, urlunparse
 
 from kiro_crew.dashboard.source_providers import contract, hosts, plugins
 from kiro_crew.dashboard.source_providers.contract import RepoRef, SourceRef
+from kiro_crew.url_token_end import ends_url_at
 
 # Path markers that identify a GitLab object, paired with the SourceRef kind
 # they produce. Plain string literals matched with rfind -- deliberately not a
@@ -33,7 +34,16 @@ _GITHUB_SEGMENT_KINDS = {"pull": "change", "issues": "issue"}
 
 # Characters that terminate a raw ``https://`` token inside message text. Shared
 # by every transcript scanner so the token boundary cannot drift between them.
+# A non-ASCII character ends the token where :func:`ends_url_at` says so: a
+# fullwidth mark such as 。 or （ does, an ellipsis (… ‥) does not.
 _SOURCE_URL_STOP_CHARS = frozenset(" \t\n<>()[]{}\"'")
+
+
+def _ends_source_url(char: str, stop_chars: frozenset[str]) -> bool:
+    """Does *char* end a raw source-URL token?"""
+    if char.isascii():
+        return char in stop_chars
+    return ends_url_at(char)
 
 
 def iter_source_url_candidates(
@@ -81,7 +91,7 @@ def iter_source_url_candidates(
         nxt = content.find("https://", idx + len("https://"))
         token_limit = n if nxt == -1 else nxt
         end = idx
-        while end < token_limit and content[end] not in stop_chars:
+        while end < token_limit and not _ends_source_url(content[end], stop_chars):
             end += 1
         search = idx + len("https://")
         candidate = content[idx:end].rstrip(".,!?;:*_~`")

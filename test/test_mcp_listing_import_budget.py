@@ -226,13 +226,18 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
 #: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
 #: module count rose by that one file and nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (526 to 527): ``ComputerUseConfig`` and its parse live in
+#: the new owner ``kiro_crew.config.sections_computer_use`` instead of
+#: ``config.integration_sections``, which the config facade imports with the other
+#: sections; the module count rose by that one file and nothing new loads. The other
+#: servers had room.
 #: Raised by 2 for every server by the ssh-to-self floor, which adds
 #: ``shell_normalizer_quote_pairs`` (the empty-quote collapse), loaded through ``_OWNERS`` when
 #: the floor is imported, before tool listing, and ``argv_floor_ssh_case``, which holds the
 #: ``case`` statement reading that lives apart from ``argv_floor_ssh`` to stay under the line
 #: cap. The ceilings below are origin/main's plus those 2.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 528,
+    "mcp-core": 529,
     "mcp-cron": 389,
     "mcp-guide": 383,
     "mcp-mate": 387,

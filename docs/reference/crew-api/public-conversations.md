@@ -10,7 +10,7 @@ List this grant's conversations.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `conversations:read`. |
@@ -75,7 +75,7 @@ Create a conversation.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `responses:write`. |
@@ -142,7 +142,7 @@ Read a conversation.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `conversations:read`. |
@@ -205,7 +205,7 @@ Update conversation metadata.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `responses:write`. |
@@ -278,7 +278,7 @@ Delete a conversation opened under this grant.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `responses:write`. |
@@ -340,7 +340,7 @@ Read history, paged.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `conversations:read`. |

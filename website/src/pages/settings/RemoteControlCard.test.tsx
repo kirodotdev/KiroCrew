@@ -80,10 +80,10 @@ describe('RemoteControlCard', () => {
     // sign-in it rechecks on its own, and only some waits need a restart.
     const line = await screen.findByRole('status')
     expect(line).toHaveTextContent(
-      'Remote Control is on but not connected. If Remote Control was turned on or set up since Kiro Crew last started, restart Kiro Crew. If the Tunnel tile on Overview shows an error, that error says why.',
+      'Remote Control is on but not connected. If you set it up since Kiro Crew last started, restart Kiro Crew.',
     )
     expect(line).toHaveTextContent(
-      "If Remote Control uses this Crew's Kiro sign-in and that isn't a current company SSO sign-in, sign in with your company SSO from Settings → Kiro account.",
+      "If Remote Control uses this Crew’s Kiro sign-in, it needs a current company SSO sign-in. Sign in with your company SSO from Settings → Kiro account.",
     )
     expect(screen.queryByText(/Restart Kiro Crew to connect/)).toBeNull()
     expect(screen.queryByText(/Remote Control is on\./)).toBeNull()
@@ -151,7 +151,7 @@ describe('RemoteControlCard', () => {
     get.mockResolvedValue(state({ requested: true, running: false, connecting: true }))
     renderWithProviders(<RemoteControlCard />)
     expect(await screen.findByRole('status')).toHaveTextContent(
-      "Remote Control is on and connecting. It connects on its own, so you don't need to restart.",
+      'Remote Control is on and connecting. No restart is needed.',
     )
     expect(screen.queryByText(/Restart Kiro Crew to connect/)).toBeNull()
     expect(screen.queryByText(/on but not connected/)).toBeNull()

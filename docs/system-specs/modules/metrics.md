@@ -608,7 +608,7 @@ the held names (`HELD_FROM_EXPORT`, dropped for every destination).
 
 | Field | Default | What it does |
 |-------|---------|--------------|
-| `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected except a name in `HELD_FROM_EXPORT`, which no destination receives whatever its `allow` says ([Feature days](#feature-days-held-from-export)). Full instrument names, `kirocrew.` prefix included. |
+| `allow: frozenset[str] \| None` | `None` | A metric whose name is not in the set is dropped before encoding. `None` sends every metric collected except a name in `HELD_FROM_EXPORT`, which no destination receives whatever its `allow` says ([Held from export](#held-from-export)). Full instrument names, `kirocrew.` prefix included. |
 | `point_attributes: Mapping[str, str]` | empty | Fixed pairs added to every exported data point of this destination. |
 | `resource_allow: frozenset[str] \| None` | `None` | This destination's batches carry a `Resource` reduced to these keys. A key the shared resource does not set is simply absent. |
 | `named_entity_namespaces: frozenset[str]` | empty | The namespaces whose `<namespace>.<app>` `Entity` values (apps from a registry the edition named) this destination may see. Any other namespaced `Entity` is sent as `private`, with that point's `entity_version`; empty names nothing. The local sink and `telemetry.otlp_endpoint*` entries keep names. `personal` is special: a `personal.*` value is sent only to a destination that lists it, only as `personal.<16 hex>` or `personal.other`, and the `otlp_endpoint*` entries do not keep it (`telemetry.personal_app_ids`). Counter points left with the same attributes are summed into one, so the destination sees one `private` series. |
@@ -670,6 +670,20 @@ the same way. It waits for a bucketed or enumerated stand-in for those two. A ne
 absent and that its name resolves to a real instrument, so the guard cannot pass
 on a typo and putting a name back means deleting a line that states why it was
 out.
+
+<a id="held-from-export"></a>**Held from export.** `product_metrics.HELD_FROM_EXPORT`
+names the metrics no network destination may receive until a privacy sign-off:
+a maintainer's decision, recorded on the pull request that lifts the hold by
+taking the name out of the set. `provider._build_otlp_reader` builds the reader
+of every destination (the built-in Kiro destination, each
+`telemetry.otlp_endpoint*` entry, each destination an edition supplies, the
+collector an LTS build's policy names) and wraps its exporter last in
+`destination_filter.hold_back`, which drops a held name before the
+destination's own narrowing runs, so an `allow` of `None`, a preset and a list
+that names it all send nothing of it. The local sink is not wrapped. The set is
+empty today; with nothing held, `hold_back` returns each exporter unwrapped.
+`test/metrics/test_held_from_export.py` pins both directions with a test-only
+name.
 
 Tests: `test/metrics/test_destination_filter.py` (one provider with the real local
 sink plus narrowed and un-narrowed destinations attached at once: the allowed
@@ -853,7 +867,7 @@ not PATCH-writable; the config view masks it).
 | `kirocrew.crew_mode.steers` | counter | `on_item` (bool — the steer landed as a `steer` event on a ledger item) | `dashboard/handlers/crew_workers.py::api_crew_worker_steer`, one per delivered person steer. No message text is emitted. |
 | `kirocrew.crew_mode.worker_waits` | counter | `status` (`blocked` / `question`), `reason` (`approval` / `needs_human` / `none`) | `dashboard/handlers/work_ledger_worker.py::api_work_report`, after a committed report on a conductor mode board that says the crew member is stuck or needs the person. Other statuses count nothing here. No summary text is emitted. |
 | `kirocrew.context.compactions` | counter | `success` (bool — whether the compaction ATTEMPT itself completed); `trigger` (`threshold` when context use crossed the auto-compact threshold, `idle` when `session.idle_compaction` compacted a quiet chat before its cache expired) | `session_compaction.py::CompactionCoordinator._fire_compact_callback`, one point per compaction that reached a verdict. Placed on this method rather than inside the callback because every compaction passes through here whether or not a surface registered a compact callback, and the early return below would otherwise drop exactly the surfaces that register none. The sum is compaction ATTEMPTS. `success` is deliberately NOT an effectiveness measure: the coordinator learns whether the backend finished the compaction, not how much context it actually freed, and no before/after context reading is taken, so a compaction can complete while reclaiming little. **The counter's `success` is also not the callback's.** `_recycle_held` fires this funnel with `success=True` because the SESSION now has headroom — which is what the callback needs to know — but it is reached exactly when an in-place `/compact` FAILED and the provider had to be replaced instead. Counting that as a successful compaction would report the failure mode as the success case, so the counter reports `False` there. The recycling marker is set for the whole of `_recycle_held` and popped only after this call, which is what separates the two populations at this point; `test_a_failed_compact_that_recycles_is_not_counted_successful` pins that ordering. |
-| `kirocrew.mcp.reconnects` | counter | `pool` (bool — the reconnecting stub was a warm-pool bridge rather than a directly owned one) | `mcp_gateway/stub_link.py::_reconnect`, one increment per stub reconnect to a restarted gateway daemon, emitted after the replayed handshake is delivered. Each increment is a bridge that died and was rebuilt under a live session, so a rising rate is daemon instability that sessions are absorbing silently. The daemon detail string and the per-session reconnect ordinal go to the log line only, never the attributes. |
+| `kirocrew.mcp.reconnects` | counter | `pool` (bool — the connection is served a shared backend rather than a private one, after any hazard retreat) | `mcp_gateway/daemon/connection.py::_handle_connection`, one increment per reconnecting stub's replayed `initialize` the daemon receives: the first `initialize` on a Register that carries `reconnect` (which `stub_link._reconnect` sets, and which the daemon keeps out of the Register it retains, so a resource-subscription holder re-registering from it is not counted). That can exceed completed reconnects when a replay times out and is retried, or is then refused by the stub. The stub records no metric, so it never builds a recorder. Each increment is a bridge that died and was being rebuilt under a live session, so a rising rate is daemon instability that sessions are absorbing silently. The per-session reconnect ordinal and the stub's replay detail go to the stub's log line only, never the attributes. |
 | `kirocrew.mcp_gateway.liveness.escalated_probes` | counter | `answered` (bool — the daemon replied to the longer probe after missing the fast 2 s ping) | `mcp_gateway/manager.py`, once per escalated liveness probe. `answered=true` is a loaded-but-alive daemon, the precursor to a kill cycle; `false` missed both probes |
 | `kirocrew.mcp_gateway.liveness.escalated_latency_ms` | histogram (ms) | `process` (`gatewayd`) | `mcp_gateway/manager.py`, recorded only when the escalated probe was answered (a miss has no latency), so the `_LIVENESS_ESCALATED_TIMEOUT_SECS` bound can be checked against field data |
 | `kirocrew.approval.decisions` | counter | `decision` (`allow` / `auto_approve` / `deny` — the gate's own bounded action constant), `security_deny` (bool — separates a hard security refusal from a policy-state deny) | `hook_runtime/hook_types.py::ToolHookResult._count`, called by the four result factories and nowhere else, so it fires exactly once per gate consultation. A surface that OVERRIDES the gate constructs a result directly (the chat runner downgrading an auto-approve to an interactive card, for instance) and is deliberately NOT counted: counting every construction would report one request as two decisions and keep a count for a verdict that was discarded. Counting from the factories rather than from `__post_init__` behind a flag is what removes the flag — it had no reader but the counter, so it was state carried purely to signal. Both attributes are bounded by construction — no deny reason, tool name or command reaches the recorder. |
@@ -3340,13 +3354,13 @@ Shared attributes (`metrics/usage_attrs.py`):
 | `kirocrew.tips.feedback` | counter | `action`: `shown` / `ack` / `dismiss` / `snooze` / `helpful` / `optout` / `optin` / `other`; `source`: `curated` / `catalog` / `generated` / `exploratory` / `other`; `feature`: a curated tip's id when the tip ships in `data/tips_curated.json` or is listed in the edition pool's `TipsPool.metric_tip_ids`, an exploratory tip's id when it ships in `data/tips_exploratory.json`, else the tip's doc when it is in `TIP_DOC_ALLOWLIST`, else `other` | `POST /api/tips/feedback`, after the tips state is saved (`tips_metrics.record_tip_feedback_metric`) |
 | `kirocrew.feature_video.status` | counter | `status`: `seen` / `dismissed` / `other`; `feature`: the video's feature key when it is an Explore feature id, an allowlisted doc or the stem of one, else `other` | `feature_videos.record_status`, after the status is saved |
 | `kirocrew.milestone.*` (`panel_opened`, `starter_clicked`, `reached`, `skipped`, `mark_all_done`, `notice_shown`, `features_completed`) | counter | `group`, `milestone` (catalog keys, tier keys, `all`), `surface`, `send`, `via`; `reached` adds `recommended_by` | the Explore panel and the milestone hooks (`milestones.py`); every value is checked by `milestones.closed_attrs` at the emit site |
-| `kirocrew.feature.used` | counter, **held from export** | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in neither `PRODUCT_METRICS` nor `BEHAVIORAL_METRICS`, and in `HELD_FROM_EXPORT`, so the local sink records it and no network destination sends it, whatever its `allow` says. See [Feature days](#feature-days-held-from-export) |
+| `kirocrew.feature.used` | counter | `feature`: `install` or one of 20 counted features (`feature_days.COUNTED_FEATURES`), else `other`; `use`: `first` (the first day this home counted the feature) / `again`; `age`: the home's age at the use, `lt_15m` / `15m_1h` / `1h_1d` / `1d_2d` / `2d_7d` / `7d_30d` / `30d_90d` / `gt_90d` / `unknown`; `days_28`: local days of use in the 28 ending today, `1` / `2_3` / `4_7` / `8_14` / `15_28` / `unknown` | at most once per home, per feature, per local day, from hooks inside existing record helpers, counters and milestone operations (`feature_days.py`); in `PRODUCT_METRICS` and not in `BEHAVIORAL_METRICS`, so the Kiro destination sends it under the `kiro_crew` scope with these attribute names. See [Feature days](#feature-days) |
 
 Recording is an in-memory add after the measured action commits, and a recording
 failure never changes that action's result.
 
 The attributes above are what the emit sites pass. The nine `kirocrew.app.*` lifecycle, session,
-run-time, credits, presence and view rows, the `kirocrew.onboarding.step` row and the last three rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
+run-time, credits, presence and view rows, the `kirocrew.onboarding.step` row and the `kirocrew.tips.feedback`, `kirocrew.feature_video.status` and `kirocrew.milestone.*` rows are the behavioral metrics (`BEHAVIORAL_METRICS` in `metrics/behavioral_metrics.py`, a
 subset of `PRODUCT_METRICS`). On the live provider `MetricsRecorder` creates them on
 a second meter with scope `kiro.crew` (every other metric uses `kiro_crew`) and
 reshapes their attributes on the way in, so every sink sees: `Feature` (`tips`,
@@ -3384,25 +3398,22 @@ incognito session shows no feature video, so neither records those counters or
 stamps for them. Tips in an incognito session are counted like any other
 session's: incognito stops memory writes, and a counter is not memory.
 
-### Feature days (held from export)
+### Feature days
 
 `kirocrew.feature.used` (`feature_days.py`) says how often each feature is used
 and how soon after a home first started: at most one point per home, per
 feature, per local day of use. Every other feature counter counts events, so a
 thousand uses on one install read like one use on a thousand installs.
 
-**Held.** The name is in `product_metrics.HELD_FROM_EXPORT`, the names no network
-destination receives until a privacy sign-off on what their points add up to,
-here a per-home calendar of feature use. `provider._build_otlp_reader` builds the
-reader of every destination (the built-in Kiro destination, each
-`telemetry.otlp_endpoint*` entry, each destination an edition supplies) and wraps
-its exporter last in `destination_filter.hold_back`, which drops a held name
-before the destination's own narrowing runs. So an `allow` of `None`, a preset
-and a list that names the counter all send nothing of it. The local sink is not
-wrapped and records it. Lifting the hold is taking the name out of
-`HELD_FROM_EXPORT` (and adding it to `PRODUCT_METRICS`, and `BEHAVIORAL_METRICS`
-if allowed), in the reviewed change that records the sign-off.
-`test/metrics/test_held_from_export.py` pins both directions.
+**Exported.** The name is in `PRODUCT_METRICS`, so the built-in Kiro destination
+sends it, a destination with no `allow` sends it, and one with its own `allow`
+(a list or the preset) sends it only when that list admits it. The collector an
+LTS build's policy names (`capabilities.telemetry.otlp_endpoint`,
+`otlp_governance.policy_destination`) has no `allow`, so it receives it. It is
+not in `BEHAVIORAL_METRICS`, so it keeps the four attribute names below and the
+`kiro_crew` scope. The local sink records it. Points carry the four closed
+attributes only, plus what a destination adds to every point (the Kiro
+destination's `ClientType` and `machineId`).
 
 **What it counts.** The 20 values of `COUNTED_FEATURES`, each recorded by a
 hook in an existing record helper, counter or milestone operation: `chat`,
@@ -3503,9 +3514,12 @@ after the deletion; a process still running that had read the home as new sets
 the start again and sends a second `install`. A clock moved back reads
 `age=unknown` while it is before the start, and a clock moved forward and back
 can count a later date twice. A time-zone change can skip a local day. With
-recording on and no product destination (an LTS build, a CI runner) the state is
-written and nothing is sent. A process with no installed platform context (the
-CLI) counts nothing. A fresh home whose every process that read it as new ends
+recording on and no product destination (a CI runner, or an LTS build whose
+policy names no collector), or on a build that held the counter from every
+destination, the state is written and nothing is sent, so a later export sees
+only `again` for features already counted, and no `install`. An LTS build whose
+policy names a collector sends the counter there. A process with no installed
+platform context (the CLI) counts nothing. A fresh home whose every process that read it as new ends
 before counting anything (a first boot stopped before the first use, then a
 restart) sends no `install`: the next process finds the install id, reads the
 home as not new, and the start stays undecided. A home used only by processes
@@ -3514,7 +3528,8 @@ files above: what such use leaves (the config files, `memory.db`, `workspace/`) 
 first boot writes too.
 
 **On the dashboard.** `GET /api/telemetry/startup` reads the local shards and
-answers a Shared Crew teammate as well as the owner, so its shard reader
+answers a Shared Crew teammate as well as the owner. It lists this counter in
+its `other` block, totals by attribute over the window, for both, as it lists
+every other `kirocrew.*` counter. Its shard reader
 (`dashboard/handlers/telemetry.py::_iter_metric_points`) drops every name in
-`HELD_FROM_EXPORT` for everyone. The counter stays in the shard files and
-`milestones.json` only.
+`HELD_FROM_EXPORT` for everyone, so a held metric stays in the shard files only.

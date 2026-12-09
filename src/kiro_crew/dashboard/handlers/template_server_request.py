@@ -202,6 +202,7 @@ async def _caller_backend(state: Any, sk: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, sk) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - unknown is treated as the default harness
         logger.debug("request_server: backend unreadable for %s", sk, exc_info=True)

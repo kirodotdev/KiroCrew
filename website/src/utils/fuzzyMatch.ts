@@ -47,6 +47,78 @@ const COVERAGE_WEIGHT = 20; // * (matchedLen / candidateLen)
 
 const SEPARATORS = new Set([' ', '-', '_', '/', '.', ':', '\\', '|', '\t']);
 
+/**
+ * `text` folded for matching, with the original range each folded unit came
+ * from. Each grapheme cluster (a base character plus its combining marks, a
+ * half-width kana plus its voicing mark, a Hangul syllable's jamo) is NFKC
+ * normalized, so full-width forms and composed or decomposed spellings agree,
+ * then loses its accents (`é` and `e` + U+0301 both fold to `e`). Lower-casing
+ * can change the length (`İ` becomes two units), so a position in the folded
+ * text is not a position in `text`. `from[k]`/`to[k]` give the original range
+ * of folded unit `k`.
+ */
+interface Folded {
+  text: string;
+  from: number[];
+  to: number[];
+}
+
+// Firefox before 125 has no `Intl.Segmenter`; this module is imported by the
+// first screen, so a missing API must not throw. shortcut: the fallback keeps
+// a base letter with its combining marks but not a half-width kana's voicing
+// mark or a Hangul syllable's jamo, upgrade when the supported floor has it.
+const GRAPHEMES = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null
+// Accents and other marks of the Combining Diacritical Marks block. A kana's
+// voicing mark (U+3099) is not in it, so `ガ` and `カ` stay different letters.
+const ACCENTS = /[\u0300-\u036f]/g
+const MARK_CLUSTER = /\P{M}\p{M}*|\p{M}+/gu
+
+function* clusters(text: string): Iterable<{ segment: string; index: number }> {
+  if (GRAPHEMES) {
+    yield* GRAPHEMES.segment(text)
+    return
+  }
+  for (const m of text.matchAll(MARK_CLUSTER)) yield { segment: m[0], index: m.index ?? 0 }
+}
+
+function fold(text: string): Folded {
+  // NFKC per cluster, remembering where each unit came from.
+  let composed = ''
+  const origin: Array<[number, number]> = []
+  for (const { segment, index } of clusters(text)) {
+    const piece = segment.normalize('NFKC').normalize('NFD').replace(ACCENTS, '').normalize('NFC')
+    for (let k = 0; k < piece.length; k++) origin.push([index, index + segment.length])
+    composed += piece
+  }
+  // Lower-case the whole string, so a letter's form can follow its neighbours
+  // (a Greek capital sigma ends a word as `ς`). Each code point lower-cases to
+  // the same number of units it does alone, which keeps the origins aligned.
+  const lowered = composed.toLowerCase()
+  const from: number[] = []
+  const to: number[] = []
+  let at = 0
+  for (const ch of composed) {
+    const units = ch.toLowerCase().length
+    for (let k = 0; k < units; k++) {
+      from.push(origin[at][0])
+      to.push(origin[at][1])
+    }
+    at += ch.length
+  }
+  return { text: lowered, from, to }
+}
+
+/** Original indices covered by the folded units `[first, last]`, ascending. */
+function originalIndices(f: Folded, first: number, last: number): number[] {
+  const out: number[] = []
+  for (let k = first; k <= last; k++) {
+    for (let i = Math.max(f.from[k], out.length ? out[out.length - 1] + 1 : 0); i < f.to[k]; i++) {
+      out.push(i)
+    }
+  }
+  return out
+}
+
 function isUpper(ch: string): boolean {
   return ch >= 'A' && ch <= 'Z';
 }
@@ -73,8 +145,15 @@ export function fuzzyMatch(query: string, candidate: string): FuzzyMatchResult |
     return null;
   }
 
-  const qLower = q.toLowerCase();
-  const cLower = candidate.toLowerCase();
+  const qLower = fold(q).text;
+  const folded = fold(candidate);
+  const cLower = folded.text;
+
+  // A query or title made only of accents folds to nothing (or to a space):
+  // nothing to match on, so it matches nothing, as before folding.
+  if (qLower.trim().length === 0 || cLower.length === 0) {
+    return null;
+  }
 
   // Greedy left-to-right subsequence scan over the candidate.
   const indices: number[] = [];
@@ -82,7 +161,7 @@ export function fuzzyMatch(query: string, candidate: string): FuzzyMatchResult |
   let score = 0;
   let prevMatchIdx = -1;
 
-  for (let ci = 0; ci < candidate.length && qi < qLower.length; ci++) {
+  for (let ci = 0; ci < cLower.length && qi < qLower.length; ci++) {
     if (cLower[ci] !== qLower[qi]) {
       continue;
     }
@@ -90,8 +169,8 @@ export function fuzzyMatch(query: string, candidate: string): FuzzyMatchResult |
     // This candidate char matches the current query char.
     let charScore = SCORE_PER_MATCH;
 
-    const prevChar = ci > 0 ? candidate[ci - 1] : '';
-    const curChar = candidate[ci];
+    const prevChar = ci > 0 ? candidate[folded.from[ci - 1]] : '';
+    const curChar = candidate[folded.from[ci]];
 
     if (ci === 0) {
       charScore += BONUS_FIRST_CHAR;
@@ -114,7 +193,7 @@ export function fuzzyMatch(query: string, candidate: string): FuzzyMatchResult |
     }
 
     score += charScore;
-    indices.push(ci);
+    indices.push(...originalIndices(folded, ci, ci).filter((i) => i > (indices[indices.length - 1] ?? -1)));
     prevMatchIdx = ci;
     qi++;
   }
@@ -132,7 +211,7 @@ export function fuzzyMatch(query: string, candidate: string): FuzzyMatchResult |
   }
 
   // Reward tighter candidates (a full short match beats a sparse long one).
-  score += Math.round((COVERAGE_WEIGHT * qLower.length) / candidate.length);
+  score += Math.round((COVERAGE_WEIGHT * qLower.length) / cLower.length);
 
   // Guarantee a positive score for any genuine match.
   if (score < 1) {
@@ -189,7 +268,36 @@ export function makeScoreThenNameComparator<T>(
 export function substringIndices(query: string, text: string): number[] {
   const q = query.trim()
   if (!q) return []
-  const i = text.toLowerCase().indexOf(q.toLowerCase())
+  const needle = fold(q).text
+  const hay = fold(text)
+  const i = needle ? hay.text.indexOf(needle) : -1
   if (i < 0) return []
-  return Array.from({ length: q.length }, (_, k) => i + k)
+  return originalIndices(hay, i, i + needle.length - 1)
+}
+
+/** *marks* as ranges of a *length*-character text: pairs of whole numbers in order, each inside the text.
+ *  A pair the page cannot slice (a gateway that sent something else) is left out, not guessed at. */
+export function usableMarks(marks: ReadonlyArray<unknown>, length: number): Array<[number, number]> {
+  const out: Array<[number, number]> = []
+  let pos = 0
+  for (const pair of marks) {
+    if (!Array.isArray(pair)) continue
+    const [start, end] = pair
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < pos || end <= start || end > length) continue
+    out.push([start, end])
+    pos = end
+  }
+  return out
+}
+
+/**
+ * Indices of a search snippet to highlight. *marks* are the gateway's own `[start, end]`
+ * spans of *text* (it read the query with the search's fold and operators, which a page
+ * cannot redo: `--force` is literal text, `strasse` matches `Straße`, two words match
+ * apart); a span the page cannot slice is skipped. Without marks (an older gateway, a
+ * peer's row) it is the literal {@link substringIndices} of the whole query.
+ */
+export function snippetIndices(query: string, text: string, marks?: ReadonlyArray<readonly [number, number]>): number[] {
+  if (!marks) return substringIndices(query, text)
+  return usableMarks(marks, text.length).flatMap(([start, end]) => Array.from({ length: end - start }, (_, k) => start + k))
 }

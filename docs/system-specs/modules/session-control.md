@@ -22,7 +22,7 @@ unreachable in production because the caller's `X-Internal-Secret` is ignored.
 | `session_fork` | `POST /api/session-control/fork` | Open a new session that CARRIES a copy of a source session's transcript — the caller's own by default — the way the dashboard's Fork button does; optionally titled, filed, and cut at a fork point. The title meets `session_create`'s title rules before any gate (`invalid_title`, 400; scrubbed, cut to 200 characters, a cut result that shows nothing refused, a blank title is no title) |
 | `session_stop` | `POST /api/session-control/stop` | Stop another session's in-flight turn |
 | `session_end_wait` | `POST /api/session-control/end-wait` | Wake a session the caller CREATED from the `wait` tool early, keeping its turn; any other target is refused `not_creator`, for every caller class |
-| `session_retry` | `POST /api/session-control/retry` | Re-run a failed last turn through `continue_slot_turn`, the Resume button's path, with `require_interrupted=True` (`turn_not_failed` otherwise) and `authorize_target` re-run synchronously under the slot lock before the continuation is queued |
+| `session_retry` | `POST /api/session-control/retry` | Re-run a failed last turn through `continue_slot_turn`, the Resume button's path, with `require_interrupted=True` (`turn_not_failed` otherwise) and `authorize_target` re-run synchronously under the slot lock before the continuation is queued. The tool posts once per call (`mcp_session_once`), and a resend of its `request_id` is answered from the first retry (`session_control_replay`), even when the retried turn has failed again by then. When the gateway cannot answer a resend from the first reply (a restart, an older gateway, a full replay table), it runs the retry again and the tool warns that the turn may have been retried twice |
 | `session_continue` | `POST /api/session-control/continue` | The same `continue_slot_turn` call without `require_interrupted`, as the Continue button makes it, through the helper `retry_target` shares (`_continue_turn_of_target`); the result's `body` is `resumed` or `continued`, whichever continuation `_is_interrupted` chose, and the allowed audit line records it. Not in any auto-grant: a member or conductor is asked before each call |
 | `session_set_model` | `POST /api/session-control/set-model` | Record a pending model and/or reasoning-effort pick on an idle session; `apply_pending_model_pick` commits it at the start of the target's next turn after re-running `authorize_target` in the same synchronous step. Each half yields separately to a newer user pick from its own control. A busy target is refused with `target_busy` and keeps its settings |
 | `session_set_color` | `POST /api/session-control/set-color` | Set the sidebar tint (palette index 0-6, or clear). `authorize_target` (self refused), then a creator fence for every caller: only sessions it created |
@@ -2975,7 +2975,9 @@ window, not a capability.
 The caller is told which of the two no-op facts it hit. `already_stopping`
 separates "was never running" from "its cancel is still in flight", because a
 de-duplicated retry reaches that reply routinely and rendering both as "nothing to
-stop" would tell the second caller the opposite of what happened.
+stop" would tell the second caller the opposite of what happened. A stop the target's
+own compaction declined (`compacting`) is neither: its turn is still running, so the
+tool says nothing was stopped, as `session_run_queued` says of the same decline.
 
 ## Closing archives, and re-checks at the point of no return
 

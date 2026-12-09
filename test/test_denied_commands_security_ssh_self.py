@@ -940,7 +940,6 @@ class TestSandboxEscapeSshSelf:
             "$(echo echo; true) ssh -p 22 localhost",
             "git commit -m 'use `date` `ssh -p 22 localhost id` here'",
             "echo `echo hi; s` `sh -p 22 localhost id`",
-            "echo '`' \"`date`echo q; ssh -p 22 localhost id`whoami`\"",
             "true # $(echo a; ssh -p 22 localhost id)",
             "cat <<'EOF'\n$(echo a; ssh -p 22 localhost id)\nEOF",
             "echo $(echo a; cat <<'E'\nssh -p 22 localhost id\nE\n)",

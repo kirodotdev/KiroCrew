@@ -164,7 +164,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_badge_unready_channels",
             "method",
-            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'None'",
+            "(self, bootable: \"'tuple[ChannelDescriptor, ...]'\") -> 'bool'",
         ),
     ),
     "cron_dispatch": (

@@ -29,8 +29,9 @@ export function GraphLabel({ label: l, reduced, testId, track, focused }: { labe
   // A keyboard-focused topic name is ringed in the accent, as a focused dot is (`focusedPointRingColor`).
   return <motion.span ref={ref} data-testid={testId} data-focused={focused || undefined} initial={{ opacity: reduced ? 1 : 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
     transition={{ duration: reduced ? 0 : MOTION_MS / 1000, ease: easeOut }}
-    className={`absolute box-border px-1.5 text-text transition-[filter] duration-150 motion-reduce:transition-none [text-shadow:0_0_3px_var(--bg-elevated),0_0_3px_var(--bg-elevated),0_0_6px_var(--bg-elevated)] flex flex-col justify-center whitespace-nowrap ${l.centred ? 'font-semibold items-center text-center' : 'items-start text-left'}${focused ? ' rounded-sm ring-2 ring-accent' : ''}`}
-    style={{ left: l.box.x, top: l.box.y, width: l.box.width, height: l.box.height, fontSize: l.px ?? LABEL_PX, lineHeight: TOPIC_LINE_HEIGHT, color: l.color }}>
+    // A topic's name glows in a tint of its own hue (`glow`); any other name keeps a halo of the canvas colour.
+    className={`absolute box-border px-1.5 text-text transition-[filter] duration-150 motion-reduce:transition-none ${l.glow ? '' : '[text-shadow:0_0_3px_var(--bg-elevated),0_0_3px_var(--bg-elevated),0_0_6px_var(--bg-elevated)] '}flex flex-col justify-center whitespace-nowrap ${l.centred ? 'font-semibold items-center text-center' : 'items-start text-left'}${focused ? ' rounded-sm ring-2 ring-accent' : ''}`}
+    style={{ left: l.box.x, top: l.box.y, width: l.box.width, height: l.box.height, fontSize: l.px ?? LABEL_PX, lineHeight: TOPIC_LINE_HEIGHT, color: l.color, textShadow: l.glow }}>
     {(l.lines ?? [l.text]).map((line, i) => <span key={i}>{line}</span>)}
   </motion.span>
 }

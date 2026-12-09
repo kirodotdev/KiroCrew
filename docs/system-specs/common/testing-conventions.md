@@ -11,7 +11,7 @@
 ## File Layout
 
 Backend tests live under the roots `setup.cfg` pins in `testpaths`
-(`test` plus `src/kiro_crew/apps/builtins`): pytest recurses into
+(`test`, `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`): pytest recurses into
 `test`, so nested `test/<pkg>/test_*.py` files are collected too (for
 example `test/metrics/`, `test/e2e/`, `test/integration/`), alongside
 helper subdirectories that hold shared fixtures rather than tests (for
@@ -164,6 +164,21 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, a
   module-level `None` a function fills through `global`, or a module-level empty dict
   a function stores keys into, in `src/kiro_crew` that no floor resets).
+  A cache keyed by a path under `tmp_path` is not isolated by that key: with
+  `tmp_path_retention_policy = failed` pytest removes a passing test's `tmp_path`, and
+  it names that directory from the first 30 characters of the test's node name, so a
+  later test sharing that prefix (a parametrized sibling of a long-named test) gets the
+  same path back and reads the entry the earlier one wrote. A change that makes
+  production code READ a cache still listed in `test/process_cache_floor_baseline.txt`
+  ships its floor reset and deletes that line in the same commit: a listed cache has
+  no reset, so each new reader turns an earlier test's entry into a later test's
+  answer. Wrong: `auth.store` starts
+  answering from `_REFUSED_IN_PROCESS[(str(kas_dir), slot)]` while the name is still a
+  baseline row, so a `refused` case of a parametrized test makes the next case, given
+  the same `tmp_path`, read `sign_in_expired` with no issuer call. Right: the same diff
+  adds a `@per_test_guard` reset (`test/conftest_resets_kas_auth.py` clears it through
+  `sys.modules.get("kiro_crew.auth.store")` before and after each test) and drops the
+  baseline row.
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
@@ -1477,15 +1492,15 @@ that opened it, and list the ones still open when the worker ends. A run with
 
 ## Which conftest you are standing on
 
-There are **two** testpaths (`setup.cfg`'s `testpaths = test
-src/kiro_crew/apps/builtins`) and they do **not** get the same fixtures. Know which
+There are **three** testpaths (`setup.cfg`'s `testpaths = test
+src/kiro_crew/apps/builtins src/kiro_crew/crew_image`) and they do **not** get the same fixtures. Know which
 floor is under your file before you decide what to isolate yourself:
 
 | Your test lives in | It inherits |
 |---|---|
 | `test/` | the rootdir `conftest.py` **and** `test/conftest.py` |
 | `src/kiro_crew/apps/builtins/**/tests/` (one level down) | the rootdir `conftest.py`, plus that app's own `tests/conftest.py` where one exists (currently `auto_improvement`) |
-| `src/kiro_crew/apps/builtins/**/*_tests/` (today only `aws_control/crew/runtime/container_tests/`) | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
+| `src/kiro_crew/crew_image/runtime/container_tests/` | the rootdir `conftest.py`, plus its own `conftest.py`, which puts the docker build context on `sys.path` so the suite imports `container.*` the way the image does. Patterns written as `**/tests/**` skip it. |
 
 The **rootdir `conftest.py` is the host-mutation floor**: everything in it protects the
 developer's machine rather than the correctness of one suite, so it holds for all
@@ -2294,7 +2309,7 @@ measures, never above.
 - Tests MUST NOT reconfigure or restart a real host service. This is enforced,
   not just asked for: the **rootdir** `conftest.py` (distinct from
   `test/conftest.py`, which only applies to `test/` — `testpaths` also collects
-  `src/kiro_crew/apps/builtins`) pins `$XDG_CONFIG_HOME` to a tmp
+  `src/kiro_crew/apps/builtins` and `src/kiro_crew/crew_image`) pins `$XDG_CONFIG_HOME` to a tmp
   dir so `dev_fleet._dropin_path()` cannot name the operator's real
   `~/.config/systemd/user/kirocrew.service.d/` (or `kirocrew-gateway.service.d/`
   on a host whose live unit has that name), and traps every stdlib

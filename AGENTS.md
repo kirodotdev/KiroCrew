@@ -422,9 +422,8 @@ keeps AWS key IDs visible. Rule:
 
 ## Cross-platform
 
-Route POSIX calls through `platform_compat`: `fcntl`, `termios`, `resource` and
-`pty` do not exist on Windows, and **`os.kill(pid, 0)` TERMINATES the target
-there** — it is not a liveness probe. The full helper-per-call table:
+Route POSIX calls through `platform_compat`. On Windows **`os.kill(pid, 0)`
+TERMINATES the target** — it is not a liveness probe. The full helper-per-call table:
 [platform-compat](docs/system-specs/common/platform-compat.md). Verify process,
 signal, file-lock and metrics changes on macOS + Linux.
 

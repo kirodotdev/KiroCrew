@@ -135,7 +135,7 @@ async def oauth_metadata(request: web.Request) -> web.Response:
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["none"],
-            "scopes_supported": list(la.SCOPES),
+            "scopes_supported": [*la.SCOPES, *la.ENTITLED_SCOPES],
             "crew_endpoint": base,
             # Where the owner answers a request on this Kiro Crew: the Owner routes.
             "crew_consent_modes": ["owner_api"],

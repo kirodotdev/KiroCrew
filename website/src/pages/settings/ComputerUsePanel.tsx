@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
@@ -29,32 +29,44 @@ const GRANTED = 'granted'
 const DARWIN = 'macos'
 const WINDOWS = 'windows'
 
-/** Permission states the backend calls TERMINAL: re-probing cannot change them.
- *  `granted` is done; `unsupported` means there is no TCC to grant on this
- *  platform; `unknown` means the probe itself could not run (framework load
- *  failure), which a retry in 5s will not fix. Only `missing` is worth polling —
- *  and even that is not authoritative, since macOS attributes a grant to the
- *  process that launched Kiro Crew. */
-const TERMINAL_PERM_STATES = new Set([GRANTED, 'unsupported', 'unknown'])
+/** Grant states a re-probe cannot change: `granted` is done, and `unsupported`
+ *  means there is nothing to grant on this host. `missing` flips when the user
+ *  allows the app in System Settings, and `unknown` (a probe that timed out or
+ *  could not run) can answer on the next try, so both are polled inside the
+ *  bound. No reading is authoritative: macOS attributes a grant to the process that
+ *  launched Kiro Crew. */
+const TERMINAL_PERM_STATES = new Set([GRANTED, 'unsupported'])
+
+/** The two macOS grants the card shows a row for. */
+const POLLED_GRANTS = ['accessibility', 'screen_recording'] as const
 
 /** Permission poll cadence, and the cap on how long it runs.
  *  Bounded because the poll spawns a permission-probe child process on every
  *  tick: an unbounded poll on a host that never reports `granted`
  *  (the documented-normal case) spawns a subprocess every 5s forever, for as long
  *  as the Settings page stays open. 3 minutes is far longer than the round trip
- *  through System Settings, and the row still updates on any manual refetch. */
+ *  through System Settings, and each Open click starts it again. */
 const PERM_POLL_MS = 5000
 const PERM_POLL_MAX_MS = 180_000
 
-/** Decide the next poll delay from the query state. Exported so the bound is
- *  testable without driving 36 fake-timer ticks through the whole panel. */
+/** Decide the next poll delay from the config payload. Exported and pure so each
+ *  rule is asserted directly, beside the fake-clock tests that drive the panel.
+ *
+ *  macOS only: there the user grants in System Settings while this page is open.
+ *  The Windows probe answers `granted` or `unsupported`, and `unknown` after a
+ *  timeout, so polling it would only spawn a probe child every 5s for the bound.
+ *  A supported driver only: the unsupported view shows no grant row, and a Mac
+ *  whose frameworks did not load reads `unknown` on every probe. Switching the
+ *  driver re-reads the payload on its own, so `supported` needs no poll. */
 export function permissionPollInterval(
-  state: string | undefined,
-  firstFetchedAt: number,
+  cfg: Pick<ComputerUseConfigData, 'platform' | 'supported' | 'permissions'> | undefined,
+  since: number,
   now: number,
 ): number | false {
-  if (state === undefined || TERMINAL_PERM_STATES.has(state)) return false
-  if (firstFetchedAt > 0 && now - firstFetchedAt >= PERM_POLL_MAX_MS) return false
+  if (!cfg?.supported || cfg.platform !== DARWIN || !cfg.permissions) return false
+  const { permissions } = cfg
+  if (POLLED_GRANTS.every(grant => TERMINAL_PERM_STATES.has(permissions[grant]))) return false
+  if (since > 0 && now - since >= PERM_POLL_MAX_MS) return false
   return PERM_POLL_MS
 }
 
@@ -155,25 +167,22 @@ export function ComputerUsePanel() {
     setSearchParams(next, { replace: true })
   }, [setupRequested, searchParams, setSearchParams])
 
-  // Mount time, for the poll's wall-clock bound. A ref (not state) so reading it
-  // never re-renders and the deadline survives every refetch.
-  const mountedAt = useRef(Date.now())
+  // Start of the poll's wall-clock bound: mount, then each Open click. State, not a
+  // ref, so a click after the poll stopped re-renders, and react-query re-reads
+  // `refetchInterval` and arms the poll again. A click while it runs leaves the
+  // interval as it is, so it adds no probe.
+  const [pollSince, setPollSince] = useState(() => Date.now())
 
   const cfgQ = useQuery<ComputerUseConfigData>({
     queryKey: QK,
     queryFn: api.getComputerUseConfig,
-    // Poll ONLY while a grant is genuinely outstanding, so flipping the switch in
-    // System Settings updates the row without a reload — and stop for the states
-    // that a retry cannot change (see TERMINAL_PERM_STATES) or once the bound
-    // elapses. Each tick spawns a permission-probe child process, so an
+    // Poll ONLY on a supported Mac while a grant is still outstanding, so flipping
+    // either switch in System Settings updates its row without a reload, and stop
+    // for the states that a retry cannot change (see TERMINAL_PERM_STATES) or once
+    // the bound elapses. Each tick spawns a permission-probe child process, so an
     // unbounded poll on a host that legitimately never reports `granted` would
     // spawn one every 5s for as long as the page stays open.
-    refetchInterval: q =>
-      permissionPollInterval(
-        q.state.data?.permissions?.accessibility,
-        mountedAt.current,
-        Date.now(),
-      ),
+    refetchInterval: q => permissionPollInterval(q.state.data, pollSince, Date.now()),
   })
 
   const saveMut = useMutation({
@@ -442,7 +451,12 @@ export function ComputerUsePanel() {
               onBlur={() => commit('screenshot_max_px', draftWidth, () => setDraftWidth(null))}
               disabled={busy}
             />
-            <ComputerUseSetupStatus part="details" onOpenSetup={() => setSetupOpen(true)} permissions={cfg.permissions} />
+            <ComputerUseSetupStatus
+              part="details"
+              onOpenSetup={() => setSetupOpen(true)}
+              onOpenSystemSettings={() => setPollSince(Date.now())}
+              permissions={cfg.permissions}
+            />
           </div>
         </SettingsCard>
       </SettingsSection>

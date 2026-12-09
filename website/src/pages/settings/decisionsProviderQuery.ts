@@ -42,20 +42,47 @@ export const PRESET_NONE = 'none'
 
 /**
  * Whether the hosted default, or a SageMaker address, is still configured while the
- * ceiling refuses its host. The gateway reports `active: "none"` for it without
- * rewriting the config, so the provider's own `configured_endpoint` is what tells it
- * from a deliberate "No model".
+ * ceiling refuses its host, or an edition's entry is still configured while it is not
+ * available or the policy refuses it. The gateway reports `active: "none"` for it
+ * without rewriting the config, so the provider's own `configured_endpoint` is what
+ * tells it from a deliberate "No model".
  */
 export function isRefusedHostedDefault(data: {
   active: string
   hosted_permitted?: boolean
   configured_refused?: boolean
   configured_endpoint?: string
+  saved_entry?: string
 }): boolean {
   if (data.active !== PRESET_NONE || typeof data.configured_endpoint !== 'string') return false
   const endpoint = data.configured_endpoint.trim()
   if (endpoint === PRESET_NONE) return false
+  if (savedEntryNotAnswering(data) !== null) return true
   return data.hosted_permitted === false || (data.configured_refused === true && endpoint.startsWith('sagemaker://'))
+}
+
+/**
+ * The id of the edition entry the config names while nothing is sent to it (the
+ * gateway reports `active: "none"`), or `null`. Which of the two reasons holds is
+ * `providerPermitted` for that id: refused by policy, else not available now.
+ */
+export function savedEntryNotAnswering(data: { active: string; saved_entry?: string }): string | null {
+  return data.active === PRESET_NONE && typeof data.saved_entry === 'string' && data.saved_entry !== ''
+    ? data.saved_entry
+    : null
+}
+
+/**
+ * The label of the listed edition entry *endpoint* names (`edition://<id>`), or `null`:
+ * the address is another kind, the read has not answered, or no entry with that id is
+ * listed. The id is not a host, so the "Sent to" line names the entry as the list does.
+ */
+export function sentToEntryLabel(
+  data: { entries?: { id: string; label: string }[] } | undefined,
+  endpoint: string | undefined,
+): string | null {
+  const address = (endpoint ?? '').trim()
+  return data?.entries?.find(e => `edition://${e.id}` === address)?.label ?? null
 }
 
 /** Whether the refused option is the configured SageMaker endpoint, not the hosted default. */
@@ -81,12 +108,17 @@ export function configuredModelRefused(data: Parameters<typeof providerPermitted
  * the list does not govern and which may still be sent to.
  */
 export function allModelsRefused(
-  data: Parameters<typeof providerPermitted>[0] & { presets: { id: string }[]; sagemaker_available?: boolean },
+  data: Parameters<typeof providerPermitted>[0] & {
+    presets: { id: string }[]
+    sagemaker_available?: boolean
+    entries?: { id: string }[]
+  },
 ): boolean {
   return (
     !providerPermitted(data, PRESET_HOSTED) &&
     data.presets.every(p => !providerPermitted(data, p.id)) &&
-    (typeof data.sagemaker_available !== 'boolean' || !providerPermitted(data, 'sagemaker'))
+    (typeof data.sagemaker_available !== 'boolean' || !providerPermitted(data, 'sagemaker')) &&
+    (data.entries ?? []).every(e => !providerPermitted(data, e.id))
   )
 }
 

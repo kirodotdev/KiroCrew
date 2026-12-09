@@ -109,9 +109,13 @@ async def _handle_busy(
             own_turn = turn_chat[0] == chat_id
         else:
             own_turn = channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants, which no one else's text may ride. Anyone else's
+        # message queues and runs as its sender's own turn.
         can_steer = (
             live
             and own_turn
+            and self._is_owner(int(msg.user_id))
             and bool(getattr(provider, "supports_steer", False))
             and steer is not None
         )

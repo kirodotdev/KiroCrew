@@ -11,6 +11,7 @@ unclaimed and its strict Kiro Crew tools refused writes.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -37,3 +38,18 @@ def claim_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(_pool.shutdown, wait=False, cancel_futures=True)
     return _pool
+
+
+async def warm_claim_pool() -> ThreadPoolExecutor:
+    """Return :func:`claim_executor`, building the pool on a worker thread on first use.
+
+    Building the pool starts its first worker and its grower thread on the building
+    thread, and a Windows host near its commit limit can take seconds over each start.
+    A coroutine awaits this instead of calling :func:`claim_executor`, so the event loop
+    never waits on that build. A refused thread start raises here, as it does from
+    :func:`claim_executor`.
+    """
+    pool = _pool
+    if pool is not None:
+        return pool
+    return await asyncio.to_thread(claim_executor)

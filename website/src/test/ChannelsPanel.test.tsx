@@ -145,6 +145,17 @@ describe('ChannelsPanel — wide (two-pane)', () => {
     expect((await screen.findAllByText('Needs setup')).length).toBe(7)     // telegram, webex, feishu, teams, weixin, imessage, whatsapp
     expect(await screen.findByText('Status unavailable')).toBeInTheDocument() // wecom (fetch error)
   })
+
+  it('draws the connected and not-connected status in the text tokens, which clear 4.5:1 on the light theme', async () => {
+    mockWidth = 1000
+    renderAt()
+    // The raw `--ok` / `--warn` colours are about 3.4-4.0:1 as 11.5px text; `--ok-text` and `--warn-text`
+    // are the tokens made for text and equal the raw colour in the dark themes.
+    const connected = (await screen.findByText('Connected')).closest('span') as HTMLElement
+    const notConnected = (await screen.findByText('Not connected')).closest('span') as HTMLElement
+    expect(connected.style.color).toBe('var(--ok-text)')
+    expect(notConnected.style.color).toBe('var(--warn-text)')
+  })
 })
 
 describe('ChannelsPanel — narrow (list <-> detail)', () => {

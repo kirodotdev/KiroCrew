@@ -510,10 +510,13 @@ class TestTurn:
 
             await d.handle_message(_inbound("one", message_id="m1"))
 
-            # Backdate the recorded activity past the idle window; the next inbound
-            # must land on a NEW generation rather than resuming the stale one.
+            # Backdate the recorded activity and the turn's end past the idle window;
+            # the next inbound must land on a NEW generation rather than resuming the
+            # stale one.
             route = d._route(_inbound("two", message_id="m2"))
-            d._conv._get(route).last_active -= 31 * 60
+            entry = d._conv._get(route)
+            entry.last_active -= 31 * 60
+            entry.turn_ended -= 31 * 60
 
             await d.handle_message(_inbound("two", message_id="m2"))
 
@@ -568,7 +571,9 @@ class TestTurn:
 
             # Idle-eligible AND busy: the busy branch must win, leaving the
             # generation untouched so the steer reaches the running turn.
-            d._conv._get(route).last_active -= 31 * 60
+            entry = d._conv._get(route)
+            entry.last_active -= 31 * 60
+            entry.turn_ended -= 31 * 60
             sessions._busy = True
             await d.handle_message(_inbound("two", message_id="m2"))
 

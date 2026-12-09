@@ -560,17 +560,20 @@ def _windows_ssh_self_hit(
     lower: str, raw_text: str, floor_enabled: "set[str] | None"
 ) -> "tuple[str, str] | None":
     """The ssh-to-self floor's hit on the submitted command read by :func:`_windows_line_ends`,
-    on Windows only. A command another program runs (a git ``core.sshCommand`` the
-    dispatcher re-enters) is not read so: a POSIX shell runs it and joins its lines."""
+    and that reading with its in-word escapes dropped (:func:`_fold_win_in_word_escapes`), on
+    Windows only. A command another program runs (a git ``core.sshCommand`` the dispatcher
+    re-enters) is not read so: a POSIX shell runs it and joins its lines."""
     from kiro_crew import platform_compat
 
     pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
     if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
         return None
-    lines = _windows_line_ends(raw_text) if platform_compat.IS_WINDOWS and "\\\n" in lower else ""
+    windows = platform_compat.IS_WINDOWS
+    lines = _windows_line_ends(raw_text) if windows and "\\\n" in lower else raw_text
     reaches = _submodule("argv_floor")._reaches_self_over_ssh
-    if lines not in ("", raw_text) and reaches(lines.lower(), raw_text=lines):
-        return "sandbox-escape-ssh-self", pattern
+    for text in dict.fromkeys((lines, _fold_win_in_word_escapes(lines)) if windows else ()):
+        if text != raw_text and reaches(text.lower(), raw_text=text):
+            return "sandbox-escape-ssh-self", pattern
     return None
 
 
@@ -844,9 +847,7 @@ def is_denied(
         _emit_deny_event(tool_name, _DEPTH_REFUSAL, lower)
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
     if denied_regexes is None:
-        denied_regexes = _rules.compute_effective_denied(
-            _rules.BUILTIN_DENIED_RULES, (), False, (), ()
-        )
+        denied_regexes = _rules.default_effective_denied()
     # Which entries are shipped-only, as the resolver recorded it. A list that
     # did not come from ``compute_effective_denied`` carries none and narrows none.
     shipped: frozenset[str] = getattr(denied_regexes, "shipped", frozenset())

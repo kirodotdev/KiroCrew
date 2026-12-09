@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
-from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+from kiro_crew.agent_sdk.kas_engine import (
+    discards_mcp_oauth,
+    oauth_version_features,
+    sends_mcp_client_secret,
+)
 from kiro_crew.agent_sdk.kas_telemetry_notice import notice_gets_row
 from kiro_crew.agent_sdk.spec_hooks import (
     _MAX_SPEC_HOOKS,
@@ -300,6 +304,8 @@ async def _prepare_spec_hooks(
                 # takes the secret through `setClientSecret`.
                 withholds_oauth_secret=on_kas,
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(client),
+                # A block that keeps only an `oauth.mode` reaches an engine whose version takes it.
+                oauth_features=oauth_version_features(client) if on_kas else frozenset(),
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
@@ -555,7 +561,14 @@ async def _surface_kas_project_hooks(
         logger.debug("could not check %r's folder hooks for the notice", agent, exc_info=True)
         return
     state_ = found.state
-    now = (state_, found.path, found.blocked_path, found.blocked_reason, found.hooks)
+    now = (
+        state_,
+        found.path,
+        found.blocked_path,
+        found.blocked_reason,
+        found.hooks,
+        found.fingerprint,
+    )
     shown = getattr(slot, "_project_hooks_last_shown", None)
     if not isinstance(shown, dict):
         shown = {}
@@ -616,6 +629,9 @@ async def _surface_kas_project_hooks(
             # Read-only list for the row's "Show commands": redacted like the
             # row's text, cut to a bounded size.
             "project_hooks_commands": _project_hook_rows(found.hooks),
+            # The folder's hooks as of the read this row was drawn from: Turn on sends
+            # it back, and the gateway saves nothing when they changed by then.
+            "project_hooks_fingerprint": found.fingerprint,
             # The same notice for the state a successful click leads to, so the
             # card never reads "off" next to "Saved".
             "project_hooks_saved_text": _redact_display_text(

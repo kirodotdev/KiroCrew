@@ -29,6 +29,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
 import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
+import { saveFailureText } from '../api/apiError'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -485,7 +486,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
     persistInFlight.current = true
     persist.mutate(rec, {
       onSuccess: () => setDismissedVersion(rec.version),
-      onError: () => setPersistError(i18nT('components.updateFoundModal.could_not_save_choice')),
+      onError: (err: unknown) => setPersistError(saveFailureText(err, i18nT('components.updateFoundModal.could_not_save_choice'))),
       onSettled: () => { persistInFlight.current = false },
     })
   }

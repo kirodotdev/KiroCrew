@@ -69,12 +69,11 @@ def kas_backend_offered() -> bool:
     refusal names ``kas`` as the remedy only then. Blocking (the install probe, cached).
     """
     from kiro_crew.acp_backends import ACP_BACKEND_KAS, selectable_backend_values
-    from kiro_crew.agent_sdk.backend_install import MISSING, probe_backend
+    from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
 
     if ACP_BACKEND_KAS not in selectable_backend_values():
         return False
-    state = probe_backend(ACP_BACKEND_KAS)
-    return state.installed != MISSING and not state.restart_required
+    return startable_now(probe_backend(ACP_BACKEND_KAS))
 
 
 def kiro_cli_runs_on_kas() -> bool:

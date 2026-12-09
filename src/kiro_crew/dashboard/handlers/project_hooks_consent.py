@@ -1,12 +1,13 @@
 """Dashboard handler for the owner's per-folder project-hooks choice.
 
-``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "chat"?: str}`` records
-whether a KAS session in *folder* runs a folder agent's own ``hooks``
-(``kiro_crew.project_hooks_consent``). ``GET /api/project-hooks/consent?folder=``
-reads one folder's current state back, read-only. Both are OWNER-gated, the same
-gate the other consent records use: a Slack-allow-listed non-owner authenticates
-with ``app == ""`` too, and the owner predicate refuses them. Every change is
-SEL-audited, and so is a refused read.
+``PUT /api/project-hooks/consent`` ``{"folder": str, "enabled": bool, "chat"?: str,
+"fingerprint"?: str}`` records whether a KAS session in *folder* runs a folder agent's
+own ``hooks`` (``kiro_crew.project_hooks_consent``). A Turn on that sends the row's
+``fingerprint`` saves nothing when the folder's hooks changed after the row was drawn.
+``GET /api/project-hooks/consent?folder=`` reads one folder's current state back,
+read-only. Both are OWNER-gated, the same gate the other consent records use: a
+Slack-allow-listed non-owner authenticates with ``app == ""`` too, and the owner
+predicate refuses them. Every change is SEL-audited, and so is a refused read.
 
 Known limit, as for the other owner switches: the owner gate is an identity check,
 not proof that a human clicked.
@@ -33,6 +34,7 @@ _CODE_INVALID_BODY = "project_hooks_consent_invalid_body"
 _CODE_WRITE_FAILED = "project_hooks_consent_write_failed"
 _CODE_STORE_FULL = "project_hooks_consent_store_full"
 _CODE_RECORD_UNREADABLE = "project_hooks_consent_record_unreadable"
+_CODE_HOOKS_CHANGED = "project_hooks_consent_changed"
 
 #: The longest folder path accepted, so a request cannot grow the record unbounded.
 _MAX_FOLDER_CHARS = 4096
@@ -139,7 +141,12 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid JSON", "code": _CODE_INVALID_JSON}, status=400)
     folder = body.get("folder") if isinstance(body, dict) else None
     enabled = body.get("enabled") if isinstance(body, dict) else None
-    if not isinstance(enabled, bool) or not _folder_param_ok(folder):
+    shown = body.get("fingerprint") if isinstance(body, dict) else None
+    if (
+        not isinstance(enabled, bool)
+        or not _folder_param_ok(folder)
+        or not (shown is None or isinstance(shown, str))
+    ):
         return web.json_response(
             {
                 "error": "folder must be an absolute path and enabled a boolean",
@@ -148,13 +155,18 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
             status=400,
         )
     try:
-        key = await asyncio.to_thread(project_hooks_consent.set_choice, folder, enabled)
+        key = await asyncio.to_thread(project_hooks_consent.set_choice, folder, enabled, shown)
     except ValueError:
         return web.json_response(
             {"error": "folder is not an existing directory", "code": _CODE_INVALID_BODY}, status=400
         )
     except project_hooks_consent.StoreFull as exc:
         return web.json_response({"error": str(exc), "code": _CODE_STORE_FULL}, status=409)
+    except project_hooks_consent.HooksChanged as exc:
+        # The folder's hooks changed after the row was drawn: nothing was saved,
+        # and the chat's next turn lists the hooks again.
+        _note_click(request, body.get("chat"), folder, enabled, refused=True)
+        return web.json_response({"error": str(exc), "code": _CODE_HOOKS_CHANGED}, status=409)
     except project_hooks_consent.StoreUnreadable:
         # The record of choices does not read, so nothing can be saved into it
         # until it is deleted; the row says so and offers no click.
@@ -177,8 +189,11 @@ async def api_project_hooks_consent_put(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "enabled": enabled})
 
 
-def _note_click(request: web.Request, chat: object, folder: str, enabled: bool) -> None:
-    """Tell the chat whose card was clicked that its card shows the result.
+def _note_click(
+    request: web.Request, chat: object, folder: str, enabled: bool, *, refused: bool = False
+) -> None:
+    """Tell the chat whose card was clicked that its card shows the result, or, for
+    a refused Turn on (*refused*), that its next turn draws the row again.
 
     *chat* is the row's own ``project_hooks_chat``. It selects whose "last shown"
     value is set and nothing else: the choice was already recorded above for the
@@ -197,6 +212,6 @@ def _note_click(request: web.Request, chat: object, folder: str, enabled: bool) 
             return
         if getattr(slot, "_created_by", "") or getattr(slot, "_saved_created_by", ""):
             return
-        note_project_hooks_click(slot, folder, enabled)
+        note_project_hooks_click(slot, folder, enabled, refused=refused)
     except Exception:  # noqa: BLE001 - a missed note costs one repeated row, never the save
         logger.debug("could not note the project-hooks click on its chat", exc_info=True)

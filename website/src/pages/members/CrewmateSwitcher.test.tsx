@@ -25,7 +25,7 @@ vi.mock('./CrewmateImportDialog', () => ({
   default: () => <div data-testid="import-dialog-stub" />,
 }))
 
-import CrewmateSwitcher, { CrewmateUnreadColumn } from './CrewmateSwitcher'
+import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
 
 const row = (name: string, overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
   name, slug: name.toLowerCase().replace(/\s+/g, '-'), bound: true, slot_key: `member-${name}`, running: false,
@@ -491,6 +491,18 @@ describe('CrewmateSwitcher list scroll cue', () => {
 })
 
 describe('CrewmateUnreadColumn', () => {
+  it('unreadOthers lists the rows the unread column draws', () => {
+    const signals = signalsBy({ scribe: { unread: true }, fixer: { unread: true }, oncall: { unread: true } })
+    const rows = unreadOthers(MEMBERS, 'scribe', signals)
+    expect(rows.map((m) => m.name)).toEqual(['oncall', 'fixer'])
+    render(<CrewmateUnreadColumn members={MEMBERS} activeName="scribe" onPick={vi.fn()} onMore={vi.fn()} signals={signals} />)
+    expect(screen.getByTestId('crewmate-switcher-unread-column')).toHaveAttribute('data-count', String(rows.length))
+  })
+
+  it('unreadOthers lists nothing when no signals are given', () => {
+    expect(unreadOthers(MEMBERS, 'scribe')).toEqual([])
+  })
+
   const pills = () => screen.queryAllByTestId('crewmate-switcher-unread-pill')
   const column = (props: Partial<Parameters<typeof CrewmateUnreadColumn>[0]> = {}) => {
     const onPick = vi.fn()

@@ -317,8 +317,10 @@ def _app_agent_names(
     return names
 
 
-def owning_app_for_agent(agent: str) -> AgentOwner | None:
-    """The installed app that declares *agent*, enabled or not, or None when none does.
+def owning_app_for_agent(
+    agent: str, *, stop_after: frozenset[str] | None = None
+) -> AgentOwner | None:
+    """The first installed app, in name order, that declares *agent*, enabled or not.
 
     Read from each installed app's own manifest and agent files, never from the
     agents directory: disabling an app removes the specs it registered there, so
@@ -329,6 +331,16 @@ def owning_app_for_agent(agent: str) -> AgentOwner | None:
     first that declares the agent answers. Every read is screened
     (:func:`_owner_json`). Blocking file I/O; call it off the event loop. Never
     raises: an app that cannot be read is skipped.
+
+    None when no app does. *stop_after* also ends the walk at the last entry of
+    the apps folder named in it. A session start passes the names its sent servers
+    are under (``mcp_start_wait``): it waits only for servers named by its owner,
+    and an owner after that entry is not named there. The walk up to that entry is
+    the one without *stop_after*, with the same reads in the same order, so an
+    owner at or before it is the same answer, which can be an app *stop_after*
+    does not name. An owner only after it answers None, so when *stop_after* is
+    given, a None answer does not mean that no app declares *agent*. When
+    *stop_after* names no entry, the folder is listed and no app is read.
     """
     if not agent:
         return None
@@ -342,6 +354,11 @@ def owning_app_for_agent(agent: str) -> AgentOwner | None:
         return None
     from kiro_crew.build_reuse import reuse
 
+    if stop_after is not None:
+        # The walk ends at the last entry named in *stop_after*, its last occurrence
+        # when a listing names an entry twice: an owner after it is not named there.
+        while entries and entries[-1].name not in stop_after:
+            entries.pop()
     for entry in entries:
         if _is_sidecar_entry(entry.name):
             continue
@@ -460,6 +477,9 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
+        harness_requirements_grant_row,
+    )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
@@ -543,6 +563,7 @@ def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
                     **aws_cli_grant_row(entry.name, manifest_data),
                     **workflows_grant_row(entry.name, manifest_data),
                     **host_data_grant_row(entry.name, manifest_data),
+                    **harness_requirements_grant_row(entry.name, manifest_data),
                     **browser_grant_row(entry.name, manifest_data),
                     **browser_recipes_grant_row(entry.name, manifest_data),
                 }
@@ -572,6 +593,9 @@ def get_app(name: str) -> dict[str, Any] | None:
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
     from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
+        harness_requirements_grant_row,
+    )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
@@ -619,6 +643,7 @@ def get_app(name: str) -> dict[str, Any] | None:
         **aws_cli_grant_row(name, manifest_data),
         **workflows_grant_row(name, manifest_data),
         **host_data_grant_row(name, manifest_data),
+        **harness_requirements_grant_row(name, manifest_data),
         **browser_grant_row(name, manifest_data),
         **browser_recipes_grant_row(name, manifest_data),
         "manifest": manifest_data,

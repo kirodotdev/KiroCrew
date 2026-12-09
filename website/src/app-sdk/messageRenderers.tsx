@@ -31,6 +31,7 @@ import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
 import UserMessage from '../pages/chat/UserMessage'
+import ThinkingBlock from '../pages/chat/ThinkingBlock'
 import { continuesAuthorRun } from '../api/sharedCrewUi'
 import { renderMcpOAuthMessage } from '../pages/chat/McpOAuthBanner'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
@@ -771,6 +772,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
         disclosureKey={ctx.key}
       />,
       true,
+    ),
+  },
+  {
+    id: 'live_thinking',
+    roles: ['*'],
+    match: m => typeof m.meta?.liveThinking === 'string',
+    render: (m, ctx) => ctx.row(
+      <ThinkingBlock content={m.content} disclosureKey={String(m.meta?.liveThinking)} />,
     ),
   },
   {

@@ -119,6 +119,8 @@ class TestQueueRoundTrip:
         info = mgr.spawn("review", delegation=evidence)
         assert info is not None and not info.queued
         assert info.delegation == evidence
+        # ``_run`` is a double here, so nothing else waits for the folder write.
+        await mgr._await_spawn_record(info)
         assert (await asyncio.to_thread(read_state, info.id))["delegation"] == evidence
 
     def test_queue_entry_carries_flags(self):

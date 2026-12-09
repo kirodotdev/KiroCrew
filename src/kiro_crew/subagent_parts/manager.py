@@ -877,6 +877,7 @@ class SubagentManager:
     prepare_spawn = _admission_surface.prepare_spawn
     _check_agent_off_loop = _admission_surface._check_agent_off_loop
     spawn_async = _admission_surface.spawn_async
+    _spawn_async_start = _admission_surface._spawn_async_start
     _spawn_async_accepted = _admission_surface._spawn_async_accepted
     _safe_announce = _admission_surface._safe_announce
     _announce_rejection = _admission_surface._announce_rejection
@@ -1025,6 +1026,11 @@ class SubagentManager:
     _append_result_chunk = _run_surface._append_result_chunk
     _drain_state_writer = _run_surface._drain_state_writer
     _hold_for_detached_writer = _run_surface._hold_for_detached_writer
+    _write_tombstone_off_loop = _run_surface._write_tombstone_off_loop
+    _tombstone_landed = _run_surface._tombstone_landed
+    _write_record_in_order = _run_surface._write_record_in_order
+    _await_record_writer = _run_surface._await_record_writer
+    _await_spawn_record = _run_surface._await_spawn_record
     _cap_unclaimed_result = _run_surface._cap_unclaimed_result
     _record_reap_ending = _run_surface._record_reap_ending
     _leave_for_next_start = _run_surface._leave_for_next_start

@@ -34,6 +34,10 @@ _KINDS = {"all", "fact", "directive", "episode"}
 _PROTECTED_FIELDS = {"repo_scope", "scope", "source", "source_ref", "derived_from", "category"}
 
 
+#: The code of a box refused for naming more discs than the layout file has.
+BOX_MORE_THAN_DISCS = "memory_box_more_than_discs"
+
+
 class MemoryEditError(ValueError):
     def __init__(self, message: str, code: str = "invalid_memory_edit", status: int = 400):
         super().__init__(message)
@@ -154,33 +158,47 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
     """
     if "box" not in filters:
         return filters
-    from kiro_crew import memory_graph_selection
+    from kiro_crew import memory_graph_forgotten, memory_graph_selection
     from kiro_crew.memory_graph_service import graph_for
+    from kiro_crew.memory_graph_sidecar import MoreBoxesThanDiscs, TooManyDiscs
 
     graph = graph_for(Path(store._db_path))
     kinds = filters.get("box_kinds") or None
     # Read before the layout lock: a reader that holds the store's lock takes this
     # one, so the store's lock is never taken under it.
-    scores = (
-        (matching_scores(store, {"q": q}, meaning=True)[0] if meaning else _word_matches(store, q))
-        if q
-        else None
-    )
+    if not q:
+        scores = None
+    elif meaning:
+        scores = matching_scores(store, {"q": q}, meaning=True)[0]
+    else:
+        scores = _word_matches(store, q)
     shown = memory_graph_selection.lit(graph, scores, kinds) if scores is not None else None
-    # Adoption and box resolution must use the same build.
-    with graph._lock:
-        if filters.get("box_layout") != graph.sidecar.revision():
+
+    def ids(boxes: Any, kinds: Any) -> list[str]:
+        # A row the store forgot that the catch-up has not removed yet is not in
+        # the box: no count, list or copy takes it. Read before the box, so a pass
+        # that removes it in between has removed it from the box too.
+        gone = memory_graph_forgotten.forgotten_in(graph)
+        # The revision check and the id read are one read under the layout
+        # file's lock, which an adoption and every batch of placements take: no
+        # other layout can be read than the one the box was drawn on.
+        try:
+            found = graph.sidecar.ids_at_revision(
+                str(filters.get("box_layout")), [tuple(b) for b in boxes], kinds or None
+            )
+        except MoreBoxesThanDiscs:
+            raise MemoryEditError("Invalid memory filter.", BOX_MORE_THAN_DISCS) from None
+        except TooManyDiscs:
+            raise MemoryEditError("Invalid memory filter.") from None
+        if found is None:
             raise MemoryEditError(
                 "The graph changed since this box was drawn. Draw it again.",
                 "stale_memory_box",
                 409,
             )
-        resolved = memory_record_facets.resolve_box(
-            filters,
-            lambda box, kinds: graph.sidecar.ids_in_box(
-                (box[0], box[1], box[2], box[3]), kinds or None
-            ),
-        )
+        return [i for i in found if i not in gone]
+
+    resolved = memory_record_facets.resolve_box(filters, ids)
     if shown is not None:
         inside = resolved[memory_record_facets.BOX_IDS]
         resolved = {**resolved, memory_record_facets.BOX_IDS: inside & shown}
@@ -470,11 +488,7 @@ def _rows(
             }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
-            if (
-                store._lineage != memory_schema.LINEAGE_CREW
-                and row["kind"] == "episode"
-                and meta.get("revision", 0) > 1
-            ):
+            if not crew and row["kind"] == "episode" and meta.get("revision", 0) > 1:
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])

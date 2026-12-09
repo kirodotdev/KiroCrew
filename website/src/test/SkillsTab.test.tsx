@@ -183,7 +183,7 @@ describe('SkillsTab', () => {
     ])
     renderWithQuery()
 
-    const list = await screen.findByRole('listbox', { name: 'Skills' })
+    const list = await screen.findByRole('group', { name: 'Skills' })
     expect(list.className).toContain('overflow-y-auto')
   })
 
@@ -322,7 +322,7 @@ describe('SkillsTab', () => {
     fireEvent.click(await screen.findByText('Delete'))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('doomed')
-    fireEvent.click(within(screen.getByRole('listbox', { name: 'Skills' })).getByText('other'))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Skills' })).getByText('other'))
     await waitFor(() => expect(screen.getByTestId('dir-browser')).toHaveAttribute('data-skill', 'other'))
     await confirmAction('Delete')
     await waitFor(() => expect(mockApi.deleteSkill).toHaveBeenCalledWith('doomed'))

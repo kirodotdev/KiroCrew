@@ -486,7 +486,7 @@ _403_HTML = (
     "<div class='logo'>👻</div>"
     "<h1>Sign in required — {reason}</h1>"
     "<p>This browser does not have a dashboard session.</p>"
-    "<p>On a device already signed in, open <strong>Settings → Security → Sign in on mobile</strong>, "
+    "<p>On a device already signed in, open <strong>Connect your phone</strong> in the left rail, "
     "then send the sign-in link to this device. Or paste a sign-in link below.</p>"
     "<p>No other signed-in device? Run <code>kirocrew token</code> in your terminal, then paste the URL below.</p>"
     "<input id='u' type='text' placeholder='Paste sign-in link or token…' autofocus>"

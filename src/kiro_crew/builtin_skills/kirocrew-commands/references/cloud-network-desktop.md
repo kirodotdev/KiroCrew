@@ -69,8 +69,9 @@ ownership before removing anything.
 Default-OFF behind a keystone enable (`~/.kiro/crew/computer_use.json`, **not**
 `config.json`). macOS and Windows carry the full tool set; Linux answers a typed
 unsupported refusal. On Windows there is no per-process input, so a keystroke takes
-the user's keyboard focus and a coordinate click moves their real cursor — say so
-rather than reporting a silent success. These are human debug/diagnostic twins of the
+the user's keyboard focus and a coordinate click moves their real cursor. On every
+platform the result says when the real cursor moved or keyboard focus was taken; say
+so rather than reporting a silent success. These are human debug/diagnostic twins of the
 `computer_*` MCP tools — the agent uses the MCP tools, not these.
 
 | Command | Description |

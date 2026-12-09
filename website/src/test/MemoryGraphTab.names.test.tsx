@@ -410,8 +410,8 @@ describe('the memory graph names and motion', () => {
   })
 
   it('keeps every topic name whose cluster stays in view through a pan and its settle', async () => {
-    // A 6 x 4 grid of big clusters: the overview names a few of them.
-    const clusters = Array.from({ length: 24 }, (_, i) => ({ id: i, x: (i % 6) * 40 - 100, y: Math.floor(i / 6) * 40 - 60, r: 18, count: 20000, label: `Topic ${String.fromCharCode(65 + i)}` }))
+    // A 6 x 4 grid of big clusters, at least a build's gap apart (0.35 of a radius): the overview names a few of them.
+    const clusters = Array.from({ length: 24 }, (_, i) => ({ id: i, x: (i % 6) * 40 - 100, y: Math.floor(i / 6) * 40 - 60, r: 16, count: 20000, label: `Topic ${String.fromCharCode(65 + i)}` }))
     vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(480000), clusters, bounds: [-120, -80, 120, 80] } as never)
     // Fifteen memories around each topic's centre: too many on screen to title, so topics are named.
     const many = clusters.flatMap(c => Array.from({ length: 15 }, (_, j) => ({ ...node(`t${c.id}m${j}`, 'fact', c.x + (j % 5) * 3 - 6, c.y + Math.floor(j / 5) * 3 - 3), cluster: c.id })))
