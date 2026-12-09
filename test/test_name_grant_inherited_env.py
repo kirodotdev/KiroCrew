@@ -145,3 +145,93 @@ class TestNonInteractiveShellPremise:
         rc, data = shadowing_rc
         out = self._run_head(shell, data, tmp_path, _child_env(BASH_ENV=str(rc)))
         assert out == "SHADOWED"
+
+
+#: The function and export lines of a stock RHEL-family ``/etc/profile.d/which2.sh``.
+_WHICH2_SH = """\
+which_declare="declare -f"
+which ()
+{
+(alias; eval ${which_declare}) | /usr/bin/which --tty-only --read-alias --read-functions --show-tilde --show-dot "$@"
+}
+export which_declare
+export -f which
+"""
+
+#: That function as bash 5 exports it, spelled out for hosts with no bash.
+_STOCK_WHICH_EXPORT = (
+    "() {  ( alias;\n eval ${which_declare} ) | /usr/bin/which --tty-only --read-alias"
+    ' --read-functions --show-tilde --show-dot "$@"\n}'
+)
+
+
+class TestStockWhichExport:
+    """The ``which`` function a stock RHEL-family login exports does not decline."""
+
+    @pytest.mark.parametrize("key", ["BASH_FUNC_which%%", "BASH_FUNC_which()"])
+    def test_the_stock_which_export_does_not_decline(self, system_dir, monkeypatch, key):
+        monkeypatch.setenv(key, _STOCK_WHICH_EXPORT)
+        monkeypatch.setenv("which_declare", "declare -f")
+        assert name_grant.environment_refusal() is None
+        assert name_grant.name_grant_refusal("head file") is None
+
+    def test_the_unquoted_spelling_does_not_decline(self, system_dir, monkeypatch):
+        monkeypatch.setenv("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace('"$@"', "$@"))
+        monkeypatch.delenv("which_declare", raising=False)
+        assert name_grant.environment_refusal() is None
+
+    @pytest.mark.parametrize(
+        ("key", "value", "declare"),
+        [
+            ("BASH_FUNC_which%%", "() {  payload\n}", "declare -f"),
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT + "; payload", "declare -f"),
+            # A newline in place of the space before "$@" runs the argument.
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace(' "$@"', '\n"$@"'), ""),
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace("eval ", "eval\n"), ""),
+            # `eval $ {which_declare}` runs a program named `$` from PATH.
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace("${", "$ {"), ""),
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace("| ", "|\n"), ""),
+            # Bash reads a vertical tab or a carriage return as part of a word.
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace("alias;\n ", "alias;\x0b"), ""),
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT.replace("( alias", "(\ralias"), ""),
+            ("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT, "declare -f; payload"),
+            ("BASH_FUNC_head%%", _STOCK_WHICH_EXPORT, "declare -f"),
+        ],
+    )
+    def test_anything_else_still_declines(self, system_dir, monkeypatch, key, value, declare):
+        monkeypatch.setenv(key, value)
+        monkeypatch.setenv("which_declare", declare)
+        refusal = name_grant.environment_refusal()
+        assert refusal is not None
+        assert refusal.code == name_grant.AMBIGUOUS_ENV
+
+    def test_another_function_beside_the_stock_which_still_declines(self, system_dir, monkeypatch):
+        monkeypatch.setenv("BASH_FUNC_which%%", _STOCK_WHICH_EXPORT)
+        monkeypatch.setenv("BASH_FUNC_head%%", "() {  payload\n}")
+        refusal = name_grant.environment_refusal()
+        assert refusal is not None
+        assert refusal.code == name_grant.AMBIGUOUS_ENV
+
+    def test_the_export_real_bash_writes_does_not_decline(self, system_dir, monkeypatch, tmp_path):
+        # The premise: the body is matched as this host's bash actually prints it,
+        # not only as the constant above spells it.
+        shell = shutil.which("bash")
+        if shell is None:
+            pytest.skip("bash is not installed on this host")
+        rc = tmp_path / "which2.sh"
+        rc.write_text(_WHICH2_SH, encoding="utf-8")
+        script = f". {shlex.quote(str(rc))}; env -0"
+        proc = run_bounded([shell, "-c", script], _child_env(), cwd=str(tmp_path))
+        assert proc.returncode == 0, proc.stderr
+        exported = dict(
+            entry.split("=", 1)
+            for entry in proc.stdout.split("\0")
+            if entry.startswith(("BASH_FUNC_which", "which_declare="))
+        )
+        keys = [key for key in exported if key in ("BASH_FUNC_which%%", "BASH_FUNC_which()")]
+        if len(keys) != 1:
+            # Apple's bash 3.2 and other builds export under another key shape.
+            pytest.skip("this host's bash does not write the BASH_FUNC_<name>%% / () export")
+        monkeypatch.setenv(keys[0], exported[keys[0]])
+        monkeypatch.setenv("which_declare", exported["which_declare"])
+        assert name_grant.environment_refusal() is None

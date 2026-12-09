@@ -15,6 +15,7 @@ owner, and nothing here reads a name the tests patch through the facade
 from __future__ import annotations
 
 import os
+import re
 
 #: Characters that make a PROGRAM token something other than a literal name --
 #: the shell expands them, so what runs is decided after this check reads it.
@@ -197,6 +198,39 @@ _BASH_FUNC_KEY_PREFIX = "BASH_FUNC_"
 _BASH_FUNC_VALUE_PREFIX = "() {"
 
 
+#: The one exported function a stock login carries: RHEL-family images (Rocky,
+#: Alma, Amazon Linux 2023, Fedora) export `which` from `/etc/profile.d/which2.sh`,
+#: so refusing on it declined every name grant on a default login there. It is
+#: tolerated only as that file defines it, matched by :data:`_STOCK_WHICH_BODY`:
+#: its body runs the `alias` builtin, `eval ${which_declare}` and the absolute
+#: `/usr/bin/which` -- the file the name resolves to anyway. `which_declare` is
+#: exported beside it and is eval'd, so it must hold one of the values `which2.sh`
+#: writes (or be unset); any other value refuses as before.
+_STOCK_WHICH_KEYS = frozenset({"BASH_FUNC_which%%", "BASH_FUNC_which()"})
+_STOCK_WHICH_DECLARES = frozenset({"", "declare -f", "typeset -f"})
+
+#: The body, character for character, except where bash's export printer varies
+#: its whitespace. Those are only the spots beside a brace, a parenthesis or the
+#: `;` that ends `alias`, where a space and a newline mean the same thing. A
+#: parameter expansion and every argument separator are matched exactly, so a
+#: body that splits a command or a `${...}` apart never matches. Only the space,
+#: tab and newline bash splits words on count as whitespace: `\s` would also take
+#: a vertical tab or `\r`, which bash reads as part of the next word.
+_STOCK_WHICH_BODY = re.compile(
+    r"\(\) \{[ \t\n]*\([ \t\n]*alias;[ \t\n]*eval \$\{which_declare\}[ \t\n]*\) \|"
+    r" /usr/bin/which --tty-only --read-alias --read-functions --show-tilde --show-dot"
+    r' (?:"\$@"|\$@)[ \t\n]+\}'
+)
+
+
+def _is_stock_which_export(key: str, value: str) -> bool:
+    return (
+        key in _STOCK_WHICH_KEYS
+        and _STOCK_WHICH_BODY.fullmatch(value) is not None
+        and os.environ.get("which_declare", "") in _STOCK_WHICH_DECLARES
+    )
+
+
 def _inherited_preload() -> str | None:
     """The inherited variable that makes a name-based grant unsound, if any."""
 
@@ -204,6 +238,8 @@ def _inherited_preload() -> str | None:
         if os.environ.get(var):
             return var
     for key, value in os.environ.items():
+        if _is_stock_which_export(key, value):
+            continue
         if key.startswith(_BASH_FUNC_KEY_PREFIX) or value.startswith(_BASH_FUNC_VALUE_PREFIX):
             # The FAMILY, not the key: the key embeds an attacker-chosen function
             # name and this string reaches a log sink and the dashboard card.
