@@ -1,0 +1,5 @@
++16
+When the git/tar floor's written and lowered walks disagree on frame count,
+repeat the written walk retaining payloads whose lowered sources already occur
+in the lowered walk. This repairs variable-length xargs rebuild pairing without
+removing the fail-closed check. The shared walk's other callers keep their defaults.
