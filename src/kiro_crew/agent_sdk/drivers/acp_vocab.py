@@ -1,7 +1,7 @@
 """The ACP driver's vocabulary: names application code reads by VALUE.
 
 Stop classes and the stop-reason classifier, the text, reasoning, tool-call,
-tool-call-update, tool-result and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
+tool-call-update, tool-result, permission-request and turn-complete event kinds, the stop reasons of a turn the backend did not finish, the
 structured-status frame and its wait reasons, the terminal tool-call statuses, the session-start and prompt timeouts, the
 runtime error family a refused session start raises, the
 reasons the handle auto-rejected a sub-agent's permission request, the
@@ -103,6 +103,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
@@ -118,6 +119,7 @@ __all__ = [
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
     "EVENT_COMPLETE",
     "EVENT_MODEL_FALLBACK",
+    "EVENT_PERMISSION_REQUEST",
     "EVENT_STRUCTURED_STATUS",
     "EVENT_SUBAGENT_ACTIVITY",
     "EVENT_SUBAGENT_LIST",

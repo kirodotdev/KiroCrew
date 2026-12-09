@@ -26,13 +26,17 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText, continue_timed
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_account_check import session_after_account_check
+from kiro_crew.channel_approval_window import written_approval_window
 from kiro_crew.channel_shell_base import _offerable_base_binary
-from kiro_crew.channel_spec_hooks import pre_tool_refusal, turn_spec
+from kiro_crew.channel_spec_hooks import (
+    fire_stop,
+    observe,
+    open_member_turn,
+    pre_tool_refusal,
+    turn_spec,
+)
 from kiro_crew.config import KiroCrewConfig, live
-from kiro_crew.config.fields import _safe_int
-from kiro_crew.config.loader import config_local_path, config_path, read_endorsed_config_text
 from kiro_crew.config.paths import config_dir
-from kiro_crew.config.resolution import _deep_merge
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_OVERSIZE,
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -421,6 +425,9 @@ class ChannelAgent:
     # failure ("" otherwise), so the recovery notices can name the real cause.
     _credential_error: str = field(default="", repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)
+    # The spec hooks' last session and message turn (``channel_spec_hooks.open_member_turn``).
+    _spawned_session: Any = field(default=None, repr=False)
+    _spec_hook_turn: Any = field(default=None, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1324,7 +1331,7 @@ async def _recover_busy_agent(
             thread_id=thread_id,
         )
     still_failing = await _stream_task(
-        agent, channel, client, message, thread_id=thread_id, is_yolo=is_yolo
+        agent, channel, client, message, thread_id=thread_id, is_yolo=is_yolo, replay=True
     )
     if not still_failing:
         return client
@@ -1346,29 +1353,6 @@ async def _recover_busy_agent(
     return None
 
 
-def _written_approval_window() -> int:
-    """``agent.tool_approval_timeout_secs`` as ``config.json`` and ``config.local.json`` state it.
-
-    The two documents merge the way the load merges them, the overlay winning key by
-    key. The number is read the way the load reads an integer (a numeric string or an
-    integral float counts, anything else reads as the default) and BEFORE the load's
-    clamps, so a number the loader pulls under the turn ceiling is still the number
-    that was written. The field default when neither document states a usable one.
-    """
-    default = int(TOOL_APPROVAL_TIMEOUT)
-    merged: dict = {}
-    for path in (config_path(), config_local_path()):
-        try:
-            document = json.loads(read_endorsed_config_text(path))
-        except (OSError, ValueError):
-            continue
-        if isinstance(document, dict):
-            merged = _deep_merge(merged, document)
-    agent = merged.get("agent")
-    written = agent.get("tool_approval_timeout_secs") if isinstance(agent, dict) else None
-    return _safe_int(written, default)
-
-
 def _channel_approval_window_secs() -> int:
     """How long an unanswered channel approval card waits before it is declined.
 
@@ -1378,8 +1362,8 @@ def _channel_approval_window_secs() -> int:
     cap, and so it does when config cannot be read.
 
     Whether a number was chosen is read from the documents
-    (:func:`_written_approval_window`), never from the loaded number or from the
-    key's presence. ``KiroCrewConfig.save`` writes every field, so a config nobody
+    (:func:`kiro_crew.channel_approval_window.written_approval_window`), never from the
+    loaded number or from the key's presence. ``KiroCrewConfig.save`` writes every field, so a config nobody
     edited carries the default. The loader pulls a window under
     ``agent.chat_turn_timeout_secs``, which rewrites the number: under a 300 s ceiling
     a saved 600 and a written 500 both load as 240, and an omitted key loads as 600.
@@ -1391,7 +1375,7 @@ def _channel_approval_window_secs() -> int:
     """
     try:
         window = KiroCrewConfig.load().agent.tool_approval_timeout_secs
-        chosen = _written_approval_window() != int(TOOL_APPROVAL_TIMEOUT)
+        chosen = written_approval_window() != int(TOOL_APPROVAL_TIMEOUT)
     except Exception:
         logger.debug("channel approval window: config unavailable; using the cap", exc_info=True)
         return _APPROVAL_TIMEOUT_SECS
@@ -1405,8 +1389,11 @@ async def _stream_task(
     message: str,
     thread_id: str | None = None,
     is_yolo: Any = None,  # callable returning bool
+    replay: bool = False,
 ) -> str:
     """Stream an LLM task, posting output as channel messages.
+
+    *replay* is the recovery's second attempt at the same message on a replaced session.
 
     Returns a non-empty verdict (``_STREAM_BUSY``, ``_STREAM_LOST``,
     ``_STREAM_LOST_AFTER_TOOL``) when the provider reported a session fault that
@@ -1426,10 +1413,14 @@ async def _stream_task(
     # Set once a tool call or a permission request arrived: a session lost after
     # that point is not replayed, because the tool may already have run.
     tool_seen = False
+    # The completion's stop reason; None until one arrives (``fire_stop``).
+    stop_reason: str | None = None
 
     try:
         # Read before anything streams, as a channel bot's turn reads it.
         spec = await turn_spec(client, agent.agent_name)
+        # The spec's hooks that cannot refuse a call, as a channel bot's turn fires them.
+        hooks, message = await open_member_turn(client, spec, agent, message, replay=replay)
         # A call whose own silence timer ends the prompt is handed back to the
         # model inside this turn, on the same session (``acp.timed_out_continuation``).
         # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
@@ -1437,6 +1428,8 @@ async def _stream_task(
             lambda prompt: drop_echo(client.stream(prompt)), message
         ):
             text = refusal.fold(event, text)
+            # A call's names, and its postToolUse once it finished.
+            await observe(hooks, event)
             if event.kind == EVENT_TEXT_CHUNK:
                 text += event.text
 
@@ -1926,6 +1919,7 @@ async def _stream_task(
                 unfinished = unfinished_turn_error(event, text)
                 if unfinished is not None:
                     raise unfinished
+                stop_reason = getattr(event, "stop_reason", "") or ""
                 break
     except Exception as exc:
         if is_prompt_busy(exc):
@@ -1959,6 +1953,7 @@ async def _stream_task(
 
     full_text = strip_quoted_markers(strip_steering_markers(text)).strip()
     if not full_text:
+        await fire_stop(hooks, stop_reason, "")
         return _STREAM_OK
     # Sanitize LLM output before posting
     from kiro_crew.security import redact
@@ -1997,4 +1992,6 @@ async def _stream_task(
                 agent.id,
                 exc_info=True,
             )
+    # Once the reply is posted, so a slow hook does not hold it.
+    await fire_stop(hooks, stop_reason, full_text)
     return _STREAM_OK
