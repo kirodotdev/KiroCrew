@@ -80,6 +80,12 @@ describe('text at the top of a shape', () => {
       expect(last.shapes[0]).not.toHaveProperty('valign')
     })
 
+    it('insets the text of a top-aligned ellipse so a left or right label stays inside the curve', () => {
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('e', 'ellipse', 0, 0, { valign: 'top', align: 'left' }), shape('c', 'ellipse', 400, 0, { text: 'Centred' })] }} />)
+      expect(screen.getByText('VPC').style.padding).toBe('14% 22%')
+      expect(screen.getByText('Centred').style.padding).toBe('14px')
+    })
+
     it('a mixed selection highlights neither row, and Top sets every selected shape', () => {
       render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0, { valign: 'top' }), shape('b', 'rect', 0, 300)] }} />)
       fireEvent.keyDown(screen.getByTestId('canvas-editor'), { key: 'a', ctrlKey: true })
