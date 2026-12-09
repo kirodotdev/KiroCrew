@@ -338,6 +338,7 @@ class ClaudeCodeMirror(AgentConfigMirror):
             zero_tools=projection.zero_tools,
             agent_spec=projection.agent_spec,
             builtin_tools=builtin_tools,
+            withheld_servers=projection.withheld,
         )
 
 

@@ -1376,6 +1376,13 @@ _RUNTIME_PATH_MODULES = tuple(
 #: :func:`test_every_runtime_path_identity_test_is_declared`.
 _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     (
+        "src/kiro_crew/acp/runtime_session_setup.py",
+        "registry_record_waits",
+    ): "codex is the one array harness whose own config's MCP servers Crew switches "
+    "off (``acp.harness.codex``), so nothing but the session array can start a "
+    "withheld server there and a registry withhold need not wait for a host frame; "
+    "no capability table records which harness ignores its own MCP config",
+    (
         "src/kiro_crew/acp/session_handle_tool_silence.py",
         "note_kas_subtask_frame",
     ): "Positive KAS gate (H5): only KAS streams a native sub-agent on its parent's own "
