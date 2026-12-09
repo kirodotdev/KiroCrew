@@ -296,13 +296,29 @@ overlap, a page or node too small for its text), its reply ends with "Review, to
 in your next call" and what to do. Fix those before you say you are done.
 """
 
+_CANVAS_EMBEDS = """
+EMBEDS. To show an artifact or a Bot's Dashboard on the board, live, place it:
+{{"op":"embed","id":"d1","artifact":"<slug>"}} or {{"op":"embed","id":"d1",
+"dashboard":"<bot slug>"}}, with "w" and "h" if it needs more than 640x420. The board
+stores a pointer and draws the target as it is now; arrange places it like a page.
+The summary's EMBEDS list says what each one shows now (a dashboard's field values, an
+artifact's text): answer questions about it from there, and draw your answer beside
+it.
+"""
+
 CANVAS_BRIEF = (
-    _INTRO + _CANVAS_READ + _CANVAS_CONTAINERS + _CANVAS_PATTERNS + _WHITEBOARD_DESIGN + _STATUS
+    _INTRO
+    + _CANVAS_READ
+    + _CANVAS_CONTAINERS
+    + _CANVAS_PATTERNS
+    + _WHITEBOARD_DESIGN
+    + _CANVAS_EMBEDS
+    + _STATUS
 )
 
 #: A canvas in diagram mode: the shared reading and editing rules, the diagram rules
 #: instead of containers and the whiteboard design, and patterns read under them.
-DIAGRAM_BRIEF = _INTRO + _CANVAS_READ + _DIAGRAM + _CANVAS_PATTERNS + _STATUS
+DIAGRAM_BRIEF = _INTRO + _CANVAS_READ + _DIAGRAM + _CANVAS_PATTERNS + _CANVAS_EMBEDS + _STATUS
 
 MARKDOWN_BRIEF = _COMMON + """
 THE TARGET IS A MARKDOWN DOCUMENT. Its content is the markdown text. Anchors name a

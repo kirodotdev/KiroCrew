@@ -147,6 +147,8 @@ def schemas() -> list[dict[str, Any]]:
                             '{"op":"arrange","rows":[["web","core"]],"above":["title"]} '
                             "(beside and below also take ids); connect takes dash true; "
                             '{"op":"mode","mode":"diagram"} or "whiteboard"; in diagram mode '
+                            '{"op":"embed","artifact":"<slug>"} or {"op":"embed","dashboard":"<bot>"} '
+                            "shows an artifact or a Bot's Dashboard live on the board; "
                             '{"op":"mermaid","id":"fig1","label":...,"source":"sequenceDiagram ..."} '
                             "draws a sequence, gantt, event model or branching flowchart; draw a "
                             "chain or a small system from nodes instead. "

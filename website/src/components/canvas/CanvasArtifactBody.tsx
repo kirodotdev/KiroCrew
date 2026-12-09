@@ -41,6 +41,8 @@ import { copyToClipboard } from '../../utils/clipboard'
 import { usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../NavigationLeaveGuard'
 import { Btn } from '../ui'
 import CanvasEditor from './CanvasEditor'
+import CanvasEmbedBody from './CanvasEmbedBody'
+import type { EmbedRenderer } from './CanvasEmbed'
 import { storedImageSrc } from './canvasImages'
 import { parseCanvas, serializeCanvas, type Canvas } from './canvasModel'
 import { registerCanvasPending } from './canvasPending'
@@ -50,6 +52,9 @@ import { usePatternMenu } from './usePatternMenu'
 import { boardModeMenu } from './boardModeMenu'
 
 /** How long after the last change a canvas saves. */
+/** An embed's pointer drawn live: an artifact as its viewer shows it, or a Bot's Dashboard. */
+const renderEmbed: EmbedRenderer = (file, { live }) => <CanvasEmbedBody file={file} live={live} />
+
 const SAVE_DELAY_MS = 700
 
 type SaveState = 'saved' | 'pending' | 'saving' | 'conflict' | 'failed'
@@ -549,7 +554,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
       {patterns.dialog}
       <div data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
         <CanvasEditor canvas={playback.display ?? canvas} onChange={onChange} readOnly={!editable} epoch={epoch} camera={camera} documentId={artifact.slug}
-          imageSrc={imageSrc} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
+          imageSrc={imageSrc} renderEmbed={renderEmbed} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
           overlay={surface.overlay} extraMenuItems={editable ? (at, ids) => [...patterns.menuItems(at, ids), ...surface.menuItems(at, ids), ...boardModeMenu(canvas, onChange)] : undefined}
           hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined} />
         {playback.layer}

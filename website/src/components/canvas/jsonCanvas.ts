@@ -60,8 +60,10 @@ type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
 const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
 /** A `file` node Kiro draws as a picture: one marked `shape: "image"`, or one naming an image file. */
-const isImage = (o: Obj) => o.type === 'file' && typeof o.file === 'string' && (o.shape === 'image' || IMAGE_FILE.test(o.file))
-const drawable = (o: Obj) => o.type === 'text' || o.type === 'group' || isImage(o)
+/** A `file` node Kiro draws as a live view of an artifact or a Bot's Dashboard (`shape: "embed"`). */
+const isEmbed = (o: Obj) => o.type === 'file' && typeof o.file === 'string' && o.shape === 'embed'
+const isImage = (o: Obj) => o.type === 'file' && typeof o.file === 'string' && !isEmbed(o) && (o.shape === 'image' || IMAGE_FILE.test(o.file))
+const drawable = (o: Obj) => o.type === 'text' || o.type === 'group' || isImage(o) || isEmbed(o)
 
 const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
 
@@ -116,7 +118,19 @@ function readImage(o: Obj, id: string): Shape {
   }
 }
 
+function readEmbed(o: Obj, id: string): Shape {
+  return {
+    id, kind: 'embed',
+    x: num(o.x, 0), y: num(o.y, 0),
+    w: Math.max(120, num(o.width, DEFAULT_SIZE.embed.w)), h: Math.max(80, num(o.height, DEFAULT_SIZE.embed.h)),
+    text: '', color: 'white',
+    file: o.file as string,
+    ...(o.locked === true ? { locked: true } : {}),
+  }
+}
+
 function readShape(o: Obj, id: string): Shape {
+  if (isEmbed(o)) return readEmbed(o, id)
   if (isImage(o)) return readImage(o, id)
   const kind: ShapeKind = KINDS.has(o.shape as ShapeKind) ? (o.shape as ShapeKind) : o.type === 'group' ? 'section' : 'rect'
   const text = kind === 'section' ? (typeof o.label === 'string' ? o.label : '') : (typeof o.text === 'string' ? o.text : '')
@@ -286,6 +300,14 @@ function writeImage(s: Shape): Obj {
 
 function writeShape(s: Shape): Obj {
   if (s.kind === 'image') return writeImage(s)
+  if (s.kind === 'embed') {
+    return {
+      id: s.id, type: 'file',
+      x: Math.round(s.x), y: Math.round(s.y), width: Math.round(s.w), height: Math.round(s.h),
+      file: s.file ?? '', shape: 'embed',
+      ...(s.locked ? { locked: true } : {}),
+    }
+  }
   const section = s.kind === 'section'
   return {
     id: s.id,

@@ -205,6 +205,7 @@ def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
     based_on = art.content_token
     if not based_on:
         raise _Refused(409, "target_unversioned", "this canvas cannot be edited by steps")
+    _check_embed_targets(steps)
     try:
         doc = canvas_ops.parse(art.content)
         out, made = canvas_ops.apply(
@@ -309,7 +310,48 @@ def _summarize_canvas(surface_id: str, ids: list[str], pattern: str = "") -> dic
         access_default=record.access_default,
         access_rules=list(record.access_rules.values()),
     )
-    return {"slug": slug, "summary": text}
+    return {"slug": slug, "summary": text + _embeds_now(doc)}
+
+
+#: The most embeds one summary describes, since each one is a store read.
+MAX_DESCRIBED_EMBEDS = 8
+
+
+def _check_embed_targets(steps: Any) -> None:
+    """Refuse a batch whose embed step names a target that is not there."""
+    from kiro_crew.surfaces import canvas_embeds
+
+    if not isinstance(steps, list):
+        return
+    for k, step in enumerate(steps):
+        if not isinstance(step, dict) or step.get("op") != "embed":
+            continue
+        try:
+            target = canvas_embeds.pointer(step)
+        except canvas_embeds.EmbedError:
+            continue  # the apply names the form problem with its step number
+        if not canvas_embeds.exists(target):
+            raise _Refused(
+                404,
+                "embed_missing",
+                f"step {k}: there is no {target.replace(':', ' ', 1)} to show; nothing was applied",
+            )
+
+
+def _embeds_now(doc: dict[str, Any]) -> str:
+    """What each embed on the board shows now, so a question about it is answered
+    from its real values."""
+    from kiro_crew.surfaces import canvas_embeds
+
+    found = [n for n in doc.get("nodes") or [] if canvas_embeds.is_embed(n)]
+    if not found:
+        return ""
+    lines = ["", "", "EMBEDS (live views on the board; what each shows now):"]
+    for n in found[:MAX_DESCRIBED_EMBEDS]:
+        lines.append(f"{n.get('id')}: {canvas_embeds.describe(str(n.get('file')))}")
+    if len(found) > MAX_DESCRIBED_EMBEDS:
+        lines.append(f"(and {len(found) - MAX_DESCRIBED_EMBEDS} more, not described)")
+    return "\n".join(lines)
 
 
 async def api_surface_agent_canvas_summary(request: web.Request) -> web.Response:

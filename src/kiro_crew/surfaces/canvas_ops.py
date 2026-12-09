@@ -46,6 +46,7 @@ from typing import Any
 
 from kiro_crew.surfaces import (
     canvas_diagram,
+    canvas_embeds,
     canvas_figures,
     canvas_layout,
     canvas_lines,
@@ -130,7 +131,7 @@ MAX_NEW_SHAPES = 400
 
 
 def _drawable(n: Any) -> bool:
-    return isinstance(n, dict) and n.get("type") in ("text", "group")
+    return isinstance(n, dict) and (n.get("type") in ("text", "group") or canvas_embeds.is_embed(n))
 
 
 def _occupied(nodes: list[dict[str, Any]]) -> list[tuple[float, float, float, float]]:
@@ -475,6 +476,7 @@ STEP_FIELDS: dict[str, frozenset[str]] = {
             "type",
         }
     ),
+    "embed": frozenset({"op", "id", "artifact", "dashboard", "x", "y", "w", "h", "place"}),
     "move": frozenset({"op", "id", "x", "y", "w", "h"}),
     "text": frozenset({"op", "id", "text"}),
     "style": frozenset({"op", "id", "color", "kind", "size", "bold"}),
@@ -594,7 +596,7 @@ def apply(
     def node(index: int, step: dict[str, Any]) -> dict[str, Any]:
         nid = step.get("id")
         for n in nodes:
-            if isinstance(n, dict) and n.get("id") == nid and n.get("type") in ("text", "group"):
+            if isinstance(n, dict) and n.get("id") == nid and _drawable(n):
                 return n
         raise CanvasOpError(index, f"there is no shape {nid!r} on the canvas")
 
@@ -720,6 +722,39 @@ def apply(
                 nodes.insert(at, new)
             else:
                 nodes.append(new)
+            taken.add(nid)
+            made.append(nid)
+        elif op == "embed":
+            # A live view of an artifact or a Bot's Dashboard: a pointer, as a picture is.
+            try:
+                target = canvas_embeds.pointer(step)
+            except canvas_embeds.EmbedError as exc:
+                raise CanvasOpError(index, str(exc)) from exc
+            w = _coord(index, step, "w", size=True) or canvas_embeds.DEFAULT_W
+            h = _coord(index, step, "h", size=True) or canvas_embeds.DEFAULT_H
+            spot = {**step, "w": w, "h": h}
+            if not {"x", "y"} <= set(step):
+                spot = {**spot, **_placed(index, {**spot, "place": step.get("place", "free")})}
+            x, y = _coord(index, spot, "x"), _coord(index, spot, "y")
+            if x is None or y is None:
+                raise CanvasOpError(index, "embed needs x and y, or none for a free spot")
+            if not access.writable((x, y, w, h), None, nodes):
+                raise CanvasOpError(
+                    index, "that spot is inside a protected section; agents may not add there"
+                )
+            nid = _new_id(index, step, taken, "e")
+            nodes.append(
+                {
+                    "id": nid,
+                    "type": "file",
+                    "file": target,
+                    "shape": canvas_embeds.SHAPE,
+                    "x": _round(x),
+                    "y": _round(y),
+                    "width": _round(w),
+                    "height": _round(h),
+                }
+            )
             taken.add(nid)
             made.append(nid)
         elif op == "move":
@@ -1139,7 +1174,9 @@ def apply(
         try:
             # Only a section whose title is drawn above it needs room for that tab.
             tabbed = {f for f in members if not items[f].get("titleInside")}
-            panels = set(members) | {i for i, n in items.items() if n.get("format") == "md"}
+            panels = set(members) | {
+                i for i, n in items.items() if n.get("format") == "md" or canvas_embeds.is_embed(n)
+            }
             rel, w, h = canvas_diagram.plan_arrange(boxes, tabbed, step, set(members), panels)
         except canvas_diagram.DiagramError as exc:
             raise CanvasOpError(index, str(exc)) from exc

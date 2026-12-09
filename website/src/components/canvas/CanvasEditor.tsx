@@ -43,6 +43,7 @@ import DashedOutline from './DashedOutline'
 import { emphasisStyle, shapeLook, swatchStyle, textInk } from './shapeLook'
 import TextToolbar from './TextToolbar'
 import CanvasImage from './CanvasImage'
+import CanvasEmbed, { type EmbedRenderer } from './CanvasEmbed'
 import ErrorNotice from '../ErrorNotice'
 import ImageToolbar from './ImageToolbar'
 import { IMAGE_TYPES, lockAspect } from './canvasImages'
@@ -231,6 +232,8 @@ export interface CanvasEditorProps {
   epoch?: number
   /** The address of an image shape's file, or undefined when this canvas cannot serve it. */
   imageSrc?: (file: string) => string | undefined
+  /** What an embed's pointer shows, drawn by the host (`CanvasEmbed`). */
+  renderEmbed?: EmbedRenderer
   /** Stores a picture for this canvas; without it, pictures cannot be added here. */
   uploadImage?: UploadImage
   /**
@@ -273,7 +276,7 @@ export interface ScreenBox { x: number; y: number; w: number; h: number }
 /** Where things on the canvas are on screen, in the canvas's own px. */
 export interface OverlayView { place: (s: Shape) => ScreenBox; point: (p: Pt) => Pt }
 
-export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock, camera }: CanvasEditorProps) {
+export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, renderEmbed, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock, camera }: CanvasEditorProps) {
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
   // Only the copy/cut event belonging to a keyboard selection may replace the system clipboard.
@@ -295,6 +298,14 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [selectedConn, setSelectedConn] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
+  /** The embed whose live view takes the pointer (entered with a double-click). */
+  const [entered, setEntered] = useState<string | null>(null)
+  useEffect(() => {
+    if (!entered) return
+    const leave = (e: KeyboardEvent) => { if (e.key === 'Escape') setEntered(null) }
+    window.addEventListener('keydown', leave)
+    return () => window.removeEventListener('keydown', leave)
+  }, [entered])
   /** The line whose label is being typed. */
   const [labeling, setLabeling] = useState<string | null>(null)
   const linePress = useRef<{ id: string; t: number; x: number; y: number } | null>(null)
@@ -799,7 +810,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     commit({
       ...b,
       shapes: b.shapes.map(s => {
-        if (!selected.has(s.id) || s.kind === kind || s.kind === 'image') return s
+        if (!selected.has(s.id) || s.kind === kind || s.kind === 'image' || s.kind === 'embed') return s
         return kind === 'sticky' ? { ...s, kind, w: Math.max(s.w, s.h), h: Math.max(s.w, s.h) } : { ...s, kind }
       }),
     })
@@ -827,6 +838,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const onPointerDown = (e: React.PointerEvent) => {
     const target = e.target as HTMLElement
     if (target.closest('[data-canvas-ui]') || (editing && target.closest('textarea'))) return
+    // A press anywhere but inside the entered embed leaves it.
+    if (entered) setEntered(null)
     // The right button opens the menu (onContextMenu); it never starts a drag.
     if (e.button === 2) return
     // Ending an edit can remove an empty text box or sticky, so the press reads the
@@ -1182,7 +1195,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     // a shape. New shapes come from the dock or a tool key.
     if (!hit) return
     setSelected(new Set([hit.id]))
-    if (hit.kind !== 'image') setEditing(hit.id)
+    if (hit.kind === 'embed') setEntered(hit.id)
+    else if (hit.kind !== 'image') setEditing(hit.id)
   }
 
   // ---- keys --------------------------------------------------------------------------
@@ -1224,7 +1238,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       e.preventDefault()
       // A picture has no text to edit; editing it would only hide its toolbar and handles.
       const only = canvas.shapes.find(s => selected.has(s.id))
-      if (only && only.kind !== 'image') setEditing(only.id)
+      if (only?.kind === 'embed') setEntered(only.id)
+      else if (only && only.kind !== 'image') setEditing(only.id)
       return
     }
     if (!mod && !e.altKey) {
@@ -1350,7 +1365,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       {/* The world: shapes, then connectors over them (a line across a shape shows),
           both moved and scaled by the view. */}
       <div style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, transformOrigin: '0 0' }}>
-        {zOrdered(canvas.shapes).map(s => (s.kind === 'image'
+        {zOrdered(canvas.shapes).map(s => (s.kind === 'embed'
+          ? <CanvasEmbed key={s.id} shape={s} render={renderEmbed} entered={entered === s.id} zoom={view.zoom} />
+          : s.kind === 'image'
           ? <CanvasImage key={s.id} shape={s} src={s.file ? imageSrc?.(s.file) : undefined} />
           : <ShapeView key={s.id} shape={s} editing={editing === s.id} zoom={view.zoom} nested={nested.has(s.id)} onText={text => setText(s.id, text)} onEndEdit={endEdit} onEmphasis={style => toggleEmphasis(new Set([s.id]), style)} />
         ))}
@@ -1523,7 +1540,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         const r = screenBox(selBox)
         return (
           <ToolbarPlace narrow={narrow} at={toolbarAt(r.x + r.w / 2, r.y, r.y + r.h)}>
-            {selShapes[0].kind === 'image' ? (
+            {selShapes[0].kind === 'embed' ? null : selShapes[0].kind === 'image' ? (
               <ImageToolbar shape={selShapes[0]} onDelete={deleteSelection}
                 onAlt={alt => setAltLive(selShapes[0].id, alt)} onAltDone={() => { liveAlt.current = null }} />
             ) : selShapes.every(s => s.kind === 'text') ? (
