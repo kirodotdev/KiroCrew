@@ -9873,6 +9873,8 @@
         "err_write": "Crew n'a pas pu enregistrer ton choix pour ce dossier. Consulte le journal de la passerelle, puis réessaie.",
         "err_folder": "Crew n'a pas trouvé ce dossier, donc ton choix n'a pas été enregistré. Recharge la page, puis réessaie.",
         "err_changed": "Les hooks de ce dossier ont changé après l'affichage de cette liste, donc ils n'ont pas été activés. Envoie un message pour voir la nouvelle liste.",
+        "err_config_changed": "La configuration de ce dossier a changé depuis l'affichage de cette carte, donc elle n'a pas été activée. Démarre un nouveau chat dans ce dossier pour voir la configuration actuelle et l'activer.",
+        "err_blocked": "Crew ne peut pas approuver la configuration de ce dossier. Ouvre Détails pour en connaître la raison, corrige-la, puis démarre un nouveau chat dans ce dossier.",
         "err_other": "Crew n'a pas enregistré ton choix. Recharge la page, puis réessaie.",
         "read_failed": "Crew n'a pas pu vérifier si les hooks du projet sont activés. Recharge la page pour voir leur état actuel.",
         "details": "Détails",

@@ -9682,6 +9682,8 @@
         "err_write": "Crew konnte deine Entscheidung für diesen Ordner nicht speichern. Prüfe das Gateway-Protokoll und versuche es erneut.",
         "err_folder": "Crew konnte diesen Ordner nicht finden, daher wurde deine Entscheidung nicht gespeichert. Lade die Seite neu und versuche es erneut.",
         "err_changed": "Die Hooks dieses Ordners haben sich geändert, nachdem diese Liste angezeigt wurde, daher wurden sie nicht eingeschaltet. Sende eine Nachricht, um die neue Liste zu sehen.",
+        "err_config_changed": "Die Konfiguration dieses Ordners hat sich geändert, seit diese Karte angezeigt wurde, daher wurde sie nicht eingeschaltet. Starte einen neuen Chat in diesem Ordner, um die aktuelle Konfiguration zu sehen und sie einzuschalten.",
+        "err_blocked": "Crew kann die Konfiguration dieses Ordners nicht genehmigen. Öffne Details für den Grund, behebe ihn und starte dann einen neuen Chat in diesem Ordner.",
         "err_other": "Crew hat deine Entscheidung nicht gespeichert. Lade die Seite neu und versuche es erneut.",
         "read_failed": "Crew konnte nicht prüfen, ob Projekt-Hooks an sind. Lade die Seite neu, um den aktuellen Stand zu sehen.",
         "details": "Details",

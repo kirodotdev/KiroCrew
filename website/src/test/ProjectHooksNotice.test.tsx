@@ -270,6 +270,33 @@ describe('ProjectHooksNotice', () => {
     expect(isNewestProjectHooksRow(b1, [a1, b1, a2])).toBe(true)
   })
 
+  it('keeps a folder\'s KAS card and each harness backend card live on their own', () => {
+    const harness = (backend: string, ts: string) => {
+      const r = row('on', '/work/repo')
+      r.ts = ts
+      ;(r.meta as Record<string, unknown>).project_hooks_tier = 'harness'
+      ;(r.meta as Record<string, unknown>).project_hooks_backend = backend
+      return r
+    }
+    const kas = row('on', '/work/repo')
+    kas.ts = '1'
+    const oc = harness('opencode', '2')
+    const mimo = harness('mimocode', '3')
+    const messages = [kas, oc, mimo]
+    // Three independent identities in one folder: each stays live, none displaces another.
+    expect(isNewestProjectHooksRow(kas, messages)).toBe(true)
+    expect(isNewestProjectHooksRow(oc, messages)).toBe(true)
+    expect(isNewestProjectHooksRow(mimo, messages)).toBe(true)
+    // A newer KAS row supersedes only the older KAS row, leaving both harness cards live.
+    const kas2 = row('off', '/work/repo')
+    kas2.ts = '4'
+    const after = [kas, oc, mimo, kas2]
+    expect(isNewestProjectHooksRow(kas, after)).toBe(false)
+    expect(isNewestProjectHooksRow(kas2, after)).toBe(true)
+    expect(isNewestProjectHooksRow(oc, after)).toBe(true)
+    expect(isNewestProjectHooksRow(mimo, after)).toBe(true)
+  })
+
   it('turns a blocked folder off from its blocked card', async () => {
     getProjectHooksConsent.mockResolvedValue({ state: 'on', enabled: true, blocked: true })
     setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: false })

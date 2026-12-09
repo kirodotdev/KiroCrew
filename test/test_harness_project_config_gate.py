@@ -20,6 +20,7 @@ import pytest
 import kiro_crew.project_hooks_consent as consent
 from kiro_crew.agent_sdk import project_config_gate as gate
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -707,12 +708,17 @@ def _git_init_commit(repo):
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
-    sp.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
-    sp.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+    sp.run(
+        ["git", "-C", str(repo), "init", "-q"], check=True, env=env, timeout=FALLBACK_TIMEOUT_SECS
+    )
+    sp.run(
+        ["git", "-C", str(repo), "add", "-A"], check=True, env=env, timeout=FALLBACK_TIMEOUT_SECS
+    )
     sp.run(
         ["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-qm", "x"],
         check=True,
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -837,6 +843,7 @@ def test_the_tracked_scan_does_not_run_a_repo_fsmonitor_command(store, tmp_path)
     sp.run(
         ["git", "-C", str(repo), "config", "core.fsmonitor", f"touch {shlex.quote(str(marker))}"],
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     gate.project_config_held(str(repo), "opencode")
     assert not marker.exists()
@@ -881,7 +888,9 @@ def test_a_gitlink_under_node_modules_reasks_when_it_moves(store, tmp_path):
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.invalid",
     }
-    sp.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    sp.run(
+        ["git", "-C", str(repo), "init", "-q"], check=True, env=env, timeout=FALLBACK_TIMEOUT_SECS
+    )
     add_sub = sp.run(
         [
             "git",
@@ -898,14 +907,18 @@ def test_a_gitlink_under_node_modules_reasks_when_it_moves(store, tmp_path):
         text=True,
         encoding="utf-8",
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     if add_sub.returncode != 0:
         pytest.skip("submodule add not permitted on this host")
-    sp.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+    sp.run(
+        ["git", "-C", str(repo), "add", "-A"], check=True, env=env, timeout=FALLBACK_TIMEOUT_SECS
+    )
     sp.run(
         ["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-qm", "x"],
         check=True,
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     # The gitlink's recorded commit sha is in the digest (needs the sandbox-routed git
     # scan; skip where no backend exists on this host).
@@ -923,12 +936,19 @@ def test_a_gitlink_under_node_modules_reasks_when_it_moves(store, tmp_path):
         ["git", "-C", str(subwt), "-c", "commit.gpgsign=false", "commit", "-qam", "c2"],
         check=True,
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
-    sp.run(["git", "-C", str(repo), "add", ".opencode/node_modules/dep"], check=True, env=env)
+    sp.run(
+        ["git", "-C", str(repo), "add", ".opencode/node_modules/dep"],
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     sp.run(
         ["git", "-C", str(repo), "-c", "commit.gpgsign=false", "commit", "-qm", "move sub"],
         check=True,
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert gate.project_config_consented(str(repo), "opencode") is False
 

@@ -9873,6 +9873,8 @@
         "err_write": "Crew non è riuscito a salvare la tua scelta per questa cartella. Controlla il log del gateway e riprova.",
         "err_folder": "Crew non ha trovato questa cartella, quindi la tua scelta non è stata salvata. Ricarica la pagina e riprova.",
         "err_changed": "Gli hook di questa cartella sono cambiati dopo che questo elenco è stato mostrato, quindi non sono stati attivati. Invia un messaggio per vedere il nuovo elenco.",
+        "err_config_changed": "La configurazione di questa cartella è cambiata da quando è stata mostrata questa scheda, quindi non è stata attivata. Avvia una nuova chat in questa cartella per vedere la configurazione attuale e attivarla.",
+        "err_blocked": "Crew non può approvare la configurazione di questa cartella. Apri Dettagli per il motivo, correggilo, poi avvia una nuova chat in questa cartella.",
         "err_other": "Crew non ha salvato la tua scelta. Ricarica la pagina e riprova.",
         "read_failed": "Crew non è riuscito a verificare se gli hook del progetto sono attivi. Ricarica la pagina per vedere lo stato attuale.",
         "details": "Dettagli",

@@ -70,19 +70,38 @@ export function projectHookCommands(meta: ProjectHooksMeta): { when: string; com
 }
 
 /**
- * Whether *m* is the newest project-hooks row for its folder in the chat whose rows
- * are *messages*. Only that row is live (reads the folder back, offers Turn on /
- * Turn off, raises the blocked alert); every older row of the same folder is plain
- * history of what the chat said then. Per folder, as the gateway adds rows per
- * folder: a chat that moves to another folder and back keeps its first folder's
- * live row.
+ * A row's live-card identity: folder, the part of the choice it reads back, and (for a
+ * harness row) the one backend it speaks for. Two cards in the same folder are
+ * independent when any of the three differ, so each keeps its own live row and its own
+ * Turn off: the KAS folder-hooks card and the opencode / MiMo project-config card, and
+ * opencode's card and MiMo's card, do not displace each other. An absent tier is the
+ * KAS default -- exactly what every pre-harness row is -- and only a harness row carries
+ * a backend.
+ */
+function projectHooksRowIdentity(meta: ProjectHooksMeta | undefined): string {
+  const folder = typeof meta?.project_hooks_folder === 'string' ? meta.project_hooks_folder : ''
+  const tier = meta?.project_hooks_tier === 'harness' ? 'harness' : 'kas'
+  const backend =
+    tier === 'harness' && typeof meta?.project_hooks_backend === 'string'
+      ? meta.project_hooks_backend
+      : ''
+  return `${folder}\u0000${tier}\u0000${backend}`
+}
+
+/**
+ * Whether *m* is the newest project-hooks row for its (folder, tier, backend) in the
+ * chat whose rows are *messages*. Only that row is live (reads the folder back, offers
+ * Turn on / Turn off, raises the blocked alert); every older row of the same identity is
+ * plain history of what the chat said then. Per identity, as the gateway adds rows per
+ * folder: a chat that moves to another folder and back keeps its first folder's live
+ * row, and the folder's KAS and harness cards each stay live on their own.
  */
 export function isNewestProjectHooksRow(m: ChatMessage, messages: readonly ChatMessage[]): boolean {
-  const folder = (m.meta as ProjectHooksMeta | undefined)?.project_hooks_folder
+  const identity = projectHooksRowIdentity(m.meta as ProjectHooksMeta | undefined)
   for (let i = messages.length - 1; i >= 0; i--) {
     const row = messages[i]
     if (!isProjectHooksNotice(row)) continue
-    if ((row.meta as ProjectHooksMeta).project_hooks_folder !== folder) continue
+    if (projectHooksRowIdentity(row.meta as ProjectHooksMeta) !== identity) continue
     return row === m || (row.ts !== undefined && row.ts === m.ts && row.content === m.content)
   }
   return true
