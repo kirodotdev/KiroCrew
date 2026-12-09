@@ -957,7 +957,9 @@ class TestInlineImage:
         async def send_message(conversation_id, content):
             return ""
 
-        d.transport = SimpleNamespace(send_document=send_document, send_message=send_message)
+        d.transport = SimpleNamespace(
+            send_document=send_document, send_message=send_message, is_guest=lambda _uid: False
+        )
 
         await d.handle_message(_inbound("plot it"))
 

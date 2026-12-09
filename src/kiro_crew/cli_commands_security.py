@@ -161,8 +161,8 @@ def _security(args: argparse.Namespace) -> None:
             _denied_state,
             _read_denied_data,
             build_denied_commands_snapshot,
+            profile_only_rule_ids,
         )
-        from kiro_crew.security import pinned_builtin_command_ids
 
         rows = {
             r["pattern"]: r
@@ -175,19 +175,12 @@ def _security(args: argparse.Namespace) -> None:
         # therefore not enforced everywhere and gets its own section.
         state = _denied_state(_read_denied_data())
         opted_out = set(state["disabled_ids"])
-        ceiling_pins = pinned_builtin_command_ids()
-
-        def _profile_only(p: str) -> bool:
-            row = rows.get(p, {})
-            rid = row.get("id")
-            return (
-                row.get("lock_reason") == "policy"
-                and rid not in ceiling_pins
-                and (state["disable_all"] or rid in opted_out)
-            )
+        profile_only_ids = profile_only_rule_ids(rows.values(), state)
 
         lock_notes = {"floor": "  (always on: floor rule)", "policy": "  (kept on: governance pin)"}
-        profile_only = [p for p in BUILTIN_DENY_PATTERNS if _profile_only(p)]
+        profile_only = [
+            p for p in BUILTIN_DENY_PATTERNS if rows.get(p, {}).get("id") in profile_only_ids
+        ]
         enforced = [
             p
             for p in BUILTIN_DENY_PATTERNS
@@ -474,7 +467,8 @@ def _security(args: argparse.Namespace) -> None:
             print(f"❌ {key_problem} The chain cannot be verified without it.", file=sys.stderr)
             raise SystemExit(1)
         result = log.verify_integrity(detailed=True)
-        if not result.history_verifiable:
+        status = result.status
+        if status == "unverifiable":
             # The live-log clause is derived from the SAME pass's counts, so
             # it can never claim "intact" over entries that did not verify.
             if result.total and result.total != result.valid:
@@ -491,9 +485,9 @@ def _security(args: argparse.Namespace) -> None:
                 f"Rotated segments were not checked — {live}."
             )
             raise SystemExit(1)
-        elif result.total == 0:
+        elif status == "empty":
             print("No security events to verify.")
-        elif result.total == result.valid:
+        elif status == "intact":
             print(f"✅ HMAC chain intact: {result.total} entries verified.")
         else:
             print(

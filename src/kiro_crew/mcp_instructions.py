@@ -92,10 +92,11 @@ COMPUTER = (
     'what it returns: a "disabled" or "not supported" refusal is final (relay it and '
     "stop), while a refusal that names an alternative (an `element_index` instead of "
     'coordinates, `click_method: "global"` to accept bringing the window forward) is '
-    "telling you the next call to make. With Kiro Crew's own Windows driver there is "
-    "no per-process input, so a keystroke takes the user's keyboard focus and a "
-    "coordinate click moves their real cursor — the result text says so, and you "
-    "should pass that on rather than silently succeeding.\n"
+    "telling you the next call to make. On every platform, when an action moved the "
+    "user's real cursor or took their keyboard focus, the result text says so, and you "
+    "should pass that on rather than silently succeeding. With Kiro Crew's own Windows "
+    "driver there is no per-process input, so a keystroke takes the user's keyboard "
+    "focus and a coordinate click moves their real cursor.\n"
     "\n"
     "**Tree first, always.** The loop is: snapshot, act on one element, read the "
     "refreshed tree. Call `computer_get_state(app=...)` before any action — it returns "

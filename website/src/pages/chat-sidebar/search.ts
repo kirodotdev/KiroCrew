@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { api, SEARCH_MIN_CHARS } from '../../api/client'
 import { folderNameText, collectFolderSubtreeIds } from '../../utils/folderTree'
+import { includesFolded } from '../../utils/fuzzyMatch'
 import type { ChatFolder } from '../../types'
 
 /** How much of this machine's session store a search read, present only when its
@@ -31,6 +32,8 @@ export function sessionSearchScan(d: unknown): SessionSearchScan | null {
 export interface SidebarSearchHits {
   ranks: Map<string, number>
   snippets: Map<string, string>
+  /** The spans of each snippet the query matched (UTF-16 units), for the rows that have them. */
+  marks: Map<string, Array<[number, number]>>
   scan: SessionSearchScan | null
 }
 
@@ -39,11 +42,12 @@ export interface SidebarSearchHits {
  *  its snippet. A remote row (`instance_id`) names a session on another gateway and
  *  is skipped: its key is not a local key. */
 export function sidebarSearchHits(
-  sessions: { key: string; snippet?: unknown; instance_id?: string }[],
+  sessions: { key: string; snippet?: unknown; marks?: unknown; instance_id?: string }[],
   scan: SessionSearchScan | null,
 ): SidebarSearchHits {
   const ranks = new Map<string, number>()
   const snippets = new Map<string, string>()
+  const marks = new Map<string, Array<[number, number]>>()
   sessions.forEach((s, i) => {
     if (s.instance_id) return
     const key = s.key.replace(/^dashboard_/, '')
@@ -51,8 +55,10 @@ export function sidebarSearchHits(
     ranks.set(key, i)
     const snippet = typeof s.snippet === 'string' ? s.snippet.trim() : ''
     if (snippet) snippets.set(key, snippet)
+    // The spans name the snippet as the server sent it, so a snippet the trim changed has none.
+    if (snippet && snippet === s.snippet && Array.isArray(s.marks)) marks.set(key, s.marks as Array<[number, number]>)
   })
-  return { ranks, snippets, scan }
+  return { ranks, snippets, marks, scan }
 }
 
 /**
@@ -221,7 +227,7 @@ export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolde
    * tests a session title — one box, one notion of "matches".
    */
   const folderNameMatchIds = useMemo(() => {
-    const q = slotFilter.trim().toLowerCase()
+    const q = slotFilter.trim()
     if (!q) return null
     // `isFolderHidden` is part of the predicate, not a tidy-up. A "hide when empty"
     // folder renders no row, so counting its name as a match would make the lane's
@@ -230,7 +236,7 @@ export function useSearchMatches({ slotFilter, slotSearchRanks, folders, isFolde
     // different door. It costs nothing in session retention either: the hide only
     // applies while the subtree holds no active session, so a hidden folder has none
     // to keep.
-    const matched = folders.filter(f => !isFolderHidden(f) && folderNameText(f).toLowerCase().includes(q))
+    const matched = folders.filter(f => !isFolderHidden(f) && includesFolded(folderNameText(f), q))
     if (matched.length === 0) return null
     const ids = new Set<string>()
     for (const f of matched) for (const id of collectFolderSubtreeIds(folders, f.id)) ids.add(id)

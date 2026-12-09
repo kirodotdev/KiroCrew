@@ -766,6 +766,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
 
             # Route notifications by sessionId
             session_id = (msg.params or {}).get("sessionId")
+            if session_id is not None and not isinstance(session_id, str):
+                # A list or dict id is unhashable and would crash the reader below.
+                self._note_dropped_frame(session_id, msg.method)
+                continue
             # Read before routing, so a snapshot for a session that is not
             # registered yet (or any more) still says the shared queue moved.
             # Read with getattr: a runtime built without __init__ has none.

@@ -7,8 +7,9 @@ import { createContext, useContext, type ReactNode } from 'react'
  * Off by default: a screen drawn before the app (the Kiro prerequisite gate,
  * Harness setup, any first-run hold) stays in front of every page a new tab
  * opens, so a link there would lead to the same screen. Only the app, the place
- * that renders the routed pages, turns it on (`main.tsx`), so a new screen
- * outside it gets the plain sentence without any code of its own.
+ * that renders the routed pages, turns it on (`DashboardBootstrap.tsx`, inside
+ * the gate), so a new screen outside it gets the plain sentence without any
+ * code of its own.
  */
 const InAppLinksContext = createContext(false)
 

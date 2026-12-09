@@ -786,7 +786,7 @@ export default function ProjectsPage() {
         />
       )}
 
-      <main className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
+      <div className={`flex-1 min-w-0 min-h-0 flex-col ${mobileRailOpen ? 'hidden' : 'flex'}`}>
         {/* No hand-off: below this sit the `workspaceDir` override / `refined`
             edits (compose) or the run's task-edit drafts (`pendingEdits` in the
             detail pane) — unsaved local state the hand-off would unmount. */}
@@ -933,7 +933,7 @@ export default function ProjectsPage() {
             {composePanel}
           </div>
         )}
-      </main>
+      </div>
     </div>
   )
 }

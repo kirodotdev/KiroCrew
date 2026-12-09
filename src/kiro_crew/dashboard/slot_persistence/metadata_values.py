@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import model_registry
@@ -30,7 +31,7 @@ from kiro_crew.dashboard.chat_title import (
     _counts_as_user_turn,
     _rehydrated_refresh_mark,
 )
-from kiro_crew.dashboard.chat_utils import _normalize_model
+from kiro_crew.dashboard.chat_utils import _normalize_model, slot_transcript_key
 from kiro_crew.dashboard.slot_buffers import (
     MAX_FORK_PARENT_KEY_CHARS,
     bounded_transcript_created_at,
@@ -369,6 +370,49 @@ def _restore_fork_lineage(slot: _ChatSlot, meta: dict) -> None:
         return
     slot.forked_from = forked_from
     slot.forked_from_created_at = bounded_transcript_created_at(meta.get("forked_from_created_at"))
+
+
+def first_row_created_at(r: Any) -> str:
+    """The creation time of a line with no ``created_at``: its transcript's first row's.
+
+    *r* is a ``metadata_codec`` read. Only a line the slot read off disk is
+    answered, from the file it came from, so the chat lists one time on every
+    reopen and restart, and its first save stores it (a save keeps the slot's time
+    for a line that has none). An async reader answers it off the loop and hands
+    it over as the purpose's ``first_row_at``; ``None`` reads it here.
+    """
+    if not r.slot._disk_meta_observed:
+        return ""
+    if (prefetched := getattr(r.purpose, "first_row_at", None)) is not None:
+        return str(prefetched)
+    key = getattr(r.purpose, "history_key", "") or slot_transcript_key(r.slot.key)
+    return first_row_time(getattr(r.state, "conversation_log", None), key, r.meta)
+
+
+def first_row_time(log: Any, key: str, meta: Mapping[str, Any]) -> str:
+    """The time of the first message row of *key*'s transcript, when its line *meta*
+    has no ``created_at``. BLOCKING: it reads the file.
+
+    Offset-aware, a naive row time read as local time, as :func:`transcript_sort_key`
+    reads it; "" for a line with a ``created_at``, or when no first row has a
+    readable time.
+    """
+    if not meta or meta.get("created_at") or not callable(getattr(log, "_path", None)):
+        return ""
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.jsonl_util import bounded_records
+    from kiro_crew.transcript_count import message_row
+
+    try:
+        path = log._path(key)
+        with open(path, "rb") as handle:
+            rows = (message_row(line) for line in bounded_records(handle, path))
+            first = next((row for row in rows if row is not None), {})
+        stamp = first.get("ts")
+        bucket, seconds = cp.transcript_sort_key(stamp) if isinstance(stamp, str) else (1, 0.0)
+        return "" if bucket else datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+    except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+        return ""
 
 
 def _restore_app_agent_owner(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:

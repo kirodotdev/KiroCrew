@@ -1349,6 +1349,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     key = slot.key
     workspace = slot.workspace
     turn_running = slot.turn_running
+    # ``turn_running``, not ``running``: a turn still waiting for admission has none.
+    live_thinking = ""
+    if turn_running:
+        live_thinking = slot._live_thinking.text
     verdict_key = slot_history_key(slot)
     running = slot.running
     from kiro_crew.shared_crew.admission_entry import admission_pending
@@ -1554,6 +1558,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 "stop_declined": stop_declined,
                 "needs_full_chat": needs_full_chat,
                 "activity": activity,
+                **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
             }
         )
         tail = json.dumps(
