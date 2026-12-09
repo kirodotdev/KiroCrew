@@ -135,7 +135,6 @@ artifacts.py::_root_locks
 atomic_write.py::_READ_DEGRADE_SEEN
 atomic_write.py::_default_mode
 auth/refresh.py::_identity_locks
-auth/store.py::_REFUSED_IN_PROCESS
 autonudge_judge.py::_PR_BODIES
 autonudge_judge.py::_PR_BODIES_DROPPED
 aws_consent.py::_probe_cache
