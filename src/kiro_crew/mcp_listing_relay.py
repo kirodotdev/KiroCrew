@@ -160,6 +160,7 @@ _LISTING_IMPORTS = (
     "subagent_standalone.py",
     "subagent_wait_reasons.py",
     "validation.py",
+    "validation_parts/artifact_schemas.py",
     "validation_parts/core_agent_schemas.py",
     "validation_parts/field_engine.py",
     "validation_parts/input_bounds.py",
