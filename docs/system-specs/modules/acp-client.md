@@ -6942,7 +6942,13 @@ in a packaged build (`acp/kas_build_default.kas_bundle_preferred_by_build`: a
 sign-in is usable, or the engine already ran on the host, and the route is open
 to the switch (no `KIROCREW_KIRO_BIN`, no stored Kiro CLI pick, no first-switch
 or sharing-preview failure cooling down), reason `build_default`
-(`kas_route.build_default_selects_bundle`). kiro-cli's sign-in is never copied:
+(`kas_route.build_default_selects_bundle`). On a host the engine already ran on
+with no usable Kiro Crew sign-in, the route names the reason rules 3 and 4 give
+instead when they also choose the bundle (`no_kiro_cli`, `kiro_cli_signed_out`;
+`kas_route.build_default_reason`), the one that host's first spawn named, so a
+sign-in reply, `kirocrew doctor` and `kirocrew kas status` keep one reason after
+the engine first runs; the harness's `spawn_route_reason` stays `build_default`,
+which picks the fallback on a failed start. kiro-cli's sign-in is never copied:
 a host signed in only to kiro-cli keeps the relay, and Settings offers the
 owner that sign-in (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
 `sign_in_moves_to_engine`, read by the Kiro account tab and the KAS row; the
