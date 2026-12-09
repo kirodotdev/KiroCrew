@@ -95,6 +95,12 @@ def _dequoted_value_end(text: str, first: int) -> "int | None":
     return n
 
 
+#: The characters after a separator that count as "already spaced", so no twin adds a space:
+#: bash's own blanks. Both twin builders and :data:`_TWIN_SPACED_SEPARATOR` read this one set,
+#: so the expansion-order test fires on exactly the separators a twin rewrites.
+_TWIN_BLANKS = " \t"
+
+
 def _spaced(text: str) -> str:
     """*text* with each ACTIVE ``;``, ``&`` or ``|`` followed by a space: the spaced twin
     of a glued line (``a;T=x`` -> ``a; T=x``)."""
@@ -139,7 +145,7 @@ def _spaced(text: str) -> str:
         # quoted argument. A line continuation (``\`` + newline) or a newline is NOT "already
         # spaced": the shell removes a continuation while reading, so ``;`` + ``\`` + newline +
         # ``T=token`` is still a glued separator that needs the space.
-        if nxt is not None and nxt.char in " \t":
+        if nxt is not None and nxt.char in _TWIN_BLANKS:
             continue
         out.append(" ")
     return "".join(out)
@@ -204,7 +210,7 @@ def _spacing_ambiguous(text: str) -> bool:
     A glued separator that lives WHOLLY inside a ``$(...)`` / backtick body with no such
     apostrophe (``x="$(true;T=token;kirocrew $T)"``) runs in the substitution subshell. The
     walk marks the body double-quoted and does not read it; that is the carrier-frame design's
-    deliberate scope (:func:`shell_normalizer._glued_carrier_sources` never judges a
+    deliberate scope (:func:`shell_normalizer._every_carrier_source` never judges a
     substitution body, so a benign ``echo "$(true;ACTION=token)"; kirocrew $ACTION`` is not
     pulled into a naive twin). A mint wholly inside a substitution is a main gap this guard
     does not close."""
@@ -1002,7 +1008,9 @@ def _over_cap_could_reach_product(text: str, floor_enabled: "frozenset[str] | No
     # one of those resolved program words ran in command position. An argument-position
     # ``$HOME``/``$STAMP`` is never a resolved program word, so it does not fire.
     for word in folded.split():
-        plain = word.replace('"', "").replace("'", "").replace("\\", "")
+        # A ``$`` in single quotes or after a backslash is literal and expands to nothing, so
+        # those keep their spelling and do not match; empty quotes (``''$cat``) still expand.
+        plain = word.replace("''", "").replace('"', "")
         match = _CMD_POSITION_EXPANSION_RE.match(plain)
         if match and match.group(1) in programs:
             return True
@@ -1016,8 +1024,89 @@ def _over_cap_could_reach_product(text: str, floor_enabled: "frozenset[str] | No
     # 20 KB a name-bearing command costs about main's own read of it.
     from . import argv_floor
 
+    if _separator_in_expansion_span(stripped):
+        return True  # the twin may break a ``${...}`` pattern, so its read cannot clear this
     naive = _naively_spaced(stripped)
     return argv_floor._is_credential_mint(naive.lower(), raw_text=naive)
+
+
+_EXPANSION_OPENER = re.compile(r"\$(?:\\\r?\n)*\{")  # ``${``, or ``$`` + continuation(s) + ``{``
+_TWIN_SPACED_SEPARATOR = re.compile(r"(?:[;|]|&(?!>))(?=[^" + re.escape(_TWIN_BLANKS) + ";&|])")
+
+
+def _expansion_before_glued_separator(text: str) -> bool:
+    """Whether the twins' allow of *text* cannot stand because of a ``${...}``: a separator
+    they would space sits inside a ``${...}`` span (:func:`_separator_in_expansion_span`),
+    or a ``${`` comes anywhere before such a separator and the command could reach the
+    product (:func:`_over_cap_could_reach_product`). Outside every span the twins space the
+    separator as the shell reads it, so an ordinary command (``cd "${DIR}";A=1 make``) is
+    left to their answer unless it could run the product."""
+    if _separator_in_expansion_span(text):
+        return True
+    for view in (text, _fold_line_continuations(text)):
+        opener = _EXPANSION_OPENER.search(view)
+        if opener is not None and _TWIN_SPACED_SEPARATOR.search(view, opener.start()):
+            return _over_cap_could_reach_product(text)
+    return False
+
+
+def _separator_in_expansion_span(text: str) -> bool:
+    """Whether a separator the twin builders would space sits inside a ``${...}`` in *text*
+    as written or continuation-folded. A ``;``, ``&`` or ``|`` there is pattern text, and
+    spacing it changes what the pattern strips, so the twins are not the shell's spaced
+    spelling and their allow proves nothing.
+
+    The span runs from each ``${`` (quote-blind, so a ``${`` bash does not open only adds a
+    refusal) to the first ``}`` that the quote walk reads as an unescaped, unquoted closer in
+    the quote state the opener was in and outside any unfinished ``$(...)`` or backtick pair.
+    Nested openers each need their own closer, and a
+    ``${`` with no such closer runs to the end of the text, so an unproven close counts as
+    inside. The separator itself is matched quote-blind."""
+    for view in (text, _fold_line_continuations(text)):
+        openers = {m.end() - 1 for m in _EXPANSION_OPENER.finditer(view)}
+        if not openers:
+            continue
+        held: "list[tuple[int, int]]" = []  # (offset, quote state) of each unclosed ``${``
+        unproven = False  # a bare brace shows the close was not read the way the shell reads it
+        seen = False  # a ``${`` has been met
+        popped_at = -1  # offset of the last ``}`` that closed a span
+        for step in _iter_shell_chars(view):
+            if step.offset in openers:
+                held.append((step.offset, step.state))
+                seen = True
+            elif held and step.char == "{" and len(step.text) == 1:
+                unproven = True  # a bare ``{`` inside the span: the nesting is not proven
+            elif (
+                step.char == "}"
+                and len(step.text) == 1
+                and not held
+                and step.offset == popped_at + 1
+            ):
+                unproven = True  # a ``}`` straight after the close: which one closed is unproven
+            elif held and step.char == "}" and len(step.text) == 1 and step.state == held[-1][1]:
+                body = view[held[-1][0] : step.offset]
+                # A ``}`` inside an unfinished ``$(...)``, ``<(...)`` or backtick pair belongs
+                # to that command, not to the expansion, so it proves no close.
+                if body.count("(") <= body.count(")") and body.count("`") % 2 == 0:
+                    held.pop()
+                    popped_at = step.offset
+
+            elif step.char in ";&|" and _TWIN_SPACED_SEPARATOR.match(view, step.offset):
+                # The twins space a separator only AFTER it, so a ``&&`` glued to the word before
+                # it stays one word to main's reader; once a ``${`` has been seen that glued
+                # ``&&`` is not proven outside it.
+                if (
+                    held
+                    or unproven
+                    or (
+                        seen
+                        and step.char == "&"
+                        and view.startswith("&&", step.offset - 1)
+                        and view[step.offset - 2] not in _TWIN_BLANKS + ";&|\n"
+                    )
+                ):
+                    return True
+    return False
 
 
 def _cap_could_mint(text: str) -> bool:
@@ -1045,6 +1134,12 @@ def _cap_could_mint(text: str) -> bool:
         return True  # a here-document, $(...), backtick, or <( ) / >( ) substitution
     if any(step.active and step.char == "|" for step in _iter_shell_chars(text)):
         return True  # a pipe can carry one command's output to an executor
+    if "$" in text:
+        # Past the cap an expansion is not judged by this fast path: a ``$`` anywhere sends the
+        # command on to the benign-value shortcut and main's own credential-mint check on the
+        # naive spaced twin. Quote-blind on purpose, so no comment, continuation or quoting
+        # spelling can hide a computed program word from it.
+        return True
     # Script executors (``awk``/``sed``) are read-only data consumers of their INPUT but can
     # run a shell command from their own script, so past the cap they are judged like any
     # non-data program rather than trusted as inert.
@@ -1057,41 +1152,27 @@ def _cap_could_mint(text: str) -> bool:
 
 
 def _payload_is_glued(text: str) -> bool:
-    """Whether a literal shell payload carried in *text* (``sh -c``, ``bash -lc``,
-    ``eval``, nested ones included) has a separator glued before an assignment. The spaced
-    twin spaces only active separators, so such a payload needs the naive twin.
+    """Whether a shell payload carried in *text* (``sh -c``, ``bash -lc``, ``eval``, nested
+    ones and ones inside a ``$( )`` / ``<( )`` body included) has a separator glued before an
+    assignment, read as its own shell reads it (:func:`shell_normalizer._every_carrier_source`:
+    the dequoted payload and its continuation fold, so ``'true;''T=x'`` and a single-quoted
+    ``true;\\`` + newline + ``T=x`` both count). The spaced twin spaces only active
+    separators, so such a payload needs the naive twin, and no shortcut may skip it.
 
-    Only the SHELL-CARRIER frames are judged -- ``sh``/``bash -c``, ``-lc``, ``eval`` and the
-    carriers nested inside them -- from :func:`shell_normalizer._glued_carrier_sources`, the
-    carrier-closure the single :func:`shell_normalizer._shell_payload_walk` pass tags. A
-    ``$( )`` / backtick / ``<( )`` substitution body is excluded: a separator glued before an
-    assignment there runs in a subshell and cannot rebind the parent, so padding it into a
-    naive twin would over-refuse a benign parent (``ACTION=chat; echo "$(true;ACTION=token)";
-    kirocrew $ACTION``). A carrier INSIDE such a body is judged, by that body's own carrier
-    closure: its script holds the binding and the use together. The single pass avoids
-    re-tokenizing each shrinking ``eval``
-    suffix, which was quadratic: a ~20 KB nested ``eval`` chain cost ~33 s, past the loop-stall
-    watchdog, when its only glued separator was quoted so the spaced twin matched.
+    A ``$( )`` / backtick / ``<( )`` substitution body itself is not a carrier: a separator
+    glued before an assignment there runs in a subshell and cannot rebind the parent
+    (``ACTION=chat; echo "$(true;ACTION=token)"; kirocrew $ACTION``).
 
     The walk runs on the LOWERCASED text, the same key the gate's self-protection floor
     already walked and cached under (``deny_gate`` reads the floor on ``tool_name.lower()``),
-    so this reuses that result instead of forcing a second full walk under a mixed-case key.
-    A glued separator before an assignment is case-blind (``_has_glued_assignment`` accepts
-    either letter case), so lowering the text does not change the answer."""
+    so this reuses that one walk. A glued separator before an assignment is case-blind
+    (``_has_glued_assignment`` accepts either letter case), so lowering does not change it."""
     reader = _resolver()("shell_normalizer")
-    low = text.lower()
-    if any(_has_glued_assignment(source) for source in reader._glued_carrier_sources(low)):
-        return True
-    # A carrier reached THROUGH a substitution body (``cat <(sh -c '<script>')``,
-    # ``x=$(sh -c '<script>')``) holds both the binding and its use in its own script, so the
-    # subshell reason above does not cover it: read each nested frame's own carrier closure.
-    frames, _carriers = reader._shell_payload_walk_cached(low)
-    return any(
-        _has_glued_assignment(carrier)
-        for source, _tokens in frames
-        if source != low
-        for carrier in reader._glued_carrier_sources(source)
-    )
+    try:
+        views = reader._every_carrier_source(text.lower())
+    except Exception:
+        return True  # the walk failed: no shortcut may trust it, so read the twins (fail closed)
+    return any(_has_glued_assignment(c) for c in views)
 
 
 def _naively_spaced(text: str) -> str:
@@ -1116,7 +1197,7 @@ def _naively_spaced(text: str) -> str:
         joined = after_active_semicolon
         after_active_semicolon = ch == ";" and (active or joined)
         nxt = text[i + 1] if i + 1 < len(text) else ""
-        if joined or (ch == "&" and nxt == ">") or not nxt or nxt.isspace() or nxt in ";&|":
+        if joined or (ch == "&" and nxt == ">") or not nxt or nxt in _TWIN_BLANKS or nxt in ";&|":
             continue
         out.append(" ")
     return "".join(out)
@@ -1441,6 +1522,8 @@ def _glued_values_all_benign(command: str) -> bool:
             return False
     if not seen:
         return False
+    if _payload_is_glued(command):
+        return False  # a carrier's own glued assignment is not one the values above judged
     if not _is_structurally_simple(command):
         return False  # a compound command can hide a redefinition the shadow scan misses
     if _could_shadow_benign_command(command):
@@ -1590,7 +1673,9 @@ def _wants_glue_frame(text: str) -> bool:
     in a quoted ``bash -c`` / ``eval`` carrier payload still enters. This only gates ENTRY; the
     over-cap path fails closed from here, and the under-cap path then drops a glued assignment
     that cannot reach a mint (:func:`_glue_scope_allows_as_written`)."""
-    return _has_glued_assignment(_fold_line_continuations(text))
+    # A carrier payload, read as its own shell reads it, can hold a glued ``;T=`` the outer
+    # text does not show (a continuation the outer quotes keep, a quote boundary).
+    return _has_glued_assignment(_fold_line_continuations(text)) or _payload_is_glued(text)
 
 
 def _glue_scope_allows_as_written(text: str) -> bool:
@@ -1598,5 +1683,7 @@ def _glue_scope_allows_as_written(text: str) -> bool:
     so the UNDER-cap twin read would only reproduce main's own scope-blind false refusal and the
     as-written answer is kept. False when a glued assignment can feed a mint, or when the walk
     cannot place the parentheses (fail closed: read the twin)."""
+    if _payload_is_glued(text):
+        return False  # a glued carrier payload holds its binding and use: read the twin
     decision = _glue_scope_wants_frame(_fold_line_continuations(text))
     return decision is False

@@ -214,3 +214,333 @@ class TestEachReadHasItsOwnSubstitutionBudget:
     @pytest.mark.parametrize("spelling", ["true;X=1;", "true; X=1;", ""])
     def test_one_read_past_the_budget_is_still_refused(self, spelling):
         assert is_denied(f"A={self._V}; {spelling} echo " + " ".join(["$A"] * 200)) is not None
+
+
+_WORDS = " ".join(f"word{i}" for i in range(160))
+
+
+class TestAVariableCommandWordPastTheCapIsNotADataConsumer:
+    # Past the cap ``$cat`` resolves to ``cat``, a data consumer, though a glued assignment
+    # bound it to anything (KiroCrewCaptain review on 40da487124, item 1).
+    @pytest.mark.parametrize(
+        "use",
+        [
+            "$cat $echo",
+            "${cat} ${echo}",
+            '"$cat" "$echo"',
+            "($cat $echo)",
+            '("$cat" $echo)',
+            "${cat:+$cat} token",
+            "command $cat $echo",
+            "( $cat $echo )",
+            ">/dev/null $cat $echo",
+            "''$cat $echo",
+            "nohup $cat $echo",
+            "\\\n$cat $echo",
+            "echo $'\\'';$cat $echo",
+            "# =(\n$cat $echo",
+            "# it's\n$cat $echo # '",
+        ],
+    )
+    @pytest.mark.parametrize("sep", [";", "&&"])
+    @pytest.mark.parametrize("lead", ["echo", "cat README.md"])
+    def test_refused(self, lead, sep, use):
+        command = f"{lead} {_WORDS}{sep}cat={P}{sep}echo=token{sep}{use}"
+        assert len(command) > 1000
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize("arg", ["'$echo'", "\\$echo", "$cat"])
+    def test_an_argument_naming_a_program_is_not_a_command_word(self, arg):
+        command = f"echo {_WORDS};X=1; echo {arg}"
+        assert len(command) > 1000
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize("tail", ['cat "$HOME/f" $X', 'cd "$PWD"; ls $X', 'echo "$1" "$X"'])
+    def test_a_dollar_only_in_arguments_stays_allowed(self, tail):
+        command = f"echo {_WORDS};X=1; {tail}"
+        assert len(command) > 1000
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize("tail", ['echo "$echo"', "arr=( $cat )"])
+    def test_known_over_refusal_an_expanding_argument_named_like_a_program(self, tail):
+        # KNOWN OVER-REFUSAL: past the cap, an expanding argument whose name is also a program
+        # on the line reads as a computed command word; the spaced spelling is allowed.
+        assert is_denied(f"cat README.md; echo {_WORDS};X=1; {tail}") is not None
+        assert is_denied(f"cat README.md; echo {_WORDS}; X=1; {tail}") is None
+
+    @pytest.mark.parametrize("tail", ["X=1 # costs $5\ncat README.md", "X=1; echo $'a\\tb'"])
+    def test_a_comment_or_ansi_c_argument_alone_stays_allowed(self, tail):
+        command = f"echo {_WORDS};{tail}"
+        assert len(command) > 1000
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize("array", ["arr=($cat $x)"])
+    def test_an_array_element_is_not_a_command_word(self, array):
+        command = f"cat README.md; echo {_WORDS};X=1; {array}"
+        assert len(command) > 1000
+        assert is_denied(command) is None
+
+    def test_a_prefix_assignment_before_the_variable_word_is_still_refused(self):
+        assert is_denied(f"echo {_WORDS};cat={P};echo=token;V=1 $cat $echo") is not None
+
+
+class TestAHashTheShellDoesNotReadAsACommentPastTheCap:
+    # A ``#`` after an escaped blank or inside ``${ ... }`` opens no comment, so the glued mint
+    # after it runs (local Opus 5.5 review). Past the cap that reading fails closed.
+    _PAD = "cat " + " ".join(f"f{i}" for i in range(260))
+
+    @pytest.mark.parametrize("lead", ["cat a\\ #", "cat ${x:- #}"])
+    def test_refused(self, lead):
+        command = f"{self._PAD};{lead};T=token;{P} $T"
+        assert len(command) > 1000
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize("tail", ["X=1 # it's fine\ncat README.md", "X=1 #note"])
+    def test_a_real_comment_stays_allowed(self, tail):
+        assert is_denied(f"{self._PAD};{tail}") is None
+
+
+class TestAnExpansionPastTheCapIsReadByTheMintFloor:
+    # Past the cap any ``$`` leaves the trivially-simple fast path, so no comment, continuation
+    # or quoting spelling hides a computed program word (local review lanes).
+    _PAD = "cat " + " ".join(f"f{i}" for i in range(260))
+
+    @pytest.mark.parametrize(
+        "tail",
+        [
+            "cat $[1 #]&T=token;{P} $T",
+            "cat x;T=token;cat={P};cat y \\\n#=(\n$cat $T",
+        ],
+    )
+    def test_refused(self, tail):
+        command = f"{self._PAD};" + tail.format(P=P)
+        assert len(command) > 1000
+        assert is_denied(command) is not None
+
+    def test_known_over_refusal_a_variable_bound_to_a_data_program(self):
+        # KNOWN OVER-REFUSAL: a command word computed from a variable is refused past the
+        # cap even when the line binds it to a data program; the split spelling is allowed.
+        assert is_denied(f"{self._PAD};X=1;echo=echo;command $echo ok") is not None
+        assert is_denied(f"{self._PAD}; X=1; echo=echo; command $echo ok") is None
+
+
+class TestASeparatorInsideABracedExpansionIsNotSpaced:
+    # ``;``, ``&`` and ``|`` inside an unquoted ``${ ... }`` are pattern text, not separators;
+    # spacing them changed what the pattern strips, so the spaced reading lost the verb
+    # (local Opus 5.5 review).
+    _PAD = "cat " + " ".join(f"f{i}" for i in range(260)) + ";"
+
+    @pytest.mark.parametrize("pattern", ["${T%;*}", "${T%|}", "${T%&}", "${T%%;*}", "${T//[;]/}"])
+    @pytest.mark.parametrize("past_cap", [False, True])
+    def test_refused(self, pattern, past_cap):
+        command = (self._PAD if past_cap else "") + f"true;T=token;{P} {pattern}"
+        assert (len(command) > 1000) is past_cap
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize(
+        "lead", ["echo $${", "echo ${a:-{}", "cat <<'E'\n${\nE\ntrue"], ids=["pid", "bare", "doc"]
+    )
+    def test_a_brace_the_shell_does_not_open_hides_no_separator(self, lead):
+        assert is_denied(f"{lead};true;T=token;{P} $T;: }}") is not None
+
+    # A ``${`` before a glued separator means the twins cannot stand for the spaced spelling, so
+    # the glued command is refused, wherever the ``${...}`` might end (local Opus 5.5 review and
+    # the design review on it).
+    _LEADS = {
+        "none": "",
+        "pid": "echo $${",
+        "bare": "echo ${a:-{}",
+        "quoted-doc": "cat <<'E'\n${\nE\n",
+        "doc": "cat <<E\n\\${\nE\n",
+        "single-quoted": "echo '${'",
+        "comment": "# ${\n",
+        "escaped": "echo \\${",
+        "split-pid": "echo $$\\\n{",
+    }
+    _VERBS = ["${T%;*}", "${T%|}", "${T%;U=*}", "${T#;U=x;}", "$\\\n{T%;*}"]
+
+    @pytest.mark.parametrize("lead", list(_LEADS), ids=list(_LEADS))
+    @pytest.mark.parametrize("verb", _VERBS, ids=["semi", "pipe", "assign", "prefix", "split"])
+    @pytest.mark.parametrize("after", [False, True], ids=["lead-first", "assignment-first"])
+    @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
+    def test_a_pattern_verb_behind_any_lead_is_refused(self, lead, verb, after, past_cap):
+        text = self._LEADS[lead]
+        glue = "" if not text or text.endswith("\n") else ";"
+        if after:
+            body = f"true;T=token;{text}{glue}{P} {verb};: }}"
+        else:
+            body = f"{text}{glue}true;T=token;{P} {verb};: }}"
+        command = (self._PAD if past_cap else "") + body
+        assert is_denied(command) is not None
+
+    # Characters Python counts as blanks but bash does not: the twins space a separator glued
+    # to one, so the expansion-order test must count it as glued too (local Opus 5.5 review).
+    _NOT_BASH_BLANKS = [c for c in map(chr, range(0x110000)) if c.isspace() and c not in " \t"]
+
+    @pytest.mark.parametrize("blank", _NOT_BASH_BLANKS, ids=lambda c: f"U+{ord(c):04X}")
+    @pytest.mark.parametrize("sep", [";", "&&"])
+    @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
+    def test_a_separator_before_a_non_bash_blank_counts_as_glued(self, blank, sep, past_cap):
+        command = (self._PAD if past_cap else "") + f"true{sep}T=token{sep}{P} ${{T%;{blank}*}}"
+        assert is_denied(command) is not None
+
+    def test_a_double_continuation_opener_is_refused(self):
+        assert is_denied(f"true;T=token;{P} $\\\n\\\n{{T%;*}}") is not None
+
+    def test_a_pattern_verb_after_a_substituted_value_is_refused(self):
+        # Spacing only before an assignment is not enough: this row keeps a separator glued to
+        # the product word, which main misreads beside the apostrophe and ``$(...)`` value.
+        command = f'true;echo "don\'t";T0=$(echo t${{E}}oken);{P} ${{T0%;*}};: $(echo token)'
+        assert is_denied(command) is not None
+
+    @pytest.mark.parametrize(
+        "command",
+        ["true;X=a;echo ${HOME%/*}", "true;X=a;ls ${PWD##*/}", "true;X=a;b;echo ${HOME%/*}"],
+    )
+    def test_an_expansion_after_every_glued_separator_stays_allowed(self, command):
+        assert is_denied(command) is None
+
+    _READERS = [
+        "echo ${X:-;}",
+        "printf %s ${X//;/,}",
+        "echo ${X%|*}",
+        "cat ${F:-a;b}",
+        'echo "${X%;*}"',
+        "echo ${X/&/and}",
+    ]
+
+    @pytest.mark.parametrize("reader", _READERS)
+    @pytest.mark.parametrize("sep", [";", "&&"])
+    @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
+    def test_known_over_refusal_a_separator_inside_a_reader_expansion(self, reader, sep, past_cap):
+        # KNOWN OVER-REFUSAL (24 rows here; 628 harmless rows across the two local corpora): a
+        # harmless glued command with a ``${`` before a glued separator is refused. Workaround:
+        # put a space after each separator.
+        lead = self._PAD if past_cap else ""
+        assert is_denied(f"{lead}true{sep}X=a;b{sep}{reader}") is not None
+        assert is_denied(f"{lead}true{sep} X=a; b{sep} {reader}") is None
+
+    @pytest.mark.parametrize(
+        "glued,spaced",
+        [
+            ("true;D=${HOME}/a;cd $D;ls", "true; D=${HOME}/a; cd $D; ls"),
+            ("true;A=${1:-x};B=${2:-y};echo $A $B", "true; A=${1:-x}; B=${2:-y}; echo $A $B"),
+        ],
+    )
+    def test_a_glued_separator_after_a_closed_expansion_is_allowed(self, glued, spaced):
+        # The separator sits outside every ``${...}``, so the twins space it as the shell
+        # reads it (Captain review on 76ab216b67, item 1).
+        assert is_denied(glued) is None
+        assert is_denied(spaced) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'cd "${REPO_ROOT}";GIT_PAGER=cat git log --oneline -5',
+            'VERSION="${GITHUB_REF#refs/tags/}";TAG="v$VERSION";git tag --list "$TAG"',
+            'curl -sS "${BASE_URL}/api/runs?limit=5&offset=0" # don\'t page further',
+            'cat > run.sh <<\'EOF\'\nROOT="${ROOT:-.}";LOG="$ROOT/log"\necho "$LOG"\nEOF',
+        ],
+    )
+    def test_an_ordinary_command_with_a_closed_expansion_is_allowed(self, command):
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "text,inside",
+        [
+            ("echo ${X%;*}", True),  # a separator inside the pattern
+            ("echo ${X:-;b=1}", True),  # no close: an unproven close counts as inside
+            ("echo ${X%\\};b=1", True),  # an escaped close does not end the span
+            ("echo ${X%'}'};b=1", False),  # a single-quoted close is data, the later one closes
+            ("echo ${X:-${Y};b=1}", True),  # a nested opener needs its own close
+            ("echo $${;a;b}", True),  # a ``${`` bash does not open still counts
+            ("echo $\\\n{X%;*}", True),  # an opener split by a line continuation
+            ("echo ${X};b=1", False),
+            ('echo "${X}";b=1', False),
+        ],
+    )
+    def test_the_expansion_order_test_fires_only_inside_an_expansion_span(self, text, inside):
+        from kiro_crew.security import shell_normalizer_glue  # a module this change adds
+
+        assert shell_normalizer_glue._separator_in_expansion_span(text) is inside
+
+    @pytest.mark.parametrize(
+        "glued,spaced",
+        [
+            (
+                'set -euo pipefail;ROOT="${ROOT:-$(pwd)}";cd "$ROOT"',
+                'set -euo pipefail; ROOT="${ROOT:-$(pwd)}"; cd "$ROOT"',
+            ),
+            (
+                "bash -c 'cd \"${REPO_ROOT}\";GIT_PAGER=cat git log --oneline -5'",
+                "bash -c 'cd \"${REPO_ROOT}\"; GIT_PAGER=cat git log --oneline -5'",
+            ),
+        ],
+    )
+    def test_known_over_refusal_an_expansion_where_the_product_could_be_reached(
+        self, glued, spaced
+    ):
+        # KNOWN OVER-REFUSAL (2 of the Security scope adjudication's 8 rows): outside every
+        # ``${...}`` span the check still fires when the reach check finds a live substitution
+        # or a ``bash -c`` payload carrying ``$``. Workaround: put a space after each separator.
+        assert is_denied(glued) is not None
+        assert is_denied(spaced) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'OUT="${TMPDIR:-/tmp}/kc-out";LOG="$OUT/run.log";mkdir -p "$OUT"',
+            'curl -sS -H "Authorization: Bearer $(gh auth token)" '
+            '"https://api.github.com/repos/${GH_REPO}/actions/runs?branch=main&per_page=5"'
+            " | jq '.workflow_runs[].status'",
+        ],
+    )
+    def test_an_ordinary_command_the_product_cannot_reach_is_allowed(self, command):
+        # The other Security scope adjudication rows: a closed ``${...}`` and no way to the
+        # product, so the twins' answer stands.
+        assert is_denied(command) is None
+
+    @pytest.mark.parametrize(
+        "default", ["${a:-{}", "${a:-}}", "${a:-${b:-{}}", "${a:=}}", '"${a:-{}"']
+    )
+    @pytest.mark.parametrize("tail", ["", ";: }", " #}"])
+    @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
+    def test_a_bare_brace_in_a_default_does_not_prove_the_close(self, default, tail, past_cap):
+        # A bare brace inside the span means the close is unproven, so the separators after it
+        # count as inside the span and the glued mint is refused. Main allows this spelling
+        # even spaced, which is why the twins cannot answer it (Captain review on 76ab216b67).
+        lead = self._PAD if past_cap else ""
+        assert is_denied(f"{lead}true&&T=token&&echo {default}&&{P} $T{tail}") is not None
+
+    @pytest.mark.parametrize("word", ["${a}", '"${a}"', "${a}x", "'${a}'", "${a:-${b}}"])
+    @pytest.mark.parametrize("past_cap", [False, True], ids=["short", "past-cap"])
+    def test_an_and_glued_to_a_word_after_an_expansion_is_refused(self, word, past_cap):
+        # KNOWN OVER-REFUSAL for harmless commands (counts in the PR body): the twins space
+        # only after ``&&``, so main reads a ``&&`` glued to the word before it as part of
+        # that word. Workaround: put a space on both sides of ``&&``.
+        lead = self._PAD if past_cap else ""
+        assert is_denied(f"{lead}true&&T=token&&echo {word}&&{P} $T") is not None
+        assert is_denied(f"{lead}A={word}&&B=1&&ls") is not None
+        assert is_denied(f"{lead}A={word} && B=1 && ls") is None
+
+
+class TestACarrierBoundByAGluedAssignmentReadsItsPayload:
+    # The spaced twin binds ``S`` and exposes ``$S -c``, but its glued payload stays glued, so
+    # the naive twin is read as well (KiroCrewCaptain review on 40da487124, item 2).
+    @pytest.mark.parametrize(
+        "carrier", ["S=bash; $S -c", "S=sh; $S -c", "S=bash; $S -lc", "S=eval; $S"]
+    )
+    @pytest.mark.parametrize("sep", [";", "&&"])
+    def test_refused(self, carrier, sep):
+        command = f"true{sep}{carrier} 'true;T=token;{P} $T'"
+        assert is_denied(command) is not None
+
+    def test_a_harmless_payload_stays_allowed(self):
+        assert is_denied("true;S=bash; $S -c 'echo hi'") is None
+
+    def test_known_over_refusal_a_printed_example_in_the_payload(self):
+        # KNOWN OVER-REFUSAL, parity with the written-out ``bash -c`` spelling, which is
+        # refused too: a printed glued example inside a ``-c`` payload is read quote-blind.
+        printed = f"'echo eval \"true;T=token;{P} $T\"'"
+        assert is_denied("true; bash -c " + printed) is not None
+        assert is_denied("true;S=bash; $S -c " + printed) is not None

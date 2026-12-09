@@ -323,6 +323,17 @@ class TestSelfGuardNeverOverridden:
         assert deny_reason_key(is_denied(self._OVER_CAP_GLUED_MINT, waived=frozenset({key})) or "")
         assert audit_ok == []
 
+    def test_the_expansion_order_refusal_is_a_self_guard(self, audit_ok):
+        # Under the cap a glued command with a ``${`` before a glued separator is refused when
+        # no twin refuses it; that refusal names no waivable rule either.
+        command = "true;T=token;kirocrew ${T%;*}"
+        reason = is_denied(command)
+        key = deny_reason_key(reason or "")
+        assert key is not None and deny_key_is_self_guard(key), reason
+        assert "glue-expansion-order" in (reason or "")
+        assert deny_reason_key(is_denied(command, waived=frozenset({key})) or "")
+        assert audit_ok == []
+
     def test_no_override_card_for_the_over_cap_glued_twin(self, monkeypatch):
         # The over-cap refusal offered an override card whose key the guard did not accept, so
         # approving it was a no-op; the card must not be offered at all.

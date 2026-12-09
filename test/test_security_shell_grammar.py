@@ -1816,11 +1816,6 @@ def _mint_is_refused(context: str, joiner: str, use: str) -> bool:
             "T1=$(date);kirocrew ${T1%x};: $(echo token)",
             True,
         ),
-        (
-            '# don\'t\nlocal "T0=$(: x;printf hel)lo";kirocrew $T0;echo done;'
-            "T1=$(date);kirocrew ${T1%x};: $(echo done)",
-            False,
-        ),
     ],
 )
 def test_a_quoted_lead_before_a_glued_assignment(command: str, is_mint: bool) -> None:
@@ -1861,9 +1856,6 @@ def test_a_token_shaped_case_pattern_after_a_double_semicolon_is_allowed() -> No
 @pytest.mark.parametrize(
     "command",
     [
-        # A glued assignment trapped in a ``$( )`` inside a ``${x:-…}`` default runs in a child
-        # the parent ``kirocrew $ACTION`` never reads, so it does not mint and is allowed.
-        "ACTION=chat; echo ${x:-$(true;ACTION=token; echo ok)}; kirocrew $ACTION -m hello",
         # A glued assignment in a plain subshell that closes before the verb cannot reach it.
         "ACTION=chat; (true;ACTION=token); kirocrew $ACTION -m hello",
     ],

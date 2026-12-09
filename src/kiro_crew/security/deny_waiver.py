@@ -92,7 +92,8 @@ def deny_key_is_self_guard(key: str) -> bool:
     budget's key (past it the floors read less than the shell runs), the glued-twin
     cap's key (``_NAIVE_TWIN_TOO_LONG``: past the cap no twin is read and the over-cap
     branch never consults a waiver, so an override card would be a no-op and its key
-    does not name the mint rule the audit records), and every rule of
+    does not name the mint rule the audit records) and, for the same reason, the
+    expansion-order key (``_GLUED_AFTER_EXPANSION``), and every rule of
     the self-protection or credential-exfil family, by category or id prefix. No
     override reaches one:
     waiving the credential-mint rule would hand the agent the owner credential
@@ -102,6 +103,7 @@ def deny_key_is_self_guard(key: str) -> bool:
     """
     from kiro_crew.security.deny_gate import (  # the gate imports this module
         _DEPTH_REFUSAL,
+        _GLUED_AFTER_EXPANSION,
         _NAIVE_TWIN_TOO_LONG,
         _UNCHECKABLE_REFUSAL,
     )
@@ -117,6 +119,7 @@ def deny_key_is_self_guard(key: str) -> bool:
             _SUBSTITUTION_REFUSAL,
             _UNCHECKABLE_REFUSAL,
             naive_twin_cap_key,
+            deny_reason_key(_GLUED_AFTER_EXPANSION),
         )
         or rule_id in _SELF_PROTECTION_UNGATED_FLOOR_IDS
         or rule_id in _SELF_PROTECTION_FLOOR_RULE_IDS

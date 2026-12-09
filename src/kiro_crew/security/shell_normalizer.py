@@ -1530,17 +1530,38 @@ def _shell_payload_walk(
     return frames
 
 
-def _glued_carrier_sources(
+def _every_carrier_source(
     text_lower: str, *, literal_single_quotes: bool = True
 ) -> "frozenset[str]":
-    """Every nested SHELL-CARRIER payload (``sh``/``bash -c``, ``-lc``, ``eval`` and the
-    carriers nested inside them) in *text_lower*, excluding ``$( )`` / backtick / ``<( )``
-    substitution bodies -- the frame kind the single :func:`_shell_payload_walk` pass tags.
-    A glued separator before an assignment inside a substitution runs in a subshell and
-    cannot rebind the parent, so the glued-separator scan judges only these frames."""
+    """Every SHELL-CARRIER payload (``sh``/``bash -c``, ``-lc``, ``eval`` and the carriers
+    nested inside them, including a carrier reached through a ``$( )`` / ``<( )`` body) in
+    *text_lower*, as its own shell reads it: the dequoted payload the single
+    :func:`_shell_payload_walk` pass hands main's floors, and that payload with each ``\\`` +
+    newline folded (the outer single quotes keep one; the payload's shell removes it). A
+    substitution body itself is not a carrier: a separator glued before an assignment there
+    runs in a subshell and cannot rebind the parent.
+
+    The walk also runs over the spaced spelling (a space after each active separator glued to
+    the next word): a carrier word glued to a separator (``| sh;B=1``) reads as one word
+    ``sh;b=1`` and hides the carrier from the text as written. The union only adds payloads."""
+    from .shell_commands import _CALL_VIEWS  # circular import: the reader imports this module
+    from .shell_normalizer_glue import _spaced
+
+    memo = _CALL_VIEWS.get()
+    key = ("carrier_view", text_lower, literal_single_quotes)
+    if memo is not None and key in memo:
+        return memo[key]
     _frames, carriers = _shell_payload_walk_cached(
         text_lower, literal_single_quotes=literal_single_quotes
     )
+    spaced = _spaced(text_lower)
+    if spaced != text_lower:
+        _frames, more = _shell_payload_walk_cached(
+            spaced, literal_single_quotes=literal_single_quotes
+        )
+        carriers = carriers | more
+    if memo is not None:
+        memo[key] = carriers
     return carriers
 
 
@@ -1572,9 +1593,9 @@ def _shell_payload_walk_uncached(
     text_lower: str, literal_single_quotes: bool = True, cased: "str | None" = None
 ) -> "tuple[list[tuple[str, list[str]]], frozenset[str]]":
     """``((source, argv) frames, carrier-source set)`` for *text_lower* and every nested
-    shell payload in it. The second element is the transitive closure of the shell-carrier
-    payloads (``_nested_shell_payloads`` edges) from the root, which the glued-separator
-    scan judges; see :func:`_glued_carrier_sources`.
+    shell payload in it. The second element is every shell-carrier payload any frame holds
+    (``_nested_shell_payloads`` edges), each also continuation-folded, which the
+    glued-separator scan judges; see :func:`_every_carrier_source`.
 
     ``bash -c "kirocrew token"`` tokenizes to ``['bash', '-c', 'kirocrew token']``
     -- the dangerous command is a single opaque token, so a direct scan cannot
@@ -1602,11 +1623,12 @@ def _shell_payload_walk_uncached(
     cut_rebuilds: dict[tuple[str, str], str] = {}  # each cut pipeline's rebuild, made once
     # Each frame's CARRIER children only -- the ``sh -c`` / ``bash -lc`` / ``eval``
     # payloads from ``_nested_shell_payloads``, NOT the ``$( )`` / backtick / ``<( )``
-    # substitution bodies, the xargs rebuild, or the redirect-hidden operand. The
-    # transitive closure of these edges from the root is the set a glued-separator
-    # scan must judge: a separator glued before an assignment inside a substitution
-    # runs in a subshell and cannot rebind the parent, so it must not pull the parent
-    # into a naive-twin read. The closure is read by ``_glued_carrier_sources``.
+    # substitution bodies, the xargs rebuild, or the redirect-hidden operand. Every
+    # frame's children are the set a glued-separator scan must judge: a separator glued
+    # before an assignment inside a substitution body runs in a subshell and cannot
+    # rebind the parent, so the body itself must not pull the parent into a naive-twin
+    # read, while a carrier inside it holds its own binding and use. Read by
+    # ``_every_carrier_source``.
     carrier_children: dict[str, set[str]] = {}
     # The third field is whether this frame may perform the ``eval`` argument join.
     # A frame PRODUCED by a join may not, which is what bounds the walk: see
@@ -1667,7 +1689,7 @@ def _shell_payload_walk_uncached(
         joined_here: set[str] = set()
         carrier_raw = _nested_shell_payloads(tokens, allow_join=allow_join, joined_out=joined_here)
         # Record this frame's carrier children (decoded to match the frame sources the
-        # walk stores) so ``_glued_carrier_sources`` can close over them. Only the
+        # walk stores) for ``_every_carrier_source``. Only the
         # ``_nested_shell_payloads`` payloads count as carriers, matching the older
         # ``_payload_is_glued`` traversal exactly; the redirect-hidden operand, xargs
         # rebuild and substitution bodies below are deliberately excluded.
@@ -1722,20 +1744,10 @@ def _shell_payload_walk_uncached(
             seen[payload, reset] = most
             payload_cased = _cased_payload(source_cased, source, payload) if reset else None
             pending.append((payload, len(source), most[0], reset, payload_cased, *most[1:]))
-    # The carrier closure from the root, over the recorded carrier edges. Every frame
-    # is walked at least once, so its carrier edges are recorded whatever order the
-    # walk reached it in; the closure is therefore independent of the ``seen`` dedup
-    # and of a frame also being reachable through a substitution. The root itself is
-    # not a carrier payload, so it is excluded.
-    carrier_sources: set[str] = set()
-    frontier = list(carrier_children.get(text_lower, ()))
-    while frontier:
-        child = frontier.pop()
-        if child in carrier_sources:
-            continue
-        carrier_sources.add(child)
-        frontier.extend(carrier_children.get(child, ()))
-    return out, frozenset(carrier_sources)
+    # Every frame's carrier children, wherever the frame sits (a carrier inside a ``$( )``
+    # body holds its binding and its use in its own script), each also as its shell folds it.
+    carriers = {child for children in carrier_children.values() for child in children}
+    return out, frozenset(carriers | {_fold_line_continuations(c) for c in carriers})
 
 
 def _is_mint_verb(token: str) -> bool:

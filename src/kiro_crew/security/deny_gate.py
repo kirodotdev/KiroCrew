@@ -1677,6 +1677,13 @@ _NAIVE_TWIN_TOO_LONG = (
     "Refusal diagnostic: rule=credential-exfil-kirocrew-token component=glue-naive-twin-cap"
 )
 
+_GLUED_AFTER_EXPANSION = (
+    "Blocked by security policy: a separator inside a ${...} "
+    "expansion is glued to the next word, so the spelling with a space after each separator cannot be checked.\n"
+    "Put a space after each separator. "
+    "Refusal diagnostic: rule=credential-exfil-kirocrew-token component=glue-expansion-order"
+)
+
 
 def _judge_with_twins(
     tool_name: str,
@@ -1767,10 +1774,13 @@ def _judge_with_twins(
     # below. This is rule-scoped, not a twin skip: the twin is still read, so a self-protection
     # floor (ssh-self, git/tar-self, kill) that the spaced spelling would trip is still enforced.
     mint_is_child_scoped = glue._glue_scope_allows_as_written(base)
+    # A carrier the spaced twin exposes (``true;S=bash; $S -c '<glued>'`` binds ``S`` only once
+    # spaced) carries its glued payload into the twin unspaced, so the naive twin is read too.
     needs_naive = (
         not glue._quote_walk_closes(base)
         or glue._payload_is_glued(base)
         or glue._spacing_ambiguous(base)
+        or (spaced != base and glue._payload_is_glued(spaced))
     )
     twins = [spaced] if spaced != base else []
     if needs_naive:
@@ -1797,6 +1807,20 @@ def _judge_with_twins(
             if mint_is_child_scoped and "credential-exfil-kirocrew-token" in verdict:
                 continue  # a child-scoped binding: main's scope-blind mint refusal, not ours
             return _twin_refusal_for(tool_name, verdict)
+    if glue._expansion_before_glued_separator(base):
+        # A separator inside a ``${...}`` is pattern text that the twins space, so their
+        # allow does not show the spaced spelling's answer: fail closed.
+        _rules = _submodule("denied_rules")
+        mint = _rules._SELF_PROTECTION_FLOOR_BY_ID["credential-exfil-kirocrew-token"]
+        if denied_regexes is None:
+            denied_regexes = _rules.compute_effective_denied(
+                _rules.BUILTIN_DENIED_RULES, (), False, (), ()
+            )
+        if mint in denied_regexes:
+            if held is not None:
+                held.append(("mark", ()))
+            _emit_deny_event(tool_name, mint, tool_name.lower())
+            return _GLUED_AFTER_EXPANSION
     return None
 
 

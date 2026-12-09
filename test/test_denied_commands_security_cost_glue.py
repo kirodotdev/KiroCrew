@@ -1418,27 +1418,27 @@ class TestPayloadGluedScanWalksOnce:
         from kiro_crew.security import shell_normalizer_glue as glue
 
         seen = []
-        real = shell_normalizer._glued_carrier_sources
+        real = shell_normalizer._every_carrier_source
 
         def spy(text, *args, **kwargs):
             seen.append(text)
             return real(text, *args, **kwargs)
 
-        monkeypatch.setattr(shell_normalizer, "_glued_carrier_sources", spy)
+        monkeypatch.setattr(shell_normalizer, "_every_carrier_source", spy)
         command = "ECHO 'A;T=1'; X0=$(echo x)"
         glue._payload_is_glued(command)
-        # The lowered text first, then each nested frame's own (already lowered) source, for
-        # a carrier inside a substitution body; never the mixed-case text.
-        assert seen == [command.lower(), "echo x"], seen
+        # One read of the one walk, on the lowered text; never the mixed-case text, and no
+        # per-frame re-walk.
+        assert seen == [command.lower()], seen
 
 
 class TestGluedScanJudgesOnlyShellCarrierFrames:
     """The glued-separator scan judges only SHELL-CARRIER frames (sh/bash -c, -lc, eval and
-    carriers nested in them), never a $( ) / backtick / <( ) substitution body. A separator
-    glued before an assignment inside a substitution runs in a subshell and cannot rebind the
-    parent, so padding it into a naive twin would refuse a benign parent. This matches the
-    earlier _nested_shell_payloads traversal; the frame kind is tagged on the single
-    _shell_payload_walk pass (shell_normalizer._glued_carrier_sources)."""
+    carriers nested in them, wherever they sit), never a $( ) / backtick / <( ) substitution
+    body itself. A separator glued before an assignment inside a substitution runs in a
+    subshell and cannot rebind the parent, so padding it into a naive twin would refuse a
+    benign parent. The frame kind is tagged on the single _shell_payload_walk pass
+    (shell_normalizer._every_carrier_source)."""
 
     def test_a_glued_assignment_only_inside_a_command_substitution_is_not_a_carrier(self):
         from kiro_crew.security import shell_normalizer as sn
@@ -1446,24 +1446,23 @@ class TestGluedScanJudgesOnlyShellCarrierFrames:
         command = 'action=chat; echo "$(true;action=token)"; kirocrew $action -m hello'
         # The $() body has a glued ;action=, but it is a substitution body, not a carrier, so
         # the carrier set is empty and the scan does not pull the parent into a naive twin.
-        assert sn._glued_carrier_sources(command) == frozenset()
+        assert sn._every_carrier_source(command) == frozenset()
 
-    def test_a_carrier_nested_inside_a_substitution_is_not_a_carrier_frame(self):
+    def test_a_carrier_nested_inside_a_substitution_is_a_carrier_frame(self):
         from kiro_crew.security import shell_normalizer as sn
+        from kiro_crew.security import shell_normalizer_glue as glue
 
-        # The bash -c carrier lives inside a $(), so 2c11's _nested_shell_payloads (which never
-        # crossed a substitution) never saw it; the carrier closure must not either, to keep
-        # the glued-separator verdict identical to 2c11. The mint this leaves allowed is the
-        # nested `bash -c "$(...)"` gap main's resolver already misses (not this scan's job);
-        # this asserts only the frame kind.
+        # The bash -c carrier lives inside a $(): the body itself is no carrier, but the carrier
+        # in it holds its own binding and use, so the one walk's view includes its payload.
         command = "echo \"$(bash -c 'true;t=token;kirocrew $t')\""
-        assert sn._glued_carrier_sources(command) == frozenset()
+        assert any(v.startswith("true;t=token;") for v in sn._every_carrier_source(command))
+        assert glue._payload_is_glued(command)
 
     def test_a_top_level_carrier_is_a_carrier_frame(self):
         from kiro_crew.security import shell_normalizer as sn
 
         command = "bash -c 'true;t=token;kirocrew $t'"
-        assert "true;t=token;kirocrew $t" in sn._glued_carrier_sources(command)
+        assert "true;t=token;kirocrew $t" in sn._every_carrier_source(command)
 
     @pytest.mark.parametrize(
         "command",
