@@ -5328,6 +5328,7 @@
       "cancel_and_move_back_to_input": "रद्द करें और इनपुट पर वापस जाएँ",
       "cancel_queued_message": "कतारबद्ध संदेश रद्द करें",
       "edit_queued_message": "कतारबद्ध संदेश संपादित करें",
+      "edit_paste_files_refused": "कतारबद्ध संदेश में फ़ाइलें नहीं जोड़ी जा सकतीं, इसलिए पेस्ट की गई फ़ाइल नहीं जोड़ी गई। इसे भेजने के लिए, संदेश बॉक्स में पेस्ट करो।",
       "hidden_attachments_one": "+{{count}} अटैचमेंट",
       "hidden_attachments_other": "+{{count}} अटैचमेंट",
       "hidden_lines_one": "+{{count}} पंक्ति",

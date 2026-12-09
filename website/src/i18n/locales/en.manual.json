@@ -832,7 +832,8 @@
       "hidden_attachments_one": "+{{count}} attachment",
       "hidden_attachments_other": "+{{count}} attachments",
       "hidden_lines_one": "+{{count}} line",
-      "hidden_lines_other": "+{{count}} lines"
+      "hidden_lines_other": "+{{count}} lines",
+      "edit_paste_files_refused": "Files can't be added to a queued message, so the pasted file was not added. To send it, paste it in the message box."
     },
     "voicePlaybackNotice": {
       "failed": "{{speak}} failed. Check the Text-to-speech settings and try again.",

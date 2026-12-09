@@ -5428,6 +5428,7 @@
       "cancel_and_move_back_to_input": "Annulla e torna all'input",
       "cancel_queued_message": "Annulla il messaggio in coda",
       "edit_queued_message": "Modifica il messaggio in coda",
+      "edit_paste_files_refused": "Non si possono aggiungere file a un messaggio in coda, quindi il file incollato non è stato aggiunto. Per inviarlo, incollalo nel campo del messaggio.",
       "hidden_attachments_many": "+{{count}} allegati",
       "hidden_attachments_one": "+{{count}} allegato",
       "hidden_attachments_other": "+{{count}} allegati",

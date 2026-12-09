@@ -5428,6 +5428,7 @@
       "cancel_and_move_back_to_input": "Cancelar y volver al cuadro de entrada",
       "cancel_queued_message": "Cancelar el mensaje en cola",
       "edit_queued_message": "Editar el mensaje en cola",
+      "edit_paste_files_refused": "No se pueden añadir archivos a un mensaje en cola, así que el archivo pegado no se añadió. Para enviarlo, pégalo en el cuadro de mensaje.",
       "hidden_attachments_many": "+{{count}} adjuntos",
       "hidden_attachments_one": "+{{count}} adjunto",
       "hidden_attachments_other": "+{{count}} adjuntos",
