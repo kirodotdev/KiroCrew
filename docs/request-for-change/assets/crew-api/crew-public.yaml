@@ -2396,10 +2396,7 @@ paths:
         without limit a page runs to the end of the list, so a request with neither gets the whole list. A page
         starts past the place where this gateway last served the after chat, else past its place in the list, so a
         chat that closes mid-read does not end the read; any other after is 400 invalid_request, and after a
-        gateway restart the read starts again. The one ETag covers every page. A chat whose transcript has no
-        stored creation time and has not been saved since takes a new time when its tab reopens or the gateway
-        restarts; a read during which that happens can miss that chat or list it twice, and a read that pages past
-        it across a restart or alongside another read can skip or repeat rows, or end early.'
+        gateway restart the read starts again. The one ETag covers every page.'
       x-crew-stability: preview
   /v1/crew/artifacts:
     get:

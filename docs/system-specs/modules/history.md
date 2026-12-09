@@ -1663,7 +1663,13 @@ learn-cron-dashboard):
   reads and a resume can run while the original slot is still live (two slots
   sharing one id would let the old slot's rows-only save rebuild the resumed
   slot's line); and the theme-consent pair a resume reads beside the theme. A
-  JSON `null` origin reads as no origin. The value
+  JSON `null` origin reads as no origin. A line with no `created_at`, read off
+  disk, gives the slot its transcript's first row's time
+  (`metadata_values.first_row_created_at`), which the slot's first save writes, so
+  the chat keeps one creation time across reopens and restarts; its identity
+  (`_disk_meta_created_at`) stays empty. An async reader (the two restore drivers,
+  the async rehydrate, a History resume) reads that time off the loop with its other
+  prefetches and hands it over as the purpose's `first_row_at`. The value
   checks a read applies live beside their rows, among them the title state, the
   auto-compaction threshold, the dismissed source links, the model and effort, the
   retired modes and the color. The model and effort go through one shared

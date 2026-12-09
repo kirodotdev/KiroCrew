@@ -280,10 +280,6 @@ none of it is accepted text.
    the list, so a chat that closes mid-read does not end the read. Any other `after` is
    `400 invalid_request`; after a gateway restart the read starts again.
 3. The one ETag of the whole list covers every page.
-4. A chat whose transcript has no stored creation time and has not been saved since takes a new time
-   when its tab reopens or the gateway restarts. A read during which that happens can miss that chat or
-   list it twice, and a read that pages past it across a restart or alongside another read can skip or
-   repeat rows, or end early.
 
 #### 3.2 Scopes and entitlements
 
