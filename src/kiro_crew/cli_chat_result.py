@@ -50,17 +50,21 @@ class ChatResult:
         return ChatTurnFailed(message)
 
     def end_turn(self) -> None:
-        """Raise :class:`ChatTurnFailed` when the finished stream is not a success."""
+        """Record a failure when the finished stream is not a success.
+
+        It does not raise: plain mode returns here and the caller records the
+        turn for ``--continue``, so this mode returns here too.
+        """
         event = self.completion
-        if event is None:
-            raise self.fail(TIMEOUT, "the stream ended before the turn completed")
-        if self._interrupted:
-            raise self.fail(BACKEND, "the backend interrupted the turn's tool use")
-        if getattr(event, "synthetic_completion", False):
-            raise self.fail(TIMEOUT, "the backend never sent the turn's result")
         reason = str(getattr(event, "stop_reason", "") or "")
-        if not classify_stop_reason(reason).is_success:
-            raise self.fail(BACKEND, f"the turn ended with stop reason {reason!r}")
+        if event is None:
+            self.fail(TIMEOUT, "the stream ended before the turn completed")
+        elif self._interrupted:
+            self.fail(BACKEND, "the backend interrupted the turn's tool use")
+        elif getattr(event, "synthetic_completion", False):
+            self.fail(TIMEOUT, "the backend never sent the turn's result")
+        elif not classify_stop_reason(reason).is_success:
+            self.fail(BACKEND, f"the turn ended with stop reason {reason!r}")
 
     def to_json(self, text: str, message: str) -> str:
         """The object as one ASCII-only JSON line; *text* and *message* arrive redacted."""

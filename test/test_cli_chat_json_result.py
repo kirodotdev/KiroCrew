@@ -1,5 +1,6 @@
 """``kirocrew chat -m ... --json``: one result object on stdout, and its exit code."""
 
+import contextlib
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -7,6 +8,7 @@ import pytest
 
 from kiro_crew import cli_chat, cli_chat_result
 from kiro_crew.acp.client import _TOOL_INTERRUPTED_MARKER, AcpError, AcpTimeoutError
+from kiro_crew.acp.transport_errors import AcpSandboxInitFailed
 from kiro_crew.acp.types import TurnUsage
 from kiro_crew.agent_sdk import backends
 from kiro_crew.config import KiroCrewConfig, loader
@@ -80,6 +82,7 @@ _TURNS = {
     "error-completion": ([_done("error: pipe")], "backend", "error: pipe"),
     "interrupted-tool-use": ([_chunk(_TOOL_INTERRUPTED_MARKER), _done("")], "backend", "interr"),
     "acp-error": ([AcpError("pipe closed")], "backend", "pipe closed"),
+    "sandbox-init": ([AcpSandboxInitFailed(layer="kirocrew")], "sandbox", "failed to initialize"),
     "unfinished": ([_done("timeout")], "timeout", "did not finish"),
     "stale": ([_done("stale_recover")], "timeout", "stale_recover"),
     "synthetic": ([_done(synthetic_completion=True)], "timeout", "result"),
@@ -103,9 +106,26 @@ def test_ok_and_error_kind_by_where_the_turn_ended(monkeypatch, tmp_path, capsys
     assert case != "prompt-timeout" or "Response timed out." in err
 
 
+@pytest.mark.parametrize("case", _TURNS, ids=list(_TURNS))
+def test_json_records_the_turn_when_plain_mode_does(monkeypatch, tmp_path, capsys, case):
+    recorded = []
+    for json_result in (False, True):
+        noted = AsyncMock()
+        monkeypatch.setattr(cli_chat, "note_turn", noted)
+        _provider(monkeypatch, tmp_path, [_chunk("part"), *_TURNS[case][0]], served="m1")
+        with contextlib.suppress(SystemExit):
+            cli_chat._run_chat("hi", None, json_result=json_result)
+        recorded.append(noted.await_count)
+    capsys.readouterr()
+    assert recorded[0] == recorded[1], recorded
+    assert case not in ("end-turn", "refusal") or recorded == [1, 1]
+    assert case not in ("prompt-timeout", "acp-error") or recorded == [0, 0]
+
+
 _BEFORE = {
     "no-sandbox": (SandboxUnavailableError("no sandbox", kind="no_backend", detail="d"), "sandbox"),
     "unsealable": (SandboxCeilingUnsealable("ceiling has a second link"), "sandbox"),
+    "sandbox-init": (AcpSandboxInitFailed(layer="kirocrew", detail="d"), "sandbox"),
     "start-refused": (AcpError("backend would not start"), "backend"),
     "start-timeout": (AcpTimeoutError(message="start-up timed out"), "backend"),
 }

@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING
 from kiro_crew.acp._dispatch import is_shell_kind
 from kiro_crew.acp.client import AcpError, AcpTimeoutError
 from kiro_crew.agent_sdk.drivers.acp import is_tool_interrupted_marker
-from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRuntimeError, continue_timed_out_calls
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    AcpRuntimeError,
+    continue_timed_out_calls,
+    is_sandbox_init_failure,
+)
 from kiro_crew.agent_sdk.host_auth import for_terminal
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, ChatTurnFailed
@@ -579,7 +583,7 @@ def _run_chat(
         print(f"\n❌ {for_terminal(str(exc))}", file=sys.stderr)
         if result is None:
             sys.exit(1)
-        result.fail(BACKEND, str(exc))
+        result.fail(SANDBOX if is_sandbox_init_failure(exc) else BACKEND, str(exc))
     if result is not None:
         message = redact_via_context(result.error["message"]) if result.error else ""
         print(result.to_json(redact_via_context("".join(result.parts)), message))
@@ -1611,7 +1615,8 @@ async def _send_and_print(
     except AcpError as e:
         print(f"\n❌ {for_terminal(str(e))}", file=sys.stderr)
         if result is not None:
-            raise result.fail(BACKEND, str(e)) from None
+            kind = SANDBOX if is_sandbox_init_failure(e) else BACKEND
+            raise result.fail(kind, str(e)) from None
         sys.exit(1)
     finally:
         if result is not None:  # the held text arrived too; the model is read as the turn ends
