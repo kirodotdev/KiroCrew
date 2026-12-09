@@ -151,6 +151,13 @@ _KNOWN_OVER_REFUSED = (
     "cat > a.js <<'EOF'\nif(!(x)) process.exit(1)\nEOF",
     "cat > main.go <<'EOF'\nfunc main() { defer func(){ println(1) }() }\nEOF",
     'python3 -c "print(*(map(str, xs)))"',
+    # A backslash inside a group makes its span unclean: printf, echo -e and %b can decode
+    # it into a | or ) before bash reads the group, so the group is anything. Put the
+    # regex in a file.
+    "perl -pe 's/\\s+(\\S+)/$1/' f",
+    "python3 -c \"import re; print(re.findall(r'\\s+(\\d+)', 'a 1'))\"",
+    "sed -E 's/\\s+(\\w+)/\\1/' file",
+    "grep -P '\\r?(\\n)' f",
     # A quote after a [ that starts no plain class keeps the word unsure to the end of the
     # text, so a later group refuses. Run the later command on its own.
     "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",
@@ -303,4 +310,20 @@ _EXPANSION_SUPPLIED_OPENER = (
 
 @pytest.mark.parametrize("command", _EXPANSION_SUPPLIED_OPENER)
 def test_an_expansion_supplied_opener_is_refused(command):
+    assert _denied_by(command) == _RULE, command
+
+
+# A printf, echo -e or %b escape in a group decodes before bash reads the group.
+_DECODED_ESCAPE_IN_GROUP = (
+    "printf '@(\\x73s)h -p 22 %s id\\n' | bash -O extglob" % _L,
+    "printf '@(\\163s)h -p 22 %s id\\n' | bash -O extglob" % _L,
+    "printf '@(ss\\x29h -p 22 %s id #|q)\\n' | bash -O extglob" % _L,
+    "echo -e '@(q\\x7css)h -p 22 %s id' | bash -O extglob" % _L,
+    "printf %%b '@(\\x73s)h -p 22 %s id' | bash -O extglob" % _L,
+    "bash -O extglob -c \"$(printf '@(\\x73s)h -p 22 %s id')\"" % _L,
+)
+
+
+@pytest.mark.parametrize("command", _DECODED_ESCAPE_IN_GROUP)
+def test_a_decoded_escape_in_a_group_is_refused(command):
     assert _denied_by(command) == _RULE, command
