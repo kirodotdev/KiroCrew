@@ -7,6 +7,7 @@ chat's approval mode changes, and the reconnect a Kiro Agent process exit sends.
 from __future__ import annotations
 
 import asyncio
+import copy
 import threading
 from types import SimpleNamespace
 
@@ -16,13 +17,17 @@ from kas_workflow_helpers import (
     FakeRuntime,
     driven,
     listed_run,
+    loop_state,
     make_router,
     name_chat_session,
+    parallel_state,
+    question_request,
     step_node,
 )
 
 from kiro_crew import runtime_death
 from kiro_crew.dashboard import kas_workflow_triggers as triggers
+from kiro_crew.dashboard import slot_projection
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
@@ -60,6 +65,11 @@ class _Timers:
         _delay, callback = self.armed.pop(0)
         callback()
 
+    def settle(self) -> None:
+        """Fire windows until a quiet one disarms the push."""
+        while self.armed:
+            self.fire()
+
 
 def _revisions(state: _Owners) -> list[int]:
     assert all(t == triggers.KAS_REVISION_FRAME for t, _ in state.frames)
@@ -82,6 +92,128 @@ def test_a_burst_sends_one_leading_and_one_trailing_frame_with_the_latest_value(
     timers.fire()
     assert _revisions(state) == [1, 3]
     assert timers.armed == []
+
+
+class _Sidebar(_Owners):
+    """An owner fan-out whose chat list push records which chats' rows then need a person."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pushed: list[tuple[str, ...]] = []
+
+    def push_slots_update(self) -> None:
+        chats = ("chat-1", "chat-2")
+        self.pushed.append(tuple(c for c in chats if slot_projection.kas_slot_needs_person(c)))
+
+
+def _sidebar_router(monkeypatch) -> tuple[_Sidebar, _Timers, router_mod.KasWorkflowRouter]:
+    """A router whose ``changed`` hook is the publisher on a :class:`_Sidebar`; chat-1 named."""
+    state, timers = _Sidebar(), _Timers()
+    router = make_router(audit=lambda **_k: None)
+    publish = triggers.revision_publisher(state, schedule=timers)
+    router.set_dashboard_hooks(router_mod.DashboardHooks(changed=publish))
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    name_chat_session(router)
+    return state, timers, router
+
+
+def _polls(router, rt, first: int, count: int) -> None:
+    """*count* idle polls of run w1's watch, each with its own time, as Kiro Agent sends them."""
+    for i in range(first, first + count):
+        router.sink_for(rt).on_notification(
+            wire.NOTIFY_WATCH_POLL,
+            {"workflowId": "w1", "nodeId": "zz", "outcome": "idle", "at": f"t{i}"},
+        )
+
+
+def test_a_run_that_only_polls_a_watch_pushes_no_chat_list(monkeypatch):
+    # Given: an idle chat-1 whose run works, nobody waiting on a person
+    state, timers, router = _sidebar_router(monkeypatch)
+    rt = driven(router, parallel_state())
+    timers.settle()
+
+    # When: the run polls its watch once in each of thirty windows, then thirty times in one
+    for i in range(30):
+        _polls(router, rt, i, 1)
+        timers.settle()
+    _polls(router, rt, 30, 30)
+    timers.settle()
+
+    # Then: every window sent its frame and no chat list went out
+    assert len(state.frames) > 30 and state.pushed == []
+
+
+_PERMISSION = {
+    "sessionId": "sa",
+    "toolCall": {"title": "Run ls", "rawInput": {"command": "ls"}},
+    "options": [
+        {"optionId": "y", "kind": "allow_once", "name": "Allow"},
+        {"optionId": "n", "kind": "reject_once", "name": "Deny"},
+    ],
+}
+_STEP_ASKS = {
+    "permission request": _PERMISSION,
+    "question": question_request(),
+    "plan approval": {**_PERMISSION, "_meta": {"kiro": {"toolId": wire.TOOL_UPDATE_WORKFLOW}}},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", sorted(_STEP_ASKS))
+async def test_a_step_waiting_for_a_person_and_the_answer_each_push_the_chat_list_once(
+    ask, monkeypatch
+):
+    # Given: an idle chat-1 whose run's step works, with the push quiet
+    state, timers, router = _sidebar_router(monkeypatch)
+    rt = driven(router, parallel_state())
+    router._step_runtime["sa"] = router._run_runtime["w1"]
+    timers.settle()
+
+    # When: the step asks the person amid a burst of the run's polls
+    _polls(router, rt, 0, 5)
+    ask_params = copy.deepcopy(_STEP_ASKS[ask])
+    router.sink_for(rt).on_step_request(11, "sa", "session/request_permission", ask_params)
+    await async_wait_until(lambda: router.approvals() or router.questions())
+    _polls(router, rt, 5, 5)
+    timers.settle()
+
+    # Then: the chat list went out once, with chat-1 needing the person
+    assert state.pushed == [("chat-1",)]
+
+    # When: the person answers
+    if ask == "question":
+        await router.answer_question(router.questions()[0]["key"], {"tc-9": ["MySQL"]})
+    else:
+        await router.answer(router.approvals()[0]["key"], "n")
+    timers.settle()
+
+    # Then: it went out once more, with chat-1 not needing the person
+    assert state.pushed == [("chat-1",), ()]
+
+
+@pytest.mark.asyncio
+async def test_the_first_send_and_each_chat_entering_or_leaving_push_the_chat_list(monkeypatch):
+    # Given: chat-2's run parked on a spent loop before any send, then chat-1's run working
+    state, timers, router = _sidebar_router(monkeypatch)
+    name_chat_session(router, "chat-2", "acp-2")
+    driven(router, loop_state(parentSessionId="acp-2"), wid="w2")
+    rt = driven(router, parallel_state())
+    router._step_runtime["sa"] = router._run_runtime["w1"]
+    timers.settle()
+
+    # Then: the first send pushed chat-2 once
+    assert state.pushed == [("chat-2",)]
+
+    # When: chat-1's step asks the person, who then answers
+    ask_params = copy.deepcopy(_PERMISSION)
+    router.sink_for(rt).on_step_request(11, "sa", "session/request_permission", ask_params)
+    await async_wait_until(router.approvals)
+    timers.settle()
+    await router.answer(router.approvals()[0]["key"], "n")
+    timers.settle()
+
+    # Then: chat-1 entering and leaving pushed once each, chat-2 staying in
+    assert state.pushed == [("chat-2",), ("chat-1", "chat-2"), ("chat-2",)]
 
 
 def test_a_move_after_a_quiet_window_is_sent_at_once():
