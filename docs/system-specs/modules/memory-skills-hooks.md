@@ -2542,7 +2542,8 @@ on the gateway's stop or `StoreGraph.stop` (`stop_builds`, `forget_graphs`), whi
 joins its thread; no pass starts after it. While a pass runs, the overview carries
 `catchup: {done, total}` (rows placed of rows to place; `total` null until counted).
 Topic names come from the layout file as it is; the pass that removes a forgotten
-row clears the names of the topics it was in. Until that pass, a topic that still
+row clears the name of a topic it was in only when the name came from forgotten
+rows alone (see below). Until that pass, a topic that still
 holds a row the store forgot goes unnamed in every overview, a poll's too
 (`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
 file attached), since its name may be made of that memory's words. Which rows the
@@ -2710,12 +2711,19 @@ first and never twice: a taken name falls to the next term alone, then to the
 title of a row near the centre. A name is one to three title-case words
 (`topic_name`), a phrase alone ("PR Review"), within 30 characters with an "&",
 acronyms in capitals and small words lower case inside it ("Drive to Green").
-A name comes from the rows' own text, so forgetting a memory clears the name of
-the topic it was in (`LayoutSidecar.remove`) and counts toward `REBUILD_DRIFT`,
-and a row that moves to another topic clears the name of the one it left
-(`LayoutSidecar.place`);
-the topic draws no name until the next build names it from the rows left, and
-its hover text is its count. A file built before this (no `forget_clears_names`
+A name comes from the rows' own text, so the build records the rows each name
+came from (`name_parts`, `name_rows`, meta `name_rows`): one part per term of the
+name, holding the topic's rows that carry the term, or the one row whose title
+it is. Forgetting a memory (`LayoutSidecar.remove`) drops it from those rows and
+counts toward `REBUILD_DRIFT`; a row that moves to another topic
+(`LayoutSidecar.place`) leaves the rows of the one it left. A topic's name is
+cleared only when one of its parts has no row left (`_unname`), so no name
+carries words that came only from forgotten rows, and a name the remaining rows
+still give stays; a topic whose rows are all forgotten loses it. A cleared
+topic draws no name until the next build names it from the rows left, and its
+hover text is its count. A file built before the names recorded their rows (no
+`name_rows` in its meta) clears the name of every topic a forget or move
+touches. A file built before this (no `forget_clears_names`
 in its meta) is rebuilt once, in the background, while it keeps serving with
 its topics unnamed (`LayoutSidecar.clusters`).
 The build puts each full source text, tag and dot-separated fact-key namespace
@@ -11420,7 +11428,7 @@ importable from `kiro_crew.context`:
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |
 | `member.py` | the member identity section and the V2 essentials envelope; delivery stays at the `member_turn_context` chokepoint |
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
-| `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard` |
+| `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
 | `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |

@@ -692,7 +692,11 @@ with their queue, apart from their pool, as the stdlib records its own, so a poo
 already shut down without `wait` and dropped (the default executor after
 `loop.close()`, the per-pass memory-preparation pool) still has its running work
 joined. A pool first built while the hook runs takes no work, so its idle daemon
-threads end with the interpreter. Those hooks run in reverse order of registration and
+threads end with the interpreter. A pool built with `join_at_exit=False` is left out
+of the join: computer use's dispatch pool (`computer_use/dispatch_pool.py`), whose
+calls wait on another program that may never answer. It refuses new work from then on
+like every other pool, and its daemon workers end with the interpreter, so a call
+still stuck there cannot hold the exit. Those hooks run in reverse order of registration and
 this module registers after `concurrent.futures.thread`, so this hook runs just before
 the stdlib's, while stdlib pools still accept work, and both run before the non-daemon
 threads are joined and before `atexit`. `shutdown_maintenance_executor()`, the
@@ -723,7 +727,9 @@ leaves the call to the running worker; a spawn whose pool cannot be built raises
 start error; cap, results and errors; cancel and shutdown; a worker counts as idle
 once; a dropped pool's threads stop; at a normal interpreter exit a running call and a
 queued call on a live pool, and a running call on a pool shut down without `wait` and
-dropped, all finish, and a pool built while the hook runs refuses its submit).
+dropped, all finish, a pool built while the hook runs and a `join_at_exit=False` pool
+both refuse their submit, and the process still exits while that pool holds a call
+that never returns; one child interpreter checks all of it).
 
 ## Windows session-tree teardown
 

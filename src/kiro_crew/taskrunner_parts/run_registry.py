@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,15 +31,12 @@ from kiro_crew.task_reporter import (
     load_checkpoint,
     save_progress,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 def _home_runs_file(work_dir: Path, default: str) -> str:

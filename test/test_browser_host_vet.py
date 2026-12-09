@@ -2,9 +2,10 @@
 
 ``url_gate`` admits a DNS name by spelling alone; the gateway resolves it, with a
 scripted resolver here, and refuses it when any answer is loopback, unspecified or
-link-local (also inside an IPv4-mapped or NAT64 address). Private, CGNAT, ULA,
-benchmark (fake-ip proxy) and NAT64 answers are admitted, and a literal private IP
-is still refused by ``url_gate``.
+IPv4 link-local (also inside an IPv4-mapped or NAT64 address). Private, CGNAT, ULA,
+IPv6 link-local (an mDNS ``.local`` answer), benchmark (fake-ip proxy) and NAT64
+answers are admitted, and a literal private IP is still refused by ``url_gate``.
+The lookup runs on its own pool, one in flight per host.
 Pinned: each inward answer shape, each admitted answer shape, a mixed answer, a public answer, an unresolved
 name (admitted, then judged by the address its document came from), the operator's loopback origins (never looked up), and every op path that
 reads the gate: navigate's landing, a redirect, tabs list, ``js`` on a named target,
@@ -15,7 +16,10 @@ before a request.
 from __future__ import annotations
 
 import asyncio
+import socket
+import threading
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +44,7 @@ ANSWERS: dict[str, list[str]] = {
     "nat64meta.example": ["64:ff9b::a9fe:a9fe"],
     "zero.example": ["0.0.0.0"],
     "zero6.example": ["::"],
-    "ll6.example": ["fe80::1%eth0"],
+    "ll4.example": ["169.254.10.1"],
     "imds6.example": ["fd00:ec2::254"],  # cloud metadata outside link-local
     "ecsmeta.example": ["100.100.100.200"],
     "gcemeta6.example": ["fd20:ce::254"],
@@ -55,6 +59,10 @@ ANSWERS: dict[str, list[str]] = {
     "lan192.example": ["192.168.1.10"],
     "ula.example": ["fd7a:115c:a1e0::1"],
     "public.example": [PUBLIC, "2606:2800:21f:cb07:6820:80da:af6b:8b2c"],
+    # mDNS on macOS (Bonjour) and Windows: a ``.local`` name answers IPv6 link-local.
+    "homeassistant.local": ["192.168.1.20", "fe80::1c2b:3cff:fe4d:5e6f%en0"],
+    "raspberrypi.local": ["fe80::ba27:ebff:fe12:3456%en0"],
+    "nas.local": ["192.168.1.30"],  # Linux nss-mdns4: IPv4 only
 }
 
 
@@ -88,7 +96,7 @@ def run(coro: Any) -> Any:
         "nat64meta.example",
         "zero.example",
         "zero6.example",
-        "ll6.example",
+        "ll4.example",
         "imds6.example",
         "ecsmeta.example",
         "gcemeta6.example",
@@ -112,12 +120,15 @@ def test_a_name_with_any_inward_answer_is_refused(lookups: list[str], host: str)
         "vpn.example",
         "lan192.example",
         "ula.example",
+        "homeassistant.local",
+        "raspberrypi.local",
+        "nas.local",
     ],
 )
 def test_a_name_with_a_private_benchmark_or_nat64_answer_is_admitted(
     lookups: list[str], host: str, tmp_path: Path
 ) -> None:
-    """Fake-ip proxies, DNS64, intranet, VPN and tailnet names keep browsing."""
+    """Fake-ip proxies, DNS64, intranet, VPN, tailnet and mDNS ``.local`` names keep browsing."""
     check = run(host_vet.check_url(f"https://{host}/x"))
     assert check == host_vet.HostCheck(False, tuple(ANSWERS[host]))
     browser = _Browser(f"https://{host}/x")
@@ -312,6 +323,7 @@ def test_the_remote_address_is_read_for_the_landed_host(lookups: list[str], tmp_
         ("http://a.example/", ("[64:ff9b::7f00:1]", 80), True),
         ("http://a.example/", ("[::ffff:127.0.0.1]", 80), True),
         ("http://a.example/", ("0.0.0.0", 80), True),
+        ("http://a.local/", ("[fe80::1c2b:3cff:fe4d:5e6f]", 80), False),  # an mDNS device
         ("http://a.example/", ("10.0.0.5", 80), False),  # an intranet server
         ("https://a.example/", ("198.18.0.7", 443), False),  # a fake-ip proxy's answer
         ("https://a.example/", ("[64:ff9b::5db8:d822]", 443), False),  # DNS64
@@ -420,3 +432,182 @@ def test_the_relay_keeps_each_tabs_document_remote_address_per_host() -> None:
     assert relay.document_remote("T1", "frame.example") is None, "the oldest host goes first"
     relay.forget_target("T1")
     assert relay.document_remote("T1", "h1.example") is None
+
+
+def test_ipv6_link_local_is_not_inward_but_ipv4_link_local_still_is() -> None:
+    """An mDNS ``fe80::`` answer reaches a LAN device; ``169.254/16`` stays refused.
+
+    The IPv6 metadata addresses stay refused too (``imds6.example`` and
+    ``gcemeta6.example`` above)."""
+    for lan in ("fe80::1", "fe80::ba27:ebff:fe12:3456%en0", "FEBF::1"):
+        assert host_vet._answer_is_inward(lan) is False, lan
+    for inward in ("169.254.0.1", "::ffff:169.254.10.1", "64:ff9b::a9fe:a01", "::1", "::"):
+        assert host_vet._answer_is_inward(inward) is True, inward
+    assert host_vet._answer_is_inward("fe80::1%") is False, "a scope id is stripped"
+    assert host_vet._answer_is_inward("fe80::zz") is True, "not an address: fails closed"
+
+
+class _HangingResolver:
+    """``socket.getaddrinfo`` that blocks until released, then fails like a dead server."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.asked: list[str] = []
+        self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._entered: asyncio.Event | None = None
+
+    def arm(self) -> asyncio.Event:
+        """An event of the running loop, set once a lookup is blocking in the resolver."""
+        self._loop = asyncio.get_running_loop()
+        self._entered = asyncio.Event()
+        return self._entered
+
+    def __call__(self, host: Any, *_args: Any, **_kwargs: Any) -> list[Any]:
+        with self._lock:
+            self.asked.append(str(host))
+        if self._loop is not None and self._entered is not None:
+            self._loop.call_soon_threadsafe(self._entered.set)
+        if not self.release.wait(60):  # bounded: a broken test ends, never hangs the run
+            raise AssertionError("the test never released the resolver")
+        raise socket.gaierror(socket.EAI_AGAIN, "resolver timed out")
+
+
+@pytest.fixture
+def hanging(monkeypatch: pytest.MonkeyPatch) -> Any:
+    resolver = _HangingResolver()
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    monkeypatch.setattr(host_vet, "resolve", host_vet._getaddrinfo)  # the real lookup path
+    monkeypatch.setattr(host_vet, "_cache", {})
+    # Built before the short deadline starts: a cold pool's first build runs off the
+    # loop and could outlast the deadline before any lookup reaches the resolver.
+    host_vet._resolver_executor()
+    monkeypatch.setattr(host_vet, "RESOLVE_TIMEOUT_S", 0.05)  # flake-ok: the budget under test
+    try:
+        yield resolver
+    finally:
+        resolver.release.set()
+
+
+async def _drain(running: list[Any]) -> None:
+    """Wait, while the loop still runs, for released lookups to finish (their failure is moot)."""
+    for fut in running:
+        try:
+            await asyncio.wait_for(asyncio.wrap_future(fut), 30)
+        except (OSError, asyncio.CancelledError):
+            pass
+
+
+def test_a_hanging_resolver_does_not_stall_unrelated_default_pool_work(
+    hanging: _HangingResolver,
+) -> None:
+    hosts = [f"h{n}.hang.example" for n in range(8)]
+
+    async def scenario() -> tuple[list[Any], int]:
+        # One thread in the loop's default pool, like a gateway whose pool is busy.
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered = hanging.arm()
+        checks = asyncio.gather(*(host_vet.check_url(f"https://{h}/") for h in hosts))
+        # A lookup is blocking now; the default pool must still answer at once.
+        await asyncio.wait_for(entered.wait(), 30)
+        unrelated = await asyncio.wait_for(asyncio.to_thread(lambda: 7), 30)
+        results = await checks
+        running = list(vars(host_vet).get("_inflight", {}).values())
+        hanging.release.set()
+        await _drain(running)
+        return list(results), unrelated
+
+    results, unrelated = asyncio.run(scenario())
+    assert unrelated == 7, "the default pool still serves other work"
+    assert results == [host_vet.HostCheck(False, ())] * len(hosts), "unresolved: admitted"
+
+
+def test_parallel_checks_of_one_host_share_one_lookup(hanging: _HangingResolver) -> None:
+    async def scenario() -> list[Any]:
+        entered = hanging.arm()
+        checks = asyncio.gather(*(host_vet._lookup("one.hang.example") for _ in range(6)))
+        await asyncio.wait_for(entered.wait(), 30)  # the one lookup is in the resolver
+        results = await checks
+        running = list(vars(host_vet).get("_inflight", {}).values())
+        hanging.release.set()
+        await _drain(running)
+        return list(results)
+
+    results = asyncio.run(scenario())
+    assert hanging.asked == ["one.hang.example"]
+    assert results == [()] * 6
+    assert vars(host_vet).get("_inflight") == {}, "a finished lookup is forgotten"
+
+
+def test_a_scoped_link_local_answer_keeps_its_interface(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``http_get`` dials these strings; an unscoped ``fe80::`` cannot reach the device."""
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fe80::ba27:ebff:fe12:3456", 0, 0, 2)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fd7a:115c:a1e0::1", 0, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.20", 0)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: infos)
+    monkeypatch.setattr(socket, "if_indextoname", lambda index: {2: "en0"}[index])
+    monkeypatch.setattr(host_vet, "resolve", host_vet._getaddrinfo)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    check = run(host_vet.check_url("http://raspberrypi.local/"))
+    assert check == host_vet.HostCheck(
+        False, ("fe80::ba27:ebff:fe12:3456%en0", "fd7a:115c:a1e0::1", "192.168.1.20")
+    )
+
+    def gone(_index: int) -> str:
+        raise OSError("no such interface")
+
+    monkeypatch.setattr(socket, "if_indextoname", gone)
+    assert host_vet._address(("fe80::1", 0, 0, 7)) == "fe80::1%7"
+
+
+def test_the_lookup_pool_is_built_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Building a pool starts threads and waits for them; the loop must not wait."""
+    built_on: list[int] = []
+    real = host_vet._resolver_executor
+
+    def recording() -> Any:
+        if vars(host_vet)["_pool"] is None:
+            built_on.append(threading.get_ident())
+        return real()
+
+    monkeypatch.setattr(host_vet, "_pool", None)
+    monkeypatch.setattr(host_vet, "_resolver_executor", recording)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [])
+    monkeypatch.setattr(host_vet, "resolve", host_vet._getaddrinfo)
+    monkeypatch.setattr(host_vet, "_cache", {})
+
+    async def scenario() -> int:
+        await host_vet.check_url("https://cold.example/")
+        return threading.get_ident()
+
+    loop_thread = run(scenario())
+    assert built_on and loop_thread not in built_on
+
+
+def test_lookups_in_flight_are_capped_and_the_overflow_counts_as_unresolved(
+    hanging: _HangingResolver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host_vet, "INFLIGHT_MAX", 3)
+
+    async def scenario() -> list[Any]:
+        results = await asyncio.gather(*(host_vet._lookup(f"h{n}.hang.example") for n in range(5)))
+        running = list(vars(host_vet).get("_inflight", {}).values())
+        assert len(running) == 3, "only the cap is held"
+        hanging.release.set()
+        await _drain(running)
+        return list(results)
+
+    assert run(scenario()) == [()] * 5, "every name, held or refused, is unresolved"
+    assert len(hanging.asked) <= 3, "an overflow host never reaches the resolver"
+
+
+@pytest.mark.parametrize("leave", [True, False])
+def test_each_test_starts_with_no_lookup_in_flight(leave: bool) -> None:
+    """The suite floor resets ``_inflight``: a lookup one test leaves is not joined later."""
+    assert host_vet._inflight == {}
+    if leave:
+        import concurrent.futures
+
+        host_vet._inflight["left.example"] = concurrent.futures.Future()

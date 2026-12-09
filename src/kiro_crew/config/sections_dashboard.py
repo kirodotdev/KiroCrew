@@ -49,11 +49,11 @@ REMOTE_EDITOR_IDS: tuple[str, ...] = ("vscode", "kiro")
 # grammar the desktop app's editor-link check takes (``HOSTNAME_RE`` in
 # ``website/electron/validation.js``). Nothing that adds URL structure after
 # ``ssh-remote+``, and no leading ``-`` the editor's ssh could read as an option.
-# One DNS label, then any number of `.label`; written out so the module defines
-# no private helper name the `sections` facade would have to re-export.
+# One label (an alias may hold `_`), then any number of `.label`; written out so
+# the module defines no private helper name the `sections` facade must re-export.
 REMOTE_EDITOR_HOST_PATTERN = (
-    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)?$"
+    r"^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?"
+    r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*)?$"
 )
 
 # The dashboard's feature-preview switches (Settings > Developer > Feature

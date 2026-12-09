@@ -46,6 +46,7 @@ import re
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from kiro_crew.dashboard.live_thinking import LiveThinking
 from kiro_crew.dashboard.transcript_binding import TranscriptBinding
 from kiro_crew.history import MEMORY_MODES
 
@@ -285,6 +286,8 @@ def init_session_fields(self: _ChatSlot) -> None:
     # payload. The lock queues them instead; each holder re-renders from
     # fresh state, so a queued waiter never serves a stale response.
     self._detail_render_lock = asyncio.Lock()
+    # The running turn's reasoning copies, for audience-specific slot-detail reads.
+    self._live_thinking = LiveThinking()
     # User-turn count at the last successful summary, so the configured
     # regeneration cadence can be honored without re-reading the sidecar.
     self._summary_turn_mark = 0

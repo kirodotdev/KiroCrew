@@ -32,6 +32,7 @@ import type { MemorySourceRow } from '../../lib/agentMemorySource'
 import { sameCrewView, type CodeChannelCrewView } from './codeChannelCrew'
 import type { AgentInfo, FilterDimension, RevealBlockingFilter, SessionFilterKey, SidebarSourceLink, Slot } from './types'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
+import { includesFolded } from '../../utils/fuzzyMatch'
 
 /** What the chip prints. The serializer decides it; this only covers its absence,
  * which means a bundle newer than the gateway it is talking to.
@@ -657,14 +658,14 @@ function makeDimensions(
       // Text search: title and source links, never key/agent once the backend has
       // ranked (rows it excluded) -- a badge id is a card-visible PROPERTY.
       filtersRow: slot => {
-        if (!search.text) return true
+        if (!search.text.trim()) return true
         const q = search.text.toLowerCase()
         // The row's own CONTAINER matched by name: the query named the folder, so
         // everything filed in it is what was asked for. A peer row is never in a
         // local folder.
         const container = folderOf(slot)
         if (search.folderMatches && container && search.folderMatches.has(container)) return true
-        const titleMatch = (slot.title || '').toLowerCase().includes(q)
+        const titleMatch = includesFolded(slot.title || '', search.text)
         // Both id spellings match by PREFIX, so progressive typing works while an
         // interior run of the digits -- an accident, not an id -- does not.
         const sourceMatch = (slot.source_links ?? []).some(link =>
@@ -676,12 +677,12 @@ function makeDimensions(
           return (key !== null && searchRanks.has(key)) || titleMatch || sourceMatch
         }
         return sourceMatch
-          || ((slot.title || '') + slot.key + (slot.agent || '')).toLowerCase().includes(q)
+          || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), search.text)
       },
-      narrows: () => Boolean(search.text),
+      narrows: () => Boolean(search.text.trim()),
       exemptsPinned: false,
       isSearch: true,
-      hides: (slot, excluded) => Boolean(search.text) && excluded(slot),
+      hides: (slot, excluded) => Boolean(search.text.trim()) && excluded(slot),
       clear: () => clears.search(),
     },
     {

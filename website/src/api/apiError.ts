@@ -248,11 +248,44 @@ export const configUnreadableAnswersMessage = (): string => i18nT('api.client.co
 export const configUnreadableSetupMessage = (): string => i18nT('api.client.config_unreadable_setup')
 
 /**
- * The same refusal on a screen drawn before the app (the Kiro prerequisite gate,
- * Harness setup), where the note's link would only reopen that screen: the way
- * forward is in the sentence, and the screen's own button retries.
+ * Where config.json stops parsing, as a `config_unreadable` refusal of
+ * `PATCH /api/config/kirocrew` names it: always the file's path, plus the line,
+ * column and the parser's own (English) reason when the file does not parse.
+ * Null for any other failure, or a refusal that names no path (an older gateway).
  */
-export const configUnreadableOutsideAppMessage = (): string => i18nT('api.client.config_unreadable_outside_app')
+export const configUnreadableWhere = (e: unknown): {
+  path: string
+  at: { line: number; column: number; reason: string } | null
+} | null => {
+  if (!(e instanceof ApiError) || errorBodyCode(e.body) !== CONFIG_UNREADABLE_CODE) return null
+  let parsed: Record<string, unknown>
+  try {
+    parsed = JSON.parse(e.body) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const { path, line, column, reason } = parsed
+  if (typeof path !== 'string' || !path) return null
+  const at = Number.isInteger(line) && Number.isInteger(column) && typeof reason === 'string'
+    ? { line: line as number, column: column as number, reason }
+    : null
+  return { path, at }
+}
+
+/**
+ * The reason a save failed, on a screen drawn before the app (the Kiro
+ * prerequisite gate, Harness setup). A config.json refusal there can't link the
+ * bell note that names the line, so the sentence names the file and, when it
+ * does not parse, the line and column. Every other failure reads as
+ * {@link saveFailureText} does.
+ */
+export const outsideAppSaveFailureText = (err: unknown, fallback: string): string => {
+  const where = configUnreadableWhere(err)
+  if (!where) return saveFailureText(err, fallback)
+  return where.at
+    ? i18nT('api.client.config_unreadable_outside_app', { path: where.path, ...where.at })
+    : i18nT('api.client.config_unreadable_outside_app_path', { path: where.path })
+}
 
 /**
  * A pending-review refusal on a screen drawn before the app. Settings -> Security

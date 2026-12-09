@@ -27,7 +27,9 @@ interpreter exit the pools' work is joined as the stdlib joins its own: one hook
 registered where the stdlib registers its own, makes every pool refuse new work from
 then on, as the stdlib's do, shuts each pool registered by then down behind its queued
 work and waits for every worker recorded by then, including those of a pool already
-shut down without ``wait`` and dropped.
+shut down without ``wait`` and dropped. A pool built with ``join_at_exit=False`` refuses
+new work then too, but is left out of that join: its work can wait on another
+program that may never answer, and its daemon workers end with the interpreter.
 """
 
 from __future__ import annotations
@@ -65,8 +67,15 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
     _work_queue: queue.SimpleQueue[Any]
     _threads: set[threading.Thread]
 
-    def __init__(self, max_workers: int | None = None, thread_name_prefix: str = "") -> None:
+    def __init__(
+        self,
+        max_workers: int | None = None,
+        thread_name_prefix: str = "",
+        *,
+        join_at_exit: bool = True,
+    ) -> None:
         super().__init__(max_workers=max_workers, thread_name_prefix=thread_name_prefix)
+        self._join_at_exit = join_at_exit
         # One release per worker the grower should try to start.
         self._wanted = threading.Semaphore(0)
         _start_worker(self)  # a refused start raises here, before anything else runs
@@ -82,8 +91,9 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
         except BaseException:
             self._work_queue.put(None)  # stop the worker started above
             raise
-        with _registry_lock:
-            _pools.add(self)
+        if join_at_exit:
+            with _registry_lock:
+                _pools.add(self)
 
     def submit(self, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Future[_T]:
         future: Future[_T] = Future()
@@ -160,8 +170,9 @@ def _start_worker(pool: EnqueueOnlyThreadPoolExecutor) -> None:
     )
     worker.start()
     pool._threads.add(worker)
-    with _registry_lock:
-        _workers[worker] = pool._work_queue
+    if pool._join_at_exit:
+        with _registry_lock:
+            _workers[worker] = pool._work_queue
 
 
 def _grow(

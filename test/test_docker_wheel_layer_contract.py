@@ -42,7 +42,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-_CREW_TREE = ROOT / "src" / "kiro_crew" / "apps" / "builtins" / "aws_control" / "crew"
+_CREW_TREE = ROOT / "src" / "kiro_crew" / "crew_image"
 _CREW_RUNTIME = _CREW_TREE / "runtime"
 #: The crew image lane's build-plan module, in the crew tree's ``scripts/``.
 _BUILD_PLAN = _CREW_TREE / "scripts" / "crew_image_build_plan.py"
@@ -94,7 +94,7 @@ def _instructions(dockerfile: Path) -> list[str]:
     """Logical Dockerfile instructions, continuations joined, comments dropped.
 
     A thin per-file wrapper over the single repository reader,
-    ``logical_instructions`` in ``crew/scripts/crew_image_build_plan.py``: it reads
+    ``logical_instructions`` in ``crew_image/scripts/crew_image_build_plan.py``: it reads
     the recipe's text and classifies it through that one reader, so this ratchet
     and the crew image lane cannot classify the same recipe differently.
     """

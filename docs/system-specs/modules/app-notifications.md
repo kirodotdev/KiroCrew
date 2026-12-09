@@ -44,6 +44,14 @@ An app reads and acknowledges the notes it pushed, and nothing else, so its page
 
 `ts` is an ISO-8601 UTC value, so callers must percent-encode it: an unencoded `+` decodes as a space and cannot match the stored value. `website/src/pages/NotificationsPage.tsx` exports `NOTE_DEEP_LINK_PARAM`, captures and removes the parameter with history replacement, and resolves it through the same selection path as a tapped row. That path preserves acknowledgement, mobile detail, stack expansion, and scroll behavior; an unmatched id leaves the page unselected without an error.
 
+A producer that does not know the note's `ts` links by its key instead:
+
+```
+/notifications?note_key=<key>
+```
+
+The bell keeps one note per (source, key), so a key names one note. `NOTE_KEY_DEEP_LINK_PARAM` (`note_key`) is captured and removed the same way and resolves through the same selection path. When both parameters are present, `note` wins. Unlike an unmatched `ts`, a key the loaded feed has no note for shows one status line, "That note isn't in Notifications now." (`note-key-missing`), which goes once the note arrives or any note is picked. The dashboard's refused-save notices link `/notifications?note_key=config-syntax-error` (`CONFIG_UNREADABLE_URL`, `website/src/api/apiError.ts`), the note described in the config module's syntax-report section.
+
 ### Request pipeline order
 
 `api_push_notification` performs bounded parsing and app/channel resolution, registers an unregistered channel while holding `app_lifecycle_lock`, validates the payload, consumes a rate-limit token, then calls `NotificationBus.push`. The order is load-bearing:

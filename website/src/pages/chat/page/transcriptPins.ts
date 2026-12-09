@@ -431,11 +431,17 @@ export function useTranscriptPins({
   const pinError = pinLoadError ?? (chatPinsError && chatPinsError !== 'pin_limit'
     ? i18nT(chatPinsError === 'pin' ? 'pages.chat.pins.pin_failed' : 'pages.chat.pins.unpin_failed')
     : null)
-  const pinStatus = pinNotice ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
+  // While the pinned card's jump waits for older messages and their rows, it
+  // says so; the line goes with the pending jump.
+  const pinStatus = pinNotice
+    ?? (pendingPinnedJump?.landUnderCard ? i18nT('pages.chatPage.loading_earlier_messages') : null)
+    ?? (chatPinsError === 'pin_limit' ? i18nT('pages.chat.pins.pin_limit_reached') : null)
   const dismissPinStatus = useCallback(() => {
     setPinNotice(null)
     setPinLoadError(null)
     clearChatPinsError()
+    // Dismissing the loading line ends the card's jump; other jumps stay pending.
+    setPendingPinnedJump(jump => (jump?.landUnderCard ? null : jump))
   }, [clearChatPinsError])
   // Only the answer times out. A failure stays until the user dismisses it or
   // hands it to the agent — an error that vanishes after eight seconds is the

@@ -4,7 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, CircleDashed, RefreshCw } from 'lucide-react'
 
-import { saveFailureText } from '../api/apiError'
+import { outsideAppSaveFailureText } from '../api/apiError'
+import RevealOnShow from './RevealOnShow'
 import { api, type AcpBackendProbe, type KasBundleStatus } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarkerErrorMessage, type AcpBackendConfig } from '../api/acpBackend'
@@ -213,14 +214,20 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   const failedId = saveMut.variables ?? ''
   // Both screens that show this notice have "Set up later", which admits the app
   // without the refused save: the way to Settings -> Security for a pending change.
+  // The notice renders at the end of the panel's scroll region, below the
+  // harness list: on a short window (1440x900) it lands under the footer's fold.
+  // RevealOnShow brings it whole into view, past the fade, once per failure.
   const saveError = saveMut.error
-    ? <OutsideAppExit label={i18nT('components.firstRunHarnessSetup.set_up_later')}><ErrorNotice
+    ? <RevealOnShow when={saveMut.error}><OutsideAppExit label={i18nT('components.firstRunHarnessSetup.set_up_later')}><ErrorNotice
         testId="harness-setup-save-error"
         className="mt-4"
+        // Closing it keeps the way to retry: Continue (or Continue with Kiro) stays.
+        onDismiss={() => saveMut.reset()}
         noHandoffReason="This step holds the app behind it and no harness is saved yet, so an agent opened from this notice has no chat to open in and no harness it could start."
         // A refusal with a way forward (config.json unreadable, a change waiting
-        // for review) names it and links the place; Continue stays the retry.
-        message={saveFailureText(saveMut.error, screen === 'start'
+        // for review) says what to do in the sentence, with no link: this screen
+        // is drawn before the app. Continue stays the retry.
+        message={outsideAppSaveFailureText(saveMut.error, screen === 'start'
           ? i18nT('components.firstRunHarnessSetup.sign_in_save_failed', {
             button: failedId === KIRO_CLI
               ? i18nT('components.firstRunHarnessSetup.continue_with_kiro_cli')
@@ -230,7 +237,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
           // so, as in Settings. Only the first key answers that 503: a two-key save never wrote its second.
           : (savesTwoKeys(failedId) ? null : setupMarkerErrorMessage(saveMut.error))
             ?? i18nT('components.firstRunHarnessSetup.save_failed', { name: nameOf(failedId) }))}
-      /></OutsideAppExit>
+      /></OutsideAppExit></RevealOnShow>
     : null
 
   // Whether a Kiro sign-in was already stored when this step first read it. Only
@@ -298,12 +305,14 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         {header(i18nT('components.firstRunHarnessSetup.kiro_cli_sign_in_title'))}
         <p className="mt-2 text-center text-sm text-muted">{i18nT('components.firstRunHarnessSetup.kiro_cli_sign_in_body')}</p>
         <div className="mt-4"><SignInCommands status={status} compact /></div>
-        <ErrorNotice
-          testId="harness-setup-recheck-error"
-          className="mt-4"
-          noHandoffReason="The harness just saved is Kiro CLI and it is not signed in, so an agent opened from this notice could not run."
-          message={recheckCli.error ? i18nT('components.kiroPrerequisiteGate.could_not_check_kiro_cli') : null}
-        />
+        <RevealOnShow when={recheckCli.error}>
+          <ErrorNotice
+            testId="harness-setup-recheck-error"
+            className="mt-4"
+            noHandoffReason="The harness just saved is Kiro CLI and it is not signed in, so an agent opened from this notice could not run."
+            message={recheckCli.error ? i18nT('components.kiroPrerequisiteGate.could_not_check_kiro_cli') : null}
+          />
+        </RevealOnShow>
       </SetupShell>
     )
   }
@@ -586,11 +595,13 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
       />
       {saveError}
       {/* No hand-off: the harness pick on this screen is unsaved; Check again retries the re-read. */}
-      <ErrorNotice
-        testId="harness-setup-recheck-error"
-        className="mt-4"
-        message={recheckError ? i18nT('components.firstRunHarnessSetup.recheck_failed', { name: nameOf(pick) }) : null}
-      />
+      <RevealOnShow when={recheckError}>
+        <ErrorNotice
+          testId="harness-setup-recheck-error"
+          className="mt-4"
+          message={recheckError ? i18nT('components.firstRunHarnessSetup.recheck_failed', { name: nameOf(pick) }) : null}
+        />
+      </RevealOnShow>
     </SetupShell>
   )
 }

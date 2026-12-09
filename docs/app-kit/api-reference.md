@@ -473,6 +473,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
 | `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
+| `thinking` | The running turn's reasoning row (level 65). The slot read still carries `thinking`; the embed just does not draw it. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -578,8 +579,12 @@ What the embed does not do, one line each:
   back-off counted from the first 404, up to 30 s apart, since a restarted
   gateway answers 404 for a tab it has not restored yet, and stops polling
   once the 404s have lasted 2 minutes.
-- No reasoning display. Model thinking is sent only as the `chat_thinking`
-  WebSocket event, which the poll never sees.
+- Reasoning shows only while its turn runs. The read carries the running turn's
+  reasoning so far (`thinking`, level 65), and the embed draws it as one
+  reasoning row in the turn's steps, where the dashboard's chat panes draw its
+  newest burst. A turn's reasoning is not saved, so the row is gone once the turn ends,
+  and a turn that reasoned across several tool calls shows it as one row. A host
+  before level 65 draws none.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
   approval card approves the call and sets the session's approval policy to
   auto-approve, so later tool calls in that session run without asking until
@@ -1857,6 +1862,15 @@ import { ChatMessageList } from '@kirocrew/app-sdk'
 
 That renders the built-in rows. To change one, pass `renderers`.
 
+To show a running turn's reasoning, pass the slot read's `thinking` as
+`liveThinking` (level 65). The list draws it as one reasoning row in the turn's
+steps: above the turn's open reply text, or after the rows when the turn has none
+yet or has called a tool since:
+
+```jsx
+<ChatMessageList messages={read.messages} running={read.running} liveThinking={read.thinking} />
+```
+
 ### Adding a row the transcript does not draw
 
 Four roles are deliberately undrawn — `thinking`, `system`, `done` and `queued` — because the
@@ -2039,6 +2053,14 @@ a Claude Code Workflow run (the backend's own tool) nor a Crew workflow's result
 between the end of its run and its delivery is in it; and the rows are read before
 `running` and `activity`, so read once more when a read first looks finished, in
 case the last reply landed in between. An older Gateway omits `activity`.
+
+While a turn of the session runs, the read also carries `thinking`, the turn's
+reasoning so far (level 65). It is accumulated from the text the full chat
+receives as `chat_thinking` events, but is always redacted before every reader
+receives the same copy and then cut to its newest 50,000 characters or so, as a
+background run's `thinking` is bounded. The read omits it
+when the turn has not reasoned and once the turn ends: reasoning is not saved as
+a row, so a finished turn's reasoning is not in the read.
 
 ### WebSocket Events
 
@@ -3133,6 +3155,53 @@ A spawned backend reads the same record with the
 [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `read_sealed_record()`, and cannot
 write it.
 
+### Core seams (`ctx.seams`)
+
+Level 66, in-process apps only. Some core features ask an app for something only the app
+can answer, and some of those answers need your app's context: which AWS profile and
+region an account-level paid service bills (`aws_account_policy`). Its provider
+protocol is in `kiro_crew.apps.seams`. `ctx.seams.register(seam, provider)` makes your
+provider the answer, so the provider can run through your context (`ctx.aws_cli`, say):
+
+```python
+class AccountPolicy:
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    async def resolve_consent_target(self):
+        ...  # (profile, region) your paid calls run under, or None
+
+    async def configured_region(self, profile):
+        ...
+
+    async def is_sso_profile(self, profile):
+        ...
+
+async def on_startup(ctx):
+    seams = getattr(ctx, "seams", None)
+    if seams is None:
+        return  # an older host: the core feature answers as with no provider
+    try:
+        seams.register("aws_account_policy", AccountPolicy(ctx))
+    except PermissionError:
+        pass  # another holder answers; yours is not used
+```
+
+- `seam` is `aws_account_policy`, the one seam core declares for a context; any other
+  name, and a `None` provider, raise `ValueError`.
+- It registers under your app's own name. There is no app id to pass.
+- One holder per seam, never replaced: when another app holds it, or a provider your app's
+  shipped copy or adopted tree registered for core holds it, the call raises
+  `PermissionError` and that holder keeps answering. Registering again from your own
+  context replaces your own provider, so a retried `on_startup` does not fail.
+- Your provider answers while your app's code is loaded. A disable, an update or an
+  uninstall removes it, and the core feature then answers as with no provider. A context
+  from before that unload cannot register again: it raises `PermissionError`, and the next
+  `on_startup` registers with its new context.
+- Each call leaves one row in the Security Event Log under `<your-app>.seams.register`,
+  `granted` or `denied`.
+- It needs no permission and serves no route.
+
 ### Model list and agent roster (`ctx.model_list`, `ctx.agent_roster`)
 
 Level 26. Coroutines that answer your own route with what the dashboard's pickers show:
@@ -4175,6 +4244,10 @@ backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
 [`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents,
 and level 64 adds [`require=`](#required-harness-guarantees) on
 `ctx.spawn.run` and `ctx.spawn.can_require`;
+and level 65 adds the running turn's reasoning to the slot read, which
+[`ChatEmbed`](#embedded-chat) and `ChatMessageList` draw;
+and level 66 adds [`ctx.seams`](#core-seams-ctxseams), your provider for a seam core
+declares;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

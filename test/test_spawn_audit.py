@@ -117,7 +117,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
 def _is_container_image_asset(path: Path) -> bool:
     """True for a container image's own source rather than gateway runtime code.
 
-    ``apps/builtins/<app>/crew/runtime/**`` is the build context of a Linux image: a
+    ``crew_image/runtime/**`` is the build context of a Linux image: a
     Dockerfile, the processes that image runs, and their tests. The gateway does not
     import it, which ``test_container_image_assets_are_not_imported`` pins and which the
     tree itself enforces by assuming an installed layout where ``kiro_crew`` is absent.
@@ -128,7 +128,7 @@ def _is_container_image_asset(path: Path) -> bool:
     ``_is_bundled_skill_asset`` above, applied to a different shape.
     """
     parts = path.relative_to(_SRC_ROOT).parts
-    return parts[:2] == ("apps", "builtins") and "crew" in parts and "runtime" in parts
+    return parts[:2] == ("crew_image", "runtime")
 
 
 # Attribute names that actually spawn a child process.
