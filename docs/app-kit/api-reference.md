@@ -3155,6 +3155,53 @@ A spawned backend reads the same record with the
 [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `read_sealed_record()`, and cannot
 write it.
 
+### Core seams (`ctx.seams`)
+
+Level 66, in-process apps only. Some core features ask an app for something only the app
+can answer, and some of those answers need your app's context: which AWS profile and
+region an account-level paid service bills (`aws_account_policy`). Its provider
+protocol is in `kiro_crew.apps.seams`. `ctx.seams.register(seam, provider)` makes your
+provider the answer, so the provider can run through your context (`ctx.aws_cli`, say):
+
+```python
+class AccountPolicy:
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    async def resolve_consent_target(self):
+        ...  # (profile, region) your paid calls run under, or None
+
+    async def configured_region(self, profile):
+        ...
+
+    async def is_sso_profile(self, profile):
+        ...
+
+async def on_startup(ctx):
+    seams = getattr(ctx, "seams", None)
+    if seams is None:
+        return  # an older host: the core feature answers as with no provider
+    try:
+        seams.register("aws_account_policy", AccountPolicy(ctx))
+    except PermissionError:
+        pass  # another holder answers; yours is not used
+```
+
+- `seam` is `aws_account_policy`, the one seam core declares for a context; any other
+  name, and a `None` provider, raise `ValueError`.
+- It registers under your app's own name. There is no app id to pass.
+- One holder per seam, never replaced: when another app holds it, or a provider your app's
+  shipped copy or adopted tree registered for core holds it, the call raises
+  `PermissionError` and that holder keeps answering. Registering again from your own
+  context replaces your own provider, so a retried `on_startup` does not fail.
+- Your provider answers while your app's code is loaded. A disable, an update or an
+  uninstall removes it, and the core feature then answers as with no provider. A context
+  from before that unload cannot register again: it raises `PermissionError`, and the next
+  `on_startup` registers with its new context.
+- Each call leaves one row in the Security Event Log under `<your-app>.seams.register`,
+  `granted` or `denied`.
+- It needs no permission and serves no route.
+
 ### Model list and agent roster (`ctx.model_list`, `ctx.agent_roster`)
 
 Level 26. Coroutines that answer your own route with what the dashboard's pickers show:
@@ -4199,6 +4246,8 @@ and level 64 adds [`require=`](#required-harness-guarantees) on
 `ctx.spawn.run` and `ctx.spawn.can_require`;
 and level 65 adds the running turn's reasoning to the slot read, which
 [`ChatEmbed`](#embedded-chat) and `ChatMessageList` draw;
+and level 66 adds [`ctx.seams`](#core-seams-ctxseams), your provider for a seam core
+declares;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

@@ -8184,7 +8184,9 @@ gateway that boots with the app disabled, never run the copy's `on_startup`, so 
 builtin's provider answers there throughout.
 
 A provider answers whether or not its app is enabled, because the core features above
-worked with aws-control switched off (its default). One app holds a seam: a second app
+worked with aws-control switched off (its default). The one exception is a provider an
+app's context registered (seam level 66, below), which answers only while that app's
+code is loaded. One app holds a seam: a second app
 registering it is refused with `ValueError`, so the answer cannot depend on import order.
 Worker slot modes are the exception: each app registers its own id.
 A broken provider module is logged and skipped. The one-time load holds its own lock,
@@ -8229,6 +8231,59 @@ under `src/kiro_crew` outside `apps/builtins/`, and no `scripts/` file, imports
 `kiro_crew.apps.builtins.aws_control` in any form. The string constants there that still
 name the package are a pinned list that may only shrink (see `aws-control.md`,
 "Repository boundary"). Its scans are the shared `test/core_app_independence.py`.
+
+**From an app's own context (seam level 66).** The one-time load calls an adopted tree's
+hook with no context, so a provider that must call the gateway on the app's behalf
+cannot be built there: the account policy asks `ctx.aws_cli` which profile and region a
+paid service bills (`aws configure get`, the identity probe), and without it the
+consent card names the default chain while the app's own call names its key, so
+`aws_consent.is_granted`, which matches profile and region, never grants `s3` or `ce`.
+An in-process app therefore registers such a provider from its hooks with
+`ctx.seams.register(seam, provider)` (`apps/seams_sdk.py`, `AppContext.seams`), which
+calls `seams.register_from_context` under the context's own name. It reaches less than
+the private module a wheel copy imports:
+
+- **Own id only.** The call takes no app id; the context's `name` is the holder.
+- **Declared seams only.** `seam` must be in `seams.DECLARED_SEAMS`, which holds
+  `aws_account_policy` alone: a seam with a provider protocol a core caller in the table
+  above asks, whose provider needs the app's context. `transfer_staging`, which nothing
+  asks, `crew_runtime` and `stopped_loop_tombstone`, whose providers need no context and
+  are filled by an adopted tree's hook (declaring either would leave it claimable by any
+  in-process app wherever that hook did not run), and any other name raise `ValueError`,
+  as does a `None` provider.
+- **One holder, never replaced.** A seam another app holds is refused with
+  `PermissionError`, and so is one the same app's wheel copy or adopted tree's hook
+  filled during the one-time load, which runs before the registration so its providers
+  are always found, in any process order. While a wheel copy still ships and registers
+  the seam, the app's context registration is therefore refused and the wheel copy's
+  provider keeps answering. The same app registering again from a context of the same
+  load replaces its own context provider, so a retried `on_startup` does not fail; the
+  private `seams.register` cannot replace a context-held seam under any id. Among
+  in-process apps a declared seam is first-come, as the private registry already was:
+  once the wheel copy is gone, an enabled app can hold `aws_account_policy` while
+  aws-control is off (its default), and aws-control's own later registration is then
+  refused with `PermissionError`; the app should log or surface that refusal so an
+  operator can see why the consent target fell back.
+- **The load's, and released with it.** Each context records the module loader's load
+  generation for its app when it is built (`module_loader._current_generation`), and
+  the registration is refused with `PermissionError` once that generation has moved.
+  `unload_app_modules`, which a disable, an update and an uninstall all run, moves the
+  generation and then calls `seams.release_app`, which removes every provider the app's
+  context registered (each held as a `seams._ContextEntry`, which the private
+  `seams.register` also refuses to replace); its seam answers as with no provider. The
+  check runs under the registry's lock, so a registration racing the unload lands
+  before the release or is refused, and never outlives the load.
+- **No new reach.** No permission, route or backend SDK name: the app's hooks already
+  run in the gateway with the gateway's reach, so the seam replaces the private import,
+  as `ctx.sealed_record` does. Every call writes one Security Event Log row as
+  `<app>.seams.register`, `granted` or `denied` with the reason; an undeclared name is
+  not echoed into the row.
+
+Such a provider answers only in the gateway process that ran the hook and only while the
+app is loaded, unlike the wheel copy's: a CLI process and a gateway with the app off
+answer as with no provider (the card names the default chain, the pill reports a failed
+probe as `unavailable`). Pinned by `test/test_app_context_seams.py`; `scripts/adoption_pin.py`
+counts `ctx.seams` at level 66 (`_CONTEXT_SEAMS`).
 
 ### 30.1 An app's agent tools are declared in its manifest and served by the app
 
@@ -9092,7 +9147,9 @@ level 64 adds `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`, a run s
 a harness that enforces the guarantees it names (`rfc-app-run-tool-enforcement.md`);
 level 65 adds `thinking` to the slot-detail read, the running turn's reasoning. Every
 reader receives the same always-redacted text, which `ChatMessageList` draws as
-`liveThinking` and `ChatEmbed` passes on.
+`liveThinking` and `ChatEmbed` passes on;
+level 66 adds `ctx.seams.register`, an in-process app's provider for a seam core declares,
+registered under its own id, never over another holder and only for its own load (§30).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
@@ -12167,6 +12224,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
+| In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
