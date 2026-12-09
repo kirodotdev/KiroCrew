@@ -54,6 +54,10 @@ from kiro_crew.acp.session_handle_model_selection import apply_configured_model
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, answer_lost
 from kiro_crew.acp.session_mcp import agent_spec_snapshot
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.acp.session_provider_mcp_reinject import (
+    CLOSE_IN_PROGRESS_MARKER,
+    take_load_timed_out,
+)
 from kiro_crew.acp.session_provider_shared import (
     RuntimeTreeGone,
     note_unconfirmed_teardown,
@@ -63,6 +67,7 @@ from kiro_crew.acp.transport_errors import AcpDelegateLaunchFailed, delegate_lau
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKENDS_HARNESS_OWNED_SESSIONS,
+    ACP_BACKENDS_MCP_WIRE_REINJECT,
     ACP_BACKENDS_MEMBER_DISPATCH,
 )
 from kiro_crew.agent_sdk import host_auth
@@ -116,11 +121,15 @@ _RESUME_BACKOFF_BASE_S = 1.0  # backoff = base * 2**attempt → 1s, 2s, 4s betwe
 #   previous holder's exit handler unlinked the same path in that window (seen on
 #   the dashboard hard-stop path's eager respawn).
 #
+# * "a close is in progress": KAS is still running a ``session/close`` of this id
+#   (an MCP re-inject's, whose request budget can end before the close does).
+#
 # Not a bare "lock file": a permanent failure ("failed to open lock file:
 # Permission denied") must fail fast to the fresh-session fallback.
 _RESUME_TRANSIENT_LOCK_MARKERS: tuple[str, ...] = (
     "active in another process",
     "re-read lock file",
+    CLOSE_IN_PROGRESS_MARKER,
 )
 
 
@@ -668,6 +677,15 @@ async def _load_session_with_retry(
             phases=phases,
         )
 
+    if runtime.acp_backend in ACP_BACKENDS_MCP_WIRE_REINJECT and take_load_timed_out(resume_sid):
+        # An MCP re-inject just ran this load past its whole budget; another try
+        # would only delay the fresh session with history replay that follows.
+        logger.warning(
+            "Session %s: its MCP re-inject load timed out; starting fresh with "
+            "Kiro Crew history replay instead of loading it again",
+            resume_sid,
+        )
+        return None
     swept = False
     for attempt in range(_RESUME_MAX_ATTEMPTS):
         try:
