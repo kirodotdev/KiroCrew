@@ -111,30 +111,21 @@ class _View:
         # or backslash from the ``[`` to its ``]``, which may move the ``]`` or make a ``-``
         # literal), counted before each offset; and, at each offset, whether such a ``[`` or a
         # stray ``]`` came earlier in the same word. A separator ends the word only when no
-        # quote or backslash lies between that bracket and it, and it is not inside a ``$(``,
-        # ``${`` or backquote opened after the bracket (``s[s$(:;)@(q|z)]h`` is one word).
+        # quote or backslash lies between that bracket and it. Once a ``$(``, ``${`` or
+        # backquote opens after the bracket, no separator can be trusted to end the word
+        # (``s[s$(:;)@(q|z)]h`` is one word), so it stays unsure to the end of the text.
         self.bad = [0] * (len(text) + 1)
         self.unsure = [False] * (len(text) + 1)
         since = -1
-        depth = 0
-        tick = False
+        sticky = False
         j = 0
         while j < len(text):
             ch = text[j]
             self.unsure[j] = since >= 0
             self.bad[j + 1] = self.bad[j]
-            if since >= 0 and ch == "`":
-                tick = not tick
-            elif since >= 0 and (ch == "$" and text[j + 1 : j + 2] in ("(", "{")):
-                depth += 1
-                j += 1
-                self.unsure[j] = True
-                self.bad[j + 1] = self.bad[j]
-            elif since >= 0 and depth and ch in "({":
-                depth += 1
-            elif since >= 0 and depth and ch in ")}":
-                depth -= 1
-            elif ch in _BLANK_OR_BREAK and since >= 0 and not (depth or tick):
+            if since >= 0 and (ch == "`" or (ch == "$" and text[j + 1 : j + 2] in ("(", "{"))):
+                sticky = True
+            elif ch in _BLANK_OR_BREAK and since >= 0 and not sticky:
                 if self._plain(since, j):
                     since = -1
             elif ch == "[":
