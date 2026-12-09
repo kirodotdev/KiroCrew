@@ -78,6 +78,18 @@ child starts on the default model. A model you name yourself is still refused
 with `model_rejected`. The reply names what was copied from your profile, and
 says so when that model was dropped.
 
+When the owner picked where your workers run (Settings, **Workers run on**:
+`worker_environment` on your profile), a session you open this way starts on
+that session environment instead of this machine. Your own chat never moves.
+A worker there gets no scheduled jobs, cannot use file paths on this machine, and starts
+one billed workspace. Only a Coder, Sprites or boxd profile is used, and only
+for a worker on KAS, the harness your workers run on. A profile that is gone,
+session environments turned off, or a session you open on another harness
+refuses the create with `environment_unavailable` (HTTP 503) and opens nothing:
+the worker never runs on this machine instead. Ask the owner to change
+**Workers run on**. A child that is itself a bot, or a caller that is no bot,
+is never moved by it.
+
 No argument is formally required. Without `message` the new session **starts
 empty** — nothing runs in it until the person types, or until you send it a
 message. With `message`, its first turn starts on that message in this same
@@ -1345,6 +1357,7 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `invalid_agent_kind` | `agent_kind` is not `template`, the one value it takes |
 | `model_owner_only` | HTTP 403: `auto` and **Auto (decision model)** can only be picked by the owner from the model picker |
 | `model_rejected` | The model id is missing, malformed, looks like a credential, or is one the target's backend would refuse |
+| `environment_unavailable` | HTTP 503, session_create from a bot: the session environment its owner set under **Workers run on** cannot be used (the profile is gone or not a Coder, Sprites or boxd one, session environments are off, or the session would start on a harness other than KAS). Nothing was created |
 | `effort_rejected` | session_create or session_set_model: `reasoning_effort` is not one of the five standard levels (low, medium, high, xhigh, max). On session_set_model `""` is refused too; set it from the target's effort dropdown |
 | `target_replaced` | HTTP 409: the target was replaced by another session under the same key while the call ran (or, for title generation, closed); nothing was changed. Try again |
 | `title_rate_limited` | HTTP 429, title generation only: that target's title was generated less than 5 minutes ago |
