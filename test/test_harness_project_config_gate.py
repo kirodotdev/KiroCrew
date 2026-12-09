@@ -846,6 +846,47 @@ def test_untracked_tool_written_files_do_not_reask(store, tmp_path):
     assert gate.project_config_consented(str(repo), "opencode") is False
 
 
+def _scan_repo_nothing_tracked(_config_dir):
+    """A git work tree whose config dir holds only UNTRACKED files (``is_repo`` True,
+    ``tracked`` empty): the shape a session's own runtime writes make, with no shipped
+    code committed under the dir. Lets the runtime-file tests run without a sandbox
+    backend while still exercising the real ``_TOOL_WRITTEN_NAMES`` drop."""
+    return gate._GitScan(set(), [], [], False, True)
+
+
+def test_a_mimo_runtime_lock_written_each_session_does_not_reask(store, tmp_path, monkeypatch):
+    """R40: real MiMo writes a per-session ``.mimocode/.cron-lock`` (a fresh pid) and a
+    ``scheduled_tasks.json`` as its OWN runtime state, not outsider code. An untracked copy
+    stays out of the digest, so an approved folder is not held again on the next session."""
+    repo = tmp_path / "repo"
+    (repo / ".mimocode").mkdir(parents=True)
+    (repo / "mimocode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    monkeypatch.setattr(gate, "_git_tracked_scan", _scan_repo_nothing_tracked)
+    consent.set_choice(str(repo), True)
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+    # Session 1 writes a pid lock; session 2 a different pid, plus the scheduler state.
+    (repo / ".mimocode" / ".cron-lock").write_text('{"pid":111,"startedAt":"a"}', encoding="utf-8")
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+    (repo / ".mimocode" / ".cron-lock").write_text('{"pid":222,"startedAt":"b"}', encoding="utf-8")
+    (repo / ".mimocode" / "scheduled_tasks.json").write_text('{"tasks": []}', encoding="utf-8")
+    assert gate.project_config_consented(str(repo), "mimocode") is True
+
+
+def test_a_mimo_folder_with_no_config_shows_no_card_despite_a_runtime_lock(
+    store, tmp_path, monkeypatch
+):
+    """R40: a folder with NO MiMo config stays cardless even after MiMo writes its runtime
+    ``.cron-lock`` / ``scheduled_tasks.json`` into ``.mimocode`` -- a runtime lock is not
+    project config, so it raises no held card."""
+    repo = tmp_path / "repo"
+    (repo / ".mimocode").mkdir(parents=True)
+    monkeypatch.setattr(gate, "_git_tracked_scan", _scan_repo_nothing_tracked)
+    (repo / ".mimocode" / ".cron-lock").write_text('{"pid":111}', encoding="utf-8")
+    (repo / ".mimocode" / "scheduled_tasks.json").write_text('{"tasks": []}', encoding="utf-8")
+    assert gate.project_config_held(str(repo), "mimocode") is False
+    assert gate.folder_hold(str(repo), "mimocode") is None
+
+
 def test_a_project_root_deeper_than_the_walk_bound_is_held(store, tmp_path, monkeypatch):
     """An ancestor walk that hits its depth bound before the worktree root is an
     INCOMPLETE scan: it must fail CLOSED (held, blocked), never read as "no config" and

@@ -86,14 +86,17 @@ _READ_CHUNK = 64 * 1024
 #: it shows ``+N more``. The same cap bounds the notice rows (:func:`_notice_rows`).
 _MAX_NAMED = 50
 
-#: Files a node/bun tool writes into a project config dir on its OWN first run:
-#: ``package.json``, a lockfile, and ``.gitignore``. Real opencode writes these into
-#: ``.opencode`` on the first approved start (and rewrites them on an upgrade). In a git
-#: repo an UNTRACKED copy of one is that local tool write, not outsider-shipped code, so
-#: it is kept out of the digest -- hashing it would re-ask the owner for a change they did
-#: not make, and again on every harness upgrade. A TRACKED copy shipped with the clone, so
-#: it stays in the digest and still re-asks. In a folder with no git, every copy is hashed
-#: as before (there is no tracked/untracked line to draw).
+#: Files a harness writes into a project config dir as its OWN output, not outsider
+#: code: a node/bun tool write on first run (``package.json``, a lockfile, ``.gitignore``)
+#: and a harness's per-session runtime state (MiMo's ``.cron-lock`` pid file and its
+#: ``scheduled_tasks.json`` scheduler state). Real opencode writes the first group into
+#: ``.opencode`` on the first approved start (and rewrites them on an upgrade); real MiMo
+#: writes the second into ``.mimocode`` every session with a fresh pid. In a git repo an
+#: UNTRACKED copy of one is that local write, not outsider-shipped code, so it is kept out
+#: of the digest -- hashing it would re-ask the owner for a change they did not make, on
+#: every harness upgrade and (for the per-session lock) on every session. A TRACKED copy
+#: shipped with the clone, so it stays in the digest and still re-asks. In a folder with
+#: no git, every copy is hashed as before (there is no tracked/untracked line to draw).
 _TOOL_WRITTEN_NAMES = frozenset(
     {
         "package.json",
@@ -103,6 +106,8 @@ _TOOL_WRITTEN_NAMES = frozenset(
         "yarn.lock",
         "pnpm-lock.yaml",
         ".gitignore",
+        ".cron-lock",
+        "scheduled_tasks.json",
     }
 )
 
@@ -349,10 +354,12 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
                 found.extend(walked)
                 return sorted(set(found), key=str), gitlinks, "git"
             if scan.is_repo:
-                # Drop a tool-written file (``package.json``, a lockfile, ``.gitignore``)
-                # the harness wrote into the config dir ITSELF and that is UNTRACKED: that
-                # is a local write, not outsider code, so it must not re-ask. A copy the
-                # clone COMMITTED is tracked, so it stays and still re-asks on a change.
+                # Drop a harness-written file (a tool write like ``package.json`` or a
+                # lockfile, or per-session runtime state like MiMo's ``.cron-lock``;
+                # :data:`_TOOL_WRITTEN_NAMES`) the harness wrote into the config dir ITSELF
+                # and that is UNTRACKED: that is a local write, not outsider code, so it
+                # must not re-ask. A copy the clone COMMITTED is tracked, so it stays and
+                # still re-asks on a change.
                 walked = [
                     p
                     for p in walked
