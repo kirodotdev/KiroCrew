@@ -690,6 +690,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _labelled_task,
         _last_line,
         _let_go,
+        _open_line,
         _row,
         _turn_end_state,
         _worker_bind_slot,
