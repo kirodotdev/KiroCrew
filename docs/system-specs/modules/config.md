@@ -2796,7 +2796,12 @@ The snapshot is only ever rebuilt off-loop:
   project-hooks check) the directory is walked once per resolve; outside a
   scope every lookup walks. The scope is keyed on the in-process spec
   generation, so a `clear_list_agents_cache()` is seen at once; any other write
-  is seen by the next resolve. The key read after a scan is always a fresh walk
+  is seen by the next resolve. On Windows, where a walk reads every spec's bytes,
+  the key read before a scan reuses the latest walk's revision for 0.5 s
+  (`agent_discovery.recent_agents_dir_revision`) while the spec generation is the
+  same, no entry was younger than 2 s at that walk, and the listing's names,
+  mtimes and sizes still match it, so a hit opens no spec; a same-size rewrite
+  with its mtime set back is seen when the window ends. The key read after a scan is always a fresh walk
   (`fresh_agents_dir_revision`), so a write during the scan is never memoized.
   A reuse heals like a scan, outside the lock, and the agent-catalog
   fetch (`dashboard/handlers/agent_catalog.py`) calls the refresh once and then
