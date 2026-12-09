@@ -11166,7 +11166,8 @@
         "refresh": "Actualiser",
         "retry": "Réessayer",
         "title": "Fichiers",
-        "tree_error": "Impossible de charger l’arborescence des fichiers"
+        "tree_error": "Impossible de charger l’arborescence des fichiers",
+        "tree_timed_out": "Délai dépassé lors du chargement de l’arborescence des fichiers. Un dépôt git ou un dossier plus petit se charge plus vite"
       },
       "deepLink": {
         "message_unavailable": "Ce message n’est plus dans cette conversation."

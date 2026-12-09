@@ -11166,7 +11166,8 @@
         "refresh": "Aggiorna",
         "retry": "Riprova",
         "title": "File",
-        "tree_error": "Non è stato possibile caricare l’albero dei file"
+        "tree_error": "Non è stato possibile caricare l’albero dei file",
+        "tree_timed_out": "Tempo scaduto durante il caricamento dell’albero dei file. Un repository git o una cartella più piccola si carica più velocemente"
       },
       "deepLink": {
         "message_unavailable": "Questo messaggio non è più in questa conversazione."

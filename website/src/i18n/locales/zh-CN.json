@@ -10672,7 +10672,8 @@
         "refresh": "刷新",
         "retry": "重试",
         "title": "文件",
-        "tree_error": "无法加载文件树"
+        "tree_error": "无法加载文件树",
+        "tree_timed_out": "加载文件树超时。git 仓库或较小的文件夹加载更快"
       },
       "deepLink": {
         "message_unavailable": "此消息已不在此对话中。"
