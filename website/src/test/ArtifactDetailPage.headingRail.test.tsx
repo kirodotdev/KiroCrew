@@ -116,6 +116,16 @@ describe('ArtifactPanel heading rail (chat side panel)', () => {
     expect(nav.parentElement!.className.split(' ')).toContain('h-full')
   })
 
+  it('shows the rail inside the Full screen view too', async () => {
+    renderWithProviders(<ArtifactPanel slug="spec" kind="markdown" content={SPEC} onClose={vi.fn()} />)
+    await waitFor(() => expect(rail()).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByRole('heading', { name: 'Design' })
+    const nav = await waitFor(() => within(dialog).getByRole('navigation', { name: 'Table of contents' }))
+    expect(within(nav).getAllByRole('button').map(t => t.getAttribute('aria-label'))).toEqual(['Spec', 'Goals', 'Design'])
+  })
+
   it('shows no rail for a document with fewer than two headings', async () => {
     vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ content: '# Only one\n\nBody text.' }))
     renderWithProviders(<ArtifactPanel slug="spec" kind="markdown" content={'# Only one\n\nBody text.'} onClose={vi.fn()} />)
