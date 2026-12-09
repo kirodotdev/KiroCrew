@@ -20555,6 +20555,7 @@
         "import_failed": "Не удалось импортировать чат",
         "import_confirm_title": "Импортировать этот чат в Evermind?",
         "import_confirm_body": "Evermind запомнит сообщения «{{title}}» после строки, которая отмечает, откуда они. Запомнено сообщений после импорта: {{number}}.",
+        "import_confirm_cost": "Сводки потребуют около {{number}} вызовов модели в фоне, по несколько за раз.",
         "import_confirm": "Импортировать",
         "import_duplicate": "Этот чат уже есть в памяти Evermind.",
         "danger_title": "Опасная зона",

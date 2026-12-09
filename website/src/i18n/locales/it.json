@@ -20087,6 +20087,7 @@
         "import_failed": "Impossibile importare la chat",
         "import_confirm_title": "Importare questa chat in Evermind?",
         "import_confirm_body": "Evermind ricorderà i messaggi di «{{title}}», dopo una riga che ne indica la provenienza. Messaggi ricordati dopo: {{number}}.",
+        "import_confirm_cost": "I riassunti costano circa {{number}} chiamate al modello in background, poche alla volta.",
         "import_confirm": "Importa",
         "import_duplicate": "Questa chat è già nella memoria di Evermind.",
         "danger_title": "Zona pericolosa",

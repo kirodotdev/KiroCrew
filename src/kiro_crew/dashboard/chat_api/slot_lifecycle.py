@@ -480,8 +480,19 @@ async def close_slot(
     ``hand_back=False`` and ``release_worktrees=False``: an idle archive keeps both,
     so reviving it finds them as they were, and a start still on the archived slot
     goes ahead in its worktree (``crewmate_worktree_scope.note_worker_exit``).
+
+    The enabled Evermind session is refused (409 ``evermind_protected``) for every
+    caller; ``POST /api/evermind/remove`` turns Evermind off before it closes it.
     """
     from kiro_crew.dashboard import crewmate_worktree_scope as worktree_scope
+    from kiro_crew.evermind.slot import is_evermind_turn  # a leaf; reads no tree
+
+    if is_evermind_turn(state, slot):
+        raise SlotCloseError(
+            "Evermind cannot be closed; turn it off or remove it in Settings.",
+            code="evermind_protected",
+            status=409,
+        )
 
     session_key = effective_session_key(slot)
     cleanup_place: list[Any] = []

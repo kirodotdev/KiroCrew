@@ -166,20 +166,6 @@ def test_automation_messages_are_events():
     assert service.message_kind("hello [Cron notification from x]") == KIND_USER
 
 
-def test_a_slash_command_after_a_cut_turn_records_nothing_stale(mids):
-    async def scenario(held):
-        state = _state()
-        held.append(state)
-        slot = _slot()
-        await _turn(state, slot, "stale", [], land=False)
-        service.service_for(state).pending.pop(slot.key, None)  # the runner, for "/x"
-        service.turn_landed(state, slot, [])
-        await service.service_for(state).settle_writes()
-        assert await _count(state) == 0
-
-    _run(scenario)
-
-
 # The tools' routes
 
 

@@ -21,12 +21,20 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.evermind.constants import IMPORTS_FILE, MESSAGES_FILE, NODES_FILE, VIEWS_FILE
+from kiro_crew.evermind.constants import (
+    IMPORTS_FILE,
+    MESSAGES_FILE,
+    NODES_FILE,
+    PENDING_FILE,
+    VIEWS_FILE,
+)
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
+from kiro_crew.owner_only_files import owner_only_opener
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +51,10 @@ class TreeStore:
     """Reads and appends the tree's logs under one directory."""
 
     def __init__(self, directory: Path) -> None:
+        from kiro_crew.owner_only_files import mkdirs_owner_only
+
         self.directory = directory
-        self.directory.mkdir(parents=True, exist_ok=True)
+        mkdirs_owner_only(directory)
         self._messages = _Log(directory / MESSAGES_FILE)
         self._nodes = _Log(directory / NODES_FILE)
 
@@ -83,9 +93,25 @@ class TreeStore:
 
     @staticmethod
     def _cut(log: _Log, end: int) -> None:
-        """Truncate *log* at *end*, the byte after its last trusted record."""
-        if log.path.exists() and log.path.stat().st_size > end:
-            os.truncate(log.path, end)
+        """Truncate *log* at *end*, the byte after its last trusted record.
+
+        What is cut is kept first in ``<log>.cut-<time>``, so a damaged record
+        in the middle never destroys the records written after it."""
+        if not log.path.exists() or log.path.stat().st_size <= end:
+            return
+        with open(log.path, "rb") as fh:
+            fh.seek(end)
+            tail = fh.read()
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        kept = log.path.with_name(f"{log.path.name}.cut-{stamp}")
+        with open(kept, "wb", opener=owner_only_opener) as out:
+            out.write(tail)
+            out.flush()
+            os.fsync(out.fileno())
+        logger.warning(
+            "evermind: kept %d cut bytes of %s in %s", len(tail), log.path.name, kept.name
+        )
+        os.truncate(log.path, end)
 
     def _scan(self, log: _Log) -> tuple[list[tuple[int, Any]], int]:
         """Each whole line's offset and record (None: unreadable or over the
@@ -145,11 +171,17 @@ class TreeStore:
         # replaced rather than losing the whole record.
         text = json.dumps(rec, ensure_ascii=False)
         line = (text + "\n").encode("utf-8", errors="replace")
-        with open(path, "ab") as fh:
+        with open(path, "ab", opener=owner_only_opener) as fh:
             offset = fh.tell()
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
+            try:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+            except BaseException:
+                # A part-written line would join the next record into one bad
+                # line, and the next start would cut every record after it.
+                fh.truncate(offset)
+                raise
         return offset
 
     def clear(self) -> None:
@@ -180,6 +212,32 @@ class TreeStore:
 
     def save_views(self, data: dict[str, Any]) -> None:
         atomic_write(self.directory / VIEWS_FILE, json.dumps(data))
+
+    # Turns under way
+
+    def load_pending(self) -> dict[str, tuple[str, str]]:
+        """The message each slot's turn under way remembered: ``{slot: (kind, text)}``."""
+        try:
+            data = json.loads((self.directory / PENDING_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {
+            k: (v[0], v[1])
+            for k, v in data.items()
+            if isinstance(k, str)
+            and isinstance(v, list)
+            and len(v) == 2
+            and all(isinstance(x, str) for x in v)
+        }
+
+    def save_pending(self, pending: dict[str, tuple[str, str]]) -> None:
+        path = self.directory / PENDING_FILE
+        if not pending:
+            path.unlink(missing_ok=True)
+            return
+        atomic_write(path, json.dumps({k: list(v) for k, v in pending.items()}))
 
     # Imports
 

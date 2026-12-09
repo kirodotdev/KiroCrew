@@ -19151,6 +19151,7 @@
         "import_failed": "チャットをインポートできませんでした",
         "import_confirm_title": "このチャットを Evermind にインポートしますか？",
         "import_confirm_body": "Evermind は「{{title}}」のメッセージを、出どころを示す 1 行の後に記憶します。インポート後に記憶したメッセージ: {{number}}。",
+        "import_confirm_cost": "要約にはバックグラウンドでおよそ {{number}} 回のモデル呼び出しがかかります（同時に数回ずつ）。",
         "import_confirm": "インポート",
         "import_duplicate": "このチャットはすでに Evermind の記憶にあります。",
         "danger_title": "危険な操作",

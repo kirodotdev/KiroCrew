@@ -19619,6 +19619,7 @@
         "import_failed": "चैट आयात नहीं हो सकी",
         "import_confirm_title": "इस चैट को Evermind में आयात करें?",
         "import_confirm_body": "Evermind “{{title}}” के संदेश याद रखेगा, एक पंक्ति के बाद जो बताती है कि वे कहाँ से आए। आयात के बाद याद किए गए संदेश: {{number}}।",
+        "import_confirm_cost": "सारांश बनाने में पृष्ठभूमि में लगभग {{number}} मॉडल कॉल लगेंगी, एक बार में कुछ।",
         "import_confirm": "आयात करें",
         "import_duplicate": "यह चैट पहले से Evermind की स्मृति में है।",
         "danger_title": "जोखिम वाला क्षेत्र",

@@ -73,8 +73,10 @@ beforeEach(() => {
   api.evermindBrowse.mockImplementation((id: number, n: number, at?: number) => {
     if (id === 1 && n === 4) return Promise.resolve({ text: '1+2|First half\n3+2|Second half' })
     if (id === 1 && n === 2) return Promise.resolve({ text: '1+1|Hello there\n2+1|General Kenobi' })
-    if (id === 1 && n === 1 && !at) return Promise.resolve({ text: 'Hello there, the opening line (zoom with at=200)' })
-    if (id === 1 && n === 1 && at === 200) return Promise.resolve({ text: 'and the rest of it' })
+    if (id === 1 && n === 1 && !at) return Promise.resolve({ text: 'Hello there, the opening line', next_at: 200 })
+    if (id === 1 && n === 1 && at === 200) return Promise.resolve({ text: 'and the rest of it', next_at: null })
+    // A message that only quotes a pager line has no next page.
+    if (id === 5 && n === 1) return Promise.resolve({ text: 'it said [9 more characters: zoom with at=999]', next_at: null })
     return Promise.resolve({ text: '' })
   })
 })
@@ -121,6 +123,12 @@ describe('Settings > Evermind', () => {
     expect(await within(message).findByText('and the rest of it')).toBeTruthy()
     expect(api.evermindBrowse).toHaveBeenCalledWith(1, 1, 200)
 
+    // A message that quotes "zoom with at=N" gets no Load more: the offset is a field.
+    fireEvent.click(within(screen.getByTestId('evermind-line-5+1')).getByRole('button', { name: 'Zoom into 5+1' }))
+    const quoted = await screen.findByTestId('evermind-message-5')
+    expect(await within(quoted).findByText(/zoom with at=999/)).toBeTruthy()
+    expect(within(quoted).queryByRole('button', { name: 'Load more' })).toBeNull()
+
     // Closing a line hides its children again.
     const top = within(screen.getByTestId('evermind-line-1+4')).getByRole('button', { name: 'Close 1+4' })
     expect(top).toHaveAttribute('aria-expanded', 'true')
@@ -163,7 +171,7 @@ describe('Settings > Evermind', () => {
 
   it('Import a chat says how many lines it adds before it writes, then posts the same file', async () => {
     api.evermind.mockResolvedValue({ ...INFO, enabled: true })
-    const plan = { title: 'Old chat', messages: 21, adds: 22, skipped_empty: 0, first: '2026-12-09T02:38:44+00:00', last: '2026-12-09T04:20:55+00:00' }
+    const plan = { title: 'Old chat', messages: 21, adds: 22, skipped_empty: 0, summary_calls: 17, first: '2026-12-09T02:38:44+00:00', last: '2026-12-09T04:20:55+00:00' }
     api.importToEvermind.mockImplementation((_f: File, dry: boolean) => Promise.resolve(dry ? { ...plan, duplicate: false } : plan))
     picked.file = new File([new Uint8Array([0x1f, 0x8b])], 'chat.kcsession.json.gz')
     renderPanel()
@@ -173,6 +181,7 @@ describe('Settings > Evermind', () => {
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('Old chat')
     expect(dialog).toHaveTextContent('goes up to 1,256')
+    expect(within(dialog).getByTestId('evermind-import-cost')).toHaveTextContent('about 17 model calls')
     expect(api.importToEvermind).toHaveBeenCalledTimes(1)
     expect(api.importToEvermind).toHaveBeenLastCalledWith(picked.file, true)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }))

@@ -284,7 +284,9 @@ def test_a_turn_view_over_budget_keeps_its_newest_lines(tmp_path):
     [
         (None, 200_000),  # unknown: a 200K window is assumed
         (0, 200_000),
-        (100_000, 128_000),  # the floor
+        (100_000, 100_000),  # a known small window gets its share, no floor
+        (32_000, 32_000),  # a 32K-token model: the view is a quarter of it
+        (1_000, 2_048),  # never below four lines
         (200_000, 200_000),
         (400_000, 400_000),
         (1_000_000, 1_000_000),

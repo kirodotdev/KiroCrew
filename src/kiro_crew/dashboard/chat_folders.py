@@ -416,6 +416,17 @@ async def api_chat_slot_pin(request: web.Request) -> web.Response:
         # Do not use Python truthiness for API booleans: JSON strings such as
         # "false" are non-empty and therefore truthy.  The sibling metadata
         # fields validate their types before mutating; pin must do the same.
+        if new_pinned is False:
+            from kiro_crew.evermind.slot import is_evermind_turn  # a leaf; reads no tree
+
+            if is_evermind_turn(state, slot):
+                return web.json_response(
+                    {
+                        "error": "Evermind stays pinned while it is on.",
+                        "code": "evermind_protected",
+                    },
+                    status=409,
+                )
         if not isinstance(new_pinned, bool):
             return web.json_response(
                 {"error": "pinned must be a boolean", "code": "pinned_not_bool"}, status=400

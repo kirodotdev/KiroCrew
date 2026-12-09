@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from kiro_crew.evermind.constants import KIND_AGENT, KIND_EVENT, KIND_USER
+from kiro_crew.evermind.constants import KIND_AGENT, KIND_EVENT, KIND_USER, NODE_BYTES
 
 #: Caps on one import. Over any of them the file is refused, never cut.
 #: shortcut: fixed caps sized for a long chat; make them settings if a real
@@ -51,6 +51,10 @@ class ImportPlan:
     digest: str
     records: list[tuple[str, str, str]] = field(default_factory=list)
     skipped_empty: int = 0
+    #: Rows an earlier import already added (a later export of the same chat).
+    skipped_duplicate: int = 0
+    #: The identity of each row that lands, kept so a later import skips it.
+    row_ids: list[str] = field(default_factory=list)
     first: str = ""
     last: str = ""
 
@@ -65,6 +69,8 @@ class ImportPlan:
             "messages": self.messages,
             "adds": len(self.records),
             "skipped_empty": self.skipped_empty,
+            "skipped_duplicate": self.skipped_duplicate,
+            "summary_calls": estimate_summary_calls([text for _, text, _ in self.records]),
             "first": self.first,
             "last": self.last,
         }
@@ -109,6 +115,44 @@ def digest(rows: list[dict[str, Any]]) -> str:
     return hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def row_ids(rows: list[dict[str, Any]]) -> list[str]:
+    """Each row's identity (its role, text and time), to skip it in a later import."""
+    return [
+        hashlib.sha256(
+            json.dumps([r.get("role"), r.get("content"), r.get("ts")], ensure_ascii=False).encode(
+                "utf-8", "surrogatepass"
+            )
+        ).hexdigest()
+        for r in rows
+    ]
+
+
+def estimate_summary_calls(texts: list[str]) -> int:
+    """About how many summary calls the records *texts* cost, with each summary
+    taken at its longest (``NODE_BYTES``): a record over a line is one call, and
+    so is each merge of two lines that do not fit one. Tries a too-long reply
+    asks again are not counted; neither are merges with the lines already in
+    the tree."""
+    calls = 0
+    level: list[int] = []
+    for text in texts:
+        size = len(f"{KIND_USER}: {text}".encode("utf-8", "surrogatepass"))
+        if size > NODE_BYTES:
+            calls += 1
+            size = NODE_BYTES
+        level.append(size)
+    while len(level) > 1:
+        up: list[int] = []
+        for a, b in zip(level[0::2], level[1::2], strict=False):
+            size = a + b + 1
+            if size > NODE_BYTES:
+                calls += 1
+                size = NODE_BYTES
+            up.append(size)
+        level = up
+    return calls
+
+
 def _iso(ts: Any) -> str:
     """*ts* as the tree stores dates, or "" when it is not an ISO time."""
     if not isinstance(ts, str) or not ts:
@@ -128,18 +172,32 @@ def _flat_title(title: str) -> str:
     return text[:_TITLE_CHARS] or "Untitled"
 
 
-def plan(title: str, rows: list[dict[str, Any]], raw_digest: str) -> ImportPlan:
+def plan(
+    title: str,
+    rows: list[dict[str, Any]],
+    raw_digest: str,
+    ids: list[str] | None = None,
+    seen: set[str] | frozenset[str] = frozenset(),
+) -> ImportPlan:
     """The records an import of *rows* adds. *rows* are the read, redacted rows,
-    each ``{role, content, ts}`` with ``role`` ``user`` or ``assistant``."""
+    each ``{role, content, ts}`` with ``role`` ``user`` or ``assistant``; *ids*
+    their identities (:func:`row_ids`, of the rows as read), and *seen* the ones
+    an earlier import added, which are skipped."""
     out = ImportPlan(title=_flat_title(title), digest=raw_digest)
     body: list[tuple[str, str, str]] = []
-    for row in rows:
+    for n, row in enumerate(rows):
+        row_id = ids[n] if ids is not None else ""
+        if row_id and row_id in seen:
+            out.skipped_duplicate += 1
+            continue
         kind = _KIND_FOR_ROLE.get(str(row.get("role")))
         text = str(row.get("content") or "")
         if kind is None or not text.strip():
             out.skipped_empty += 1
             continue
         body.append((kind, text, _iso(row.get("ts"))))
+        if row_id:
+            out.row_ids.append(row_id)
     if not body:
         return out
     dates = [d for _, _, d in body if d]
@@ -153,22 +211,48 @@ def plan(title: str, rows: list[dict[str, Any]], raw_digest: str) -> ImportPlan:
     return out
 
 
-def apply(tree: Any, p: ImportPlan, now: str) -> int:
-    """Append *p* to *tree* (on the tree's worker). Returns the first new index.
-
-    Refuses a chat already imported. Never call with an empty plan."""
-    done = tree.store.load_imports()
-    if any(r.get("digest") == p.digest for r in done):
-        raise ImportRefused(
-            "this chat is already in Evermind's memory", "evermind_import_duplicate"
-        )
-    first = tree.count
-    for kind, text, date in p.records:
-        tree.append(kind, text, date or None)
-    done.append({"digest": p.digest, "title": p.title, "messages": p.messages, "at": now})
-    tree.store.save_imports(done)
-    return first
+def seen_rows(tree: Any) -> set[str]:
+    """The rows earlier imports added (on the tree's worker)."""
+    return {r for rec in tree.store.load_imports() for r in rec.get("rows") or ()}
 
 
 def already_imported(tree: Any, raw_digest: str) -> bool:
     return any(r.get("digest") == raw_digest for r in tree.store.load_imports())
+
+
+def plan_on(
+    tree: Any, title: str, rows: list[dict[str, Any]], raw_digest: str, ids: list[str]
+) -> ImportPlan:
+    """:func:`plan` against what *tree* already holds (on the tree's worker).
+
+    Raises :class:`ImportRefused` for a chat already imported, whole or with
+    no row an earlier import did not add, and for one with no text."""
+    if already_imported(tree, raw_digest):
+        raise ImportRefused(
+            "this chat is already in Evermind's memory", "evermind_import_duplicate"
+        )
+    p = plan(title, rows, raw_digest, ids, seen_rows(tree))
+    if not p.records:
+        if p.skipped_duplicate:
+            raise ImportRefused(
+                "every message of this chat is already in Evermind's memory",
+                "evermind_import_duplicate",
+            )
+        raise ImportRefused("the file holds no message with text", "evermind_import_empty")
+    return p
+
+
+def apply(tree: Any, p: ImportPlan, now: str) -> int:
+    """Append *p* to *tree* (on the tree's worker). Returns the first new index.
+
+    Never call with an empty plan; plan it on the same worker call
+    (:func:`plan_on`), so no other import lands between the two."""
+    done = tree.store.load_imports()
+    first = tree.count
+    for kind, text, date in p.records:
+        tree.append(kind, text, date or None)
+    done.append(
+        {"digest": p.digest, "title": p.title, "messages": p.messages, "at": now, "rows": p.row_ids}
+    )
+    tree.store.save_imports(done)
+    return first

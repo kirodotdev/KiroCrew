@@ -18,6 +18,7 @@ from typing import Any
 from kiro_crew.evermind.constants import (
     MAX_PARALLEL_SUMMARIES,
     NODE_BYTES,
+    SUMMARY_FAILURES,
     SUMMARY_RETRY_SECS,
     SUMMARY_TRIES,
 )
@@ -51,6 +52,8 @@ class Summarizer:
         self._tasks: set[asyncio.Task[None]] = set()
         self._retry: asyncio.TimerHandle | None = None
         self._closed = False
+        #: Failed calls so far, by job: ``(generation, lv, i)``.
+        self._failures: dict[tuple[int, int, int], int] = {}
 
     def kick(self) -> None:
         """Start the jobs the tree has, up to the limit. Call on the gateway loop."""
@@ -71,7 +74,7 @@ class Summarizer:
             return
         for job in jobs:
             if self._closed:
-                await self.tree.release(job.lv, job.i)
+                await self.tree.release(job.lv, job.i, job.gen)
                 continue
             self._spawn(self._run(job))
 
@@ -89,17 +92,35 @@ class Summarizer:
         await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
     async def _run(self, job: Job) -> None:
+        key = (job.gen, job.lv, job.i)
         try:
             line = await self._write(job)
-            await self.tree.finish(job.lv, job.i, line)
+            await self.tree.finish(job.lv, job.i, line, job.gen)
         except asyncio.CancelledError:
-            await asyncio.shield(self.tree.release(job.lv, job.i))
+            await asyncio.shield(self.tree.release(job.lv, job.i, job.gen))
             raise
         except Exception as exc:  # noqa: BLE001 -- any failure waits and retries
+            failed = self._failures.get(key, 0) + 1
+            if failed >= SUMMARY_FAILURES:
+                # A source the model never takes (too large for its window, say)
+                # is stored clipped, so it stops costing a call a minute.
+                self._failures.pop(key, None)
+                logger.warning(
+                    "evermind: summary %d/%d failed %d times; storing its source clipped: %s",
+                    job.lv,
+                    job.i,
+                    failed,
+                    exc,
+                )
+                await self.tree.finish(job.lv, job.i, "", job.gen)
+                self.kick()
+                return
+            self._failures[key] = failed
             logger.warning("evermind: summary %d/%d failed, retrying later: %s", job.lv, job.i, exc)
-            await self.tree.release(job.lv, job.i)
+            await self.tree.release(job.lv, job.i, job.gen)
             self._arm_retry()
             return
+        self._failures.pop(key, None)
         self.kick()
 
     async def _write(self, job: Job) -> str:

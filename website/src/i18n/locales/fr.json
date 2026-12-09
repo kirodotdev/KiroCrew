@@ -20087,6 +20087,7 @@
         "import_failed": "Impossible d’importer la discussion",
         "import_confirm_title": "Importer cette discussion dans Evermind ?",
         "import_confirm_body": "Evermind retiendra les messages de « {{title}} », après une ligne qui indique leur provenance. Messages retenus ensuite : {{number}}.",
+        "import_confirm_cost": "Les résumés coûtent environ {{number}} appels au modèle en arrière-plan, quelques-uns à la fois.",
         "import_confirm": "Importer",
         "import_duplicate": "Cette discussion est déjà dans la mémoire d’Evermind.",
         "danger_title": "Zone de danger",

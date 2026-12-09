@@ -19151,6 +19151,7 @@
         "import_failed": "无法导入对话",
         "import_confirm_title": "将此对话导入 Evermind?",
         "import_confirm_body": "Evermind 会在一行标明来源的说明之后记住“{{title}}”的消息。导入后已记住的消息：{{number}}。",
+        "import_confirm_cost": "摘要会在后台调用模型约 {{number}} 次，每次几个。",
         "import_confirm": "导入",
         "import_duplicate": "此对话已在 Evermind 的记忆中。",
         "danger_title": "危险区域",

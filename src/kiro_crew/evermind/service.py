@@ -59,6 +59,9 @@ class EvermindService:
         # keeps it for the recovery that continues it; the next turn the person
         # starts, or a slash command, replaces or drops it.
         self.pending: dict[str, tuple[str, str]] = {}
+        self._pending_loaded = False
+        # Slots whose turn under way is a slash command: it writes nothing.
+        self.slash: set[str] = set()
         # Slots whose turn landed and so owe a conversation discard at its end.
         self.landed: set[str] = set()
         self._writes: set[asyncio.Task[None]] = set()
@@ -85,6 +88,46 @@ class EvermindService:
         """Wait for the tree writes scheduled so far (tests and shutdown)."""
         while self._writes:
             await asyncio.gather(*list(self._writes), return_exceptions=True)
+
+    async def load_pending(self) -> None:
+        """Read the remembered messages kept by the previous gateway, once."""
+        if self._pending_loaded:
+            return
+        self._pending_loaded = True
+        kept = await self.worker.run(lambda t: t.store.load_pending())
+        for key, rec in kept.items():
+            self.pending.setdefault(key, rec)
+
+    def remember(self, slot_key: str, rec: tuple[str, str] | None) -> None:
+        """Set (or, with None, drop) the message *slot_key*'s turn remembered,
+        and keep the set on disk in the background."""
+        if rec is None:
+            if self.pending.pop(slot_key, None) is None:
+                return
+        else:
+            self.pending[slot_key] = rec
+        snapshot = dict(self.pending)
+        self._schedule(lambda t: t.store.save_pending(snapshot), "keep the turn's message")
+
+    def _schedule(self, fn: Any, what: str) -> None:
+        async def run() -> None:
+            try:
+                await self.worker.run(fn)
+            except Exception:  # noqa: BLE001 -- memory must never break the turn
+                logger.warning("evermind: could not %s", what, exc_info=True)
+
+        task = asyncio.get_running_loop().create_task(run())
+        self._writes.add(task)
+        task.add_done_callback(self._writes.discard)
+
+    async def write_now(self, records: list[tuple[str, str]]) -> None:
+        """Append *records* before going on (so the view read next holds them)."""
+        try:
+            await self.worker.run(lambda t: [t.append(kind, text) for kind, text in records])
+        except Exception:  # noqa: BLE001 -- memory must never break the turn
+            logger.warning("evermind: could not record a stopped turn", exc_info=True)
+            return
+        self.summarizer.kick()
 
     def write(self, records: list[tuple[str, str]]) -> None:
         """Append *records* to the tree in the background, then summarize."""
@@ -172,8 +215,21 @@ async def turn_prefix(
     and an incognito or temporary one leaves none. The view is sized to the
     model's context window, *window_tokens* (``tree.view_high_for``)."""
     service = service_for(state)
-    if not slot.is_restricted and not synthetic:
-        service.pending[slot.key] = (message_kind(text), text)
+    await service.load_pending()
+    service.slash.discard(slot.key)
+    stopped = service.pending.get(slot.key)
+    if slot.is_restricted:
+        # A private turn is never written. A message remembered before it (a
+        # stopped turn, not private) is kept as it stands, never paired with
+        # this turn's reply.
+        if stopped is not None:
+            await service.write_now([stopped])
+        service.remember(slot.key, None)
+    elif not synthetic:
+        if stopped is not None:
+            # A turn the person stopped is kept, not replaced by the next one.
+            await service.write_now([stopped])
+        service.remember(slot.key, (message_kind(text), text))
     if slot.blocks_reads:
         return ""
     high = view_high_for(window_tokens)
@@ -192,14 +248,23 @@ def turn_landed(state: Any, slot: Any, reply_mids: list[str]) -> None:
     try:
         service = service_for(state)
         service.landed.add(slot.key)
-        pending = service.pending.pop(slot.key, None)
-        if pending is None:
+        if slot.key in service.slash:
+            # A slash command's output is not the chat's words.
+            service.slash.discard(slot.key)
             return
-        records = [pending]
+        if slot.is_restricted:
+            service.remember(slot.key, None)
+            return
+        pending = service.pending.get(slot.key)
+        service.remember(slot.key, None)
+        records = [pending] if pending is not None else []
         reply = _reply_text(slot, reply_mids)
         if reply:
+            # A synthetic turn after a landed one (a sub-agent synthesis, say)
+            # has no message of its own; its reply is still kept.
             records.append((KIND_AGENT, reply))
-        service.write(records)
+        if records:
+            service.write(records)
     except Exception:  # noqa: BLE001 -- memory must never break the turn
         logger.warning("evermind: could not record the turn", exc_info=True)
 
@@ -216,6 +281,18 @@ def _reply_text(slot: Any, reply_mids: list[str]) -> str:
         if row_mid(row) in mids and is_member_message(row)
     ]
     return "\n\n".join(p for p in parts if p)
+
+
+def slash_command(state: Any, slot: Any) -> None:
+    """A slash command runs in the Evermind session: a remembered message (a
+    stopped turn's, which the command does not continue) is written as it stands,
+    and the command's output is not written to the tree."""
+    service = service_for(state)
+    stopped = service.pending.get(slot.key)
+    if stopped is not None and not slot.is_restricted:
+        service.write([stopped])
+    service.remember(slot.key, None)
+    service.slash.add(slot.key)
 
 
 async def close(state: Any) -> None:

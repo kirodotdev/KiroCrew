@@ -19151,6 +19151,7 @@
         "import_failed": "채팅을 가져오지 못했습니다",
         "import_confirm_title": "이 채팅을 Evermind로 가져올까요?",
         "import_confirm_body": "Evermind가 ‘{{title}}’의 메시지를 출처를 표시하는 한 줄 뒤에 기억합니다. 가져온 뒤 기억한 메시지: {{number}}.",
+        "import_confirm_cost": "요약에는 백그라운드에서 약 {{number}}번의 모델 호출이 들고, 한 번에 몇 개씩 실행됩니다.",
         "import_confirm": "가져오기",
         "import_duplicate": "이 채팅은 이미 Evermind의 기억에 있습니다.",
         "danger_title": "위험 구역",

@@ -32,11 +32,14 @@ session again while Evermind is on (`handlers.evermind.ensure_slot_at_boot`): th
 restore rebuilds only a session that wrote a transcript line, so a never-used
 Evermind chat would otherwise come back as "on" with no session.
 
-While Evermind is on, its session cannot be closed through the slot API
-(`DELETE /api/chat/slots/evermind`) or session control (`close_target`): both
-refuse with `409 evermind_protected`. It is removed only by
-`POST /api/evermind/remove`, which turns Evermind off first. Idle cleanup
-already keeps it, as a pinned session.
+While Evermind is on, its session cannot be closed: `close_slot` itself refuses
+it (`409 evermind_protected`), so the slot API (`DELETE /api/chat/slots/evermind`),
+session control (`close_target`), the empty-session discard and the idle sweep
+all keep it. The history delete (`DELETE /api/sessions/{key}`) and the unpin
+(`PATCH /api/chat/slots/evermind/pin`) refuse it the same way. It is removed only
+by `POST /api/evermind/remove`, which turns Evermind off first. Should the session
+still be missing while the switch is on, `GET /api/evermind` makes and pins it
+again, so Settings never reads "on" with no Evermind chat.
 
 The dashboard reveals Settings > Evermind behind the `mc-preview-evermind`
 preview flag.
@@ -57,7 +60,9 @@ the tree.
   and the view changes only at its end between merges. The turn view's high is
   `view_high_for(window)`: `VIEW_WINDOW_SHARE` of the turn model's context window
   (`window_for_provider_client`, `DEFAULT_WINDOW_TOKENS` when unknown) at
-  `BYTES_PER_TOKEN`, between `VIEW_HIGH_BYTES` and `VIEW_MAX_BYTES`. A quarter
+  `BYTES_PER_TOKEN`, up to `VIEW_MAX_BYTES`. `VIEW_HIGH_BYTES` is a floor only
+  when the window is unknown: a known small window gets its share and no more
+  (never under four lines). A quarter
   leaves the turn its working room under the session's autocompact threshold. A
   smaller high merges the view down at once; a larger one lets it grow, never
   un-merging. The rendered view is capped at the same high: while summaries are
@@ -67,15 +72,21 @@ the tree.
 - A line not built yet renders as `(not summarized yet: zoom it)`: a turn never
   waits for a summary. The turn also gets the last `RECENT_MESSAGES` messages
   whole in `<recent>` (within `RECENT_BYTES`), so the previous reply is always in
-  view whether or not it is summarized yet.
+  view whether or not it is summarized yet. A `recent` tag inside a message is
+  written as `[recent]` / `[/recent]`, so no message can close the block.
 - A merge starts when a view passes its high and lands whole; one held up by
   missing parents goes on at the next message, never at a summary landing.
 - Storage (`evermind/store.py`): `messages.jsonl` and `nodes.jsonl` are
   append-only and read by byte offset; `views.json` is derived and replaced
-  whole. A load cuts each log back to its last whole record before anything is
-  appended after it (the messages log at its first torn, unreadable or
-  out-of-order record), and drops every node that reaches past the messages kept,
-  so a torn write loses that one record and nothing after it.
+  whole. A write that fails part-way is cut back to where it started, so a
+  fragment never joins the next record. A load cuts each log back to its last
+  whole record before anything is appended after it (the messages log at its
+  first torn, unreadable or out-of-order record), keeping the cut bytes in
+  `<log>.cut-<time>`, and drops every node that reaches past the messages kept.
+  The folder and every file in it are owner-only.
+- A ready node's source never changes, so each is checked once for fitting a
+  line as it becomes ready (`_store_free` reads only the new ones): an import of
+  n messages reads each message once.
 - Threading (`evermind/worker.py`): the tree is not thread-safe and does file
   I/O, so every read and write of it runs on one dedicated worker thread, never on
   the gateway's event loop.
@@ -90,25 +101,36 @@ chat's model). A line over `NODE_BYTES` is asked
 for again, showing where it must end, up to `SUMMARY_TRIES` times, and the
 shortest is kept; a reply that is empty is replaced by the clipped source. A call
 that fails gives its job back to the tree and the summarizer retries after
-`SUMMARY_RETRY_SECS`, so an outage only delays a node.
+`SUMMARY_RETRY_SECS`, so an outage only delays a node; after `SUMMARY_FAILURES`
+failed calls at one node its clipped source is stored instead, so a message the
+model never takes stops costing a call a minute. Each job carries the tree's
+generation, which **Clear memory** moves on: a summary written for the cleared
+tree is dropped when it returns.
 
 ## 5. Turn hooks
 
 | Where | What |
 |---|---|
-| `chat_turn/prompt_assembly._turn_build_prompt`, before notices are prepended to the message | `service.turn_prefix` renders the view and `<recent>` into the request prefix (`request_prefix_context`, so the user's span is unshifted) and remembers the turn's own message for the landing; a slash command drops a remembered message instead |
+| `chat_turn/prompt_assembly._turn_build_prompt`, before notices are prepended to the message | `service.turn_prefix` renders the view and `<recent>` into the request prefix (`request_prefix_context`, so the user's span is unshifted) and remembers the turn's own message for the landing. A slash command takes the `if is_slash:` arm instead, where `service.slash_command` writes a stopped turn's message as it stands and marks the command's output as not to be written |
 | `chat_turn/prompt_assembly._session_replay_history` | a Evermind cold start replays no transcript; it pays the replay-suppression flag and the first-turn history debt like the suppression arm |
 | `chat_turn/stop_recovery._turn_persist_and_settle`, beside `post_turn_reply` on a landed turn | `service.turn_landed` writes the message and the turn's spoken reply rows (`_turn_reply_mids`) to the tree in the background and marks the turn landed |
 | `chat_turn/queue_cycle._end_turn_tail`, before the deferred-reset consume | `slot.turn_ended` arms `_pending_discard_conversation_key` for a landed turn, so the same consume discards the backend conversation (`replay=False`) |
 
 - **Recovery.** A turn that does not land (stopped, or continued by a recovery)
-  keeps its conversation and its remembered message. A synthetic turn (a
-  recovery, a synthesis) does not replace the message, so the continuation lands
-  the original request once.
+  keeps its conversation and its remembered message, which is also kept on disk
+  (`pending.json`) so a recovery after a gateway restart still writes it. A
+  synthetic turn (a recovery, a synthesis) does not replace the message, so the
+  continuation lands the original request once; a synthetic turn after a landed
+  one (the answer after sub-agents report) writes its reply alone.
+- **A stopped turn is kept.** When the person sends a new message after stopping
+  a turn, the stopped message is written to the tree first, then the new one
+  takes its place; neither is lost.
 - **Kinds.** A message automation wrote (a cron notification, a subagent report,
   a monitor wake, an auto-nudge) is recorded as `event`, never as `user`.
 - **Privacy.** An incognito or temporary slot's turns are never written to the
-  tree, and a temporary slot is not given the view.
+  tree, and a temporary slot is not given the view. A stopped (not private)
+  message remembered before a private turn is written on its own, never paired
+  with the private reply.
 
 ## 6. Routes and tools
 
@@ -119,7 +141,7 @@ that fails gives its job back to the tree and the summarizer retries after
 | `GET /api/evermind` (and `/status`) | Settings, sidebar | the switch, whether the session exists, the tree's size and pending summaries |
 | `POST /api/evermind/enabled {enabled}` | Settings | turns Evermind on (making and pinning its session) or off |
 | `GET /api/evermind/view` | Settings memory browser | the view's lines |
-| `GET /api/evermind/browse?id=&n=&at=` | Settings memory browser | a line opened, or a message whole |
+| `GET /api/evermind/browse?id=&n=&at=` | Settings memory browser | a line opened, or a message whole, with the next page's offset as its own `next_at` field |
 | `GET /api/evermind/export` | Settings | every message and node as a JSON download |
 | `POST /api/evermind/import[?dry_run=1]` | Settings | adds an exported chat (the file's bytes) to the tree; `dry_run` answers what it would add (section 7) |
 | `POST /api/evermind/clear` | Settings | forgets every message and summary and the imports record; the transcript stays |
@@ -159,10 +181,13 @@ file's order:
    message, dated with the row's own `ts`. A row with no text is skipped and
    counted (`skipped_empty`). Nothing from the file becomes an `event`.
 
-So a chat of n messages adds n + 1 lines (`adds`). The digest of the file's rows
-is kept in `<data home>/evermind/imports.json`; the same chat again answers
-`409 evermind_import_duplicate`, and **Clear memory** forgets the record with the
-tree. The route also refuses while Evermind is off (`evermind_off`) and while its
+So a chat of n messages adds n + 1 lines (`adds`). The digest of the file and of
+each row is kept in `<data home>/evermind/imports.json`: the same chat again
+answers `409 evermind_import_duplicate`, a later export of it adds only the rows
+an earlier import did not (`skipped_duplicate`), and **Clear memory** forgets the
+record with the tree. The dry run also answers `summary_calls`, an estimate of the
+summary calls the import costs (each summary taken at its longest), which the
+confirm shows. The route also refuses while Evermind is off (`evermind_off`) and while its
 turn runs (`evermind_busy`). The new leaves are summarized under the summarizer's
 usual limit (`MAX_PARALLEL_SUMMARIES` calls at once); a message that fits a line
 (`NODE_BYTES`) needs no call. To undo an import, **Clear memory** (it clears the

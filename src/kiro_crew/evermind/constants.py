@@ -44,6 +44,10 @@ MAX_PARALLEL_SUMMARIES = 4
 #: kept.
 SUMMARY_TRIES = 5
 
+#: Failed calls at one summary before its source is stored clipped instead (a
+#: message the model never takes would otherwise cost a call a minute for good).
+SUMMARY_FAILURES = 5
+
 #: Seconds before a summary whose call failed (backend down, signed out) is
 #: asked again. The tree only waits on it; nothing is lost.
 SUMMARY_RETRY_SECS = 60.0
@@ -57,6 +61,9 @@ EVERMIND_DIR_NAME = "evermind"
 MESSAGES_FILE = "messages.jsonl"
 NODES_FILE = "nodes.jsonl"
 VIEWS_FILE = "views.json"
+#: The message of each turn under way, so a turn cut by a restart is still
+#: written by the recovery that continues it.
+PENDING_FILE = "pending.json"
 #: The digests of the chats imported into the tree, so one is not added twice.
 IMPORTS_FILE = "imports.json"
 

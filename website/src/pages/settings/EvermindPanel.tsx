@@ -85,10 +85,16 @@ export function EvermindPanel() {
       const before = info.data?.messages ?? 0
       const ok = await confirm({
         title: i18nT('pages.settings.evermindPanel.import_confirm_title'),
-        body: i18nT('pages.settings.evermindPanel.import_confirm_body', {
-          title: plan.title,
-          number: fmtNumber(before + plan.adds),
-        }),
+        body: (
+          <div className="flex flex-col gap-2">
+            <p className="m-0">
+              {i18nT('pages.settings.evermindPanel.import_confirm_body', { title: plan.title, number: fmtNumber(before + plan.adds) })}
+            </p>
+            <p className="m-0" data-testid="evermind-import-cost">
+              {i18nT('pages.settings.evermindPanel.import_confirm_cost', { number: fmtNumber(plan.summary_calls ?? 0) })}
+            </p>
+          </div>
+        ),
         confirmLabel: i18nT('pages.settings.evermindPanel.import_confirm'),
       })
       return ok ? api.importToEvermind(file, false) : null

@@ -81,6 +81,17 @@ async def api_session_delete(request: web.Request) -> web.Response:
             return _app_not_found(
                 request_app, "session_delete", f"session={key}", "app does not own the live slot"
             )
+        if delete_claim.slot is not None:
+            from kiro_crew.evermind.slot import is_evermind_turn  # a leaf; reads no tree
+
+            if is_evermind_turn(state, delete_claim.slot):
+                return web.json_response(
+                    {
+                        "error": "Evermind cannot be closed; turn it off or remove it in Settings.",
+                        "code": "evermind_protected",
+                    },
+                    status=409,
+                )
         return await _delete_claimed_session(state, key, delete_claim, request_app)
 
 

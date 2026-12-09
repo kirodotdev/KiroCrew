@@ -158,6 +158,10 @@ export interface EvermindImportPlan {
   messages: number
   adds: number
   skipped_empty: number
+  /** Rows an earlier import already added, left out. */
+  skipped_duplicate?: number
+  /** About how many summary calls the import costs (each summary at its longest). */
+  summary_calls?: number
   first: string
   last: string
   /** Dry run only: the same chat is already in the memory. */
@@ -474,7 +478,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch, s
     /** Zoom into one memory line: n=1 is the whole message (paged from `at`),
      *  otherwise the two lines under `id+n`, as `id+n|text` lines. */
     evermindBrowse: (id: number, n: number, at?: number) =>
-      get(`/api/evermind/browse?id=${id}&n=${n}${at ? `&at=${at}` : ''}`).then(j) as Promise<{ text: string }>,
+      get(`/api/evermind/browse?id=${id}&n=${n}${at ? `&at=${at}` : ''}`).then(j) as Promise<{ text: string; next_at?: number | null }>,
     /** The memory tree as a JSON file: the body and the server's filename. */
     evermindExport: async (): Promise<{ blob: Blob; filename: string | null }> => {
       const r = await get('/api/evermind/export')

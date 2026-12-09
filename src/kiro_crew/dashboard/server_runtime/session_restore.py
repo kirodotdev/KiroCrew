@@ -73,7 +73,10 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
                 # never wrote a line for the restore above to find.
                 from kiro_crew.dashboard.handlers.evermind import ensure_slot_at_boot
 
-                await ensure_slot_at_boot(state)
+                try:
+                    await ensure_slot_at_boot(state)
+                except Exception:  # noqa: BLE001 -- the rest of the restore must run
+                    logger.warning("Evermind: could not restore its session at boot", exc_info=True)
                 restored = await chat.restore_recent_sessions_async(
                     state,
                     cfg.dashboard.restore_window_minutes if cfg.dashboard.restore_sessions else 0,

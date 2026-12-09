@@ -93,13 +93,21 @@ async def api_evermind_date(request: web.Request) -> web.Response:
     return web.json_response({"text": text})
 
 
-async def _zoom(request: web.Request) -> web.Response:
+def _zoom_args(request: web.Request) -> tuple[int, int, int] | web.Response:
     msg_id, n, at = _int_arg(request, "id"), _int_arg(request, "n", 1), _int_arg(request, "at", 0)
     if msg_id is None or n is None or at is None or at < 0:
         return web.json_response(
             {"error": "id, n and at must be integers", "code": "zoom_args_not_integers"},
             status=400,
         )
+    return msg_id, n, at
+
+
+async def _zoom(request: web.Request) -> web.Response:
+    args = _zoom_args(request)
+    if isinstance(args, web.Response):
+        return args
+    msg_id, n, at = args
     text = await _service(request.app["state"]).worker.run(lambda t: t.zoom(msg_id, n, at))
     return web.json_response({"text": text})
 
@@ -113,6 +121,11 @@ async def api_evermind_get(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     on = await asyncio.to_thread(enabled, state)
+    if on and EVERMIND_SLOT_KEY not in state._slots:
+        # On with no session (any path that lost it): make it again, so the
+        # switch never reads on while Sessions has no Evermind chat.
+        await _ensure_slot(state)
+        state.push_slots_update()
     from kiro_crew.evermind.service import summary_model
 
     body: dict[str, Any] = {
@@ -183,10 +196,20 @@ async def api_evermind_view(request: web.Request) -> web.Response:
 
 
 async def api_evermind_browse(request: web.Request) -> web.Response:
-    """GET /api/evermind/browse?id=&n=&at= — zoom, for the memory browser."""
+    """GET /api/evermind/browse?id=&n=&at= — zoom, for the memory browser.
+
+    ``next_at`` is the next page's offset (null when there is none), so the
+    browser never reads it out of the message's own text."""
     if (denied := await require_owner_dashboard_request(request, "evermind.read")) is not None:
         return denied
-    return await _zoom(request)
+    args = _zoom_args(request)
+    if isinstance(args, web.Response):
+        return args
+    msg_id, n, at = args
+    text, next_at = await _service(request.app["state"]).worker.run(
+        lambda t: t.zoom_page(msg_id, n, at)
+    )
+    return web.json_response({"text": text, "next_at": next_at})
 
 
 async def api_evermind_export(request: web.Request) -> web.Response:
@@ -257,31 +280,42 @@ async def api_evermind_import(request: web.Request) -> web.Response:
         except importer.ImportRefused as exc:
             return refuse(str(exc), exc.code, 413)
         raw_digest = importer.digest(messages)
+        ids = importer.row_ids(messages)
         rows = await asyncio.to_thread(_build_redacted_rows, messages)
     from kiro_crew.security.exfil import redact_exfiltration_urls
     from kiro_crew.security.redaction import redact_credentials
 
     title, _ = redact_exfiltration_urls(bundle["title"] or "Untitled")
     title, _ = redact_credentials(title)
-    plan = importer.plan(title, rows, raw_digest)
-    if not plan.records:
-        return refuse("the file holds no message with text", "evermind_import_empty")
     service = _service(state)
-    duplicate = await service.worker.run(lambda t: importer.already_imported(t, raw_digest))
     if dry_run:
-        return web.json_response({"dry_run": True, "duplicate": duplicate, **plan.summary()})
-    if duplicate:
-        return refuse("this chat is already in Evermind's memory", "evermind_import_duplicate", 409)
+        try:
+            plan = await service.worker.run(
+                lambda t: importer.plan_on(t, title, rows, raw_digest, ids)
+            )
+        except importer.ImportRefused as exc:
+            if exc.code != "evermind_import_duplicate":
+                return refuse(str(exc), exc.code)
+            return web.json_response(
+                {"dry_run": True, "duplicate": True, "title": title, "messages": 0, "adds": 0}
+            )
+        return web.json_response({"dry_run": True, "duplicate": False, **plan.summary()})
     slot = state._slots.get(EVERMIND_SLOT_KEY)
     if slot is not None and (slot.turn_running or slot._turn_admission_reserved):
         return refuse("Evermind is answering; import when its turn ends", "evermind_busy", 409)
     from datetime import datetime, timezone
 
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def plan_and_apply(t: Any) -> tuple[Any, int]:
+        p = importer.plan_on(t, title, rows, raw_digest, ids)
+        return p, importer.apply(t, p, now)
+
     try:
-        first = await service.worker.run(lambda t: importer.apply(t, plan, now))
+        plan, first = await service.worker.run(plan_and_apply)
     except importer.ImportRefused as exc:
-        return refuse(str(exc), exc.code, 409)
+        status = 409 if exc.code == "evermind_import_duplicate" else 400
+        return refuse(str(exc), exc.code, status)
     # The summaries run under the summarizer's own limit (MAX_PARALLEL_SUMMARIES).
     service.summarizer.kick()
     return web.json_response({"ok": True, "first_index": first, **plan.summary()})

@@ -770,6 +770,10 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             outcome="bypass",
             metadata={"command": first_word, "slot": slot.key},
         )
+        if is_evermind_turn(state, slot):
+            from kiro_crew.evermind import service as evermind  # only Evermind loads it
+
+            evermind.slash_command(state, slot)
     elif state.context_builder:
 
         # Length of the message as the user's text stands NOW (after any
@@ -934,25 +938,22 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 turn.message = message
                 _carries_other_text = True
         if is_evermind_turn(state, slot):
+            # The memory view stands in for the conversation's history. (A slash
+            # command takes the ``if is_slash:`` arm above instead.)
+            from kiro_crew.context import window_for_provider_client
             from kiro_crew.evermind import service as evermind  # only Evermind loads it
 
-            if is_slash:
-                evermind.service_for(state).pending.pop(slot.key, None)
-            else:
-                # The memory view stands in for the conversation's history.
-                from kiro_crew.context import window_for_provider_client
-
-                _request_prefix_context = (
-                    await evermind.turn_prefix(
-                        state,
-                        slot,
-                        _evermind_text,
-                        synthetic=_is_synthetic,
-                        window_tokens=window_for_provider_client(client),
-                    )
-                    + _request_prefix_context
+            _request_prefix_context = (
+                await evermind.turn_prefix(
+                    state,
+                    slot,
+                    _evermind_text,
+                    synthetic=_is_synthetic,
+                    window_tokens=window_for_provider_client(client),
                 )
-                turn._request_prefix_context = _request_prefix_context
+                + _request_prefix_context
+            )
+            turn._request_prefix_context = _request_prefix_context
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses

@@ -19619,6 +19619,7 @@
         "import_failed": "চ্যাট আমদানি করা যায়নি",
         "import_confirm_title": "এই চ্যাটটি Evermind-এ আমদানি করবেন?",
         "import_confirm_body": "Evermind “{{title}}”-এর বার্তাগুলো মনে রাখবে, একটি লাইনের পরে যা দেখায় সেগুলো কোথা থেকে এসেছে। আমদানির পরে মনে রাখা বার্তা: {{number}}।",
+        "import_confirm_cost": "সারাংশ তৈরিতে পটভূমিতে প্রায় {{number}}টি মডেল কল লাগবে, একবারে কয়েকটি।",
         "import_confirm": "আমদানি",
         "import_duplicate": "এই চ্যাটটি ইতিমধ্যে Evermind-এর স্মৃতিতে আছে।",
         "danger_title": "ঝুঁকিপূর্ণ এলাকা",

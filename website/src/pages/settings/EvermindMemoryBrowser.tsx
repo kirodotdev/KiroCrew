@@ -14,15 +14,12 @@ import { i18nT } from '../../i18n/t'
  * each turn, oldest first, one row per line (`id+n | text`). A line that
  * summarizes several messages (n > 1) opens to the two lines under it, and so
  * on down to a single message (n = 1), which opens to that message's full text
- * with "Load more" while the server says there is more (`zoom with at=N`).
+ * with "Load more" while the server says there is more (`next_at`).
  *
  * Every zoom is its own query keyed by `id+n` (and the page offset), so a line
  * opened, closed and opened again does not re-fetch inside the stale window,
  * and a clear on this page invalidates them all with the view's key prefix.
  */
-
-/** The next page offset a single message's text announces, if any. */
-const MORE_RE = /zoom with at=(\d+)/
 
 /** `id+n|text` lines (the `browse` reply for n > 1) as view lines. */
 export function parseBrowseLines(text: string): EvermindViewLine[] {
@@ -139,8 +136,8 @@ function MessagePage({ id, at, last, onMore }: { id: number; at: number; last: b
     )
   }
   const text = data?.text ?? ''
-  const more = MORE_RE.exec(text)
-  const next = more ? Number(more[1]) : null
+  // The offset comes from its own field: a message may quote "zoom with at=N".
+  const next = typeof data?.next_at === 'number' ? data.next_at : null
   return (
     <>
       <p className="text-[13px] text-text m-0 whitespace-pre-wrap break-words">{text}</p>

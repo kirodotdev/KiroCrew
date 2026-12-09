@@ -41,11 +41,11 @@ class TreeWorker:
     async def jobs(self, limit: int) -> list[Job]:
         return await self.run(lambda t: t.jobs(limit))
 
-    async def finish(self, lv: int, i: int, line: str) -> None:
-        await self.run(lambda t: t.finish(lv, i, line))
+    async def finish(self, lv: int, i: int, line: str, gen: int | None = None) -> None:
+        await self.run(lambda t: t.finish(lv, i, line, gen))
 
-    async def release(self, lv: int, i: int) -> None:
-        await self.run(lambda t: t.release(lv, i))
+    async def release(self, lv: int, i: int, gen: int | None = None) -> None:
+        await self.run(lambda t: t.release(lv, i, gen))
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)

@@ -19619,6 +19619,7 @@
         "import_failed": "Der Chat konnte nicht importiert werden",
         "import_confirm_title": "Diesen Chat in Evermind importieren?",
         "import_confirm_body": "Evermind merkt sich die Nachrichten von „{{title}}“ nach einer Zeile, die ihre Herkunft angibt. Gemerkte Nachrichten danach: {{number}}.",
+        "import_confirm_cost": "Die Zusammenfassungen kosten im Hintergrund etwa {{number}} Modellaufrufe, wenige gleichzeitig.",
         "import_confirm": "Importieren",
         "import_duplicate": "Dieser Chat ist bereits im Gedächtnis von Evermind.",
         "danger_title": "Gefahrenbereich",

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import heapq
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +63,9 @@ class Job:
     i: int
     source: str
     prompt: str
+    #: The tree's generation the job was made in (:meth:`MemoryTree.clear` moves
+    #: it on), so a summary written for a cleared tree never lands in the new one.
+    gen: int = 0
 
 
 def utf8_len(text: str) -> int:
@@ -106,11 +110,24 @@ def halves(part: Part) -> list[Part]:
 
 def view_high_for(window_tokens: int | None) -> int:
     """A turn view's high, in bytes, for a model with *window_tokens* of
-    context (None: unknown): its share of the window, within the floor and the
-    ceiling."""
-    window = window_tokens if window_tokens and window_tokens > 0 else DEFAULT_WINDOW_TOKENS
-    share = int(window * VIEW_WINDOW_SHARE * BYTES_PER_TOKEN)
-    return max(VIEW_HIGH_BYTES, min(share, VIEW_MAX_BYTES))
+    context (None: unknown): its share of the window, up to the ceiling. The
+    floor (``VIEW_HIGH_BYTES``) holds only when the window is unknown (then
+    ``DEFAULT_WINDOW_TOKENS`` is assumed): a known small window gets its share,
+    never more."""
+    if not window_tokens or window_tokens <= 0:
+        share = int(DEFAULT_WINDOW_TOKENS * VIEW_WINDOW_SHARE * BYTES_PER_TOKEN)
+        return max(VIEW_HIGH_BYTES, min(share, VIEW_MAX_BYTES))
+    share = int(window_tokens * VIEW_WINDOW_SHARE * BYTES_PER_TOKEN)
+    return max(min(share, VIEW_MAX_BYTES), NODE_BYTES * 4)
+
+
+#: An opening or closing ``recent`` tag inside a message's text.
+_RECENT_TAG = re.compile(r"<(\s*/?\s*recent\b[^>]*)>", re.IGNORECASE)
+
+
+def _defang_tag(m: re.Match[str]) -> str:
+    """A ``recent`` tag in a message, as text that cannot close the block."""
+    return "[" + m.group(1) + "]"
 
 
 def roots(count: int) -> list[Part]:
@@ -143,6 +160,11 @@ class MemoryTree:
         }
         self._texts: dict[Part, str] = {}
         self._busy: set[Part] = set()
+        #: Moved on by :meth:`clear`; a job carries the one it was made in.
+        self.generation = 0
+        #: Ready nodes not yet looked at by :meth:`_store_free`. A ready node's
+        #: source never changes, so one that did not fit once never fits.
+        self._fresh: set[Part] = set()
         self.view = View(high)
         self.seen = View(seen_high)
         self._ready: set[Part] = set()
@@ -163,6 +185,7 @@ class MemoryTree:
         self.store.append_message({"i": i, "kind": kind, "text": text, "date": when})
         self._messages.append({"kind": kind, "date": when})
         self._ready.add((0, i))
+        self._fresh.add((0, i))
         self._settle(at_message=True)
         return i
 
@@ -172,6 +195,8 @@ class MemoryTree:
         self._messages, self._nodes, self._texts = [], {}, {}
         self._busy.clear()
         self._ready.clear()
+        self._fresh.clear()
+        self.generation += 1
         self.view = View(self.view.high)
         self.seen = View(self.seen.high)
 
@@ -222,11 +247,16 @@ class MemoryTree:
             if text is None:
                 continue
             self._busy.add(part)
-            out.append(Job(part[0], part[1], text, self._task(part, text, end)))
+            out.append(Job(part[0], part[1], text, self._task(part, text, end), self.generation))
         return out
 
-    def finish(self, lv: int, i: int, line: str) -> None:
-        """Store a summary written for a job (clipped to fit, if it is not)."""
+    def finish(self, lv: int, i: int, line: str, gen: int | None = None) -> None:
+        """Store a summary written for a job (clipped to fit, if it is not).
+
+        A job from before a :meth:`clear` (*gen* older than the tree's) is
+        dropped: its line summarizes messages the tree no longer holds."""
+        if gen is not None and gen != self.generation:
+            return
         part = (lv, i)
         self._busy.discard(part)
         if self.built(part) or span(part)[1] >= self.count:
@@ -234,8 +264,10 @@ class MemoryTree:
         self._store(part, clip(flat(line.strip())) or clip(flat(self.source(part) or "")))
         self._settle()
 
-    def release(self, lv: int, i: int) -> None:
+    def release(self, lv: int, i: int, gen: int | None = None) -> None:
         """A job given up for now: it is offered again by a later :meth:`jobs`."""
+        if gen is not None and gen != self.generation:
+            return
         self._busy.discard((lv, i))
 
     def pending(self) -> int:
@@ -266,21 +298,28 @@ class MemoryTree:
         up = (lv + 1, i >> 1)
         if self.built((lv, i ^ 1)) and not self.built(up):
             self._ready.add(up)
+            self._fresh.add(up)
 
     def _store_free(self) -> bool:
-        """Build every ready node whose source fits; whether any was built."""
+        """Build every newly ready node whose source fits; whether any was built.
+
+        Only nodes made ready since the last call are read (``_fresh``): a ready
+        node's source is fixed, so one that did not fit before still does not,
+        and reading them all again made a long import quadratic."""
         built = False
-        while True:
+        while self._fresh:
+            fresh, self._fresh = self._fresh, set()
             free = [
                 (p, t)
-                for p in sorted(self._ready - self._busy, key=lambda p: (context_end(p), -p[0]))
+                for p in sorted(
+                    fresh & self._ready - self._busy, key=lambda p: (context_end(p), -p[0])
+                )
                 if (t := self.source(p)) is not None and utf8_len(t) <= NODE_BYTES
             ]
-            if not free:
-                return built
             for part, text in free:
                 self._store(part, text)
-            built = True
+                built = True
+        return built
 
     def _rebuild_ready(self) -> None:
         """Ready: every leaf not built, and every unbuilt node whose halves are."""
@@ -289,6 +328,7 @@ class MemoryTree:
             up = (lv + 1, i >> 1)
             if i % 2 == 0 and self.built((lv, i + 1)) and not self.built(up):
                 self._ready.add(up)
+        self._fresh = set(self._ready)
 
     def _first_unbuilt(self) -> int:
         leaves = [i for lv, i in self._ready if lv == 0]
@@ -483,7 +523,7 @@ class MemoryTree:
         budget = RECENT_BYTES
         for i in range(self.count - 1, max(self.count - RECENT_MESSAGES, 0) - 1, -1):
             rec = self.message(i) or {}
-            line = f"{i}+0|{self.show(rec)}"
+            line = f"{i}+0|{_RECENT_TAG.sub(_defang_tag, self.show(rec))}"
             if utf8_len(line) > budget:
                 line = clip(line, budget)
             budget -= utf8_len(line)
@@ -525,17 +565,27 @@ class MemoryTree:
                 f"No line {msg_id}+{n}: n is a power of 2 and id a multiple of n, within "
                 f"the chat's {self.count} messages. The tree's roots: {heads}."
             )
+        text, next_at = self.zoom_page(msg_id, n, at)
+        if next_at is None:
+            return text
+        rest = len(str((self.message(msg_id) or {}).get("text", ""))) - next_at
+        return text + f"\n[{rest} more characters: zoom with at={next_at}]"
+
+    def zoom_page(self, msg_id: int, n: int, at: int = 0) -> tuple[str, int | None]:
+        """:meth:`zoom` as text and the next page's offset (None: no more), for
+        a reader that takes the offset from a field, never from the text."""
+        ok = n >= 1 and n & (n - 1) == 0 and msg_id >= 0 and msg_id % n == 0
+        if not ok or msg_id + n > self.count:
+            return self.zoom(msg_id, n, at), None
         if n == 1:
             rec = self.message(msg_id) or {}
             text = str(rec.get("text", ""))
             page = text[at : at + ZOOM_PAGE_CHARS]
             more = at + ZOOM_PAGE_CHARS < len(text)
-            tail = (
-                f"\n[{len(text) - at - len(page)} more characters: zoom with at={at + len(page)}]"
-            )
-            return f"{msg_id}+0|{rec.get('kind', '')}: {page}" + (tail if more else "")
+            return f"{msg_id}+0|{rec.get('kind', '')}: {page}", at + len(page) if more else None
         part = (n.bit_length() - 1, msg_id // n)
-        return "\n".join(f"{ref(h)}|{flat(self.node(h) or NOT_SUMMARIZED)}" for h in halves(part))
+        lines = (f"{ref(h)}|{flat(self.node(h) or NOT_SUMMARIZED)}" for h in halves(part))
+        return "\n".join(lines), None
 
     def date(self, msg_id: int) -> str:
         if not 0 <= msg_id < self.count:
