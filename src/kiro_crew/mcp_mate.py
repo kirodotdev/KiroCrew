@@ -243,7 +243,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return _goal_call(name, args, sk)
 
     if name == "save_notes":
-        d = _post("/api/member/self/notes", {"text": args.get("text", "")}, session_key=sk)
+        if not isinstance(args.get("text"), str):
+            # The schema lets "" through, which clears the notes; a call that
+            # leaves text out must not clear them.
+            return "Error: text: required\nYour notes were not saved; do not say they were."
+        d = _post("/api/member/self/notes", {"text": args["text"]}, session_key=sk)
         refused = _write_refused(
             name,
             d,
