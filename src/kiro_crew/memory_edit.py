@@ -166,11 +166,12 @@ def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) 
     kinds = filters.get("box_kinds") or None
     # Read before the layout lock: a reader that holds the store's lock takes this
     # one, so the store's lock is never taken under it.
-    scores = (
-        (matching_scores(store, {"q": q}, meaning=True)[0] if meaning else _word_matches(store, q))
-        if q
-        else None
-    )
+    if not q:
+        scores = None
+    elif meaning:
+        scores = matching_scores(store, {"q": q}, meaning=True)[0]
+    else:
+        scores = _word_matches(store, q)
     shown = memory_graph_selection.lit(graph, scores, kinds) if scores is not None else None
 
     def ids(boxes: Any, kinds: Any) -> list[str]:
@@ -487,11 +488,7 @@ def _rows(
             }
             record["source"] = record.pop("_source", record["source"] or meta.get("source_ref", ""))
             record["updated_at"] = record.pop("_updated", record["updated_at"])
-            if (
-                store._lineage != memory_schema.LINEAGE_CREW
-                and row["kind"] == "episode"
-                and meta.get("revision", 0) > 1
-            ):
+            if not crew and row["kind"] == "episode" and meta.get("revision", 0) > 1:
                 record["updated_at"] = meta.get("updated_at", record["updated_at"])
             record["metadata"] = meta
             record["email_addresses"] = meta.get("email_addresses", [])
