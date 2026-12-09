@@ -1521,6 +1521,63 @@ def canonical_key(name: str) -> str | None:
     return None
 
 
+def _is_family_alias_of(model_id: str, key: str) -> bool:
+    """True when *model_id* is a version-less alias (``opus``) that row *key* lists.
+
+    Mirrors ``isFamilyAliasOf`` in ``website/src/providers/modelRegistry.ts``. A
+    versioned alias never qualifies: a row also lists substitution aliases that
+    name another model.
+    """
+    alias = (model_id or "").strip().lower()
+    if not alias or any(ch in "0123456789" for ch in alias):
+        return False
+    return any(a.lower() == alias for a in _REGISTRY.get(key, {}).get("aliases", []))
+
+
+_VERSION_TAIL_RE = re.compile(r"(?::\d+|-v\d+(?::\d+)?|-\d{6,})$", re.ASCII)
+_RAW_ROUTING_PREFIX_RE = re.compile(r"^(?:[a-z]{2}-)?(?:anthropic-|openai-|bedrock-|global-)+")
+
+
+def is_model_downgrade(requested: str, served: str) -> bool:
+    """True only when a pinned *requested* model and a known *served* one are different models.
+
+    The same answers as ``isModelDowngrade`` in
+    ``website/src/lib/subagentCompletion.ts``, which colours the dashboard card's
+    downgrade chip. No pin (``""``, ``auto``, ``default``) or no served id is
+    never a downgrade. When the registry knows both ids their canonical keys
+    decide, and a bare family alias listed on the other side's row is the same
+    model. Otherwise both raw folds are compared, and a difference that is only
+    a routing prefix or a version tail is inconclusive, because a missed
+    downgrade is safer than a false one.
+    """
+    req = (requested or "").strip()
+    res = (served or "").strip()
+    if not req or not res:
+        return False
+    req_fold = req.lower().replace(".", "-")
+    if req_fold in ("auto", "default"):
+        return False
+    req_canon = canonical_key(req.lower())
+    res_canon = canonical_key(res.lower())
+    res_fold = res.lower().replace(".", "-")
+    if (req_canon or req_fold) == (res_canon or res_fold):
+        return False
+    if req_canon is not None and res_canon is not None:
+        if _is_family_alias_of(res, req_canon) or _is_family_alias_of(req, res_canon):
+            return False
+        return req_canon != res_canon
+    p_req = _RAW_ROUTING_PREFIX_RE.sub("", req_fold)
+    p_res = _RAW_ROUTING_PREFIX_RE.sub("", res_fold)
+    req_tail = bool(_VERSION_TAIL_RE.search(p_req))
+    res_tail = bool(_VERSION_TAIL_RE.search(p_res))
+    bare_req = _VERSION_TAIL_RE.sub("", p_req) if req_tail and not res_tail else p_req
+    bare_res = _VERSION_TAIL_RE.sub("", p_res) if res_tail and not req_tail else p_res
+    if not bare_req or not bare_res or bare_req == bare_res:
+        return False
+    short, long = sorted((bare_req, bare_res), key=len)
+    return not long.endswith("-" + short)
+
+
 def canonicalize_for_provider(stored_model: str, provider: str) -> str:
     """Map a stored model string to its canonical registry key — but ONLY for
     ``claude_code``, where the wire/dropdown values are canonical keys.
