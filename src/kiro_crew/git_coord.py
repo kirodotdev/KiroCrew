@@ -38,10 +38,15 @@ def _safe_task_name(task_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9._-]", "-", task_id).replace("..", "-").strip(".")
     if safe.endswith(".lock"):
         safe = safe[: -len(".lock")] + "-lock"
-    if safe == task_id:
+    # Git for Windows refuses a $GIT_DIR past PATH_MAX - 40 (220) characters, and a linked
+    # worktree's is ``<repo>/.git/worktrees/<name>``, so there any name stays within 41 characters.
+    # shortcut: 41 fits a repo path up to about 160 characters; derive the cap from the repo path
+    # if deeper repos need worktrees on Windows.
+    if safe == task_id and not (platform_compat.IS_WINDOWS and len(safe) > 41):
         return safe
     # shortcut: the 200-character cap keeps prefix, hash and git's ``.lock`` under NAME_MAX (255 bytes).
-    return f"{(safe[:200] or 'run')}-{hashlib.sha256(task_id.encode()).hexdigest()[:8]}"
+    cap = 32 if platform_compat.IS_WINDOWS else 200
+    return f"{(safe[:cap] or 'run')}-{hashlib.sha256(task_id.encode()).hexdigest()[:8]}"
 
 
 def _branch_name(task_id: str) -> str:

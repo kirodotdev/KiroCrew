@@ -45,6 +45,12 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
 
+#: A PreToolUse hook set up for the chat blocked the call (exit 2). Carried in a turn's
+#: refusal causes so the recovery continuation names the hook, not a safety policy; the
+#: in-band notice and the rejection reason name the hook from ``hook_name`` instead.
+#: Kept here rather than beside the other DENY_CAUSE_* in ``constants`` (at its line cap).
+DENY_CAUSE_HOOK_BLOCK = "hook_block"
+
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
 #: above and re-exported here) so the messaging core can name a cause without
@@ -81,6 +87,11 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "look for a sanctioned form of it here: continue with what you can do "
         "without the tool, and if you genuinely cannot, say so and stop with the "
         "reason.",
+    ),
+    DENY_CAUSE_HOOK_BLOCK: (
+        "was blocked by a PreToolUse hook set up for this chat before any of it ran: if "
+        "it chained several shell commands, none of them ran, the earlier ones included",
+        POLICY_REROUTE_TEXT,
     ),
     DENY_CAUSE_INVALID_NAME: (
         "was refused because its tool name failed validation",
@@ -237,12 +248,23 @@ def unreadable_identity_clause(reason: str) -> str:
     )
 
 
+#: The clause for a call a PreToolUse hook blocked, completing "The tool call you
+#: just made ...". The hook is named because it is what the person set up and can
+#: change; calling it a Kiro Crew safety policy sends the model and the person
+#: looking for a rule that is not there.
+HOOK_BLOCK_CLAUSE = (
+    'was blocked by a PreToolUse hook set up for this chat ("{name}") before any of it '
+    "ran: if it chained several shell commands, none of them ran, the earlier ones included"
+)
+
+
 def build_refusal_steer_notice(
     title: str,
     reason: str,
     *,
     cause: str = DENY_CAUSE_POLICY,
     credential_tool_hint: str = "",
+    hook_name: str = "",
 ) -> str:
     """Body of the in-band deny notice steered into the RUNNING turn.
 
@@ -273,17 +295,25 @@ def build_refusal_steer_notice(
     noun is recoverable, and losing the notice would hand the model back
     kiro-cli's "user denied" with nothing to correct it.
 
+    *hook_name* (already redacted) says a PreToolUse hook blocked the call: the
+    clause names that hook (:data:`HOOK_BLOCK_CLAUSE`), and no rule id, class
+    remediation or credential hint is derived, because the reason is the hook
+    author's own words and the class guessed from them does not fit the call.
+
     Returns "" when there is nothing to say, so a caller can treat the empty
     string as "no notice was sent" and fall back to the recovery continuation.
     """
     if not (title or "").strip() and not (reason or "").strip():
         return ""
     clause, guidance = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    hook_block = bool(hook_name) and cause == DENY_CAUSE_POLICY
+    if hook_block:
+        clause = HOOK_BLOCK_CLAUSE.format(name=hook_name)
     what = f"{title}: {reason}" if reason else title
     # A catalog rule is named by its id first: the pattern alone is a regex the
     # model has to decode, beside a tool result that says the user refused. The
     # reason follows unchanged as the detail.
-    rule_id = rule_id_for(reason) if cause == DENY_CAUSE_POLICY else None
+    rule_id = rule_id_for(reason) if cause == DENY_CAUSE_POLICY and not hook_block else None
     if rule_id:
         what = f"{title}: blocked by rule {rule_id}. Detail: {reason}"
     # Class-specific remediation, for the policy cause only. The non-policy
@@ -295,7 +325,7 @@ def build_refusal_steer_notice(
     # question nobody asked and imply the action itself had been refused.
     remediation = (
         remediation_for(reason, title, credential_tool_hint=credential_tool_hint)
-        if cause == DENY_CAUSE_POLICY
+        if cause == DENY_CAUSE_POLICY and not hook_block
         else ""
     )
     tail = f"\n\nHow to do this properly: {remediation}" if remediation else ""
@@ -322,7 +352,7 @@ def build_refusal_steer_notice(
 HOST_REJECT_REASON_OPENER = "Not the user:"
 
 
-def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY) -> str:
+def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY, hook_name: str = "") -> str:
     """The reason that rides Crew's OWN rejection of a call, for the tool result itself.
 
     A fixed sentence naming the cause (the clause the steered notice opens with)
@@ -338,6 +368,9 @@ def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY) -> str:
     from kiro_crew.rejection_reason import REJECTION_REASON_MAX_CHARS
 
     clause, _ = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    # A hook's block names the hook, as the steered notice does (HOOK_BLOCK_CLAUSE).
+    if hook_name and cause == DENY_CAUSE_POLICY:
+        clause = HOOK_BLOCK_CLAUSE.format(name=hook_name)
     head = f"{HOST_REJECT_REASON_OPENER} Kiro Crew refused this call itself; it {clause}."
     line = next((part.strip() for part in (reason or "").splitlines() if part.strip()), "")
     line, _ = redact_exfiltration_urls(line)
@@ -354,7 +387,7 @@ def host_reject_reason(reason: str, *, cause: str = DENY_CAUSE_POLICY) -> str:
 
 
 def host_reject_kwargs(
-    event: Any, reason: str, *, cause: str = DENY_CAUSE_POLICY
+    event: Any, reason: str, *, cause: str = DENY_CAUSE_POLICY, hook_name: str = ""
 ) -> dict[str, str]:
     """``reject_tool`` keyword arguments for a rejection the HOST made: ``{}`` or ``{"reason": ...}``.
 
@@ -370,7 +403,7 @@ def host_reject_kwargs(
     """
     if getattr(event, "takes_rejection_reason", False) is not True:
         return {}
-    return {"reason": host_reject_reason(reason, cause=cause)}
+    return {"reason": host_reject_reason(reason, cause=cause, hook_name=hook_name)}
 
 
 async def steer_refusal_notice(
