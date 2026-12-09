@@ -22,6 +22,9 @@ test('paste chip mirror wraps at the textarea width when the textarea scrolls', 
     await page.keyboard.insertText(`typed line ${i + 1}`)
     await page.keyboard.press('Shift+Enter')
   }
+  // Every typed line must have landed before the paste, or the draft may be
+  // too short to overflow.
+  await expect(input).toHaveValue(/typed line 12/)
   const pasted = Array.from({ length: 7 }, (_, i) => `pasted line ${i + 1}`).join('\n')
   await input.evaluate((el, text) => {
     const data = new DataTransfer()
@@ -29,7 +32,7 @@ test('paste chip mirror wraps at the textarea width when the textarea scrolls', 
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
   }, pasted)
   await expect(page.locator('[aria-hidden] [data-paste-seq]')).toHaveCount(1)
-  const boxes = await input.evaluate(ta => {
+  const measure = () => input.evaluate(ta => {
     const mirror = document.querySelector('[aria-hidden] [data-paste-seq]')!.closest('[aria-hidden]') as HTMLElement
     return {
       scrollbar: ta.offsetWidth - ta.clientWidth,
@@ -37,11 +40,15 @@ test('paste chip mirror wraps at the textarea width when the textarea scrolls', 
       widthGap: mirror.clientWidth - ta.clientWidth,
     }
   })
+  // The textarea's autosize and the mirror settle a frame or more after the
+  // chip renders, so wait for the layout instead of reading it once.
   // Guard the precondition: the scrollbar must actually take width here,
   // or this test proves nothing.
-  expect(boxes.overflows).toBe(true)
-  expect(boxes.scrollbar).toBeGreaterThan(0)
-  expect(boxes.widthGap).toBe(0)
+  await expect.poll(async () => {
+    const boxes = await measure()
+    return boxes.overflows && boxes.scrollbar > 0
+  }).toBe(true)
+  await expect.poll(async () => (await measure()).widthGap).toBe(0)
 })
 
 test('autosize measuring twin reserves the same scrollbar gutter as the textarea', async ({ page }) => {
