@@ -6032,7 +6032,10 @@
         "tags": [
           "approvals"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-not-served-yet": {
           "response-headers": [
             "X-Crew-Quota-Limit",
@@ -6130,7 +6133,10 @@
         "tags": [
           "approvals"
         ],
-        "x-crew-available-to": "owner",
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
         "x-crew-not-served-yet": {
           "response-headers": [
             "X-Crew-Quota-Limit",
