@@ -158,6 +158,14 @@ _KNOWN_OVER_REFUSED = (
     "python3 -c \"import re; print(re.findall(r'\\s+(\\d+)', 'a 1'))\"",
     "sed -E 's/\\s+(\\w+)/\\1/' file",
     "grep -P '\\r?(\\n)' f",
+    # An opener whose ( is backslash-escaped still reads as one: eval re-reads s+\(h\) as
+    # s+(h). After a range class that can hold s, a regex such as [a-z_]+\( refuses.
+    "grep -nE '[a-z_]+\\(\\) *\\{' scripts/*.sh",
+    "rg -n '[a-z_]+\\(' src/hooks.py",
+    "grep -oE '[a-z]+(\\.[a-z]+)*' hosts.txt",
+    # A quoted "${arr[@]}" before a later group keeps the word unsure, as in the jq row below.
+    'for f in "${files[@]}"; do grep -E \'error.*(timeout|refused)\' "$f"; done',
+    "ls \"${dirs[@]}\" && sed -E 's/a+(b)/c/' f",
     # A quote after a [ that starts no plain class keeps the word unsure to the end of the
     # text, so a later group refuses. Run the later command on its own.
     "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",
@@ -326,4 +334,17 @@ _DECODED_ESCAPE_IN_GROUP = (
 
 @pytest.mark.parametrize("command", _DECODED_ESCAPE_IN_GROUP)
 def test_a_decoded_escape_in_a_group_is_refused(command):
+    assert _denied_by(command) == _RULE, command
+
+
+# eval strips the backslashes of an escaped ( and reads the group.
+_ESCAPED_PAREN_UNDER_EVAL = (
+    "shopt -s extglob\neval ss+\\(h\\) -p 22 %s id" % _L,
+    "shopt -s extglob\neval s[a-z_]+\\(h\\) -p 22 %s id" % _L,
+    "bash -O extglob -c 'eval ss+\\(h\\) -p 22 %s id'" % _L,
+)
+
+
+@pytest.mark.parametrize("command", _ESCAPED_PAREN_UNDER_EVAL)
+def test_an_escaped_paren_read_again_by_eval_is_refused(command):
     assert _denied_by(command) == _RULE, command
