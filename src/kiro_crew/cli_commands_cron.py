@@ -31,7 +31,6 @@ from kiro_crew import model_registry
 from kiro_crew.config import config_dir
 from kiro_crew.cron import (
     _JOB_TIMEOUT_SECS,
-    _SUBPROC_CLEANUP_ALLOWANCE_SECS,
     CronSchedule,
     CronService,
     CronStoreBusy,
@@ -317,8 +316,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
     ``--timeout`` and ``--timeout-secs`` are given, ``_build_job`` at the
     persistence owner validates the pair and the CLI surfaces its
     ``ValueError``; when ``--timeout-secs`` is omitted the CLI passes ``0``,
-    which ``_build_job`` reads as "no wake budget given", so the CLI itself
-    checks ``--timeout`` against the default wake budget it knows will apply.
+    which ``_build_job`` holds to the default wake budget. The CLI runs that
+    same check (``check_wake_budget_covers``) first, so the refusal comes
+    before the vet and any write, in the words every other surface uses.
 
     A ``--script`` file must already live under ``<config_dir>/crons/``
     (``resolve_script_path`` enforces containment) -- the CLI registers, it
@@ -411,17 +411,13 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         lo, hi = _cron_add_bounds("timeout_secs")
         if not lo <= int(timeout_secs) <= hi:
             _cron_add_fail(f"--timeout-secs must be within {lo}..{hi}, got {timeout_secs}")
-    effective_timeout_secs = int(timeout_secs) if timeout_secs is not None else _JOB_TIMEOUT_SECS
-    if (
-        zero_token
-        and timeout is not None
-        and timeout_secs is None
-        and int(timeout) + _SUBPROC_CLEANUP_ALLOWANCE_SECS > effective_timeout_secs
-    ):
-        _cron_add_fail(
-            f"--timeout {timeout} plus cleanup exceeds the {effective_timeout_secs}s "
-            "wake budget; pass a larger --timeout-secs"
-        )
+    if zero_token and timeout is not None and timeout_secs is None:
+        from kiro_crew.cron_service.fields import check_wake_budget_covers
+
+        try:
+            check_wake_budget_covers(_JOB_TIMEOUT_SECS, int(timeout), script=bool(script))
+        except ValueError as exc:
+            _cron_add_fail(f"{exc} Pass a larger --timeout-secs.")
 
     # ── Schedule: exactly one of --every / --cron / --at ──
     # A zero or blank value is the schedule flag the caller DID pass (the parser

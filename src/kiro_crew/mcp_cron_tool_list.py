@@ -317,7 +317,7 @@ def _list_tools() -> list[dict[str, Any]]:
                         "type": "integer",
                         "description": "Script/command subprocess timeout in "
                         "seconds (0..3600; 0 = defaults: 30s script, 300s "
-                        "command). Set higher for long-running tasks.",
+                        "command). Raise timeout_secs with it.",
                     },
                     "timeout_secs": {
                         "type": "integer",

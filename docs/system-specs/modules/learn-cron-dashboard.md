@@ -1456,7 +1456,11 @@ threads `approval_mode`, `timeout_secs` and `timeout` alongside
   `apply_job_update` on the post-update values whenever an update changes
   either one. So a budget too short to cover its own subprocess, the
   duplicate-launch hazard that check exists to prevent, is refused on both
-  paths.
+  paths. A create that omits `timeout_secs` is checked against the
+  `_JOB_TIMEOUT_SECS` default it will run under, so `timeout=3600` with no
+  budget is refused at create as an update refuses it. Both paths, and the
+  CLI's own early check, raise one message (`fields.check_wake_budget_covers`).
+  Pinned by `test/test_cron_create_default_wake_budget.py`.
 - **`timeout`** is what makes `timeout_secs` usable on the command and script
   jobs apps most often register: the cross-check compares the budget against
   this value, falling back to 300s for a command and 30s for a script when it is
