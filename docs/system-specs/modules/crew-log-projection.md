@@ -2471,6 +2471,13 @@ itself -- the 60 s the cold read spends -- is gone, and it is where the cost was
 `<unit's store dir>/.cuts`, a decimal count, seeded `0` at `create`. Not named like a
 history segment, so every segment walk and retention ignore it, and it goes with the unit.
 
+A unit that states no count (made before the counter existed, or retired by a failed raise)
+gets one from the next handle that appends (`store_cuts._adopt_cuts`): a fresh even value,
+written under the append lock that every cut also holds, so no cut is in flight and the value
+can equal no count the unit issued before. Without it a busy unit, which is never cut, would
+stay on the digest path for good: its slot savepoints refused or never written, and every
+resume walking it from its first record.
+
 **What question it answers.** A warm continuation and a savepoint resume both have to prove
 the same thing before standing on state folded earlier: that the records that fold consumed
 are still the same bytes. The store's rule is that a committed line is never rewritten and
