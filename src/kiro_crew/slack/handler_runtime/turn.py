@@ -1391,7 +1391,10 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                     "or start a new thread if this keeps happening."
                 )
             else:
-                answer.accumulated = f"❌ {e}"
+                # Call-time import: the dashboard package imports much of the gateway.
+                from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
+                answer.accumulated = f"❌ {channel_text(e) or e}"
             task.fail(str(e))
             await sessions.record_failure(session_key)
             Stats().inc_message_failed()
@@ -1416,10 +1419,16 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         task.fail("memory_unavailable")
         Stats().inc_message_failed()
         _delivery_pending = True
-    except Exception:
+    except Exception as exc:
+        # Call-time import: the dashboard package imports much of the gateway.
+        from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
         _had_error = True
         logger.exception("Unexpected error handling message")
-        answer.accumulated = answer.accumulated or "🔧 Something went wrong. Please try again."
+        sandbox_text = channel_text(exc)
+        answer.accumulated = answer.accumulated or (
+            f"❌ {sandbox_text}" if sandbox_text else "🔧 Something went wrong. Please try again."
+        )
         task.fail("unexpected")
         await sessions.record_failure(session_key)
         Stats().inc_message_failed()

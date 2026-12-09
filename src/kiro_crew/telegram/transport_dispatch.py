@@ -302,7 +302,14 @@ def _user_safe_failure_reason(exc: BaseException) -> str | None:
 
     The text is untrusted output: credentials/exfil URLs and local filesystem
     paths are redacted, newlines are collapsed, and the length is hard-capped.
+    A host sandbox refusal gets its fixed channel text, which names the host's fix.
     """
+    # Call-time import: the dashboard package imports much of the gateway.
+    from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
+    sandbox_text = channel_text(exc)
+    if sandbox_text is not None:
+        return f"⚠️ {sandbox_text}"
     memory_refusal = isinstance(exc, (UnknownMemoryStore, EmbedAdmissionTimeout))
     if not memory_refusal and not is_user_worded_failure(exc):
         return None
