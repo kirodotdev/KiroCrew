@@ -1719,10 +1719,24 @@ turn waits for the next one. The load runs inside
 activation refusal, a stale spec, a timed-out `set_mode`) ends the session
 through `terminate_session`, whose KAS verb `_kiro/session/delete` removes the
 stored record -- the conversation the apply exists to keep -- and inside the
-scope that call is the record-keeping `evict_session` instead. A failed load
-restores the mark and refuses that turn with the restart remedy, so the next
-boundary retries; a close of an id the host does not hold is an error the evict
-ignores, which is what makes a half-done apply converge. The close drops the
+scope that call is the record-keeping `evict_session` instead. A load that KAS answers `A close is in progress` (the close's
+own 5 s request budget can end before the close does) is sent again, but only
+after this apply sent the close (`_load_after_the_close`). That retry has the
+start path's bound for a held session lock: `_RESUME_MAX_ATTEMPTS` (4) tries
+with a doubling backoff from `_RESUME_BACKOFF_BASE_S` (1 s), and
+`providers/acp_runtime_start.py` lists the same text as a transient lock marker.
+A load that still fails takes one of two arms. When nothing was closed yet (the
+compose raised before the close), the new set is not known, so nothing shows
+the change only adds servers: the mark is restored and the turn is refused with
+the restart remedy, so the next boundary retries. Running the turn on the old
+set could call a server or tool the change turned off. When
+the session was already closed, the mark is not set again, and an `AcpError`
+marked `session_unknown` hands the chat to the turn's lost-session recovery,
+which starts it again from the spec. A load that timed out there is recorded
+(`take_load_timed_out`): the chat's next start on KAS
+(`_load_session_with_retry`) skips the native load and opens a fresh session
+with Kiro Crew history replay. A close of an id the host does not hold is an
+error the evict ignores, which is what makes a half-done apply converge. The close drops the
 engine's last hold on each of the session's MCP connections, so every server the
 session has restarts, and most marks change nothing the session carries (an app
 update that rewrites an identical entry, a server toggled on another agent). So

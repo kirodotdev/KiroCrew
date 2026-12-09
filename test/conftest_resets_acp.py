@@ -21,6 +21,28 @@ _PRUNE_THREAD = "kirocrew-skill-view-prune"
 
 
 @per_test_guard
+def _reset_mcp_reinject_load_timed_out():
+    """Start each test with no session recorded as having timed out its MCP re-inject load.
+
+    ``session_provider_mcp_reinject._LOAD_TIMED_OUT_SIDS`` makes the next start of a
+    recorded id skip its native load. Tests reuse session ids, so an id one test left
+    would make an unrelated test's resume start fresh.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.session_provider_mcp_reinject")
+        timed_out = getattr(module, "_LOAD_TIMED_OUT_SIDS", None)
+        if timed_out is not None:
+            timed_out.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_agent_config_error_reports():
     """No agent config error reported yet: ``kas_agent_config_error.report`` warns
     once per report and once at its cap, so leftover state silences the next WARNING."""
