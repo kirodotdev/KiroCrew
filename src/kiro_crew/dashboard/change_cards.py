@@ -922,11 +922,15 @@ class CardStore:
                 self._dirty()
                 return "poll"
             if outcome == "failed":
+                # A server that never asked for a sign-in fails every retry the
+                # same way, so the card names that reason; every other failed
+                # sign-in keeps the generic code.
+                no_sign_in = evidence.get("reason") == "mint_no_sign_in_request"
                 self._fail_now(
                     rec,
                     op,
                     index,
-                    "authorization_not_completed",
+                    "mint_no_sign_in_request" if no_sign_in else "authorization_not_completed",
                     "not completed",
                     nothing_applied=True,
                 )
