@@ -189,6 +189,28 @@ _ERR_POINT_NOT_OWNED = (
     "front first; the same coordinates will keep being refused while another window "
     "owns them"
 )
+#: The point is inside a popup (a menu, a drop-down) the app's own window owns. Still
+#: refused, as ``hwnd_owns_point`` refuses it, but "another window is on top" would be
+#: false and send the model looking for a window that is not there.
+_ERR_POINT_IN_OWNED_POPUP = (
+    "the point ({x}, {y}) is inside a popup or menu that {app}'s window owns, so a "
+    "real-cursor click there is not accepted. Address the item by element_index from "
+    "computer_get_state instead (no pointer is moved)"
+)
+
+
+def _refuse_point(app: AppRef, x: float, y: float) -> DriverResult:
+    """The refusal for a point ``hwnd_owns_point`` did not confirm."""
+    template = (
+        _ERR_POINT_IN_OWNED_POPUP
+        if apps_windows.point_in_owned_popup(app, x, y)
+        else _ERR_POINT_NOT_OWNED
+    )
+    return DriverResult(
+        ok=False, text=template.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
+    )
+
+
 _ERR_NO_VALUE_PATTERN = (
     "element {index} in {app} has no settable value. Use computer_type_text to "
     "send keystrokes to it instead"
@@ -594,12 +616,7 @@ class WindowsBackend(ComputerUseBackend):
         def run() -> DriverResult:
             with windows_ffi.dpi_awareness_scope():
                 if not apps_windows.hwnd_owns_point(app, x, y):
-                    return DriverResult(
-                        ok=False,
-                        text=_ERR_POINT_NOT_OWNED.format(
-                            app=app.bundle_id or app.name, x=int(x), y=int(y)
-                        ),
-                    )
+                    return _refuse_point(app, x, y)
                 windows_ffi.post_mouse_click(x, y, button=req.button, count=req.count)
             return DriverResult(
                 ok=True,
@@ -647,14 +664,7 @@ class WindowsBackend(ComputerUseBackend):
             with windows_ffi.dpi_awareness_scope():
                 for point in points:
                     if not apps_windows.hwnd_owns_point(app, point[0], point[1]):
-                        return DriverResult(
-                            ok=False,
-                            text=_ERR_POINT_NOT_OWNED.format(
-                                app=app.bundle_id or app.name,
-                                x=int(point[0]),
-                                y=int(point[1]),
-                            ),
-                        )
+                        return _refuse_point(app, point[0], point[1])
                 windows_ffi.post_mouse_drag(req.start, req.end, button=req.button, points=points)
             shape = (
                 "" if len(points) <= 2 else DRAG_SHAPE_NOTE.format(count=len(points), path=req.path)

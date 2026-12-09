@@ -92,6 +92,21 @@ class TestWindowPidAndRoot:
         _install(monkeypatch, user32=_Lib(GetAncestor=lambda handle, flags: 0))
         assert ffi.window_root(0x10) == 0x10
 
+    def test_the_root_owner_climbs_past_an_owned_popup(self, monkeypatch) -> None:
+        seen: list[int] = []
+
+        def ancestor(handle, flags):
+            seen.append(flags)
+            return 0x88
+
+        _install(monkeypatch, user32=_Lib(GetAncestor=ancestor))
+        assert ffi.window_root_owner(0x10) == 0x88
+        assert seen == [ffi.GA_ROOTOWNER]
+
+    def test_a_window_with_no_owner_is_its_own_root_owner(self, monkeypatch) -> None:
+        _install(monkeypatch, user32=_Lib(GetAncestor=lambda handle, flags: 0))
+        assert ffi.window_root_owner(0x10) == 0x10
+
 
 class TestWindowBounds:
     def test_the_rect_becomes_left_top_width_height(self, monkeypatch) -> None:

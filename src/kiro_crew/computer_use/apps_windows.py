@@ -369,9 +369,32 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
         return False
 
 
+def point_in_owned_popup(app: AppRef, x: float, y: float) -> bool:
+    """Is the window under the point a popup (a menu, a drop-down) *app*'s window owns?
+
+    Chooses the WORDING of a refusal only, never whether to refuse:
+    :func:`hwnd_owns_point` still refuses such a point, because ``GA_ROOT`` stops at
+    the popup. Telling the model "another window is on top" there is false and sends
+    it looking for a window that does not exist. ``False`` on any error, so a failed
+    lookup keeps the existing wording.
+    """
+    if not app.window_id:
+        return False
+    try:
+        with windows_ffi.dpi_awareness_scope():
+            root = windows_ffi.root_window_at_point(x, y)
+            if not root or int(root) == int(app.window_id):
+                return False
+            return int(windows_ffi.window_root_owner(root)) == int(app.window_id)
+    except Exception:
+        logger.debug("owned popup lookup failed", exc_info=True)
+        return False
+
+
 __all__ = [
     "find_window_for",
     "hwnd_owns_point",
+    "point_in_owned_popup",
     "list_apps",
     "resolve_app",
     "window_bounds",

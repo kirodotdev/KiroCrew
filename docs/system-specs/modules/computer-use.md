@@ -2539,6 +2539,10 @@ incidental. Each was measured on Windows 11:
   point rather than the two endpoints, because a `curved` path bows away from the chord
   (see § Multi-point dragging) and a stroke between two authorized points near an edge
   can otherwise travel over the window beside it with the button held.
+  `GA_ROOT` stops at an owned popup (a menu, a drop-down list), so a point inside one
+  is refused too. The refusal does not then say another window is on top:
+  `apps_windows.point_in_owned_popup` compares the root's `GA_ROOTOWNER` with the
+  app's handle to choose the wording only, and the model is pointed at `element_index`.
 
   `window_list()` raises rather than returning a short list. CPython cannot raise out
   of a ctypes callback — it prints "Exception ignored" to stderr and returns 0 — so an
