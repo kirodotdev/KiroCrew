@@ -8317,6 +8317,9 @@
       "previous_terminal": "上一个终端",
       "next_terminal": "下一个终端",
       "stop_reply": "停止回复",
+      "recent_filter_day": "最近筛选：最近 1 天",
+      "recent_filter_week": "最近筛选：最近 7 天",
+      "recent_filter_off": "最近筛选：关闭",
       "clear_terminal": "清空终端",
       "toggle_dictation_mute": "切换听写静音"
     },

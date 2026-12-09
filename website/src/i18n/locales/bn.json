@@ -8478,6 +8478,9 @@
       "previous_terminal": "আগের টার্মিনাল",
       "next_terminal": "পরের টার্মিনাল",
       "stop_reply": "উত্তর বন্ধ করো",
+      "recent_filter_day": "সাম্প্রতিক ফিল্টার: শেষ 1 দিন",
+      "recent_filter_week": "সাম্প্রতিক ফিল্টার: শেষ 7 দিন",
+      "recent_filter_off": "সাম্প্রতিক ফিল্টার: বন্ধ",
       "clear_terminal": "টার্মিনাল পরিষ্কার করো",
       "toggle_dictation_mute": "ডিক্টেশন মিউট বা আনমিউট করো"
     },

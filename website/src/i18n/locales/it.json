@@ -8639,6 +8639,9 @@
       "previous_terminal": "Terminale precedente",
       "next_terminal": "Terminale successivo",
       "stop_reply": "Interrompi la risposta",
+      "recent_filter_day": "Filtro Recenti: ultimo giorno",
+      "recent_filter_week": "Filtro Recenti: ultimi 7 giorni",
+      "recent_filter_off": "Filtro Recenti: disattivato",
       "clear_terminal": "Pulisci il terminale",
       "toggle_dictation_mute": "Disattiva o riattiva il microfono della dettatura"
     },

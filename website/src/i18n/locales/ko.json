@@ -8317,6 +8317,9 @@
       "previous_terminal": "이전 터미널",
       "next_terminal": "다음 터미널",
       "stop_reply": "응답 중지",
+      "recent_filter_day": "최근 필터: 지난 1일",
+      "recent_filter_week": "최근 필터: 지난 7일",
+      "recent_filter_off": "최근 필터: 끄기",
       "clear_terminal": "터미널 지우기",
       "toggle_dictation_mute": "받아쓰기 음소거 전환"
     },

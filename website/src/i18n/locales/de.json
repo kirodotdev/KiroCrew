@@ -8478,6 +8478,9 @@
       "previous_terminal": "Vorheriges Terminal",
       "next_terminal": "Nächstes Terminal",
       "stop_reply": "Antwort stoppen",
+      "recent_filter_day": "Filter „Kürzlich“: letzter Tag",
+      "recent_filter_week": "Filter „Kürzlich“: letzte 7 Tage",
+      "recent_filter_off": "Filter „Kürzlich“: aus",
       "clear_terminal": "Terminal leeren",
       "toggle_dictation_mute": "Diktat stummschalten oder fortsetzen"
     },

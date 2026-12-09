@@ -4812,6 +4812,9 @@
       "previous_terminal": "Previous terminal",
       "next_terminal": "Next terminal",
       "stop_reply": "Stop the reply",
+      "recent_filter_day": "Recent filter: last day",
+      "recent_filter_week": "Recent filter: last 7 days",
+      "recent_filter_off": "Recent filter: off",
       "clear_terminal": "Clear terminal",
       "toggle_dictation_mute": "Mute or unmute dictation"
     },

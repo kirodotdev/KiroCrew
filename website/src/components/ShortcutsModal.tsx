@@ -328,6 +328,9 @@ export const PANEL_TOGGLE_LABEL_KEY: Record<PanelToggleId, string> = {
   'terminal-next': 'hooks.useKeyboardShortcuts.next_terminal',
   'side-terminal': 'hooks.useKeyboardShortcuts.toggle_side_terminal',
   'stop-turn': 'hooks.useKeyboardShortcuts.stop_reply',
+  'recent-day': 'hooks.useKeyboardShortcuts.recent_filter_day',
+  'recent-week': 'hooks.useKeyboardShortcuts.recent_filter_week',
+  'recent-off': 'hooks.useKeyboardShortcuts.recent_filter_off',
   'terminal-clear': 'hooks.useKeyboardShortcuts.clear_terminal',
 }
 

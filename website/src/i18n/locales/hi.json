@@ -8478,6 +8478,9 @@
       "previous_terminal": "पिछला टर्मिनल",
       "next_terminal": "अगला टर्मिनल",
       "stop_reply": "जवाब रोको",
+      "recent_filter_day": "हाल का फ़िल्टर: पिछला 1 दिन",
+      "recent_filter_week": "हाल का फ़िल्टर: पिछले 7 दिन",
+      "recent_filter_off": "हाल का फ़िल्टर: बंद",
       "clear_terminal": "टर्मिनल साफ़ करो",
       "toggle_dictation_mute": "डिक्टेशन म्यूट या अनम्यूट करो"
     },
