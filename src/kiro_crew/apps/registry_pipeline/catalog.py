@@ -1127,7 +1127,6 @@ async def list_registry() -> list[dict[str, Any]]:
         # made against.
         logger.warning("no official catalog inventory this listing", exc_info=True)
 
-    # Load external registries from config, deduplicating against core and each other
     installed = await asyncio.to_thread(list_installed_apps)
     installed_map = {a["name"]: a for a in installed}
     # Snapshot the INDEX-declared author before the manifest merge below

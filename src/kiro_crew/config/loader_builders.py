@@ -90,7 +90,7 @@ from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
-# JSON Schema type → Python type names for log messages
+# JSON Schema type → the label log messages use for it
 _JSON_TYPE_LABELS: dict[str, str] = {
     "string": "string",
     "integer": "integer",
