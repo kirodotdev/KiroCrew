@@ -512,8 +512,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # saves the pending segment (_cut_segment) clears it: left set, it would
     # make a compaction reset the text streamed after that cut, which does not
     # start with it.
-    _deferred_cut_text = ""
-    turn._deferred_cut_text = _deferred_cut_text
+    turn._deferred_cut_text = ""
     # Initialized HERE (not with the other turn-state flags below) because
     # _steer_segment_cut writes it from the steer handler's task, and the turn
     # object must hold it before the cut is published on the slot. Nothing touches it
