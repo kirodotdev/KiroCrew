@@ -751,6 +751,12 @@ full. Three other routes reach the same prompt:
   `dashboard.command_bar_enabled` is `false` (Settings → General → Controls); by
   default the same keys open the Command Bar, which does not list prompts.
 
+A saved prompt must be UTF-8 text; a UTF-8 byte-order mark is accepted. A prompt
+saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's `>` writes UTF-16) is not
+loaded: `@<name>` and `/prompts get <name>` answer which of the two it is saved
+as and to re-save it as UTF-8, and its row on the Prompts tab says the same
+where the description goes.
+
 A global prompt can also be a slash command. Add `slash_command: true` to its
 frontmatter and `~/.kiro/prompts/review-cr.md` answers to `/review-cr`, with a row
 in the composer's `/` menu (its `description:`, or else its first line). It works
