@@ -166,6 +166,12 @@ _KNOWN_OVER_REFUSED = (
     # A quoted "${arr[@]}" before a later group keeps the word unsure, as in the jq row below.
     'for f in "${files[@]}"; do grep -E \'error.*(timeout|refused)\' "$f"; done',
     "ls \"${dirs[@]}\" && sed -E 's/a+(b)/c/' f",
+    # A group whose alternatives the check does not model (a $ or a nested ( inside) is
+    # anything: a PowerShell @(..) array, a *( or @( before an expression in code text.
+    'powershell -NoProfile -Command "$x = @($a, $b)"',
+    'powershell -NoProfile -Command "$files = @(Get-ChildItem $dir)"',
+    'python3 -c "print(*(f(x) for x in y))"',
+    'echo "Built $pkg($arch)"',
     # A quote after a [ that starts no plain class keeps the word unsure to the end of the
     # text, so a later group refuses. Run the later command on its own.
     "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",

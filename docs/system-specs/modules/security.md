@@ -1768,7 +1768,9 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     does not model, or text after an expansion reads as "anything". main's readers and the
     script descent run after it with no extglob hooks. Declared over-refusals: any
     `!(..)` word (`! (cmd)` with a blank passes), an ssh-shaped group in an argument or
-    quoted text, and a group after an expansion or a subscript in code text.
+    quoted text, a group after an expansion or a subscript in code text, and a group whose
+    alternatives it does not model (a PowerShell `@(..)` array, a `*(` or `@(` before an
+    expression in code text).
   - `argv_floor_ssh_bodies.py` — the floor's reading of substitution bodies
     (`_reaches_self_over_ssh`). The static splice reads only the first command of a
     `$( )` or backtick body, so `$(echo hi; ssh -p 22 <this host> id)` would splice to
