@@ -1332,8 +1332,13 @@ state the alert exists to prevent.
   bell still records it (title `Cron: <name> (failure N of M)`, pushed `no_sound`, so
   it counts on the badge but plays no sound) but neither
   leg is attempted and the dedup anchor does not move, so the failure that reaches
-  the threshold alerts even with an identical reason. A held failure writes a
-  `cron_failure_alert_held` audit row.
+  the threshold alerts even with an identical reason; its bell row reads
+  `Cron: <name> (failure M of M, alert sent)` when M is above 1
+  (`_threshold_reached_note`). A held failure writes a
+  `cron_failure_alert_held` audit row. A resume that lifts an auto-pause
+  (`_enable_job_locked`) clears the anchor with the counter, and a run in flight
+  across that resume does not write its anchor back (`apply_run_record`), so the
+  alert the pausing run sent does not mute the first alert of the new streak.
 - **What bypasses the threshold.** A policy denial, a `silent` job (it reaches
   nobody either way and keeps its own path), and the run that reaches
   `auto_pause_limit()`. The streak is floored at 1, so a run the counter does not
