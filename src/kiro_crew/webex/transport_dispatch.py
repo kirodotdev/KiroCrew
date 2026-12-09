@@ -708,6 +708,7 @@ class WebexDispatcher:
                 before=_pick_before,
             )
         finally:
+            self._conv.record_turn_end(route, time.time())
             self._turn_rooms.release(session_key, _answering)
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and

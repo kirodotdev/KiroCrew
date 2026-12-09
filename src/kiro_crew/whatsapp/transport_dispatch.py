@@ -605,6 +605,7 @@ class WhatsAppDispatcher:
             await self._react(inbound, REACTION_WORKING, session_key=session_key)
             await drive_turn(turn, sessions=self.sessions, ctx_builder=self.ctx_builder)
         finally:
+            self._conv.record_turn_end(scope, time.time())
             if self._running_renderers.get(session_key) is renderer:
                 del self._running_renderers[session_key]
             # In a ``finally`` so a cancel (the client disconnecting on a stop or a
