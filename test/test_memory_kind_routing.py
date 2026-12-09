@@ -537,7 +537,8 @@ def test_enforce_asks_the_wider_state_rules_and_the_mixed_item_rule() -> None:
 # the label call
 
 
-_CHAT = {"role": "user", "content": "the transcript says CHAT-ONLY-TEXT"}
+# The user turn states the name, so the name rule keeps the answer's user.name.
+_CHAT = {"role": "user", "content": "I am Sam; the transcript says CHAT-ONLY-TEXT"}
 
 
 async def _run_pass(
