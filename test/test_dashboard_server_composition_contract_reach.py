@@ -807,6 +807,9 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred register_all subprocess_executor subprocess_executor subprocess_executor
     _register_deploy_routes
     setup_knowledge_routes setup_weixin_routes setup_feedback_routes
@@ -850,7 +853,8 @@ _DASHBOARD_TEARDOWN = tuple("""
     on_gateway_shutdown async_safe_context_call current_context _release_sleep_block
     """.split())
 _DASHBOARD_ELSEWHERE = tuple("""
-    S:_initialize_workflow_service S:_prebuild_memory_after_preparation
+    S:_initialize_workflow_service S:_install_kas_workflow_hooks
+    S:_prebuild_memory_after_preparation
     S:_retake_hops_then_revive S:_revive_intended_instances
     S:_stt_idle_sweep
     S:_stt_startup_prewarm S:_sweep_remote_closes T:_apply_startup_yolo T:_claimed_dashboard_slots
@@ -895,6 +899,9 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown
     _register_listener_guard_shutdown
@@ -912,7 +919,8 @@ _API_BOOT = tuple("""
     """.split())
 _API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)
 _API_ELSEWHERE = tuple("""
-    S:_initialize_workflow_service S:_stt_idle_sweep S:_stt_startup_prewarm
+    S:_initialize_workflow_service S:_install_kas_workflow_hooks S:_stt_idle_sweep
+    S:_stt_startup_prewarm
     T:_live_sibling_port T:_write_instance_credentials T:_write_secret_file
     T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
     T:warm_own_host_names

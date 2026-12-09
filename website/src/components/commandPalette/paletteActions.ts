@@ -151,11 +151,13 @@ export function usePaletteActions(): PaletteActions {
     navigate: (route: string) => {
       // A jump to where we already are unmounts nothing, so it must not ask.
       const asked = !isCurrentUrl(route)
-      if (asked && !mayLeave()) return false
       // `leaveGranted` (the guide's `enter` and the rail's `NavItem` write the
       // same mark): the guards were asked in this step, so a page that stays
       // mounted through the jump and acts on it must not ask again.
-      navigate(route, asked ? { state: { leaveGranted: true } } : undefined)
+      const go = () => navigate(route, asked ? { state: { leaveGranted: true } } : undefined)
+      // A confirmed discard in the page's own dialog finishes the jump.
+      if (asked && !mayLeave(go)) return false
+      go()
       return true
     },
   }), [hasActiveChat, insertToken, newSessionWithToken, navigate, mayLeave, isCurrentUrl])

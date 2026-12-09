@@ -173,7 +173,8 @@ async def _gate_auto_approve(
 
     Per-run trust is a human-at-the-dashboard decision, so it is honored ONLY for a
     dashboard-context request — ``request["app"] == ""`` (set by
-    ``token_auth_middleware`` for the dashboard itself), which blocks an
+    ``token_auth_middleware`` for the dashboard itself) and not admitted through
+    the internal secret (``request["internal_auth"]``), which blocks an
     app/proxy-embedded caller from minting trust even while claiming
     ``source: "dashboard"``. When a caller declares a ``source`` (the start
     endpoint), it must be the literal ``"dashboard"`` (checked on the raw claimed
@@ -188,8 +189,12 @@ async def _gate_auto_approve(
     """
     request_app = request.get("app", "")
     granted = requested
+    # A caller admitted by ``X-Internal-Secret`` carries no ``app`` claim, so it
+    # would read as the dashboard; it is a machine caller and never grants trust.
     if requested and (
-        request_app != "" or (claimed_source is not None and claimed_source != "dashboard")
+        request_app != ""
+        or request.get("internal_auth") is True
+        or (claimed_source is not None and claimed_source != "dashboard")
     ):
         granted = False
     if requested:
@@ -1025,7 +1030,9 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             lines.append(f"- {lesson}")
 
     # Status-specific prompt
-    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED]
+    # A failed step a revised plan replaced (``superseded``) is not what the run
+    # ended on: its line above keeps its error, and the revised steps decide.
+    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED and not s.superseded]
     if run.status == "completed" and not failed_steps:
         lines.append(
             "\n---\nThis task completed successfully. Review the changes in "

@@ -169,7 +169,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "adopt_job": ("function", False, "a32584aeae3d", "job_ownership"),
     "attach_run_task": ("function", False, "14f3442243cf", "run_registry"),
     "audit_one_shot_removal": ("function", False, "0f61bc996ebf", "cron"),
-    "cancel": ("function", True, "3da177de389d", "run_teardown"),
+    # ``job_removed``: a delete path ends the run and records nothing for the gone job.
+    "cancel": ("function", True, "32a5b763bd48", "run_teardown"),
     "chat_folder_ids_async": ("function", True, "67a56d539800", "job_ownership"),
     "clear_active_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "count_enabled_from_disk": ("function", False, "fa6cfecd5574", "store_sync"),

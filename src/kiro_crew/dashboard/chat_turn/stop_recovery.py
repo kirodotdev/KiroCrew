@@ -95,17 +95,25 @@ def _stale_probe_replays(turn: _ChatTurn) -> bool:
     return not (turn._turn_emitted or turn._turn_native_activity)
 
 
-def _stale_replay_vetoed(turn: _ChatTurn) -> bool:
-    """Whether the person's newer intent cancels this turn's stall replay, so it gives up.
+def _stop_vetoes_stall_recovery(turn: _ChatTurn) -> bool:
+    """Whether a Stop cancels this stalled turn's continue-nudge, so it gives up.
 
-    An owed sub-agent completion is exempt. ``_on_complete`` labels the turn from this
+    The watchdog's cut of a stalled call (cancel, shell cleanup, cancel grace) is
+    when a person presses Stop. ``_on_complete`` labels the turn from this too.
+    """
+    return _should_suppress_requeue(turn.slot) or _stop_pressed(turn)
+
+
+def _stale_replay_vetoed(turn: _ChatTurn) -> bool:
+    """Whether the person's newer intent cancels this turn's stall re-queue, so it gives up.
+
+    A verbatim replay yields to any newer intent, except an owed sub-agent completion;
+    a continue-nudge yields to a Stop. ``_on_complete`` labels the turn from this
     too, so its metric names the give-up ``_turn_stop_recovery`` takes.
     """
-    return (
-        _stale_probe_replays(turn)
-        and not _replay_owes_delivery(turn)
-        and _user_intent_blocks_replay(turn)
-    )
+    if not _stale_probe_replays(turn):
+        return _stop_vetoes_stall_recovery(turn)
+    return not _replay_owes_delivery(turn) and _user_intent_blocks_replay(turn)
 
 
 def _tool_stall_recovery_message(turn: _ChatTurn) -> str:
@@ -268,7 +276,10 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     if _stop_reason == STOP_REASON_TOOL_STALL:
         await _persist_partial_reply(turn, _stop_reason)
 
-        if _requeues and slot._tool_stall_retries < STOP_RECOVERY_MAX_RETRIES:
+        if _stop_vetoes_stall_recovery(turn):
+            # The Stop wins over the continue-nudge, as in the generic ``error:`` arm.
+            pass
+        elif _requeues and slot._tool_stall_retries < STOP_RECOVERY_MAX_RETRIES:
             slot._tool_stall_retries += 1
             _queue_recovery(
                 turn,

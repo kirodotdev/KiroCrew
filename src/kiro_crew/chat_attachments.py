@@ -95,7 +95,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.outbound_files import (
     LocalRef,
@@ -449,7 +449,7 @@ def stage_attachments_removal(sessions_dir: Path, stem: str) -> Path | None:
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(f"{target} is not a directory")
     staged = target.with_name(f"{target.name}.{_STAGED_SUFFIX}-{secrets.token_hex(4)}")
-    os.rename(target, staged)
+    rename_with_retry(target, staged)
     return staged
 
 

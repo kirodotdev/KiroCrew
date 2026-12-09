@@ -958,6 +958,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         artifact_slug = body.get("artifact") if isinstance(body, dict) else None
         if isinstance(artifact_slug, str) and ARTIFACT_SLUG_RE.match(artifact_slug):
             slot._artifact = artifact_slug
+        if reopening_persisted_cron:
+            # The closed session's own folder, tags, pin and colour, as a re-minted
+            # cron tab takes them; a folder the request names is applied below.
+            # Seeded after the refile check, so a reopen that names a folder is
+            # judged as a first open of the same name is, and the saved folder is
+            # checked against the store this route gives the slot.
+            from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
+
+            seed_minted_cron_tab(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False

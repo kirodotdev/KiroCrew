@@ -353,6 +353,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', stop: 'Any', event: 'Any') -> 'str'",
         "run_yields",
     ),
+    "_shared_reap_echo": (
+        "function",
+        "(self, info: 'SubagentInfo', stop: 'Any') -> 'bool'",
+        "run_yields",
+    ),
     "_should_use_session_sharing_impl": (
         "function",
         "(self, info: 'SubagentInfo') -> 'bool'",

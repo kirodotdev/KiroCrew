@@ -505,7 +505,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         team_id=team_id,
         user_id=user_id,
         channel_activation=channel_activation,
-        show_thinking=KiroCrewConfig.load().slack.show_thinking,
+        show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
     )
 
     task = Task(id=msg_ts)

@@ -23,6 +23,8 @@ import pytest
 from git_maintenance_helpers import git_global_config_text
 from refusing_git_hook_helpers import refusing_hooks_config
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _GATE_PATH = _REPO_ROOT / "scripts" / "check_memory_store_seam.py"
 
@@ -533,6 +535,7 @@ def test_removing_a_store_keyword_is_a_touched_line(gate: ModuleType, tmp_path: 
             check=True,
             encoding="utf-8",
             errors="replace",
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
 
     run("init", "-q")

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import beacon
+from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -594,7 +595,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # looks like a pinned setting and silently does nothing
             # (kirodotdev/KiroCrew#9909: `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
-            model_error = _extraction_model_error(key, parsed)
+            model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
                 sys.exit(1)

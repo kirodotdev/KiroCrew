@@ -16,6 +16,7 @@ from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
 from kiro_crew.dashboard import ws_snapshot_hold as snapshot_hold
 from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
 from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY, close_from_server
+from kiro_crew.gateway_shutdown_budget import SHUTDOWN_WS_CLOSE_SECS
 from kiro_crew.write_buffer_level import level_is_progress_signal
 
 #: Capability a dashboard tab declares in the ``caps`` query parameter of
@@ -1409,13 +1410,31 @@ class WebSocketHub:
         if self._owner._flush_task:
             self._owner._flush_task.cancel()
             self._owner._flush_task = None
-        for ws in list(self._owner._ws_clients):
-            try:
-                if not ws.closed:
-                    await close_from_server(ws, WSCloseCode.OK, b"")
-            except Exception:
-                # A socket that fails to close is still dropped with the rest below.
-                pass
+        await self.close_ws_for_shutdown()
+
+    async def close_ws_for_shutdown(self) -> None:
+        """Close every socket with 1001 and clear the socket registries.
+
+        1001 (going away) is the code the page reads as an outage at once; 1000
+        it reads as a proxy's quiet close and reconnects to this stopping
+        gateway (``website/src/hooks/websocket/relayClose.ts``). The closes run
+        together and are bounded by ``SHUTDOWN_WS_CLOSE_SECS``: each waits for
+        the browser's close reply, and the shutdown calls this first, before
+        the steps that save the chats. A close cut at the bound has already
+        sent its close frame.
+        """
+        closes = [
+            asyncio.ensure_future(close_from_server(ws, WSCloseCode.GOING_AWAY, b""))
+            for ws in list(self._owner._ws_clients)
+            if not ws.closed
+        ]
+        if closes:
+            _done, pending = await asyncio.wait(closes, timeout=SHUTDOWN_WS_CLOSE_SECS)
+            for close in pending:
+                close.cancel()
+            # Retrieved so a failed close is not reported unretrieved; a socket
+            # that fails to close is still dropped with the rest below.
+            await asyncio.gather(*closes, return_exceptions=True)
         self._owner._ws_clients.clear()
         self._owner._owner_ws_clients.clear()
         self._owner._ws_log_subscribers.clear()

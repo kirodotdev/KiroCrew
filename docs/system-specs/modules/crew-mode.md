@@ -2620,10 +2620,12 @@ identity pill. Pills float over the text; they never push it. Each pill sits in
 its own `motion.div` row inside an `AnimatePresence`: it grows in from the row
 above (height and opacity, 220 ms) and shrinks out the same way when its thread
 is read; the gap above a pill rides inside the animated row. Reduced motion
-cuts to the end state. The column shares the chip's slot rule: desktop only (a phone's
-Back returns to the full roster with its unread dots) and faded out with the
-chip while the roster column is pinned. The chip's own corner dot stays
-reserved for needs-you.
+cuts to the end state. The column shares the chip's slot rule: desktop only, and faded
+out with the chip while the roster column is pinned. A phone gets one dot instead,
+on the header's drawer toggle (`member-back-unread-dot`, the `--ok` green of the
+roster row dots, not the accent of the pill dot). The toggle is named "Toggle bots,
+Unread message" through `fmtList`, and `unreadOthers`, the helper the column also
+uses, decides who counts. The chip's own corner dot stays reserved for needs-you.
 
 The thread header (`member-thread-header`: the switcher, the identity pill, the
 panel opener) floats OVER the top of the thread: an absolute row with no
@@ -2666,7 +2668,8 @@ never goes below the chip's 7rem floor. The lead gives way to that floor
 instead: the same measurement publishes a budget for the crew switcher's pinned
 chips, which keep only the whole chips that leave the drawer toggle's touch
 target 4px short of the floor, and list the rest in the switcher menu as
-*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
+*no room* ([instances](instances.md), Pinned crew chips). The drawer toggle's unread dot is
+absolute, so it does not change the toggle's width or the cap. The cap is measured again when the bar or a
 control in it changes size, when a control comes or goes, and on a resize, and
 `max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
 or activity line truncates instead of reaching the side controls, and the button
@@ -3193,9 +3196,11 @@ Sessions tab counts it, and All Dashboards shows a card on the Bot thread that
 opens the Bot's Profile on Sessions (`mateWaitingThreads`, `MateChatNotice`), and
 the Command Bar's Needs You lifts the Bot thread with the Answer pill and a row
 that opens the Bot on the Bots page (`useCommandBarOverlayRootRows`); a Bot
-thread's own approval or question reads as any session's. The
-session's own alerts are unchanged, and its unread stays on its own key, out of
-the counts; the Bot thread's unread mark is the Bot's own messages. The tab keeps its name (a recorded decision), but its empty
+thread's own approval or question reads as any session's. A Bot
+thread's All Dashboards card links Open session to the Bot on the Bots page, as
+its Sessions row does (`opensElsewhereOf`), since the chat page does not render
+a Bot thread. The session's own alerts are unchanged, and its unread stays on
+its own key, out of the counts; the Bot thread's unread mark is the Bot's own messages. The tab keeps its name (a recorded decision), but its empty
 box speaks the reader's words, not the mechanism's: a first-time user has no
 model for why a Bot would "drive sessions", so the box says session, chat or
 driving nowhere. The
@@ -3240,13 +3245,37 @@ kept per Bot (`openSessionBy` in `useMembersPageSidePanel`), so it survives a
 switch to Dashboard and back. A session that is not open offers **Reopen
 session**, through the resume route (`POST .../resume`) without making it the
 chat page's active session; a session
-on another crew says where it runs.
+on another crew says where it runs. A row whose session's browser is live
+(`isBrowsingNow` over the live-browser store) shows **Live**, which opens that
+session's browser big in the panel's Preview tab. Its accessible name is the
+visible "Live" and then the row's title (`aria-labelledby`), so several Live
+buttons read apart.
 Child subagent runs remain presence for the roster but are not dashboard
 sessions. Every page-level request to open Profile — including a second use of
 the quiet-chat Sessions link after the reader changed card tabs or pushed a
 page — advances the Profile open nonce and remounts the card at the requested
 initial tab. The nonce advances only inside the action admitted by the schedule
 draft guard, so a veto neither remounts the card nor loses its pushed form.
+
+The Bot's thread draws no card for a worker's browsing, so the panel's Preview
+tab follows the Bot's sessions as well as its thread (`SidePanel.browserFollowKeys`,
+every open session stamped with the Bot's `mate_root`): its Agent browser switch
+appears once any of them has browsed and opens on the one browsing now, else the
+turn that started last. A worker's big view names that session in its header
+(`SidePanel.browserFollowTitles`, `BrowserLiveStage`'s `sessionTitle`). The page
+registers as the browser stage host (`registerBrowserStageHost`) while its thread
+is confirmed, so a worker's stage opens in the Preview tab. The host hands the
+thread's own key back to the store as a sheet: Expand or Replay on the Bot's own
+browser card in its thread opens the full-screen sheet that card hosts, as on a
+page with no host. A worker's pane in the Sessions tab draws no browser card (a
+`ChatPane` names no session to `TurnBlock`), so the panel's Preview tab and Live
+are where this page shows a worker's browser. While the thread is not confirmed
+(it re-confirms on every reconnect, or its open failed) the Preview tab is
+withheld and the page is no host: a shown stage closes and Live is not offered.
+When a docked Profile keeps its schedule draft, the worker's stage is dropped, so
+no card says it is showing in the side panel, and an open reply thread stays; the
+reply thread steps aside only once the Preview tab opens. The tab shows one big
+view: a stage opened for another of its sessions closes the older one.
 
 **Goals** (`CrewGoals.tsx`, `CrewGoalsPane`) is the Bot's goal record
 (`member_goals.py`), shared by the user and the Bot, never written to
@@ -3320,8 +3349,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   with `DELETE .../goals/key-results/{kr_id}`, which keeps it, readings and
   place, as `removed_key_result` for one inline **Undo**
   (`POST .../goals/key-results/{kr_id}/restore`); any later write to the set
-  ends that Undo. An Undo that can no longer apply (no goal, or the same key
-  result back) is refused `stale_undo` and cleared on disk in the
+  ends that Undo. An Undo that can no longer apply (it was removed while a
+  goal existed and none is left, or the same key result back) is refused
+  `stale_undo` and cleared on disk in the
   same write, so the next click answers `undo_unavailable`. A key result is
   known by its text and target, so a set
   holding two with the same pair is refused (`duplicate_key_result`, and the
@@ -4301,9 +4331,11 @@ there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
 the chat, a steer, but not a steer the person took back,
-`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
+`history_schema.is_retracted_steer_row`), with a note a follow-up note chip wrote
+(`meta.optionAction: "note"`, which also tells the feed to read the list again, since
+it writes no crew-log entry), or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
-either ends the walk, so every question asked before it clears. It reads the
+any of these ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
 (`slot.sidebar_messages`, the bounded tail a restored thread holds before its
 window loads) and the change-card store, so a gateway wake, which writes no row
@@ -5385,6 +5417,9 @@ parts:
   Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
+  The job is one worker whatever its session keys: a stateless job's runs
+  (`cron:<id>:<run>`) replace one pending report under `cron:<id>`, as a
+  persistent job's do, and the report names the newest run's key.
   Its built-in tools are the default template's (the shell, the file writer and
   `code` included): it may run a quick command or make a small edit itself, and
   hands longer work to the worker. Its own notes go through `save_notes`. The spawn admission gate
@@ -5926,7 +5961,14 @@ things here and leaves every other git step to the worker's prompt
 
 Git runs through the follow-up card's sandboxed runner
 (`handlers/worktree._run_git`): no hooks, no fsmonitor, and a repository
-declaring a checkout filter is refused. The folders sit in the agent-writable
+declaring a checkout filter is refused. On Windows it also sets
+`core.longpaths=true` (`_git_long_paths`, which the code channel's capped
+reader `git_ops.run_git_capped` passes too), so a worktree holding a tracked
+path past 260 characters is made, read and removed whatever the user's git
+config says, and a run worktree's flagged-file check (`_in_folder`) reads such
+a file by its extended-length spelling. A failed git call is reported with git's first
+`error:` or `fatal:` line (`_git_error`), not the progress line `worktree add`
+prints before it. The folders sit in the agent-writable
 workspace, so the gateway makes a new worktree's folder through no-follow
 descriptors (`pinned_fs.open_pinned_descendant_dir`) and, after a failed
 `worktree add`, removes it only by descriptor and only while it is still the
@@ -5935,7 +5977,12 @@ it cut (`test/test_crewmate_worktree.py`). On a platform that cannot pin a tree
 walk (Windows), where that descriptor-bound removal refuses, the empty folder is
 removed by a guarded `os.rmdir` of that same folder while `os.lstat` still shows
 it is a directory (never a link or junction) whose `(dev, ino)` is the one made,
-so the next turn builds the worktree as on POSIX. A stale registration, whether
+so the next turn builds the worktree as on POSIX. A folder the add already
+wrote files into stays, and its registration keeps git's own `initializing`
+lock (a killed add never clears it), so `ensure` refuses a registered folder
+locked with exactly that reason as an add that did not finish rather than
+handing the worker a partial tree; a lock with any other reason is used as it
+is. A stale registration, whether
 a Bot worktree's or a run worktree's folder deleted by hand or a half-made
 add's, is dropped by path (`handlers/worktree._deregister_missing`:
 `git worktree remove <path>`, only once the folder is gone), never by
@@ -5968,8 +6015,14 @@ off the loop before the wake; one it declares without selecting its tools is one
 it lacks), one line names each with how: sign-in missing or expired (a failed
 server whose reason reads as a missing or rejected credential,
 `agent_sdk.drivers.acp.is_recoverable_auth_failure`), failed to start, waiting
-for authorization, started with no tools (`mate_capability_catalog.unusable_line`,
-`dispatch.worker_unusable`; names
+for authorization, started with no tools, or the reason a server Kiro Crew
+withheld from the session was recorded with (the report's `withheld` key,
+`McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
+in an MCP config, its url is not https, removed by the worker's latest
+settings, its feature is off), and the host's own registry drop and a
+switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
+`unusable_line`, `dispatch.worker_unusable`; a server with no record is never
+named; names
 only, never the failure text, which is the server's own output), and says a gap
 on one of them is not a missing capability, so the conductor tells the user what
 to fix instead of asking to add a server the worker has. A mounted server named
@@ -6000,7 +6053,10 @@ records no report and wakes nobody, and a report already pending for that worker
 stays as it was. The check reads the turn's whole reply, because a tool call
 flushes the text before it out of the trailing segment: a worker that writes and
 then calls `nothing_to_do` still reports, as does an empty reply without
-`nothing_to_do` (`worker_report.no_reply`). The wake ends on one Dashboard line
+`nothing_to_do` (`worker_report.no_reply`). For the same reason the report
+carries the turn's newest reply row that holds text (`_TurnOutcome.last_answer`)
+when the text after its last tool call is empty or only a steering ack, so a
+worker that writes its answer and then calls one more tool reports that answer. The wake ends on one Dashboard line
 (`page_line`, read off the loop just before the turn starts), because a worker
 report is where a dispatched job's state changes and the check-ins that
 otherwise ask for the page run only with a goal and a switch on: a page in force
@@ -6680,9 +6736,14 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the target worker slot's MCP report says its session cannot use is left off
-the worker's list and named in a sentence of its own instead
-(`dispatch.worker_unusable`). Every other caller and
+that the worker spec withholds from every KAS session on it, decided from the
+spec before any session starts (`mate_capability_catalog.spec_unusable`, the
+start's own rule `kas_spec_projection.spec_withheld`), or that the target
+worker slot's MCP report says its session cannot use, is left off the worker's
+list and named in a sentence of its own instead (`dispatch.worker_unusable`).
+The spec answers on `session_create`, on a send that starts a new session and
+after the worker closed; the report adds what only a start learns (failed to
+start, waiting for authorization). Every other caller and
 target gets nothing, and nothing is added to the conductor's per-turn context
 (`test/test_crewmate_dispatch_capabilities.py`). Before telling the user a
 source is missing, the conductor checks what the worker and the gateway can
@@ -6789,7 +6850,18 @@ registry's install plan (`mcp_discover.official_install_plan`, the spec
 it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
-`not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
+`not_loaded` (the worker has it, but its spec withholds it from every worker
+session, filed under `worker kit` (`mate_capability_catalog.spec_unusable`), or a
+live worker session of this Bot cannot use it, read through `session_unusable` from
+reports of the session each worker's next turn runs in: not an ended session, a
+reload owed or an MCP re-inject pending or still loading (the slot keeps the
+old session's report, under the id the reload keeps, until the reloaded one is
+handed over; `AcpProvider.mcp_reinject_pending`);
+the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
+link where the person fixes it, when there is one: the governance guide for a
+registry, the dashboard's MCP Servers page for a switch or a url,
+`mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
+row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
 registry (an edition provider installs into the user's config, not the
 Bot's): an id only the edition package registry holds is refused
@@ -7157,10 +7229,11 @@ new worker is opened. Only an idle one is reloaded; a busy one (a turn in flight
 a queued message, attached sub-agents, or a turn that starts inside the teardown)
 is recorded as owed on the state and reloaded after its next top-level turn end
 (`note_turn_end`, from `chat_turn.queue_cycle._end_turn_tail`, a few short tries
-each re-checking idle). The busy check runs before the no-provider check, so a
-worker still cold-starting (its turn dispatched, its provider not yet
-registered, spawning on the kit it already projected) stays owed too. One not
-running reads the new spec at its next spawn.
+each re-checking idle and that the reload is still owed, so one owed reload runs
+once however many turn ends start a try). The busy check runs before the
+no-provider check, so a worker still cold-starting (its turn dispatched, its
+provider not yet registered, spawning on the kit it already projected) stays owed
+too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
 

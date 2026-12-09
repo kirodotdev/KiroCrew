@@ -798,6 +798,33 @@ def has_open_items(conductor_key: str) -> bool:
         return False
 
 
+def last_activity_ts(conductor_key: str, *, not_after: float | None = None) -> float | None:
+    """When *conductor_key*'s ledger last moved, as epoch seconds, or ``None``.
+
+    The newest event across every item, open or closed. Every item write appends
+    exactly one event (a report, a create, a bind, a decide, a verdict, a close, a
+    person's steer), so this is the ledger's last activity. What the AutoNudge timer
+    measures a work-ledger watch's runaway backstop from. A stamp later than
+    *not_after* is skipped, so one untrusted stamp cannot hide the others. ``None``
+    when no event stamp could be read; the caller then keeps the loop's age as the
+    measure, so doubt never keeps a watch running longer than it would have run
+    before. Read-only; blocking file reads, so call it off the event loop.
+    """
+    try:
+        newest: float | None = None
+        for item in work_ledger.list_work_items(conductor_key):
+            for event in work_ledger.read_events(conductor_key, item.item_id):
+                stamp = work_ledger.parse_stamp(event.ts)
+                if stamp is None or (not_after is not None and stamp.timestamp() > not_after):
+                    continue
+                if newest is None or stamp.timestamp() > newest:
+                    newest = stamp.timestamp()
+        return newest
+    except Exception:  # noqa: BLE001 - a read fault leaves the age as the measure
+        logger.debug("work-ledger probe: last-activity read failed for %s", conductor_key)
+        return None
+
+
 def worker_report_revision(items: list[work_ledger.WorkItem]) -> str:
     """A digest of each item's newest WORKER report: the one rule both readers share.
 
@@ -825,11 +852,12 @@ def person_wait_fingerprint(
 
     What the AutoNudge timer asks before a work-ledger watch spends a turn: an open
     item that is ``blocked`` or ``question`` with a ``reason`` of ``approval`` or
-    ``needs_human`` cannot move until someone acts, and when every open item is one,
-    the patrol has nothing to read that its last turn did not. The fingerprint IS
-    :func:`worker_report_revision`, the digest the quiet floor uses, so a worker's
-    report -- even one that stays blocked, because ``last_report_at`` moves -- changes
-    it and the conductor's own writes do not. The timer holds only while it equals the
+    ``needs_human``, or a ``human_approval`` bar with no worker step left
+    (:func:`_awaits_approval_answer`), cannot move until someone acts, and when every
+    open item is one, the patrol has nothing to read that its last turn did not. The
+    fingerprint IS :func:`worker_report_revision`, the digest the quiet floor uses, so
+    a worker's report -- even one that stays blocked, because ``last_report_at`` moves
+    -- changes it and the conductor's own writes do not. The timer holds only while it equals the
     copy taken at the loop's last delivered turn (``ledger_seen_fp``), which the timer
     keeps apart from the floor's ``ledger_delivered_revision`` because the two are
     forgotten at different times: the hold's copy is read at the top of the tick and
@@ -837,10 +865,12 @@ def person_wait_fingerprint(
 
     An item whose worker session is gone (*worker_closed*) is not a wait on a person:
     nobody is left to answer its approval, so the patrol must run and the probe's
-    stall wake must reach the conductor. A worker's ``work_report`` / ``work_brief``
-    that never reached the ledger (:func:`kiro_crew.work_ledger.read_undelivered`)
-    moves no report field, so its record is folded into the fingerprint: each new
-    failure releases the hold once, for the probe's undelivered wake.
+    stall wake must reach the conductor. A ``human_approval`` bar with no worker step
+    left is the exception: the person answers it, not the worker. A worker's
+    ``work_report`` / ``work_brief`` that never reached the ledger
+    (:func:`kiro_crew.work_ledger.read_undelivered`) moves no report field, so its
+    record is folded into the fingerprint: each new failure releases the hold once,
+    for the probe's undelivered wake.
 
     Positive evidence only, like :func:`has_open_items`: no open item, a torn item
     file, an unreadable header or a read that raises all answer ``None``, so doubt
@@ -857,10 +887,7 @@ def person_wait_fingerprint(
         open_items = [item for item in items if not item.is_terminal]
         if not open_items:
             return None
-        if not all(
-            item.status in WORK_REASON_STATUSES and item.reason in WORK_BLOCKED_REASONS
-            for item in open_items
-        ):
+        if not all(_holds_as_person_wait(item) for item in open_items):
             return None
         remote = [item for item in open_items if item.worker_instance_id]
         if remote and not (
@@ -876,7 +903,10 @@ def person_wait_fingerprint(
             # liveness fallback.
             return None
         closed = worker_closed or _always_open
-        if any(_worker_gone(conductor_key, item, closed) for item in open_items):
+        if any(
+            not _awaits_approval_answer(item) and _worker_gone(conductor_key, item, closed)
+            for item in open_items
+        ):
             return None
         # A worker whose report the harness never delivered has news the report
         # fields do not carry, so its record joins the fingerprint: a new failure
@@ -911,6 +941,34 @@ def person_wait_fingerprint(
     except Exception:  # noqa: BLE001 - a read fault must never hold a patrol
         logger.debug("work-ledger probe: person-wait read failed for %s", conductor_key)
         return None
+
+
+def _awaits_approval_answer(item: work_ledger.WorkItem) -> bool:
+    """Whether *item* is a ``human_approval`` bar with no worker step left: its worker
+    reported ``done``, or no worker was ever bound or reported, and no verdict other
+    than ``pending`` is recorded. Only the person's answer moves it, so it waits on
+    the person whatever its worker's session does (``accept_eval`` reads it
+    ``pending`` until then). A worker still at work is not this: its own next report,
+    or its stall, is what the patrol watches for. Nor is a bar with a ``pass`` or
+    ``fail`` verdict: the person answered, and closing it or sending the worker back
+    is the conductor's next turn."""
+    if item.acceptance.get("kind") != "human_approval":
+        return False
+    if item.verdict not in (None, "pending"):
+        return False
+    if item.status == "done":
+        return True
+    return item.status is None and not item.worker_session_key and not item.worker_instance_id
+
+
+def _holds_as_person_wait(item: work_ledger.WorkItem) -> bool:
+    """Whether open *item* waits on a person for the hold: a worker's ``blocked`` /
+    ``question`` naming one (:data:`WORK_BLOCKED_REASONS`), or a ``human_approval``
+    bar awaiting the person's answer (:func:`_awaits_approval_answer`). The ask gate
+    (:func:`person_wait_asked`) still requires the conductor relayed each one."""
+    if item.status in WORK_REASON_STATUSES and item.reason in WORK_BLOCKED_REASONS:
+        return True
+    return _awaits_approval_answer(item)
 
 
 def _worker_gone(

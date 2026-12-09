@@ -1,0 +1,8 @@
++18
+`paths_resolver._fold_same_file_alias` folds a Windows local-drive alias (`\\?\C:\...`)
+to its plain spelling only where Win32 opens one file for both, and keeps the spelling as
+written otherwise (a verbatim-only name, a `.`/`..`, a volume). The allowlist check in
+`gate_tiers._write_target_uncovered` and the spec deny check in
+`spec_denied_gate._path_denied` both read it, so a write deny and a write allow agree on
+which spellings name the same file; the lines leave `hook_runtime/gate_tiers.py`. The
+`security.paths` facade lists the name in its `TYPE_CHECKING` manifest.

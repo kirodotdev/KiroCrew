@@ -360,10 +360,30 @@ def _document_warning(msg: str, *args: object) -> None:
         agent_mod.logger.warning(msg, *args)
 
 
-def _document_rejected(event: str, value: str, reason: str) -> None:
-    """SEL-audit a rejected hook document, unless this is the Hooks-page read."""
-    if not _document_audit_muted.get():
-        agent_mod._sel_hook_rejected(event, value, reason)
+def _document_rejected(field: str, value: str, reason: str, entry: object = None) -> None:
+    """SEL-audit a rejected hook document, unless this is the Hooks-page read.
+
+    *field* is the refused part of the document and *value* what it held. When
+    *entry* is the document, its name and command are written too, so the row
+    says which hook was dropped; a field that is itself refused is not repeated.
+    """
+    if _document_audit_muted.get():
+        return
+    name = command = ""
+    if isinstance(entry, dict):
+        if field != "name" and isinstance(entry.get("name"), str):
+            name = entry["name"]
+        action = entry.get("action")
+        if (
+            field != "action.command"
+            and isinstance(action, dict)
+            and action.get("type") == "command"
+            and isinstance(action.get("command"), str)
+        ):
+            command = action["command"]
+    agent_mod._sel_hook_rejected(
+        _HOOK_SPEC_AUDIT_TAG, command, reason, field=field, value=value, name=name
+    )
 
 
 def _hook_matcher_ok(matcher: object) -> bool:
@@ -405,11 +425,11 @@ def _event_for_hook_trigger(trigger: object) -> str | None:
     return _KAS_TRIGGER_TO_EVENT.get(trigger)
 
 
-def _hook_document_action(action: object, *, index: int) -> dict | None:
+def _hook_document_action(action: object, *, index: int, entry: object = None) -> dict | None:
     """Validate a document's ``action``, returning the normalized copy or None."""
     if not isinstance(action, dict):
         _document_warning("kiro_hooks[%d]: action is not an object, skipping", index)
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(action), "action is not an object")
+        _document_rejected("action", str(action), "action is not an object", entry)
         return None
     action_type = action.get("type")
     # The membership test runs against a frozenset, so an unhashable value
@@ -421,7 +441,7 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
             index,
             agent_mod._hook_diagnostic(action_type),
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(action_type), "unknown action type")
+        _document_rejected("action.type", str(action_type), "unknown action type", entry)
         return None
     payload_key = "command" if action_type == "command" else "prompt"
     payload = action.get(payload_key)
@@ -433,7 +453,10 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
             payload_key,
         )
         _document_rejected(
-            _HOOK_SPEC_AUDIT_TAG, str(payload), f"{action_type} action without {payload_key}"
+            f"action.{payload_key}",
+            str(payload),
+            f"{action_type} action without {payload_key}",
+            entry,
         )
         return None
     if len(payload) > _MAX_HOOK_PAYLOAD_LEN:
@@ -443,7 +466,7 @@ def _hook_document_action(action: object, *, index: int) -> dict | None:
             payload_key,
             _MAX_HOOK_PAYLOAD_LEN,
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, payload, f"{payload_key} too long")
+        _document_rejected(f"action.{payload_key}", payload, f"{payload_key} too long", entry)
         return None
     return {"type": action_type, payload_key: payload}
 
@@ -458,7 +481,7 @@ def _hook_document_from_document(
     """
     if not isinstance(entry, dict):
         _document_warning("kiro_hooks[%d]: hook document is not an object, skipping", index)
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(entry), "hook document is not an object")
+        _document_rejected("document", str(entry), "hook document is not an object")
         return None
     # ``"matcher": null`` is how JSON spells an optional the author left out, so
     # a null reads as absent. Without this it is a present value of the wrong
@@ -474,17 +497,15 @@ def _hook_document_from_document(
             index,
             agent_mod._hook_diagnostic(trigger_raw),
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(trigger_raw), "unknown trigger")
+        _document_rejected("trigger", str(trigger_raw), "unknown trigger", entry)
         return None
-    action = _hook_document_action(entry.get("action"), index=index)
+    action = _hook_document_action(entry.get("action"), index=index, entry=entry)
     if action is None:
         return None
     for field, expected in _KAS_DOCUMENT_FIELD_TYPES:
         if field in entry and not isinstance(entry[field], expected):
             _document_warning("kiro_hooks[%d]: %s has the wrong type, skipping", index, field)
-            _document_rejected(
-                _HOOK_SPEC_AUDIT_TAG, str(entry.get(field)), f"{field} has the wrong type"
-            )
+            _document_rejected(field, str(entry.get(field)), f"{field} has the wrong type", entry)
             return None
     if "timeout" in entry and (
         not isinstance(entry["timeout"], int)
@@ -493,7 +514,7 @@ def _hook_document_from_document(
     ):
         _document_warning("kiro_hooks[%d]: timeout must be a positive integer, skipping", index)
         _document_rejected(
-            _HOOK_SPEC_AUDIT_TAG, str(entry.get("timeout")), "timeout not a positive integer"
+            "timeout", str(entry.get("timeout")), "timeout not a positive integer", entry
         )
         return None
     for field, limit in _KAS_DOCUMENT_FIELD_LIMITS:
@@ -502,18 +523,18 @@ def _hook_document_from_document(
             _document_warning(
                 "kiro_hooks[%d]: %s is longer than %d characters, skipping", index, field, limit
             )
-            _document_rejected(_HOOK_SPEC_AUDIT_TAG, value, f"{field} too long")
+            _document_rejected(field, value, f"{field} too long", entry)
             return None
     name = entry.get("name")
     if name is not None and not name:
         _document_warning("kiro_hooks[%d]: name is empty, skipping", index)
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, "", "name is empty")
+        _document_rejected("name", "", "name is empty", entry)
         return None
     if "matcher" in entry and not matcher_ok(entry["matcher"]):
         _document_warning(
             "kiro_hooks[%d]: matcher contains disallowed characters or is too long, skipping", index
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(entry.get("matcher")), "invalid matcher")
+        _document_rejected("matcher", str(entry.get("matcher")), "invalid matcher", entry)
         return None
     doc: dict = {
         "name": name if isinstance(name, str) else f"{trigger}-{index}",
@@ -540,7 +561,7 @@ def _hook_documents_from_array_form(
             len(hooks),
             _MAX_SPEC_HOOK_DOCUMENTS,
         )
-        _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(len(hooks)), "document limit exceeded")
+        _document_rejected("hooks", str(len(hooks)), "document limit exceeded")
     docs: list[dict] = []
     for index, entry in enumerate(hooks[:_MAX_SPEC_HOOK_DOCUMENTS]):
         doc = _hook_document_from_document(entry, index=index, matcher_ok=matcher_ok)
@@ -572,7 +593,7 @@ def normalize_spec_hooks(
     if isinstance(value, list):
         return _hook_documents_from_array_form(value, matcher_ok)
     _document_warning("kiro_hooks is not an array of hook documents, ignoring")
-    _document_rejected(_HOOK_SPEC_AUDIT_TAG, str(value), "hooks is not an array of hook documents")
+    _document_rejected("hooks", str(value), "hooks is not an array of hook documents")
     return []
 
 
@@ -1250,7 +1271,9 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
             # entire event-bucket is a permission decision that must be
             # SEL-audited.  Use the (invalid) event name as the tag so
             # auditors can correlate with the config input.
-            agent_mod._sel_hook_rejected(str(event), str(entries), reason)
+            agent_mod._sel_hook_rejected(
+                str(event), "", reason, field="entries", value=str(entries)
+            )
             continue
         if not isinstance(entries, list):
             agent_mod.logger.warning(
@@ -1260,7 +1283,9 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
             # entries-bucket removes all configured hooks for that
             # event.  SEL must record the decision so auditors can
             # distinguish "0 configured" from "N dropped as non-list".
-            agent_mod._sel_hook_rejected(event, str(entries), "entries not a list")
+            agent_mod._sel_hook_rejected(
+                event, "", "entries not a list", field="entries", value=str(entries)
+            )
             continue
         existing = list(merged.get(event, []))
         existing_keys = {
@@ -1311,7 +1336,9 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 or not entry["command"]
             ):
                 agent_mod.logger.warning("kiro_hooks[%s]: skipping entry without command", event)
-                agent_mod._sel_hook_rejected(event, str(entry), "missing or invalid command")
+                agent_mod._sel_hook_rejected(
+                    event, "", "missing or invalid command", field="entry", value=str(entry)
+                )
                 continue
             resolved = _validate_hook_command(entry["command"], event)
             if resolved is None:
@@ -1575,7 +1602,9 @@ def _apply_user_kiro_hooks(config: dict, mc_cfg: dict) -> None:
             agent_mod.logger.warning(
                 "kiro_hooks[%s] is not a list, skipping", agent_mod._hook_diagnostic(event)
             )
-            agent_mod._sel_hook_rejected(str(event), str(entries), "entries not a list")
+            agent_mod._sel_hook_rejected(
+                str(event), "", "entries not a list", field="entries", value=str(entries)
+            )
     requested_autoimport = 0
     discovered: dict[str, list[dict[str, str]]] = {}
     if autoimport_enabled:

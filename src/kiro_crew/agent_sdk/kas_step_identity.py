@@ -172,6 +172,30 @@ class StepToolCalls:
         return event, None
 
 
+def with_chat_session_rules(provider: Any, event: Any, params: Any) -> Any:
+    """*event* as the gate judges it for the chat whose Kiro Agent session *provider* is.
+
+    A copy carrying what the chat's own session stamps on a request of its own
+    agent (``session_handle_permissions.stamp_session_agent_rules``): the limits of
+    the chat agent's file that only Kiro Crew's gate applies, which Kiro Agent has no
+    rule for, and the agent's grants, which a step's gate never acts on. *params*
+    are the step's request params. *event* itself when no chat session is known
+    (*provider* None, or a provider with no session handle), as the step's
+    PreToolUse hooks then read none either.
+    """
+    import copy
+
+    # AcpProvider.client is the AcpSessionProvider over the chat's session handle.
+    handle = getattr(getattr(provider, "client", None), "_handle", None)
+    if handle is None:
+        return event
+    from kiro_crew.acp.session_handle_permissions import stamp_session_agent_rules
+
+    judged = copy.copy(event)
+    stamp_session_agent_rules(handle, judged, params)
+    return judged
+
+
 def payload_bound() -> int:
     """The tool-call cache's own bound on one call's input or params (chars)."""
     from kiro_crew.acp._dispatch_parts.tool_call_provenance import (

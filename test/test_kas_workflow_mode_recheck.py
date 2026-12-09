@@ -1,9 +1,10 @@
-"""A chat's approval mode change re-decides its held Kiro Workflows step approvals.
+"""A chat's approval mode change judges its held Kiro Workflows step approvals again.
 
-The mode route (``POST /api/chat/mode``) and the approval card's Trust press each
-await ``kas_workflow_triggers.recheck_step_approvals`` once after the change took;
-a refused change and an ordinary approve do not. What the re-check decides is
-tested in ``test_kas_workflow_triggers.py``.
+The mode route (``POST /api/chat/mode``) and a Trust press on a chat's permission
+request each await ``kas_workflow_triggers.recheck_step_approvals`` once after the
+change took, the mode route naming the chats its sweep approved; a refused change
+and an ordinary approve do not. What the re-check decides is tested in
+``test_kas_workflow_triggers.py`` and ``test_kas_workflows_step_mode_sweep.py``.
 """
 
 from __future__ import annotations
@@ -42,14 +43,16 @@ def _app(state) -> web.Application:
     return app
 
 
+@pytest.mark.parametrize(("mode", "approving"), [("trust", {"s1"}), ("trust_reads", set())])
 @pytest.mark.asyncio
-async def test_a_mode_change_rechecks_held_step_approvals(state):
+async def test_a_mode_change_rechecks_held_step_approvals(state, mode, approving):
     state.get_or_create_slot("s1", origin=SlotOrigin.USER)
+    state.get_or_create_slot("s2", origin=SlotOrigin.USER)
     with patch(_RECHECK, new=AsyncMock(return_value=0)) as recheck:
         async with TestClient(TestServer(_app(state))) as client:
-            resp = await client.post("/api/chat/mode", json={"mode": "trust", "slot": "s1"})
+            resp = await client.post("/api/chat/mode", json={"mode": mode, "slot": "s1"})
             assert resp.status == 200
-    recheck.assert_awaited_once_with()
+    recheck.assert_awaited_once_with(approving)
 
 
 @pytest.mark.asyncio

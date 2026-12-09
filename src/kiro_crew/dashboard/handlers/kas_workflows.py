@@ -63,7 +63,7 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-    from kiro_crew.kas_workflows.engine import backend_brings_kas_workflows, kas_workflows_enabled
+    from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 
     if request.get("app"):
         error = "app tokens cannot use Kiro Workflows routes"
@@ -77,24 +77,35 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
         return None
     # Switch off. Read-only-held-run mode only on a Kiro Agent backend that still
     # holds at least one run; otherwise refuse everything (origin/main shape).
-    if backend_brings_kas_workflows(getattr(config.agent, "acp_backend", "")):
+    refused = switched_off_text(config)
+    if refused == _OFF_WITH_HELD_RUNS:
+        if operation in _READ_ONLY_WHEN_HELD:
+            return None
+        if operation == "workflow.kas.control" and request.match_info.get("action") == "cancel":
+            return None
+    return _error(refused, "engine_not_kas", 409)
+
+
+#: What a route answers with the switch off on a Kiro Agent backend that holds a run.
+_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off, so this run can be viewed but not controlled"
+
+
+def switched_off_text(config: Any) -> str:
+    """The sentence every route answers while :func:`_refusal`'s gate is off, for *config*.
+
+    The held-run sentence on a Kiro Agent backend whose router still holds a run,
+    otherwise the unavailable one. A chat turn whose reconnect message waited in
+    the queue until the switch went off shows the same sentence.
+    """
+    from kiro_crew.kas_workflows.engine import backend_brings_kas_workflows
+
+    agent = getattr(config, "agent", None)
+    if backend_brings_kas_workflows(getattr(agent, "acp_backend", "")):
         from kiro_crew.kas_workflows.router import get_router
 
         if get_router().rows():
-            if operation in _READ_ONLY_WHEN_HELD:
-                return None
-            if operation == "workflow.kas.control" and request.match_info.get("action") == "cancel":
-                return None
-            return _error(
-                "Kiro Workflows is turned off, so this run can be viewed but not controlled",
-                "engine_not_kas",
-                409,
-            )
-    return _error(
-        "Kiro Agent is not the selected agent, so its workflows are unavailable",
-        "engine_not_kas",
-        409,
-    )
+            return _OFF_WITH_HELD_RUNS
+    return "Kiro Agent is not the selected agent, so its workflows are unavailable"
 
 
 _INVALID_CWD = (
@@ -298,6 +309,23 @@ def cancel_kas_boot_recovery() -> None:
             task.cancel()
 
 
+def _mark_running_turn(slot: Any, message: str) -> None:
+    """Give *slot*'s running turn the origin of the run whose end observe *message* reads.
+
+    Kiro Agent folds a run's end into the turn its parent session is running, so
+    that turn reads it and, as an observe turn does (``kas_workflow_turn``), keeps
+    the ``--approval yolo`` grant from its later calls and from a run its model
+    starts when channel content started the run or its origin was not kept. Read
+    before the router drops the message's token.
+    """
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if getattr(slot, "turn_running", False) is True and router is not None:
+        if router.observe_from_channel(message):
+            slot._turn_run_from_channel = True
+
+
 def observe_turn_starter(state: Any) -> Any:
     """How the KAS router sends a chat the observe turn for a run's end.
 
@@ -314,6 +342,9 @@ def observe_turn_starter(state: Any) -> Any:
     first (``load_window_off_loop``), then the same checks run and the turn is
     queued; when it is not started then, the router's observe token is dropped
     (``take_observe``), as the router drops it for a start refused at once.
+
+    The turn running in a skipped chat reads the run's end, so it inherits the
+    run's origin as an observe turn does (:func:`_mark_running_turn`).
     """
 
     def enqueue(slot: Any, message: str) -> bool:
@@ -337,6 +368,8 @@ def observe_turn_starter(state: Any) -> Any:
                 slot = state.get_slot(slot_key)
             if slot is not None and not _busy_or_paused(slot):
                 started = enqueue(slot, message)
+            elif slot is not None:
+                _mark_running_turn(slot, message)
         except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
             logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
         router = getattr(router_mod, "_ROUTER", None)
@@ -346,7 +379,10 @@ def observe_turn_starter(state: Any) -> Any:
 
     def start(slot_key: str, message: str) -> bool:
         slot = state.get_slot(slot_key)
-        if slot is None or _busy_or_paused(slot):
+        if slot is None:
+            return False
+        if _busy_or_paused(slot):
+            _mark_running_turn(slot, message)
             return False
         if getattr(slot, "window_pending", False) is not True:
             return enqueue(slot, message)
@@ -856,16 +892,94 @@ async def _claim_chat_session(request: web.Request, state: Any, slot: Any, key: 
     return claimed[0] if kept else None
 
 
+class _ChatRebound(Exception):
+    """The chat's bindings changed while the route settled its live session."""
+
+
+async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
+    """Settle idle *slot*'s live session as its next turn does before its claim; False to refuse.
+
+    The turn's own steps (``_settle_live_session``) on the bindings resolved as the
+    chat's session start resolves them (``_resolve_slot_bindings``). False where a
+    turn refuses those bindings, where they change during the settle as the turn's
+    binding check compares them (``_chat_binding``, which a model pick the settle
+    lands leaves alone), and where the live session is stale against the PreToolUse
+    hooks, or is a scheduled run's batch the launch re-projects as a person's turn,
+    while another turn holds it (``PROJECTION_BUSY``), since its agent batch would let
+    a step make calls those hooks never see.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import PROJECTION_BUSY
+    from kiro_crew.dashboard.chat_runner import (
+        _chat_binding,
+        _resolve_slot_bindings,
+        _settle_live_session,
+    )
+
+    bound = _chat_binding(slot)
+    resolved = await _resolve_slot_bindings(slot, key)
+    if resolved is None:
+        return False
+
+    def require_binding() -> None:
+        if _chat_binding(slot) != bound:
+            raise _ChatRebound
+
+    try:
+        settled = await _settle_live_session(
+            state,
+            slot,
+            key,
+            resolved.cfg,
+            kiro_agent=resolved.kiro_agent,
+            crew_alias=resolved.crew_alias,
+            agent_model=resolved.agent_model,
+            is_slash=False,
+            # The dashboard owner's own act, as the route's claim marks it.
+            is_person=True,
+            require_binding=require_binding,
+        )
+    except _ChatRebound:
+        return False
+    return settled.projection != PROJECTION_BUSY
+
+
+async def _busy_chat_session_stale(state: Any, slot: Any, key: str) -> bool:
+    """Whether busy *slot*'s live session is one its next settle resets; True to refuse.
+
+    A turn that holds or has reserved the chat may not have settled its session yet,
+    or settled it before a hook or a default model changed, and the route acts on no
+    session a turn holds. So it asks, changing nothing, what that settle would reset
+    (``_live_session_stale``) on the bindings resolved as on an idle chat; bindings a
+    turn refuses count too.
+    """
+    from kiro_crew.dashboard.chat_runner import _live_session_stale, _resolve_slot_bindings
+
+    resolved = await _resolve_slot_bindings(slot, key)
+    if resolved is None:
+        return True
+    return await _live_session_stale(
+        state,
+        slot,
+        key,
+        kiro_agent=resolved.kiro_agent,
+        crew_alias=resolved.crew_alias,
+        agent_model=resolved.agent_model,
+        is_person=True,
+    )
+
+
 async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:
     """*slot*'s live session provider, or the session the route brings up the way a turn does.
 
     Under the chat's switch lock, as a turn's cold start holds it, so no project,
     agent or model switch lands between the bindings read and the claim. First
-    what a chat turn runs before its claim, so the run starts on a session with the
-    chat's current project, agent and Kiro account: a session reset the chat owes
-    lands when no turn holds the chat, and a session left on a previous account is
-    retired. A teardown still owed that would stop the session is a refusal
-    (:func:`_owed_teardown_stops_launch`).
+    what a chat turn runs before its claim, so the run starts on the session the
+    chat's next turn keeps: on an idle chat, every step a turn takes on its live
+    session (:func:`_settle_idle_chat`); while a turn holds or has reserved the chat,
+    the Kiro account check, and a refusal where that turn's settle or the next one
+    would reset the session (:func:`_busy_chat_session_stale`). A teardown still owed
+    that would stop the session is a refusal (:func:`_owed_teardown_stops_launch`), a
+    model pick that turn's end lands included.
 
     A chat whose turn runs, or whose process is up while it is idle, has a live
     session, read without a claim as the KAS local commands read it; a background
@@ -875,7 +989,6 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     None when no session can be had.
     """
     from kiro_crew.dashboard.chat_runner import (
-        _consume_pending_reset,
         _retire_sessions_on_identity_change,
         slot_switch_session_lock,
     )
@@ -884,9 +997,12 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
 
     key = effective_session_key(slot)
     async with slot_switch_session_lock(key):
-        if not slot.running:
-            await _consume_pending_reset(state, slot)
-        await _retire_sessions_on_identity_change(state)
+        if slot.running:
+            await _retire_sessions_on_identity_change(state)
+            if await _busy_chat_session_stale(state, slot, key):
+                return None
+        elif not await _settle_idle_chat(state, slot, key):
+            return None
         if _owed_teardown_stops_launch(state, slot, key):
             return None
         provider = await _inspect_live_provider(state, key)
@@ -943,8 +1059,13 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     options = _launch_options(body)
     if isinstance(options, web.Response):
         return options
-    from kiro_crew.dashboard.chat_runner import _kas_step_identity_reader, _kas_step_mode_reader
+    from kiro_crew.dashboard.chat_runner import (
+        _kas_step_identity_reader,
+        _kas_step_mode_reader,
+        _kas_turn_channel_reader,
+    )
     from kiro_crew.dashboard.state import load_window_off_loop
+    from kiro_crew.kas_record_retirement import mark_holds_engine_state
     from kiro_crew.kas_workflows.router import KasWorkflowError, get_router, session_binding
 
     paused = _paused_refusal(slot)
@@ -989,7 +1110,11 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             provider,
             _kas_step_mode_reader(state, slot),
             identity=_kas_step_identity_reader(slot),
+            turn_channel=_kas_turn_channel_reader(slot),
         )
+        # The run is the session's engine state even where nobody typed, so a
+        # teardown keeps the record of the run's parent; set before it goes out.
+        mark_holds_engine_state(provider)
         row = await router.start_in_session(*binding, launch)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
@@ -997,9 +1122,8 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     name = _redact_obj(str(row.get("name") or launch.source))
     slot.append(
         "assistant",
-        f"Started workflow **{name}** (run `{workflow_id}`). Its steps run in Kiro Agent; "
-        "step approvals appear in the run view. Kiro Agent posts a summary here when the "
-        "run ends.",
+        f"Started workflow **{name}** (run `{workflow_id}`). When a step needs your approval, "
+        "the request appears in this chat. Kiro Agent posts a summary here when the run ends.",
         "msg msg-a",
     )
     state.push_slots_update()

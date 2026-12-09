@@ -74,9 +74,9 @@ const REFERENCE_THEMES = [
  */
 const ROUTES = [
   { path: '/', name: 'chat', ready: 'Reply in the composer' },
-  { path: '/settings/overview', name: 'settings-overview' },
+  { path: '/settings/usage', name: 'settings-usage' },
   { path: '/settings/chat', name: 'settings-chat' },
-  { path: '/settings/display/theme', name: 'settings-display-theme' },
+  { path: '/settings/display/appearance', name: 'settings-display-appearance' },
   { path: '/settings/security', name: 'settings-security' },
   { path: '/schedule', name: 'schedule' },
   { path: '/artifacts', name: 'artifacts' },

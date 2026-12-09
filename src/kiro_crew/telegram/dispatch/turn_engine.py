@@ -517,7 +517,11 @@ async def _run_turn(
             # Preserve the auto_approve_subagent_spawn hook for spawn_run.
             # The shared builder keys on canonical event identity
             # (tool_name/is_shell), never the model-authored title.
-            auto_approve_tool=build_auto_approve(self.ctx_builder),
+            # The grants below are the owner's: another allow-listed sender gets
+            # neither, so with no decider their tool is denied.
+            auto_approve_tool=(
+                build_auto_approve(self.ctx_builder) if self._is_owner(user_id) else None
+            ),
             # /yolo: read the grant per request, not once at boot, so turning
             # it on (or letting it expire) takes effect on the very next tool
             # instead of after a gateway restart. TurnDriver runs the
@@ -526,8 +530,10 @@ async def _run_turn(
             # request, not once at boot, so a Trust press or a YOLO expiry
             # takes effect on the very next tool. TurnDriver runs the
             # PreToolUse gate BEFORE this, so a hard deny still wins.
-            auto_approve_session=lambda: (
-                safety_override().is_active() or is_session_trusted(session_key)
+            auto_approve_session=(
+                (lambda: safety_override().is_active() or is_session_trusted(session_key))
+                if self._is_owner(user_id)
+                else None
             ),
             tool_gate=_tool_gate,
             # Session-directive consumer: monitor_start / autonudge_stop /

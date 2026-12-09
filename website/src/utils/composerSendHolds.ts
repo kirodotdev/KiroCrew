@@ -5,6 +5,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ownsStoredSession } from './windowStorageOwner'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 type Slot = string | null | undefined
 
@@ -382,3 +383,4 @@ export function __resetComposerSendHoldsForTests() {
   try { browserStorage()?.removeItem(ARRIVALS_KEY); browserStorage()?.removeItem(WINDOW_ID_KEY) } catch { /* unavailable test storage */ }
   composerSync = createProductionSync()
 }
+registerModuleStateReset(__resetComposerSendHoldsForTests)

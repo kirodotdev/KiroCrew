@@ -84,6 +84,10 @@ class _Session:
     # The env is the caller's own map: the successor's allocation applies the
     # ``aws.project_profiles`` binding again. It can hold secrets, so no ``repr``.
     backend_override: str | None = None
+    # A required run's confirmed pick (``required_harness.StartableRequiredPick``), or
+    # ``None``. Carried with ``backend_override`` so a successor keeps the pick, and
+    # its session start runs the same checks, instead of meeting the gate's degrade.
+    required_pick: Any = None
     extra_env: dict[str, str] | None = field(default=None, repr=False)
     reasoning_effort_override: str | None = None
     # The app launch copy kiro-cli was asked for in place of ``agent``
@@ -206,6 +210,10 @@ class _Session:
     # session's first turn so a turn after a compaction can send it again
     # without running the hooks a second time.
     agent_spawn_context: tuple[str, ...] = ()
+    # Set when that first turn sent no prompt (a fresh session's first claim by a
+    # workflow's observe turn): the session's next prompt sends the kept output,
+    # and the mark stays until the provider keeps a prompt that sent it.
+    agent_spawn_context_owed: bool = False
     # Set when this session's cold start consumed a replay suppression, so it
     # started with NO conversation. Cleared by the compaction coordinator once
     # the first confirmed reading is recorded below. Lives on the session so it
@@ -240,6 +248,7 @@ class _Session:
         self.compaction_mark_taken = False
         # The fresh provider's first turn runs the agentSpawn hooks again.
         self.agent_spawn_context = ()
+        self.agent_spawn_context_owed = False
         # A recycled provider replays history on its first turn, so its first
         # reading is not a floor; the measurement belongs to the old provider.
         self.floor_pending = False

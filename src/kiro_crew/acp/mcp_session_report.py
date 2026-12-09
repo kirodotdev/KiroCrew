@@ -119,6 +119,25 @@ _SUMMARY_NAME_CAP = 8
 #: colon of its own.
 NOT_MOUNTED_REASON = "check the server's command, then start a new session"
 
+#: Why Kiro Crew did not hand a server of the agent's spec to a session: the reason
+#: codes :meth:`McpSessionReport.record_withheld` keeps, one per drop point of the KAS
+#: projection (``kas_agents_mcp_servers._project_mcp_servers`` and the worker stub
+#: withdrawal, ``harness.kas_spec_projection.withdrawn_worker_stubs``).
+WITHHELD_REGISTRY = "registry"
+WITHHELD_SWITCHED_OFF = "switched_off"
+WITHHELD_FEATURE_OFF = "feature_off"
+WITHHELD_INSECURE_URL = "insecure_url"
+WITHHELD_STUB_WITHDRAWN = "stub_withdrawn"
+WITHHELD_REASONS = frozenset(
+    {
+        WITHHELD_REGISTRY,
+        WITHHELD_SWITCHED_OFF,
+        WITHHELD_FEATURE_OFF,
+        WITHHELD_INSECURE_URL,
+        WITHHELD_STUB_WITHDRAWN,
+    }
+)
+
 _ACTION_INITIALIZED = "mcp_server_initialized"
 _ACTION_INIT_FAILURE = "mcp_server_init_failure"
 _ACTION_OAUTH = "mcp_oauth_request"
@@ -513,16 +532,14 @@ class KasMcpReadiness:
 
     @property
     def pending(self) -> str:
-        return ", ".join(
-            f"{name}: "
-            + (
-                "tools not advertised"
-                if self.states.get(name) == "connected"
-                else self.states.get(
-                    name, "filtered by the MCP registry" if name in self.filtered else "unreported"
-                )
-            )
-            for name in self.pending_names
+        return ", ".join(f"{name}: {self.pending_state(name)}" for name in self.pending_names)
+
+    def pending_state(self, name: str) -> str:
+        """How :attr:`pending` words one pending server's state."""
+        if self.states.get(name) == "connected":
+            return "tools not advertised"
+        return self.states.get(
+            name, "filtered by the MCP registry" if name in self.filtered else "unreported"
         )
 
     @property
@@ -881,6 +898,13 @@ class McpSessionReport:
     #: :meth:`restart_to_load` until the next session, which loads them. Set
     #: through :meth:`mark_restart_to_load`.
     _reload_pending: tuple[str, ...] = ()
+    #: Servers of the agent's spec that Kiro Crew decided not to hand this session,
+    #: each with its reason code (:data:`WITHHELD_REASONS`). Set by
+    #: :meth:`record_withheld`; read through :meth:`withheld`.
+    _withheld: dict[str, str] = field(default_factory=dict)
+    #: How many withhold decisions :meth:`record_withheld` did not keep: past the
+    #: bound, or a name or code it refused. Its own count, never in :attr:`left_out`.
+    withheld_omitted: int = 0
     #: Servers a tokenless probe found asking for a sign-in, not connected since: a
     #: ``failed`` entry for one reads as awaiting authorization (:meth:`set_unauthorized`).
     _unauthorized: frozenset[str] = frozenset()
@@ -940,6 +964,8 @@ class McpSessionReport:
         self._reattempting = frozenset()
         self._start_timed_out.clear()
         self._reload_pending = ()
+        self._withheld = {}
+        self.withheld_omitted = 0
         self._unauthorized = frozenset()
 
     @property
@@ -1055,6 +1081,56 @@ class McpSessionReport:
             if is_withheld_mute(entry)
         )
         self.secret_withheld, _ = self._keep("secret_withheld", _clean(withheld))
+
+    def record_withheld(self, withheld: Iterable[tuple[Any, Any]]) -> None:
+        """Record the servers Kiro Crew decided not to hand this session, with why.
+
+        *withheld* is the projection's ``(server, reason code)`` pairs
+        (``SessionExtras.withheld_servers``), decided before ``session/new``, so
+        this is called right after :meth:`begin_session`, which clears it. Set,
+        not accumulated: one projection's decisions. A code outside
+        :data:`WITHHELD_REASONS`, or a name the report's cleaning would change, is
+        not kept: a reader matches the spec's own name, and a name spelled another
+        way would name no server of it. Every decision not kept is counted in
+        :attr:`withheld_omitted`, so a reader knows the record is not whole.
+        """
+        codes: dict[str, str] = {}
+        refused = 0
+        for name, code in withheld:
+            clean = sanitize_sink_text(name, _NAME_CAP) if isinstance(name, str) else ""
+            if clean and clean == name and code in WITHHELD_REASONS:
+                codes.setdefault(name, code)
+            else:
+                refused += 1
+        # Cut without counting it in ``left_out``: a payload-only key must not make
+        # every other server's state read as partial.
+        kept, more = keep(codes, _STATUS_CAP)
+        self._withheld = {name: codes[name] for name in kept}
+        self.withheld_omitted = refused + more
+
+    def withheld(self) -> dict[str, str]:
+        """``{server: reason code}`` for each recorded withhold the host has not contradicted.
+
+        Host evidence wins: a name the session's array carries (:attr:`configured`),
+        or that the host reported in any state (a bucket, a status snapshot entry,
+        a registry drop), is left out, and so is one a config write put in
+        ``reload_pending``. A registry withhold is left out until the host has
+        reported anything (``_heard``): KAS may still run that name from a route
+        Kiro Crew does not see, and its first frames say so.
+        """
+        if not self._withheld:
+            return {}
+        seen = {
+            *self._tracked(),
+            *self.registry_dropped,
+            *self.configured,
+            *self._reload_pending,
+        }
+        return {
+            name: code
+            for name, code in self._withheld.items()
+            if name not in seen and (code != WITHHELD_REGISTRY or self._heard)
+        }
 
     def declared_unreported(self) -> tuple[str, ...]:
         """Declared servers that have not reported at all yet, in spec order."""
@@ -1802,4 +1878,8 @@ class McpSessionReport:
             # The ``restart_to_load`` names a config write put there, so a reader
             # does not describe them as a missing credential.
             "reload_pending": list(self._reload_pending),
+            # A payload key only, never a ``not_ready`` state: the readers of
+            # ``states`` do not know it (``withheld``).
+            "withheld": self.withheld(),
+            "withheld_omitted": self.withheld_omitted,
         }

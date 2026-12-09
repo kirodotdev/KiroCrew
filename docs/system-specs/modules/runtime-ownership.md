@@ -564,9 +564,9 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_co_tenancy_is_read_before_the_dead_flag_flips`,
 `test_the_death_is_announced_exactly_once`,
 `test_a_tenant_asks_by_handle_never_by_pid`; the subscriber by
-`test_runtime_death_subscribe.py` — `test_a_subscriber_hears_each_death_once`,
+`test_runtime_death_subscribe.py` (`test_a_subscriber_hears_each_death_once`,
 `test_a_failing_subscriber_breaks_nothing`,
-`test_an_unsubscribed_listener_hears_nothing`.
+`test_an_unsubscribed_listener_hears_nothing`).
 
 ## Reconciliation: the kernel against the registry
 

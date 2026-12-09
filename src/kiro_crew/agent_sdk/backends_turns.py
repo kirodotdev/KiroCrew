@@ -158,7 +158,7 @@ ACP_BACKENDS_STEER = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 # ``injected``; the model's next request carried the tool result and then the steered
 # text, and the turn ended ``end_turn``.
 #
-# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.6.1, driven through
+# pi is a member on a LIVE capture against pi-acp 0.0.35 over pi 1.7.0, driven through
 # Crew's own ``AcpClient``: ``test/fixtures/acp_frames/pi/steering-live.jsonl``. pi-acp
 # has no steer verb, and a second ``session/prompt`` lands in its turn queue as a new
 # turn after the running one, so no request reaches the turn; the steer bypasses the
@@ -303,13 +303,13 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # drive did: ``Agent::reply`` routes ``/compact`` through ``execute_command`` to
 # ``handle_compact_command``, and ``command_starts_turn("/compact")`` is false.
 #
-# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.6.1, taken with
+# pi is a member on a LIVE drive against pi-acp 0.0.35 over pi 1.7.0, taken with
 # ``scripts/capture_acp_compaction.py`` and a locally served model named in pi's own
 # ``models.json``. Over four ordinary turns its ``usage_update.used`` climbed
-# 13380 -> 25420 -> 37461 -> 49501. A ``/compact`` prompt then answered pi's own
+# 13435 -> 25475 -> 37515 -> 49555. A ``/compact`` prompt then answered pi's own
 # ``Compaction completed`` chunk and returned ``stopReason: end_turn`` with no
 # ``usage_update`` and no status frame after it, and the next ORDINARY turn -- which
-# added another ~12k-token prompt -- read 13443, below the pre-compact peak. The
+# added another ~12k-token prompt -- read 13497, below the pre-compact peak. The
 # drive is committed as evidence: ``test/fixtures/acp_frames/pi/compact-live.jsonl``.
 # The source agrees: pi-acp intercepts ``/compact`` in ``prompt()``, awaits
 # ``session.proc.compact(...)`` and returns ``{ stopReason: "end_turn" }``.
@@ -650,10 +650,16 @@ ACP_BACKENDS_NATIVE_TODOS = frozenset({ACP_BACKEND_CLAUDE})
 # 0.113.0 ``plans.js`` ``checklistPlanUpdate``), and its launch turns Claude Code's
 # checklist tools on (``acp.harness.claude.CLAUDE_TODO_TOOLS_ENV``). The shapes are
 # pinned by ``test/fixtures/acp_frames/claude/plan-checklist.jsonl`` (TodoWrite) and
-# ``plan-checklist-tasks.jsonl`` (the Task* tools). kiro-cli never sends ``plan``
-# (its list is a tool result), and a harness whose ``plan`` is not a checklist, or
-# whose shape no capture shows, stays out.
-ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE})
+# ``plan-checklist-tasks.jsonl`` (the Task* tools). codex is the second member:
+# codex-acp sends each list Codex's ``update_plan`` tool writes as the same legacy
+# ``plan`` to such a client (codex-acp 2.3.0 ``CodexPlanStream.ts``
+# ``structuredPlanUpdate``; ``inProgress`` mapped to ``in_progress``, priority always
+# ``medium``), and its launch turns that tool on, which Codex otherwise does not
+# offer the model (``acp.harness.codex.CODEX_PLAN_TOOL_CONFIG``). The shape is pinned
+# by ``test/fixtures/acp_frames/codex/plan-checklist-live.jsonl``. kiro-cli never
+# sends ``plan`` (its list is a tool result), and a harness whose ``plan`` is not a
+# checklist, or whose shape no capture shows, stays out.
+ACP_BACKENDS_PLAN_CHECKLIST = frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
 
 # Backends told that the client presents notices (``clientCapabilities.session
 # .notices``), whose ``notice`` and ``current_mode_update`` session updates

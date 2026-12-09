@@ -71,9 +71,10 @@ describe('which switches a window gets', () => {
     expect(screen.queryByTestId('whats-new-update-switches')).toBeNull()
   })
 
-  it("says so where an operator's update policy owns the gateway's updates", async () => {
+  it("draws only the switch where an operator's update policy owns the gateway's updates", async () => {
     show('install', { update_managed_by: 'command' })
-    expect(screen.getByText(i18nT('pages.settings.aboutPanel.updates_managed_by_policy'))).toBeTruthy()
+    // The policy is explained on Settings → About, not repeated here.
+    expect(screen.queryByText(i18nT('pages.settings.aboutPanel.updates_managed_by_policy'))).toBeNull()
     // The switch still governs whether the policy's apply command runs unattended.
     await waitFor(() => live(GATEWAY))
   })

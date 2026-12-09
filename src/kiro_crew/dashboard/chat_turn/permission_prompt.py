@@ -1046,8 +1046,9 @@ async def _on_permission_prompt(
         slot._trust_reads = True
         # A person chose this slot's mode: its creator's changes stop reaching it.
         slot._posture_inherited = False
-        # A Kiro Workflows step that asked under this chat's previous mode
-        # follows the new one, as its next step would.
+        # A Kiro Workflows step that asked under this chat's previous mode is
+        # judged again. The answer approves this one request and no other held
+        # call, the chat's own or a step's.
         from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
 
         await recheck_step_approvals()

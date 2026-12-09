@@ -150,6 +150,9 @@ export function useSessionTabs(
     // row before the server answers, and a failed delete brings it back.
     const h = handoffRef.current
     if (h && liveKeys.has(h.from) && !liveKeys.has(h.to)) giveBack(h, false)
+    // Most row writes leave every tab listed. Skip the update then: even one
+    // that changes nothing renders the page a second time.
+    if (tabsRef.current.every(k => liveKeys.has(k))) return
     setTabs(prev => {
       const next = pruneSessionTabs(prev, liveKeys)
       return next.length === prev.length ? prev : next

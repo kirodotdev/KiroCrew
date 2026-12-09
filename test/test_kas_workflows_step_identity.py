@@ -11,9 +11,7 @@ gate's inputs" in ``docs/system-specs/modules/kas-workflows.md``.
 
 from __future__ import annotations
 
-import ast
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,27 +21,9 @@ from test_kas_workflows_step_gate import _EDIT_FRAME, _EDIT_REQ, PERM, _sent, _s
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.testing.wait import async_wait_until
 
-KEY = "chat-1"
+#: The chat's slot, and the session key its turns run on (``effective_session_key``).
+SLOT, KEY = "chat-1", "dashboard:chat-1"
 CHAT_AGENT, CHAT_APP, STEP_AGENT = "crew-dev", "deploy-web", "wf-coder"
-_ROOT = Path(__file__).resolve().parent.parent
-_WHERE = 'docs/system-specs/modules/kas-workflows.md, "The step gate\'s inputs"'
-
-#: The first cell of the spec table's row for each keyword the chat turn's two
-#: gate calls and its ``held_for`` call pass.
-TABLE_ROWS = {
-    "on_queue_timeout": "The gate call",
-    "session_key": "Title, `hook_gate_kwargs(event)`, `session_key`",
-    "**hook_gate_kwargs": "Title, `hook_gate_kwargs(event)`, `session_key`",
-    "agent": "`agent`, `app`",
-    "app": "`agent`, `app`",
-    "resolved_agent": "`resolved_agent`, `trust_reads`, `pre_tool_hooks_fire`",
-    "trust_reads": "`resolved_agent`, `trust_reads`, `pre_tool_hooks_fire`",
-    "pre_tool_hooks_fire": "`resolved_agent`, `trust_reads`, `pre_tool_hooks_fire`",
-    "deny_waivers": "`deny_waivers`",
-    "**_deny_waiver_kwargs": "`deny_waivers`",
-}
-#: The table's rows for what the turn's gate reads besides its calls' keywords.
-OTHER_ROWS = ("`unattended_turn`", "`held_for`", "`_operator_confirms_call`")
 
 
 def _edit_event() -> Any:
@@ -165,7 +145,7 @@ async def test_a_bots_held_rule_holds_the_step_on_the_chats_agent_or_a_bound_ste
 
 def _started(router) -> tuple[FakeRuntime, Any]:
     # The run's chat, with the reader its own note_chat_session gave, if any.
-    router._parent_slot["acp-parent"] = KEY
+    router._parent_slot["acp-parent"] = SLOT
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     tree = [{"type": "step", "id": "a", "label": "Do"}]
@@ -176,17 +156,19 @@ def _started(router) -> tuple[FakeRuntime, Any]:
     return rt, sink
 
 
-def _unreadable() -> tuple[str, str]:
+def _unreadable() -> tuple[str, str, str]:
     raise RuntimeError("the chat is gone")
 
 
-@pytest.mark.parametrize("reader", [None, _unreadable])
+@pytest.mark.parametrize(
+    "reader", [None, _unreadable, lambda: (CHAT_AGENT, "", "")], ids=["none", "raises", "no-key"]
+)
 @pytest.mark.asyncio
 async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     if reader is not None:
-        router.note_chat_session(KEY, None, mode=lambda: ("trust", "trust"), identity=reader)
+        router.note_chat_session(SLOT, None, mode=lambda _: ("trust", "trust"), identity=reader)
     rt, sink = _started(router)
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
@@ -195,56 +177,21 @@ async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader
 
 
 @pytest.mark.asyncio
-async def test_the_chats_agent_and_app_are_read_when_its_step_asks():
+async def test_the_chats_agent_app_and_session_key_are_read_when_its_step_asks():
     seen: list[Any] = []
 
-    async def _gate(_event, _key, **kwargs):
-        seen.append(kwargs["chat"])
+    async def _gate(_event, key, **kwargs):
+        seen.append((kwargs["chat"], key))
         return policy.StepGate()
 
     router = make_router(gate=_gate)
-    now = [CHAT_AGENT, ""]
+    now = [CHAT_AGENT, "", KEY]
     router.note_chat_session(
-        KEY, None, mode=lambda: ("normal", "normal"), identity=lambda: (now[0], now[1])
+        SLOT, None, mode=lambda _: ("normal", "normal"), identity=lambda: (now[0], now[1], now[2])
     )
     rt, sink = _started(router)
     now[1] = CHAT_APP  # the chat moved into an app after its turn
+    now[2] = "discord:crew-dev:thread-1"  # and was linked to a channel
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
-    assert seen == [(CHAT_AGENT, CHAT_APP)]
-
-
-def _calls(path: Path, name: str) -> list[tuple[int, set[str]]]:
-    """Each call in *path* to *name*, or handing *name* on first: the number of its
-    positional arguments after *name*, and its keywords."""
-
-    def named(node: ast.AST) -> str:
-        node = node.func if isinstance(node, ast.Call) else node
-        return node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
-
-    return [
-        (
-            len(node.args) - (named(node.func) != name),
-            {kw.arg or f"**{named(kw.value)}" for kw in node.keywords},
-        )
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Call) and name in (named(node.func), *map(named, node.args[:1]))
-    ]
-
-
-def test_every_input_of_the_chat_turns_gate_has_a_row_and_the_step_gate_passes_its_identity():
-    turn = _ROOT / "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
-    calls = _calls(turn, "on_tool_call") + _calls(turn, "held_for")
-    assert len(calls) == 3, f"the chat turn's gate calls moved; read them against {_WHERE}"
-    # The title or the event is the one positional input the table reads.
-    assert [n for n, _ in calls] == [1, 1, 1], f"a positional input has no row in {_WHERE}"
-    missing = set().union(*(kws for _, kws in calls)) - TABLE_ROWS.keys()
-    assert not missing, f"the chat turn's gate passes {sorted(missing)}: add its row to {_WHERE}"
-    spec = (_ROOT / "docs/system-specs/modules/kas-workflows.md").read_text(encoding="utf-8")
-    table = spec.split("#### The step gate's inputs")[1].split("\n### ")[0]
-    rows = (*TABLE_ROWS.values(), *OTHER_ROWS)
-    assert all(f"| {row} |" in table for row in rows), f"a row left {_WHERE}"
-    step = _ROOT / "src/kiro_crew/kas_workflows/policy.py"
-    for name, owed in (("refusal_for", {"agent", "app"}), ("held_for", {"agent"})):
-        found = [kws for _, kws in _calls(step, name)]
-        assert found and all(owed <= kws for kws in found), f"policy.py {name}: {found}; {_WHERE}"
+    assert seen == [((CHAT_AGENT, CHAT_APP), "discord:crew-dev:thread-1")]

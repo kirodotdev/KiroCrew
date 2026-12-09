@@ -1566,7 +1566,11 @@ async def _reset_cron_parent_when_idle(
             # finished run's key is retired now.
             # skip_if_injecting: a hand-off that began after the read above
             # is seen under the reset's own lock; its own reset runs later.
-            reset = await self.sessions.reset(parent_key, skip_if_busy=True, skip_if_injecting=True)
+            from kiro_crew.kas_record_retirement import reset_cron_session
+
+            reset = await reset_cron_session(
+                self.sessions, parent_key, skip_if_busy=True, skip_if_injecting=True
+            )
             if not reset and self._cron_injecting.get(parent_key, 0) > 0:
                 logger.info(
                     "Cron session %s: last subagent done while another delivery began; "

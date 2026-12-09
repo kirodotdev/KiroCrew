@@ -94,7 +94,7 @@ export const LOCATIONS = {
   // drawer in over the open chat, and closes it again.
   'members.back': {
     kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
+    label: { from: 'attr', attr: 'title', key: 'pages.membersPage.toggle_roster' },
     terms: {
       en: ['back to the crewmate list', 'all my crewmates', 'crewmate roster', 'back to the Bot list', 'all my Bots', 'Bot roster'],
       'zh-CN': ['所有队友', '队友名单'],

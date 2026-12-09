@@ -148,6 +148,9 @@ class _ChatTurn:
     _admission_slot: "Any"
     _activity_after_terminal: "int"
     _allocation_kwargs: "dict[str, Any]"
+    # This attempt sent the session's kept agentSpawn output again
+    # (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
+    _agent_spawn_context_resent: "bool"
     _answer_text: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
@@ -166,6 +169,8 @@ class _ChatTurn:
     _live_context_reading: "tuple[int, int] | None"
     _live_context_at: "float"
     _crew_log_actor: "str"
+    # No person started this turn: positively known automation (``turn_entry``).
+    _turn_is_automation: "bool"
     _crew_log_error: "str"
     _crew_log_sid: "str"
     _crew_log_step: "int"
@@ -326,7 +331,7 @@ class _ChatTurn:
     _prompt_segments: "tuple[Any, ...]"
     _spec_hooks: "list[Any]"
     _spec_hooks_cwd: "str | None"
-    _spec_hooks_unreadable: "bool"
+    _spec_hooks_unreadable: "bool | str"
     _stall_command: "str"
     _stall_evidence: "str"
     _stall_status: "StructuredStatus | None"
@@ -340,6 +345,7 @@ class _ChatTurn:
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
     _terminal_directive_kind: "str"
+    _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
     _terminal_directive_tcids: "set[str]"
     _terminal_synthetic: "bool"
@@ -531,6 +537,7 @@ class _ChatTurn:
         self._agent_turn_stream = None
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
+        self._agent_spawn_context_resent = False
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None

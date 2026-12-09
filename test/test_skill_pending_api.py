@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew import pinned_fs
 from kiro_crew import skills as skills_mod
@@ -1562,7 +1563,7 @@ async def test_the_review_is_reported_done_only_once_the_queued_candidate_is_gon
     real_rmtree = skills_review.shutil.rmtree
 
     def _rmtree(path, *a, **k):
-        if Path(path) == queued and not queue_removable:
+        if same_path(path, queued) and not queue_removable:
             return None  # a held file lock: ignore_errors swallows the failure
         return real_rmtree(path, *a, **k)
 

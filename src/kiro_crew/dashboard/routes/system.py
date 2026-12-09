@@ -62,6 +62,8 @@ def register(app: web.Application) -> None:
     app.router.add_put(
         "/api/notifications/channels/settings", handlers.api_notification_channel_settings
     )
+    app.router.add_get("/api/notifications/dnd", handlers.api_notification_dnd_get)
+    app.router.add_put("/api/notifications/dnd", handlers.api_notification_dnd_put)
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
@@ -98,6 +100,9 @@ def register(app: web.Application) -> None:
     # restart is valid everywhere and is how a wheel install picks up code a
     # terminal-run installer already replaced on disk.
     app.router.add_post("/api/restart", handlers.api_gateway_restart)
+    # What a restart now would cut, restarting nothing: the desktop app's own
+    # restart asks it before it stops the gateway.
+    app.router.add_get("/api/restart", handlers.api_gateway_restart_census)
     # The idle check `kirocrew restart --when-idle` asks before restarting.
     # Host-only: a strict internal path, re-asserted by the handler.
     app.router.add_post("/api/restart/when-idle", restart_gate_handlers.api_restart_when_idle)

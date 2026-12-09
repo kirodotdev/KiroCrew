@@ -10,7 +10,7 @@ attribute of the same name in :mod:`kiro_crew.subagent_parts.manager`.
 Manager fields read: ``_admission``, ``_agents``, ``_report_owners``, ``_tasks``,
 ``_terminal``, ``_waves``.
 
-Manager fields written: none.
+Manager fields written: ``_dismissed_held_infos`` (a dismissed wave member still held).
 """
 
 from __future__ import annotations
@@ -240,6 +240,10 @@ async def settle_before_delete(
     outcome = await asyncio.to_thread(record_panel_dismissal_outcome, agent_id)
     if outcome == DISMISSAL_FAILED:
         return "pending"
+    if info.batch_id and info._digest_held_at > 0.0:
+        # Its result still waits for the wave digest: the hold-deadline sweep
+        # must keep aging it once the record leaves ``_agents``.
+        self._dismissed_held_infos[agent_id] = info
     self._agents.pop(agent_id, None)
     self._tasks.pop(agent_id, None)
     return "delivered"
