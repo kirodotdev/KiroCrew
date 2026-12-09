@@ -625,8 +625,9 @@ screen_recording, responsible_hint}, limits{field: [min, max]}}`.
   it loads `kiro_crew.cli` or `kiro_crew.agent`. Degrades to `unknown` on timeout,
   non-zero exit or unparseable output, and reports `unsupported` when the current
   platform has no probe; macOS and Windows both probe. A timed-out child is killed —
-  the panel polls every 5s while a
-  grant is outstanding, so leaking one per poll would pile up.
+  on a supported Mac the panel polls every 5s while a grant reads `missing` or
+  `unknown`, and a timeout is what reads `unknown`, so leaking one per poll would
+  pile up.
 - `limits` publishes the server's own ceilings so the panel's number inputs bound
   themselves rather than re-spelling them in TypeScript.
 
@@ -2605,10 +2606,20 @@ in the gateway, where a ctypes fault cannot be caught. The Settings card's two
 advisory grant rows, the `responsible_hint` line and the two **Open … Settings**
 buttons read the config payload's `permissions` (the out-of-process probe of
 `GET /api/computer-use/config`), and so does the card's Needs permission badge;
-the panel's config query re-polls that probe every 5 s for at most 3 minutes
-while Accessibility reads `missing`, so a grant made in System Settings shows
-without a reload. `kirocrew computer setup` prints the same document, so it has
-no `permissions` key either; `kirocrew computer doctor` keeps its own report.
+on macOS the panel's config query re-polls that probe every 5 s, never starting a
+poll read while one is in flight, while either grant reads anything but `granted` or
+`unsupported`, so a grant made in System Settings shows on its row without a
+reload. `unknown` (a probe that timed out or could not run) is retried, not
+final. The poll stops after 3 minutes, and each **Open … Settings** click starts
+those 3 minutes again without a read of its own. Windows and Linux never poll:
+the Windows probe answers `granted`, `unsupported`, or `unknown` after a
+timeout, and a retried `unknown` would spawn a probe child every 5 s for
+nothing. Nor does a Mac whose payload says `supported: false`: that view shows
+no grant row, and a Mac whose frameworks did not load reads `unknown` on every
+probe; switching to the built-in driver re-reads the payload on its own
+(`ComputerUsePanel.poll.test.tsx`). `kirocrew computer setup` prints the same
+document, so it has no `permissions` key either; `kirocrew computer doctor`
+keeps its own report.
 Check again in the dialog re-reads the document (every read re-detects the
 session and the driver), or posts `verify` after a failed desktop check.
 
