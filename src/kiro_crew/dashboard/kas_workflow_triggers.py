@@ -58,7 +58,7 @@ def revision_publisher(
     window_secs: float = REVISION_PUSH_WINDOW_SECS,
     schedule: Scheduler | None = None,
 ) -> Callable[[int], None]:
-    """The router's ``changed`` hook for *state*: push each revision, coalesced.
+    """The router's ``changed`` hook for *state*: push each revision and the chat list, coalesced.
 
     Leading plus trailing edge, the shape ``push_slots_update`` uses: a move
     after a quiet window is broadcast at once and arms one window; moves inside
@@ -77,6 +77,12 @@ def revision_publisher(
             state.broadcast_ws_owners(KAS_REVISION_FRAME, {"revision": latest})
         except Exception:  # noqa: BLE001 -- a lost frame costs a redraw, never the run
             logger.debug("kas_workflow_revision push failed", exc_info=True)
+        # A chat's needs-you line reads the router's rows
+        # (``slot_projection.kas_slot_needs_person``); the list's own window folds this in.
+        try:
+            state.push_slots_update()
+        except Exception:  # noqa: BLE001 -- a lost push costs a late row, never the run
+            logger.debug("slots push after a workflow change failed", exc_info=True)
 
     def arm(scheduler: Scheduler) -> None:
         nonlocal armed

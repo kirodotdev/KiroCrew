@@ -18,11 +18,14 @@ from kas_workflow_helpers import (
     listed_run,
     make_router,
     name_chat_session,
+    parallel_state,
+    question_request,
     step_node,
 )
 
 from kiro_crew import runtime_death
 from kiro_crew.dashboard import kas_workflow_triggers as triggers
+from kiro_crew.dashboard import slot_projection
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
@@ -60,6 +63,11 @@ class _Timers:
         _delay, callback = self.armed.pop(0)
         callback()
 
+    def settle(self) -> None:
+        """Fire windows until a quiet one disarms the push."""
+        while self.armed:
+            self.fire()
+
 
 def _revisions(state: _Owners) -> list[int]:
     assert all(t == triggers.KAS_REVISION_FRAME for t, _ in state.frames)
@@ -82,6 +90,80 @@ def test_a_burst_sends_one_leading_and_one_trailing_frame_with_the_latest_value(
     timers.fire()
     assert _revisions(state) == [1, 3]
     assert timers.armed == []
+
+
+class _Sidebar(_Owners):
+    """An owner fan-out whose chat list push records whether chat-1's row needs a person."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.needs_you: list[bool] = []
+
+    def push_slots_update(self) -> None:
+        self.needs_you.append(slot_projection.kas_slot_needs_person("chat-1"))
+
+
+def test_a_burst_pushes_the_chat_list_once_on_each_edge():
+    # Given: a quiet push
+    state, timers = _Sidebar(), _Timers()
+    publish = triggers.revision_publisher(state, schedule=timers)
+
+    # When: three moves land in one window
+    publish(1)
+    publish(2)
+    publish(3)
+    timers.settle()
+
+    # Then: the chat list went out with the leading frame and the trailing one only
+    assert len(state.needs_you) == len(state.frames) == 2
+
+
+_STEP_ASKS = {
+    "approval": {
+        "sessionId": "sa",
+        "toolCall": {"title": "Run ls", "rawInput": {"command": "ls"}},
+        "options": [
+            {"optionId": "y", "kind": "allow_once", "name": "Allow"},
+            {"optionId": "n", "kind": "reject_once", "name": "Deny"},
+        ],
+    },
+    "question": question_request(),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", sorted(_STEP_ASKS))
+async def test_a_step_waiting_for_a_person_and_the_answer_each_reach_the_chat_list(
+    ask, monkeypatch
+):
+    # Given: an idle chat-1 whose run's step works, with the push quiet
+    state, timers = _Sidebar(), _Timers()
+    router = make_router(audit=lambda **_k: None)
+    publish = triggers.revision_publisher(state, schedule=timers)
+    router.set_dashboard_hooks(router_mod.DashboardHooks(changed=publish))
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    name_chat_session(router)
+    rt = driven(router, parallel_state())
+    router._step_runtime["sa"] = router._run_runtime["w1"]
+    timers.settle()
+
+    # When: the step asks the person
+    router.sink_for(rt).on_step_request(11, "sa", "session/request_permission", _STEP_ASKS[ask])
+    await async_wait_until(lambda: router.approvals() or router.questions())
+    timers.settle()
+
+    # Then: the chat list went out with chat-1 needing the person
+    assert state.needs_you[-1:] == [True]
+
+    # When: the person answers
+    if ask == "approval":
+        await router.answer(router.approvals()[0]["key"], "n")
+    else:
+        await router.answer_question(router.questions()[0]["key"], {"tc-9": ["MySQL"]})
+    timers.settle()
+
+    # Then: it went out again with chat-1 no longer needing the person
+    assert state.needs_you[-1:] == [False]
 
 
 def test_a_move_after_a_quiet_window_is_sent_at_once():
