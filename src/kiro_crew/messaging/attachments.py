@@ -74,6 +74,21 @@ IMAGE_MIMETYPES = {
     "image/bmp",
 }
 
+#: The picture type an untyped file's extension names. Channels that type a file
+#: from its name read the HOST's ``mimetypes`` table, and CPython 3.12 on a host
+#: with no ``/etc/mime.types`` has no ``.webp`` row, so the same upload was a
+#: picture on one host and an unknown file on another. A fixed table makes it a
+#: picture everywhere; it is only a hint, since the IMAGE branch sniffs the bytes
+#: and refuses a file that is not a picture.
+_IMAGE_MIME_BY_SUFFIX = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+}
+
 _TEXT_PREFIXES = ("text/",)
 _TEXT_EXACT = {"application/json", "application/xml", "application/javascript"}
 _AUDIO_PREFIXES = ("audio/",)
@@ -209,7 +224,9 @@ def attachment_suffix(name: str, mimetype: str = "") -> str:
     return safe_suffix(implied or "")
 
 
-def classify(mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = ()) -> str:
+def classify(
+    mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = (), suffix_hint: str = ""
+) -> str:
     """Map a mimetype (with filename as a fallback signal) to a class.
 
     ``audio_mimetypes`` lets a channel declare prefixes it treats as audio even
@@ -220,9 +237,16 @@ def classify(mimetype: str, name: str = "", audio_mimetypes: tuple[str, ...] = (
     The knowledge belongs to the channel, so the channel supplies it rather than
     this module accumulating per-channel special cases.
 
-    Parameters after ``;`` are dropped first (see :func:`base_mimetype`).
+    Parameters after ``;`` are dropped first (see :func:`base_mimetype`). An
+    untyped file whose name's extension or the channel's ``suffix_hint``
+    (Teams' ``fileType``) names a picture is typed from
+    :data:`_IMAGE_MIME_BY_SUFFIX`.
     """
-    mt = base_mimetype(mimetype)
+    mt = (
+        base_mimetype(mimetype)
+        or _IMAGE_MIME_BY_SUFFIX.get(os.path.splitext(name or "")[1].lower())
+        or _IMAGE_MIME_BY_SUFFIX.get("." + suffix_hint.lstrip(".").lower(), "")
+    )
     if mt in IMAGE_MIMETYPES:
         return IMAGE
     if any(mt.startswith(p) for p in (*audio_mimetypes, *_AUDIO_PREFIXES)):
@@ -283,7 +307,7 @@ _MIME_SUFFIX = {
 #: would reach the image sink without passing :func:`sniff_image_mime`. Kept in
 #: sync with ``acp.prompt_blocks.IMAGE_MEDIA_TYPES`` by a contract test rather
 #: than an import, so this module's dependency surface stays unchanged.
-_INLINEABLE_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+_INLINEABLE_IMAGE_SUFFIXES = frozenset(_IMAGE_MIME_BY_SUFFIX)
 #: Public name for readers outside this module: a downloaded file that keeps
 #: one of these suffixes was sniffed as that picture type.
 INLINEABLE_IMAGE_SUFFIXES = _INLINEABLE_IMAGE_SUFFIXES
@@ -461,7 +485,7 @@ async def ingest_attachments(
     # path where the caller never receives the result.
     try:
         for att in attachments[: lim.max_attachments]:
-            kind = classify(att.mimetype, att.name, audio_mimetypes)
+            kind = classify(att.mimetype, att.name, audio_mimetypes, att.suffix_hint)
 
             if kind == AUDIO and not handle_audio:
                 continue  # transcribed upstream
