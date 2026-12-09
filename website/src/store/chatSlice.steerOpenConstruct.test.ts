@@ -77,4 +77,41 @@ describe('finalize-on-steer with an open construct', () => {
     }))
     expect(shape(state.messages)).toEqual(['streaming:' + WIDGET_HEAD, 'steer'])
   })
+
+  it('freezes a reply that ends in a finished options marker', () => {
+    let state = streaming('Answer\n[OPTIONS: A | B]')
+    state = reducer(state, steer('s1'))
+    state = reducer(state, chunk('After the steer.'))
+    expect(shape(state.messages)).toEqual([
+      'assistant:Answer\n[OPTIONS: A | B]',
+      'steer',
+      'streaming:After the steer.',
+    ])
+  })
+
+  const echo = (sendId: string) => appendSlotMessage({
+    slot: SLOT,
+    message: { role: 'user', content: 'steer message', cls: 'msg msg-u', meta: { steer: true, sendId } },
+  })
+
+  it('freezes the held reply at the echo when its widget closed before the gateway cut', () => {
+    let state = streaming(WIDGET_HEAD)
+    state = reducer(state, steer('s1'))
+    state = reducer(state, chunk(WIDGET_TAIL))
+    state = reducer(state, echo('s1'))
+    state = reducer(state, chunk('After the widget.'))
+    expect(shape(state.messages)).toEqual([
+      'assistant:' + WIDGET_HEAD + WIDGET_TAIL,
+      'steer',
+      'streaming:After the widget.',
+    ])
+  })
+
+  it('keeps the held reply live at the echo while its widget is still open', () => {
+    let state = streaming(WIDGET_HEAD)
+    state = reducer(state, steer('s1'))
+    state = reducer(state, echo('s1'))
+    state = reducer(state, chunk(WIDGET_TAIL))
+    expect(shape(state.messages)).toEqual(['streaming:' + WIDGET_HEAD + WIDGET_TAIL, 'steer'])
+  })
 })

@@ -23,9 +23,11 @@ import asyncio
 import pytest
 from turn_harness import APPROVED, Do, SlotSpec, TurnScript, Wait, run_turn
 
+from kiro_crew.acp.engine_fallback import ModelFallbackNotice
 from kiro_crew.acp.types import (
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
@@ -211,7 +213,7 @@ class TestSteerCut:
         # What the steer handler does, on the turn's loop while it awaits:
         # cut the segment, then append the steer's own row.
         def _deliver() -> None:
-            ctx.slot._steer_segment_cut()
+            ctx.slot._steer_segment_cut(steer=True)
             ctx.slot.append("user", "steer message", "msg msg-u", meta={"steer": True})
 
         asyncio.get_running_loop().call_soon(_deliver)
@@ -359,3 +361,55 @@ class TestSteerCut:
             "steer",
             "assistant:After the steer.",
         ]
+
+    @pytest.mark.asyncio
+    async def test_a_hold_ended_by_a_refusal_hop_does_not_cut_the_fallback_answer(self):
+        hop = AcpEvent(
+            kind=EVENT_MODEL_FALLBACK,
+            model_fallback=ModelFallbackNotice(
+                "model-a", "model-b", "refused", promoted=False, engine="v2"
+            ),
+        )
+        record = await run_turn(
+            TurnScript(
+                events=[
+                    AcpEvent(kind=EVENT_TEXT_CHUNK, text=self._WIDGET_HEAD),
+                    Do(self._steer),
+                    Wait(1),
+                    hop,
+                    AcpEvent(kind=EVENT_TEXT_CHUNK, text="The fallback"),
+                    AcpEvent(kind=EVENT_TEXT_CHUNK, text=" answer."),
+                    AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+                ]
+            )
+        )
+
+        assert self._order(record) == ["steer", "assistant:The fallback answer."]
+
+    @pytest.mark.asyncio
+    async def test_a_cut_that_is_not_a_steer_saves_an_open_widget_at_once(self):
+        # A responsive cancel cuts with no steer flag and reads the cut text
+        # into its recovery rows right away, so the cut must not wait.
+        saved_at_cut: list[str] = []
+
+        def _cancel_cut(ctx) -> None:
+            def _run() -> None:
+                ctx.slot._steer_segment_cut()
+                saved_at_cut.extend(
+                    str(m.get("content")) for m in ctx.slot.messages if m.get("role") == "assistant"
+                )
+
+            asyncio.get_running_loop().call_soon(_run)
+
+        await run_turn(
+            TurnScript(
+                events=[
+                    AcpEvent(kind=EVENT_TEXT_CHUNK, text=self._WIDGET_HEAD),
+                    Do(_cancel_cut),
+                    Wait(1),
+                    AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+                ]
+            )
+        )
+
+        assert saved_at_cut == [self._WIDGET_HEAD]

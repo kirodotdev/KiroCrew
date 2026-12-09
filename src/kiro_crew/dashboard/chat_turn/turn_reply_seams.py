@@ -580,7 +580,7 @@ def _flush_thinking_stream(turn) -> None:
     flush_live_thinking(slot)
 
 
-def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
+def _steer_segment_cut(turn, *, interrupted: bool = True, steer: bool = False) -> None:
     """Finalize the accumulated text as a segment at a mid-turn steer.
 
     ``interrupted=False`` is the crewmate send that waits behind this turn
@@ -607,19 +607,18 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
     Sync on purpose — the handler and this turn share the event loop, so
     the flush cannot interleave with chunk processing.
 
-    A steer that lands inside a construct that renders only whole (an open
-    widget, code fence or options marker, ``open_construct_at_end``) does not
-    cut: the halves would persist as two rows and neither would parse. The
-    cut is held instead (``_hold_steer_cut``) and paid by
-    ``_pay_held_steer_cut`` once the construct closes, or by the turn-end
-    flush if it never does. The steer's row still lands now; the flush that
-    ends the held segment moves it below the finished reply. The clients do
-    the same: they leave a streaming message with an open construct live
-    above the steer bubble, so the widget keeps growing where it started.
+    ``steer=True`` (the person's own steer) inside a construct that renders
+    only whole (``open_construct_at_end``) does not cut: the halves would
+    persist as two rows and neither would parse. The cut is held
+    (``_hold_steer_cut``) and paid by ``_pay_held_steer_cut`` once the
+    construct closes, or by the turn-end flush. The steer's row lands now and
+    that flush moves it below the reply; the clients keep the open message
+    live above the bubble. Other callers cut at once: a responsive cancel
+    reads the cut text into its recovery rows next.
     """
     slot = turn.slot
     state = turn.state
-    if interrupted and open_construct_at_end(turn.assistant_text):
+    if steer and open_construct_at_end(turn.assistant_text):
         _hold_steer_cut(turn)
         return
     # Drop the wire redactor's withheld tail instead of emitting it: a

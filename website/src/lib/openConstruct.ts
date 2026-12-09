@@ -13,11 +13,15 @@
  * judged by the same rule that hides it while it streams.
  */
 import { parseBlocks } from '../hooks/useBlockAssembler'
-import { stripPartialOptionMarker } from '../app-sdk/protocol/optionMarker'
+import { stripOptionMarkers, stripPartialOptionMarker } from '../app-sdk/protocol/optionMarker'
 
 export function endsInOpenConstruct(text: string): boolean {
   if (!text) return false
-  if (stripPartialOptionMarker(text) !== text) return true
+  // Complete markers come off first, as `parseOptions` takes them before the
+  // partial probe runs: a finished `[OPTIONS: A | B]` is closed, and the
+  // gateway cuts at it at once.
+  const unmarked = stripOptionMarkers(text)
+  if (stripPartialOptionMarker(unmarked) !== unmarked) return true
   const blocks = parseBlocks(text, true)
   const last = blocks[blocks.length - 1]
   return !!last && !last.complete

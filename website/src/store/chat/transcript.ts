@@ -625,6 +625,20 @@ export const finalizeTrailingStreamingAtSteer = (msgs: ChatMessage[]) => {
   }
 }
 
+/** At the steer echo that reconciles this tab's optimistic `bubble`: freeze
+ *  the streaming message held above it once its construct has closed. The
+ *  echo follows the gateway's cut, and a construct closed by then was cut at
+ *  once with no `chat_segment`, so nothing else would freeze it. A streaming
+ *  message below the bubble is a newer segment and stays live. */
+export const finalizeHeldAboveSteer = (msgs: ChatMessage[], bubble: ChatMessage) => {
+  for (let i = msgs.indexOf(bubble) - 1; i >= 0; i--) {
+    if (msgs[i].role === 'streaming') {
+      if (!endsInOpenConstruct(msgs[i].content)) finalizeStreamingAt(msgs, i)
+      return
+    }
+  }
+}
+
 /** Finalize every live segment in a copied stale history page. A stop card can
  * split one reply into multiple folded streaming rows, and none may remain as
  * an append target for a successor turn. */

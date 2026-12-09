@@ -320,9 +320,15 @@ def _reset_segment_text(turn: _ChatTurn) -> None:
     text only when it starts with that record. The record describes the text
     this empties, so it ends with it: a record that outlived its text would
     make the next terminal drop the answer streamed after it.
+
+    A steer cut held over this text (``_hold_steer_cut``) ends here for the
+    same reason: paid later, it would cut the next reply at its first chunk
+    and move the steer row below that fragment.
     """
     turn.assistant_text = _cleared_segment_text(turn.slot)
     turn._deferred_cut_text = ""
+    turn._steer_cut_pending = False
+    turn.slot._steer_hold_after = None
 
 
 def _hold_segment_tail(slot: _ChatSlot, text: str, tail: str) -> str | None:

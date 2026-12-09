@@ -11,7 +11,7 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { ensureMsgId, finalizeTrailingStreaming, finalizeTrailingStreamingAtSteer, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
+import { ensureMsgId, finalizeHeldAboveSteer, finalizeTrailingStreaming, finalizeTrailingStreamingAtSteer, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
 import { evictMcpApps } from './mcpApps'
@@ -123,6 +123,7 @@ export const messageReducers = {
         if (message.ts) bubble.ts = message.ts
         bubble.meta = { ...(bubble.meta || {}), ...(message.meta || {}) }
         delete (bubble.meta as Record<string, unknown>).optimistic
+        if (bubble.meta?.steer) finalizeHeldAboveSteer(msgs, bubble)
         return
       }
       // No optimistic bubble to reconcile — this tab did not initiate the

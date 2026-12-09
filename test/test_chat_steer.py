@@ -241,8 +241,10 @@ class TestApiChatSteer:
         slot._acp_client = client_mock
 
         roles_at_cut: list[str] = []
+        cut_kwargs: list[dict] = []
 
-        def _cut() -> None:
+        def _cut(**kwargs) -> None:
+            cut_kwargs.append(kwargs)
             # Snapshot the transcript at cut time, then flush like the real
             # closure does (persist the accumulated segment as assistant).
             roles_at_cut.extend(m["role"] for m in slot.messages)
@@ -259,6 +261,8 @@ class TestApiChatSteer:
 
         # Cut ran before the user append: no user message in the snapshot.
         assert "user" not in roles_at_cut
+        # Only the person's steer may hold the cut over an open construct.
+        assert cut_kwargs == [{"steer": True}]
         # Persisted order: pre-steer assistant ABOVE the steer user bubble.
         roles = [m["role"] for m in slot.messages]
         assert roles.index("assistant") < roles.index("user")

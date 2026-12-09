@@ -1119,7 +1119,7 @@ async def steer_into_running_turn(
     cut = getattr(slot, "_steer_segment_cut", None)
     if cut is not None:
         try:
-            cut()
+            cut(steer=True)
         except Exception:
             logger.warning("steer segment cut failed for slot %s", slot.key, exc_info=True)
 
