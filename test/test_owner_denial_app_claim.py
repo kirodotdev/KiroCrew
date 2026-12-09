@@ -7,6 +7,11 @@ app claim token auth published (``request["app"]``) rides along as ``metadata.ap
 dashboard session's empty claim and an internal caller's absent one add no key, and the
 owner, whom the gate admits, gets no row at all. No decision changes.
 
+The AWS consent endpoints' own owner gate (``dashboard/handlers/aws_consent.py``
+``_deny_non_owner``) writes its refusal through ``aws_consent.audit_decision``, which
+records ``gateway`` as the caller, so there the claim is the only part of the row that
+says an app made the request. It is passed the same way and lands in the same key.
+
 Each row is built by the real ``SecurityEventLog.log_api_access`` and kept in memory
 instead of being written, so nothing reaches the real audit log.
 """
@@ -24,6 +29,7 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.apps.context import AppContext
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers.aws_consent import _deny_non_owner as deny_aws_consent
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
 #: The app whose route calls the gate.
@@ -93,6 +99,15 @@ def _denial(caller: str, operation: str, metadata: dict[str, Any]) -> dict[str, 
     }
 
 
+def _consent_denial(operation: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    """The row ``aws_consent.audit_decision`` writes for a consent endpoint's refusal."""
+    return {
+        **_denial("gateway", "aws_consent.denied", metadata),
+        "source": "aws-consent",
+        "resources": f"*: {operation}: non-owner caller refused",
+    }
+
+
 @pytest.mark.asyncio
 async def test_an_app_tokens_refusal_through_the_app_gate_names_the_app(
     tmp_path: Path, rows: _Rows
@@ -135,7 +150,32 @@ async def test_the_owner_is_admitted_and_no_row_is_written(tmp_path: Path, rows:
     ctx = AppContext(name=ROUTE_APP, data_dir=tmp_path)
     assert await ctx.require_owner(_request(OWNER, ""), "save_item") is None
     assert await require_owner_dashboard_request(_request(OWNER, ""), "core.write") is None
+    assert await deny_aws_consent(_request(OWNER, ""), "aws_consent.read") is None
     assert rows.events == []
+
+
+@pytest.mark.asyncio
+async def test_an_app_tokens_aws_consent_refusal_names_the_app(rows: _Rows) -> None:
+    # The token acts for the owner themself; the row's caller is the gateway either way.
+    denied = await deny_aws_consent(_request(OWNER, TOKEN_APP), "aws_consent.grant")
+    assert denied is not None and denied.status == 403
+    assert [_row(e) for e in rows.events] == [
+        _consent_denial("aws_consent.grant", {"app": TOKEN_APP})
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("user", "app"),
+    [("allowlisted-2", ""), (OWNER, _ABSENT), (None, _ABSENT), (OWNER, None)],
+    ids=["non-owner-dashboard-session", "missing-app-claim", "internal-or-no-claims", "non-str"],
+)
+async def test_an_aws_consent_refusal_without_an_app_claim_adds_no_app_key(
+    rows: _Rows, user: str | None, app: object
+) -> None:
+    denied = await deny_aws_consent(_request(user, app), "aws_consent.read")
+    assert denied is not None and denied.status == 403
+    assert [_row(e) for e in rows.events] == [_consent_denial("aws_consent.read", {})]
 
 
 def test_log_api_access_writes_the_app_key_only_when_set_and_bounded() -> None:

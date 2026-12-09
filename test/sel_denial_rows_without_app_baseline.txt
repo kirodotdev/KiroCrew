@@ -8,7 +8,6 @@ dashboard/crew_api_grant_requests.py::_host_owner_refusal
 dashboard/crew_api_grant_self.py::_audit_refusal
 dashboard/handlers/auth_mobile.py::_audit
 dashboard/handlers/autonudge.py::_audit_monitor_access
-dashboard/handlers/aws_consent.py::_deny_non_owner
 dashboard/handlers/browser_ops.py::_audit
 dashboard/handlers/computer_use.py::_audit
 dashboard/handlers/decisions.py::_audit
