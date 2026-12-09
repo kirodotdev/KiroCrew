@@ -56,6 +56,7 @@ GET /api/evermind/browse api_evermind_browse
 HEAD /api/evermind/export api_evermind_export
 GET /api/evermind/export api_evermind_export
 POST /api/evermind/clear api_evermind_clear
+POST /api/evermind/import api_evermind_import
 POST /api/evermind/remove api_evermind_remove
 POST /api/session-ledger/record api_session_ledger_record
 HEAD /api/work-ledger api_work_ledger_get

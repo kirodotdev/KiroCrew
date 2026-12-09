@@ -207,7 +207,7 @@ export type {
   LaunchTaskSighting,
   LaunchTaskReport,
 } from './client/cloud'
-export type { MemoryCarveQuery, MemoryCarveResult, RecurringFailure, EvermindInfo, EvermindView, EvermindViewLine } from './client/memory'
+export type { MemoryCarveQuery, MemoryCarveResult, RecurringFailure, EvermindImportPlan, EvermindInfo, EvermindView, EvermindViewLine } from './client/memory'
 export { SEARCH_MIN_CHARS } from './client/sessions'
 export type { ArchiveEntry, MessageSearchHit, MessageSearchParams, MessageSearchResponse, MessageSearchResult } from './client/sessions'
 export type { ChatHistoryAroundResponse, ChatHistoryCountsResponse, ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams, ChatHistorySearchResponse } from './client/chat'

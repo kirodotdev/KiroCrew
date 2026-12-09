@@ -151,6 +151,19 @@ export interface EvermindViewLine {
   built: boolean
 }
 
+/** What importing an exported chat adds (`POST /api/evermind/import`): the
+ *  chat's messages, plus one marker line (`adds` counts both). */
+export interface EvermindImportPlan {
+  title: string
+  messages: number
+  adds: number
+  skipped_empty: number
+  first: string
+  last: string
+  /** Dry run only: the same chat is already in the memory. */
+  duplicate?: boolean
+}
+
 export interface EvermindView {
   count: number
   lines: EvermindViewLine[]
@@ -249,7 +262,7 @@ const memoryQuery = (q: MemoryCarveQuery): string => {
   return s ? `?${s}` : ''
 }
 
-export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }: ClientTransport) {
+export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const memoryAndVectors = {
     // Memory
     //
@@ -469,6 +482,17 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
       const cd = r.headers.get('Content-Disposition') || ''
       const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/.exec(cd)
       return { blob: await r.blob(), filename: m ? decodeURIComponent(m[1]) : null }
+    },
+    /** Add an exported chat (`.kcsession.json.gz`) to the memory. The file's BYTES
+     *  go as they are, as with the session import; `dryRun` answers what it would
+     *  add and writes nothing. */
+    importToEvermind: async (file: Blob, dryRun: boolean): Promise<EvermindImportPlan> => {
+      const r = await fetch(`/api/evermind/import${dryRun ? '?dry_run=1' : ''}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream', ..._sk },
+        body: file,
+      })
+      return (await j(r)) as EvermindImportPlan
     },
     clearEvermind: () => post('/api/evermind/clear').then(j) as Promise<{ ok: boolean }>,
     /** Turn Evermind off and delete its session; `forget` also erases the memory. */

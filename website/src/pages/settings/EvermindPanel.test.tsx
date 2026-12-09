@@ -17,12 +17,17 @@ const api = vi.hoisted(() => ({
   clearEvermind: vi.fn(),
   removeEvermind: vi.fn(),
   evermindExport: vi.fn(),
+  importToEvermind: vi.fn(),
   chatSlots: vi.fn(),
   kirocrewConfig: vi.fn(),
   patchConfig: vi.fn(),
   models: vi.fn(),
 }))
 vi.mock('../../api/client', () => ({ api }))
+const picked = vi.hoisted(() => ({ file: null as File | null }))
+vi.mock('../../components/ImportSessionItem', () => ({
+  pickSessionFile: (onFile: (file: File) => void) => { if (picked.file) onFile(picked.file) },
+}))
 vi.mock('@radix-ui/react-select', async () => await import('../../test/__mocks__/@radix-ui/react-select'))
 
 import { EvermindPanel } from './EvermindPanel'
@@ -154,6 +159,43 @@ describe('Settings > Evermind', () => {
     fireEvent.click(within(dialog).getByTestId('evermind-remove-forget'))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove Evermind' }))
     await waitFor(() => expect(api.removeEvermind).toHaveBeenLastCalledWith(true))
+  })
+
+  it('Import a chat says how many lines it adds before it writes, then posts the same file', async () => {
+    api.evermind.mockResolvedValue({ ...INFO, enabled: true })
+    const plan = { title: 'Old chat', messages: 21, adds: 22, skipped_empty: 0, first: '2026-12-09T02:38:44+00:00', last: '2026-12-09T04:20:55+00:00' }
+    api.importToEvermind.mockImplementation((_f: File, dry: boolean) => Promise.resolve(dry ? { ...plan, duplicate: false } : plan))
+    picked.file = new File([new Uint8Array([0x1f, 0x8b])], 'chat.kcsession.json.gz')
+    renderPanel()
+    await ready()
+    await waitFor(() => expect(screen.getByTestId('evermind-import')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('evermind-import'))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Old chat')
+    expect(dialog).toHaveTextContent('goes up to 1,256')
+    expect(api.importToEvermind).toHaveBeenCalledTimes(1)
+    expect(api.importToEvermind).toHaveBeenLastCalledWith(picked.file, true)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import' }))
+    await waitFor(() => expect(api.importToEvermind).toHaveBeenLastCalledWith(picked.file, false))
+  })
+
+  it('Import a chat is off while Evermind is off', async () => {
+    renderPanel()
+    await ready()
+    expect(screen.getByTestId('evermind-import')).toBeDisabled()
+  })
+
+  it('a chat already imported is reported and nothing is written', async () => {
+    api.evermind.mockResolvedValue({ ...INFO, enabled: true })
+    api.importToEvermind.mockResolvedValue({ title: 'Old chat', messages: 2, adds: 3, skipped_empty: 0, first: '', last: '', duplicate: true })
+    picked.file = new File(['{}'], 'chat.json')
+    renderPanel()
+    await ready()
+    await waitFor(() => expect(screen.getByTestId('evermind-import')).not.toBeDisabled())
+    fireEvent.click(screen.getByTestId('evermind-import'))
+    expect(await screen.findByText("This chat is already in Evermind's memory.")).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.importToEvermind).toHaveBeenCalledTimes(1)
   })
 
   it('a failed action is reported, not swallowed', async () => {

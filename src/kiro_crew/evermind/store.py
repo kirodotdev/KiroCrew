@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.evermind.constants import MESSAGES_FILE, NODES_FILE, VIEWS_FILE
+from kiro_crew.evermind.constants import IMPORTS_FILE, MESSAGES_FILE, NODES_FILE, VIEWS_FILE
 from kiro_crew.jsonl_util import bounded_raw_records_with_offsets
 
 logger = logging.getLogger(__name__)
@@ -159,6 +159,7 @@ class TreeStore:
             if log.path.exists():
                 os.truncate(log.path, 0)
         (self.directory / VIEWS_FILE).unlink(missing_ok=True)
+        (self.directory / IMPORTS_FILE).unlink(missing_ok=True)
 
     def export_lines(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every message and node record, for an export."""
@@ -179,3 +180,16 @@ class TreeStore:
 
     def save_views(self, data: dict[str, Any]) -> None:
         atomic_write(self.directory / VIEWS_FILE, json.dumps(data))
+
+    # Imports
+
+    def load_imports(self) -> list[dict[str, Any]]:
+        """The chats imported so far: ``{digest, title, messages, at}`` each."""
+        try:
+            data = json.loads((self.directory / IMPORTS_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+    def save_imports(self, records: list[dict[str, Any]]) -> None:
+        atomic_write(self.directory / IMPORTS_FILE, json.dumps(records))

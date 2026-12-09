@@ -57,6 +57,8 @@ EVERMIND_DIR_NAME = "evermind"
 MESSAGES_FILE = "messages.jsonl"
 NODES_FILE = "nodes.jsonl"
 VIEWS_FILE = "views.json"
+#: The digests of the chats imported into the tree, so one is not added twice.
+IMPORTS_FILE = "imports.json"
 
 #: The kinds of message the tree keeps: the person's words, the agent's
 #: replies, and automation's messages (a cron, a subagent's report).

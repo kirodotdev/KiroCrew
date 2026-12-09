@@ -212,6 +212,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get("/api/evermind/browse", _deferred("evermind", "api_evermind_browse"))
     app.router.add_get("/api/evermind/export", _deferred("evermind", "api_evermind_export"))
     app.router.add_post("/api/evermind/clear", _deferred("evermind", "api_evermind_clear"))
+    app.router.add_post("/api/evermind/import", _deferred("evermind", "api_evermind_import"))
     app.router.add_post("/api/evermind/remove", _deferred("evermind", "api_evermind_remove"))
     app.router.add_post("/api/session-ledger/record", handlers.api_session_ledger_record)
     app.router.add_get("/api/work-ledger", _deferred_work_ledger("api_work_ledger_get"))

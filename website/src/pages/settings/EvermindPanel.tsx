@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Brain, Download } from 'lucide-react'
+import { Brain, Download, Upload } from 'lucide-react'
 
 import { SettingsSection, SettingsCard, SettingsField } from '../../components/settings'
 import SimpleSelect from '../../components/SimpleSelect'
@@ -8,6 +8,7 @@ import { Btn, Checkbox, ContentSkeleton, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { api } from '../../api/client'
+import { pickSessionFile } from '../../components/ImportSessionItem'
 import { EVERMIND_QUERY_KEY, EVERMIND_VIEW_QUERY_KEY, useEvermindInfo } from '../../hooks/useEvermind'
 import { useAppDispatch } from '../../store'
 import { fetchSlots } from '../../store/dashboardSlice'
@@ -23,7 +24,7 @@ import { EVERMIND_SUMMARY_MODEL_PATH, useEvermindSummaryModel } from './useEverm
 const REFRESH_MS = 10_000
 
 /** Which action's failure the shared notice reports (its title names the action). */
-type FailedAction = 'toggle' | 'export' | 'clear' | 'remove'
+type FailedAction = 'toggle' | 'export' | 'import' | 'clear' | 'remove'
 
 /**
  * Settings > Evermind: the switch, the memory tree's size, a browser over the
@@ -75,6 +76,30 @@ export function EvermindPanel() {
     onSuccess: ({ blob, filename }) => downloadBlob(blob, filename || 'evermind-memory.json'),
     onError: failWith('export'),
   })
+  // Import a chat exported from Kiro Crew: a dry run first, so the confirm says
+  // exactly how many lines the memory gains, then the same file for real.
+  const importChat = useMutation({
+    mutationFn: async (file: File) => {
+      const plan = await api.importToEvermind(file, true)
+      if (plan.duplicate) throw new Error(i18nT('pages.settings.evermindPanel.import_duplicate'))
+      const before = info.data?.messages ?? 0
+      const ok = await confirm({
+        title: i18nT('pages.settings.evermindPanel.import_confirm_title'),
+        body: i18nT('pages.settings.evermindPanel.import_confirm_body', {
+          title: plan.title,
+          number: fmtNumber(before + plan.adds),
+        }),
+        confirmLabel: i18nT('pages.settings.evermindPanel.import_confirm'),
+      })
+      return ok ? api.importToEvermind(file, false) : null
+    },
+    onMutate: () => setFailure(null),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: EVERMIND_QUERY_KEY })
+    },
+    onError: failWith('import'),
+  })
+
   const clear = useMutation({
     mutationFn: () => api.clearEvermind(),
     onMutate: () => setFailure(null),
@@ -123,6 +148,7 @@ export function EvermindPanel() {
   const failureTitle = failure && {
     toggle: i18nT('pages.settings.evermindPanel.toggle_failed'),
     export: i18nT('pages.settings.evermindPanel.export_failed'),
+    import: i18nT('pages.settings.evermindPanel.import_failed'),
     clear: i18nT('pages.settings.evermindPanel.clear_failed'),
     remove: i18nT('pages.settings.evermindPanel.remove_failed'),
   }[failure.action]
@@ -207,9 +233,16 @@ export function EvermindPanel() {
       <SettingsCard>
         <div className="flex items-center justify-between gap-3 mb-1">
           <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.evermindPanel.browser_title')}</div>
-          <Btn onClick={() => exportMemory.mutate()} disabled={exportMemory.isPending} data-testid="evermind-export">
-            <Download size={13} className="lucide-inline" aria-hidden="true" /> {i18nT('pages.settings.evermindPanel.export')}
-          </Btn>
+          <div className="flex items-center gap-2">
+            <Btn onClick={() => pickSessionFile(file => importChat.mutate(file))}
+              disabled={!enabled || importChat.isPending} data-testid="evermind-import"
+              title={i18nT('pages.settings.evermindPanel.import_hint')}>
+              <Upload size={13} className="lucide-inline" aria-hidden="true" /> {i18nT('pages.settings.evermindPanel.import')}
+            </Btn>
+            <Btn onClick={() => exportMemory.mutate()} disabled={exportMemory.isPending} data-testid="evermind-export">
+              <Download size={13} className="lucide-inline" aria-hidden="true" /> {i18nT('pages.settings.evermindPanel.export')}
+            </Btn>
+          </div>
         </div>
         <p className="text-[12px] text-muted mt-0 mb-2">{i18nT('pages.settings.evermindPanel.browser_hint')}</p>
         {view.isPending ? <ContentSkeleton rows={3} /> : view.error ? (

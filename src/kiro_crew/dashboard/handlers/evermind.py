@@ -15,6 +15,7 @@ Two audiences:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from typing import Any
 
@@ -207,6 +208,83 @@ async def api_evermind_clear(request: web.Request) -> web.Response:
         return denied
     await _service(request.app["state"]).worker.run(lambda t: t.clear())
     return web.json_response({"ok": True})
+
+
+async def api_evermind_import(request: web.Request) -> web.Response:
+    """POST /api/evermind/import[?dry_run=1] — add an exported chat to the memory.
+
+    The body is the file's bytes (a ``.kcsession.json.gz`` session export, or the
+    JSON inside it), read and checked by the session import's own reader and
+    redacted the same way (``session_transfer``); ``evermind.importer`` turns the
+    rows into tree records. ``dry_run`` answers what would be added and writes
+    nothing. Refused while Evermind is off, while its turn runs, for a file over
+    the caps, and for a chat already imported."""
+    if (denied := await require_owner_dashboard_request(request, "evermind.import")) is not None:
+        return denied
+    from kiro_crew.evermind import importer
+
+    def refuse(message: str, code: str, status: int = 400) -> web.Response:
+        return web.json_response({"error": message, "code": code}, status=status)
+
+    length = request.content_length
+    if length is None:
+        return refuse("send the file with its length", "evermind_import_length_required", 411)
+    if length > importer.MAX_PACKED_BYTES:
+        return refuse(
+            f"the file is over {importer.MAX_PACKED_BYTES} bytes", "evermind_import_too_large", 413
+        )
+    state: DashboardState = request.app["state"]
+    if not await asyncio.to_thread(enabled, state):
+        return refuse("Evermind is off", "evermind_off", 409)
+    dry_run = request.query.get("dry_run") in ("1", "true")
+    from kiro_crew.dashboard.session_transfer import (
+        _build_redacted_rows,
+        _read_bundle_body,
+        _validate_bundle,
+    )
+
+    async with contextlib.AsyncExitStack() as keep:
+        body, body_err = await _read_bundle_body(request, keep)
+        if body_err is not None:
+            return body_err
+        bundle, err = await asyncio.to_thread(_validate_bundle, body)
+        del body
+        if err is not None:
+            return err
+        messages = bundle["messages"]
+        try:
+            importer.check_size(messages)
+        except importer.ImportRefused as exc:
+            return refuse(str(exc), exc.code, 413)
+        raw_digest = importer.digest(messages)
+        rows = await asyncio.to_thread(_build_redacted_rows, messages)
+    from kiro_crew.security.exfil import redact_exfiltration_urls
+    from kiro_crew.security.redaction import redact_credentials
+
+    title, _ = redact_exfiltration_urls(bundle["title"] or "Untitled")
+    title, _ = redact_credentials(title)
+    plan = importer.plan(title, rows, raw_digest)
+    if not plan.records:
+        return refuse("the file holds no message with text", "evermind_import_empty")
+    service = _service(state)
+    duplicate = await service.worker.run(lambda t: importer.already_imported(t, raw_digest))
+    if dry_run:
+        return web.json_response({"dry_run": True, "duplicate": duplicate, **plan.summary()})
+    if duplicate:
+        return refuse("this chat is already in Evermind's memory", "evermind_import_duplicate", 409)
+    slot = state._slots.get(EVERMIND_SLOT_KEY)
+    if slot is not None and (slot.turn_running or slot._turn_admission_reserved):
+        return refuse("Evermind is answering; import when its turn ends", "evermind_busy", 409)
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        first = await service.worker.run(lambda t: importer.apply(t, plan, now))
+    except importer.ImportRefused as exc:
+        return refuse(str(exc), exc.code, 409)
+    # The summaries run under the summarizer's own limit (MAX_PARALLEL_SUMMARIES).
+    service.summarizer.kick()
+    return web.json_response({"ok": True, "first_index": first, **plan.summary()})
 
 
 async def api_evermind_remove(request: web.Request) -> web.Response:

@@ -74,7 +74,7 @@ let pendingInput: HTMLInputElement | null = null
  * input lives on `document.body` with a native listener and removes itself
  * once the pick resolves.
  */
-function pickSessionFile(onFile: (file: File) => void): void {
+export function pickSessionFile(onFile: (file: File) => void): void {
   pendingInput?.remove()
   const input = document.createElement('input')
   input.type = 'file'

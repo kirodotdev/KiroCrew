@@ -121,7 +121,8 @@ that fails gives its job back to the tree and the summarizer retries after
 | `GET /api/evermind/view` | Settings memory browser | the view's lines |
 | `GET /api/evermind/browse?id=&n=&at=` | Settings memory browser | a line opened, or a message whole |
 | `GET /api/evermind/export` | Settings | every message and node as a JSON download |
-| `POST /api/evermind/clear` | Settings | forgets every message and summary; the transcript stays |
+| `POST /api/evermind/import[?dry_run=1]` | Settings | adds an exported chat (the file's bytes) to the tree; `dry_run` answers what it would add (section 7) |
+| `POST /api/evermind/clear` | Settings | forgets every message and summary and the imports record; the transcript stays |
 | `POST /api/evermind/remove {forget}` | Settings | turns Evermind off and closes its session; `forget` also clears the tree |
 
 The memory routes recognize the caller with `_recognize_session` and refuse
@@ -131,3 +132,39 @@ anything but the effective session key of the Evermind slot
 verified session key (`mcp_tools/evermind.py` is a reflexive tool module), and
 are listed only while Evermind is on (`advertised`); each Evermind turn starts
 a fresh session, so a switch reaches the next turn's tool list.
+
+## 7. Importing a chat
+
+Settings > Evermind > **Import a chat** (beside **Export memory**, enabled while
+Evermind is on) takes a file the session export writes
+(`GET /api/chat/slots/{slot}/export`, a `.kcsession.json.gz`) and adds that chat
+to the tree. The client posts the file's bytes twice: first with `dry_run=1`,
+whose answer the confirm shows ("Messages remembered goes from N to M"), then for
+real. Nothing names a server path.
+
+The route reads the body with the session import's own reader
+(`session_transfer._read_bundle_body`: gzip or plain JSON, streamed to disk under
+its upload and memory admission), checks it with `_validate_bundle` (a known
+`bundle_version`, a non-empty `messages` list of `user` / `assistant` rows; any
+other role refuses the file), and redacts the rows with `_build_redacted_rows`,
+the same redaction an ordinary import applies. `evermind.importer` then refuses a
+file over its caps (`MAX_PACKED_BYTES` on the request length, `MAX_MESSAGES`,
+`MAX_MESSAGE_CHARS`, `MAX_TOTAL_CHARS`; refused, never cut) and appends, in the
+file's order:
+
+1. one `event` line it writes itself, naming the chat's title (flattened,
+   redacted), how many messages follow and the times they span, so a later turn
+   tells what was said in that chat from what was said here;
+2. each `user` row as a `user` message and each `assistant` row as an `agent`
+   message, dated with the row's own `ts`. A row with no text is skipped and
+   counted (`skipped_empty`). Nothing from the file becomes an `event`.
+
+So a chat of n messages adds n + 1 lines (`adds`). The digest of the file's rows
+is kept in `<data home>/evermind/imports.json`; the same chat again answers
+`409 evermind_import_duplicate`, and **Clear memory** forgets the record with the
+tree. The route also refuses while Evermind is off (`evermind_off`) and while its
+turn runs (`evermind_busy`). The new leaves are summarized under the summarizer's
+usual limit (`MAX_PARALLEL_SUMMARIES` calls at once); a message that fits a line
+(`NODE_BYTES`) needs no call. To undo an import, **Clear memory** (it clears the
+whole tree); export the memory first to keep a copy.
+
