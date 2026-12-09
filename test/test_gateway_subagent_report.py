@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from test_gateway_subagent_wiring import _Done, harness, make_info
 
+from kiro_crew.context_management import KEPT_ANSWER_CUT_NOTE
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
 from kiro_crew.slack import gateway as gw_mod
@@ -336,10 +337,106 @@ def test_a_claimed_answer_whose_kill_was_not_confirmed_reaches_the_parent(error:
 
     assert info.outcome == "failed"
     assert report.status == "failed"
-    assert report.detail.startswith(f"Error: {error}")
-    assert "only stopping its process was not confirmed" in report.detail
+    assert report.detail.startswith(
+        "The run's answer is complete; only stopping its process was not confirmed. "
+        f"Do NOT re-run it.\n\nError: {error}"
+    )
     assert report.detail.endswith("Its answer:\nTHE WHOLE ANSWER")
     assert "THE WHOLE ANSWER" in report.announce
+
+
+@pytest.mark.asyncio
+async def test_a_long_error_never_cuts_the_do_not_rerun_line_from_a_wave(done: _Done) -> None:
+    """The wave line's 400-character cut keeps the sentence telling the parent not to re-run."""
+    slot = _busy_tab(done)
+    claimed = make_info(
+        "w0",
+        batch_id="w11",
+        batch_total=2,
+        result="FINISHED ANSWER",
+        error="an earlier failure " * 30 + "; kill failed: not confirmed",
+    )
+    claimed.result_path = "/runs/w0/result.txt"
+    claimed._ending_claimed = True
+
+    await done.done(claimed)
+    await done.done(make_info("w1", batch_id="w11", batch_total=2))
+
+    ((text, _kind, _meta),) = slot.queued
+    w0_line = text.split("— `w0`", 1)[1].split("— `w1`", 1)[0]
+    assert "Do NOT re-run it." in w0_line, w0_line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+async def test_a_transient_wave_member_carries_its_answer_not_a_missing_file(
+    done: _Done, memory_mode: str
+) -> None:
+    """A run that writes no result.txt names no path in a wave; its kept answer is the line."""
+    slot = _busy_tab(done)
+    answer = "FINISHED ANSWER " * 60
+    claimed = make_info(
+        "w0",
+        batch_id="w12",
+        batch_total=2,
+        result=answer,
+        error="kill failed: the teardown had not decided its kill 60s after the record",
+    )
+    claimed.memory_mode = memory_mode
+    claimed.result_path = ""
+    claimed._ending_claimed = True
+    finished = make_info("w1", batch_id="w12", batch_total=2, result="SECOND ANSWER")
+    finished.memory_mode = memory_mode
+    finished.result_path = ""
+
+    await done.done(claimed)
+    await done.done(finished)
+
+    ((text, _kind, _meta),) = slot.queued
+    w0_line = text.split("— `w0`", 1)[1].split("— `w1`", 1)[0]
+    w1_line = text.split("— `w1`", 1)[1]
+    assert "/runs/" not in text, text
+    assert answer.strip() in w0_line, w0_line
+    assert "SECOND ANSWER" in w1_line, w1_line
+
+
+@pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+def test_a_transient_cut_answer_names_no_result_file(memory_mode: str) -> None:
+    """A cut answer of a run with no result.txt is delivered as kept, never as a pointer."""
+    info = make_info("a1", result="THE KEPT PART")
+    info.memory_mode = memory_mode
+    info.result_path = ""
+    info.result_truncated = True
+
+    report = gw_mod._compose_subagent_completion(info, _flush_only=False)
+
+    assert report.result_path == ""
+    assert "/runs/a1" not in report.detail
+    assert report.detail == f"THE KEPT PART\n\n{KEPT_ANSWER_CUT_NOTE}"
+
+
+@pytest.mark.asyncio
+async def test_a_transient_cut_answer_is_named_cut_in_a_wave(done: _Done) -> None:
+    """A wave line of a run with no transcript says when its answer was cut."""
+    slot = _busy_tab(done)
+    claimed = make_info(
+        "w0", batch_id="w13", batch_total=2, result="HEAD OF A LONGER ANSWER", error="kill failed"
+    )
+    claimed.memory_mode = "incognito"
+    claimed.result_truncated = True
+    claimed._ending_claimed = True
+    finished = make_info("w1", batch_id="w13", batch_total=2, result="SECOND HEAD")
+    finished.memory_mode = "incognito"
+    finished.result_truncated = True
+
+    await done.done(claimed)
+    await done.done(finished)
+
+    ((text, _kind, _meta),) = slot.queued
+    w0_line = text.split("— `w0`", 1)[1].split("— `w1`", 1)[0]
+    w1_line = text.split("— `w1`", 1)[1]
+    assert KEPT_ANSWER_CUT_NOTE in w0_line, w0_line
+    assert KEPT_ANSWER_CUT_NOTE in w1_line, w1_line
 
 
 def test_an_unclaimed_failure_is_not_called_a_complete_answer() -> None:
@@ -358,24 +455,57 @@ def test_an_unclaimed_failure_is_not_called_a_complete_answer() -> None:
     assert "Partial output (the run did NOT finish" in report.detail
 
 
+def _digest_body(text: str) -> str:
+    body = text.split("do NOT re-run completed agents.\n\n", 1)[1]
+    return body.removesuffix(f"\n\n{SUBAGENT_FINAL_COMPLETION_NOTE}")
+
+
 @pytest.mark.asyncio
-async def test_a_digest_past_sixty_thousand_characters_is_cut(done: _Done) -> None:
+async def test_digest_size_flushes_transient_answers_before_count(done: _Done) -> None:
     slot = _busy_tab(done)
-    first = make_info("w0", batch_id="w4", batch_total=2)
-    first.result_path = "p" * 70_000
+    answers = [f"ANSWER-{i}-" + chr(ord("a") + i) * 21_000 for i in range(4)]
+
+    for i, answer in enumerate(answers):
+        info = make_info(f"w{i}", batch_id="w4", batch_total=len(answers), result=answer)
+        info.memory_mode = "incognito"
+        info.result_path = ""
+        await done.done(info)
+
+    texts = [text for text, _kind, _meta in slot.queued]
+    assert len(texts) == 2
+    assert texts[0].startswith(f"{gw_mod.SUBAGENT_BATCH_COMPLETION_PREFIX}\nBatch results 1/2")
+    assert "All results delivered." not in texts[0]
+    assert "All results delivered." in texts[1]
+    bodies = [_digest_body(text) for text in texts]
+    assert len(bodies[0]) > 60_000
+    joined_bodies = "".join(bodies)
+    for i, answer in enumerate(answers):
+        assert f"`w{i}`" in joined_bodies
+        assert answer in joined_bodies
+
+
+@pytest.mark.asyncio
+async def test_one_transient_wave_line_over_digest_cap_arrives_whole(done: _Done) -> None:
+    slot = _busy_tab(done)
+    answer = "OVERSIZED-ANSWER-" + "x" * 70_000
+    first = make_info("w0", batch_id="w14", batch_total=2, result=answer)
+    first.memory_mode = "temporary"
+    first.result_path = ""
+    second = make_info("w1", batch_id="w14", batch_total=2, result="SECOND ANSWER")
+    second.memory_mode = "temporary"
+    second.result_path = ""
 
     await done.done(first)
-    await done.done(make_info("w1", batch_id="w4", batch_total=2))
+    await done.done(second)
 
-    ((text, _kind, meta),) = slot.queued
-    body = text.split("do NOT re-run completed agents.\n\n", 1)[1]
-    body = body.removesuffix(f"\n\n{SUBAGENT_FINAL_COMPLETION_NOTE}")
-    assert body.endswith("\n…(digest truncated)")
-    # The cut drops w1's line, but this chunk still delivers w1 and no later
-    # chunk names it, so its credits stay in this chunk's sum.
-    assert "`w1`" not in body
-    assert meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]["credits"] == 0.5
-    assert len(body) == 60_000 + len("\n…(digest truncated)")
+    texts = [text for text, _kind, _meta in slot.queued]
+    assert len(texts) == 2
+    first_body = _digest_body(texts[0])
+    assert len(first_body) > 60_000
+    assert answer in first_body
+    assert "All results delivered." not in texts[0]
+    assert "SECOND ANSWER" in _digest_body(texts[1])
+    assert "All results delivered." in texts[1]
 
 
 @pytest.mark.asyncio
