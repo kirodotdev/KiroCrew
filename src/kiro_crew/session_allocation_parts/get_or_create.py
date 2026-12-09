@@ -1758,10 +1758,12 @@ async def _get_or_create_impl(
                             must_retire = had_resume_sid or await run_to_completion(
                                 asyncio.to_thread(agent_scratch_trees.has_live_tree, key)
                             )
-                        # A retirement the index did not take still drops the
-                        # in-memory binding (``abandon_tree``), so this process
-                        # never hands that tree back: warn and start, the rule
-                        # a failed binding write follows too.
+                        # A retirement the index did not take drops the in-memory
+                        # binding once its directory's owners are recorded or held
+                        # (``abandon_tree``), so this process never hands that tree
+                        # back; when no hold fits the binding stays as their record.
+                        # Either way: warn and start, the rule a failed binding
+                        # write follows too.
                         if must_retire and not await run_to_completion(
                             asyncio.to_thread(agent_scratch_trees.abandon_tree, key)
                         ):

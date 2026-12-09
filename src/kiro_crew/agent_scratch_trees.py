@@ -382,17 +382,21 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                 return False
             if parent:
                 _TREE_INDEX_LIVE_PARENTS[key] = parent
+        # The binding left *prior* above; until its owners are recorded or held
+        # (``departed``), an exception must hold or undo that move.
+        departed = prior is None or prior == tree
         try:
             agent_scratch._refuse_linked(root, f"managed root {agent_scratch._SUBDIR!r}")
             rows = _read_tree_index(root)
             parent_known = not parent or _read_parents(root).get(key) == parent
-            if rows.get(key) != tree.name or not parent_known:
-                leaving = rows.get(key) != tree.name or (prior is not None and prior != tree)
+            leaving = rows.get(key) != tree.name or not departed
+            if leaving or not parent_known:
                 marked = (
                     _mark_before_leaving(root, rows, key, prior if prior != tree else None)
                     if leaving
                     else True
                 )
+                departed = True  # recorded, held, or restored just below
                 if marked is None and prior is not None and prior != tree:
                     # Neither a mark nor a hold took the owners: the key stays bound
                     # to the tree it was leaving, its only record there.
@@ -424,6 +428,10 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
             return persisted
         except (OSError, agent_scratch.ScratchBoundaryError):
             logger.debug("agent-scratch: could not record the tree for a session", exc_info=True)
+        finally:
+            if not departed and prior is not None and not _leave_unread(root, key, prior):
+                with _TREE_INDEX_LIVE_LOCK:
+                    _TREE_INDEX_LIVE[key] = prior
 
     return False
 
@@ -459,6 +467,7 @@ def abandon_tree(key: str, only: Path | None = None) -> bool:
     """
     root = agent_scratch.scratch_root()
     with _TREE_INDEX_LOCK:
+        departed = False
         try:
             try:
                 info = os.lstat(root)
@@ -478,6 +487,7 @@ def abandon_tree(key: str, only: Path | None = None) -> bool:
             marked = not (key in rows or live is not None) or _mark_before_leaving(
                 root, rows, key, live
             )
+            departed = True  # the owners are recorded or held, or the binding stays
             if marked is None:
                 return False  # no mark and no hold: the binding stays as the record
             # The live binding goes otherwise, so this process never hands the
@@ -493,10 +503,13 @@ def abandon_tree(key: str, only: Path | None = None) -> bool:
                 atomic_write(root / TREE_INDEX_FILENAME, _index_payload(root, rows))
             return key not in _read_tree_index(root)
         except (OSError, agent_scratch.ScratchBoundaryError):
-            # The disk row may stay, but this process must never hand it back.
+            # The disk row may stay, but this process must never hand it back. A
+            # binding whose owners were never read leaves only under a held refusal.
             with _TREE_INDEX_LIVE_LOCK:
                 live = _TREE_INDEX_LIVE.get(key)
-                if only is None or live is None or live == only:
+                leave = only is None or live is None or live == only
+            if leave and (departed or live is None or _leave_unread(root, key, live)):
+                with _TREE_INDEX_LIVE_LOCK:
                     _exclude_tree_disk_fallback(key)
                     _retire_tree_binding(key)
             logger.warning(
@@ -682,6 +695,10 @@ _REFUSED_MAX_ENTRIES = _TREE_INDEX_MAX_ENTRIES
 _REFUSED_MAX_OWNERS = _TREE_INDEX_MAX_ENTRIES
 
 
+#: Whether the warning that a refusal did not fit was logged since a hold last fit.
+_HOLDS_FULL_WARNED = False  # process-cache-ok: log throttle only, reset when a hold fits
+
+
 def _fits_held(root: Path, name: str, owners: frozenset[str]) -> bool:
     """Whether a refusal of *name* with *owners* can be held in this process. Lock held."""
     for gone in [n for n in _REFUSED_UNPERSISTED if not agent_scratch._is_plain_dir(root / n)]:
@@ -700,16 +717,33 @@ def _hold_refusal(root: Path, name: str, owners: frozenset[str]) -> bool:
     every binding and row of it as it is, so each later ownership check still sees
     all its owners and refuses it again.
     """
+    global _HOLDS_FULL_WARNED
     if not _fits_held(root, name, owners):
-        logger.warning(
+        # Warned once while holds do not fit; each later miss is a debug line.
+        log = logger.debug if _HOLDS_FULL_WARNED else logger.warning
+        _HOLDS_FULL_WARNED = True
+        log(
             "agent-scratch: too many refusals are held in memory; %r stays bound to all "
             "its owners, so it is refused again on its next ownership check. Staged "
             "files are untouched on disk.",
             name,
         )
         return False
+    _HOLDS_FULL_WARNED = False
     _REFUSED_UNPERSISTED[name] = _REFUSED_UNPERSISTED.get(name, frozenset()) | owners
     return True
+
+
+def _leave_unread(root: Path, key: str, tree: Path) -> bool:
+    """Hold *key*'s refusal of *tree*, whose owners an error left unread. Lock held.
+
+    The rule :func:`_mark_before_leaving` applies to an unreadable owner file: owners
+    unknown are never read as one key's. True when *key*'s binding may leave *tree*;
+    False when the hold does not fit, and the caller keeps the binding where it was.
+    """
+    if tree.parent != root or not agent_scratch._is_plain_dir(tree):
+        return True  # gone, or not a managed directory: nothing left to refuse
+    return _hold_refusal(root, tree.name, frozenset({key}))
 
 
 def held_refusal(tree: Path) -> frozenset[str] | None:
@@ -774,8 +808,10 @@ async def resolve_open_ownership(tree: Path) -> bool:
     index cannot take the mark.
 
     True when the directory may be mounted. On False the refusal is also held in
-    this process (:func:`_hold_refusal`), so :func:`refused_across_trees` agrees
-    even when the resolver wrote no mark (an owner recorded after it read them).
+    this process when it fits (:func:`_hold_refusal`), so :func:`refused_across_trees`
+    agrees even when the resolver wrote no mark (an owner recorded after it read
+    them); when it does not fit, the owners stay bound and the next ownership check
+    refuses the directory again.
     """
     import asyncio
 

@@ -35,7 +35,10 @@ in this process's memory with a bounded owner set (`_hold_refusal`) until a dura
 would pass the bound, the caller fails closed for that directory alone: it leaves every binding
 and row of the directory as it is, in-memory bindings included (`abandon_tree_all`,
 `abandon_tree`, and `record_tree` keeping the binding it was moving), so each later ownership
-check still sees every owner and refuses the directory again. A fresh process holds no refusal: it reads the unchanged rows, every
+check still sees every owner and refuses the directory again. A binding leaves a directory only
+after that directory's other owners are recorded, durably or held; an error before they are read
+holds the leaving key's own refusal of it (`_leave_unread`), and when no hold fits the binding
+stays. A fresh process holds no refusal: it reads the unchanged rows, every
 owner is still bound on disk, and its next resume runs the ownership check over all of them
 (`_recorded_tree_of_own_session_tree`), which refuses the directory again only when those owners
 resolve to more than one session tree. Binding readers skip the row, so an index without it reads as it always did. An index

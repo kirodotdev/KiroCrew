@@ -132,6 +132,59 @@ class TestARefusalPastTheBoundFailsClosedForItsDirectoryAlone:
         await self._a_is_refused(tree)
         assert trees._TREE_INDEX_LIVE.get(B) == tree
 
+    @pytest.mark.asyncio
+    async def test_a_move_that_must_keep_its_binding_says_the_files_are_untouched(
+        self, scratch_root: Path, monkeypatch, caplog
+    ) -> None:
+        """A and B share D on disk; with the map full and the disk refusing writes,
+        B's move to a fresh directory keeps B bound to D as D's record, and the log
+        says D's staged files are untouched."""
+        import logging
+
+        tree = self._directory(scratch_root)
+        fresh = self._directory(scratch_root, 2)
+        assert trees.record_tree(A, tree)
+        assert trees.record_tree(B, tree)
+        self._fill_the_held_refusals(scratch_root, monkeypatch)
+        monkeypatch.setattr(trees, "_HOLDS_FULL_WARNED", False, raising=False)
+        self._writes_fail(monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.agent_scratch_trees"):
+            assert not trees.record_tree(B, fresh)
+        assert trees._TREE_INDEX_LIVE.get(B) == tree
+        assert any("untouched on disk" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_a_join_while_index_reads_fail_is_recorded_or_refused(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        """A owns T through the index. B, bound to an older directory in memory only,
+        joins T while the map is full and every index read fails: the join either
+        records B as an owner of T or fails, so once reads recover T is refused."""
+        from types import SimpleNamespace
+
+        from kiro_crew.session_allocation_parts import get_or_create
+
+        self._real_reader(monkeypatch, {"chat-1-1790000000": "", "chat-2-1790000000": ""})
+        old = self._directory(scratch_root)
+        target = self._directory(scratch_root, 2)
+        assert trees.record_tree(A, target)
+        trees._TREE_INDEX_LIVE.pop(A)  # a restart: A is recorded on disk only
+        trees._TREE_INDEX_LIVE[B] = old
+        self._fill_the_held_refusals(scratch_root, monkeypatch)
+        real_read = trees._read_tree_index
+
+        def failing_read(root, *args, **kwargs):
+            raise OSError("transient read error")
+
+        monkeypatch.setattr(trees, "_read_tree_index", failing_read)
+        owner = SimpleNamespace(_deps=SimpleNamespace(logger=MagicMock()))
+        result = await get_or_create._record_scratch_tree(owner, B, target)
+        monkeypatch.setattr(trees, "_read_tree_index", real_read)
+        # "unrecorded" fails the allocation, so B never runs in T.
+        assert result == "unrecorded" or B in trees.keys_on_tree(target)
+        if result != "unrecorded":
+            await self._a_is_refused(target)
+
     def test_held_refusals_stay_within_their_bounds(self, scratch_root: Path, monkeypatch) -> None:
         """However many refusals fail to persist, the map holds at most the entry bound
         and each entry at most the owner bound."""

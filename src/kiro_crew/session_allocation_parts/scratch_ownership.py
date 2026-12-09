@@ -327,8 +327,8 @@ async def _settle_ownership(
                 asyncio.to_thread(agent_scratch_trees.clear_quarantine, tree, frozenset(owners))
             ):
                 return False
-        # An overflow of this process's held refusals refuses every directory
-        # without a durable mark; only the mount check carries it.
+        # A refusal this process holds, or a durable mark, can still refuse the
+        # directory; only the mount check reads them.
         if not await asyncio.to_thread(agent_scratch_trees.refused_across_trees, tree):
             return True
         logger.warning(
