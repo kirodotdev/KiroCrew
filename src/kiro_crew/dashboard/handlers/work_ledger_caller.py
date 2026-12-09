@@ -231,6 +231,13 @@ def caller_admission_with_route(
     holds no request. One judgement, one implementation: a second copy of a
     containment test is how one of the two drifts open.
 
+    A session whose replies reach Slack and no other channel (``verdict.slack_only``)
+    keeps the ledger whatever the conversation is, unless it is a code channel's own
+    session, which its own policy still decides. The guard is the prompt rule every
+    Slack-linked turn carries (``spec_prompts._SLACK_LINKED_LOCAL_CONTENT_RULE``): no
+    local machine content in a reply. Its known risk is a person in the channel steering
+    the agent into disclosing it. Session control (create, send) is not widened.
+
     ``via_code_channel`` is True when the caller was admitted through the
     code-channel dispatch exemption (``session_control.judge_code_channel``)
     rather than as unmirrored or as the owner's DM: a Slack code channel's own
@@ -259,7 +266,13 @@ def caller_admission_with_route(
         )
         if session_control.admits(channel):
             return "", slot, channel.admission, True
+        # A code channel's own policy (its switch, the channel allowlist) still decides
+        # for its session; the Slack exemption is for every other Slack-linked one.
+        if verdict.slack_only and not channel.applies:
+            return "", slot, verdict.admission, False
         return verdict.refusal + session_control.withheld_clause(channel), slot, None, False
+    if verdict.slack_only:
+        return "", slot, verdict.admission, False
     return verdict.refusal, slot, verdict.admission, False
 
 
@@ -300,19 +313,28 @@ def contained_channel_caller(state: DashboardState, sk: str) -> str:
     except Exception:  # pragma: no cover - the predicate fails closed itself
         logger.debug("owner-DM check failed for %s", sk, exc_info=True)
         return "the owner-DM check could not be completed"
-    if not why or is_channel_session_key(sk):
+    if not why:
         return why
+    # A Slack-linked session keeps the ledger (guarded by a prompt rule, not a
+    # refusal), judged on the live state like the owner DM above.
+    slack_only = session_control.session_slack_only(state, sk)
+    if is_channel_session_key(sk):
+        return "" if slack_only else why
     # A code channel's own session, re-judged on the live state after the read:
     # a mirror retargeted, the channel shared or the switch turned off while the
     # ledger was being read withholds the answer exactly as an owner DM's does.
     slot_key = session_control.caller_slot_key(state, sk)
     slot = state.get_slot(slot_key) if slot_key else None
-    if slot is None or session_control._channel_link_of(slot):
+    if slot is None:
         return why
+    if session_control._channel_link_of(slot):
+        return "" if slack_only else why
     channel = session_control.judge_code_channel(
         state, slot, operation=session_control.LEDGER_OPERATION
     )
     if session_control.admits(channel):
+        return ""
+    if slack_only and not channel.applies:
         return ""
     return why + session_control.withheld_clause(channel)
 

@@ -467,6 +467,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _refuse_ineligible_creator,
         _refuse_moved_caller_identity,
         _resolve_slot,
+        _slack_only,
         _sole_owner,
         authorize_target,
         judge_owner_dm,
@@ -475,6 +476,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         refuse_caller_identity,
         refuse_caller_surface,
         session_owner_dm_refusal,
+        session_slack_only,
     )
     from kiro_crew.dashboard.session_control_parts.turn_control import (  # noqa: F401
         _continue_turn_of_target,

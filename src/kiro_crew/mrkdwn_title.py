@@ -42,6 +42,7 @@ from urllib.parse import urlsplit
 
 __all__ = [
     "SLACK_TEXT_META_KEY",
+    "is_slack_linked_slot",
     "is_slack_session_key",
     "is_slack_slot",
     "is_slack_text_row",
@@ -150,6 +151,17 @@ def is_slack_session_key(key: str) -> bool:
 def is_slack_slot(slot: object) -> bool:
     """Whether *slot* is a Slack conversation's tab, so its user text is Slack mrkdwn."""
     return is_slack_session_key(getattr(slot, "key", ""))
+
+
+def is_slack_linked_slot(slot: object) -> bool:
+    """Whether *slot*'s replies reach Slack: a Slack conversation's tab, or a tab linked to a Slack thread.
+
+    A cron tab's ``cron:`` link is not a Slack key, so it reads False unless it is linked.
+    """
+    if getattr(slot, "_slack_linked", False) is True:
+        return True
+    link = getattr(slot, "linked_session_key", "") or ""
+    return is_slack_slot(slot) or (bool(link) and is_slack_session_key(str(link)))
 
 
 #: Stored ``title_origin`` values that mean the title was typed as plain text (a

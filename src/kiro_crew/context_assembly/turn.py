@@ -1061,6 +1061,7 @@ def interactive_guidance(
     minimal_context: bool,
     producer_is_user_facing: bool = False,
     conductor_thread: bool = False,
+    slack_linked: bool = False,
 ) -> list[str]:
     """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
 
@@ -1076,6 +1077,11 @@ def interactive_guidance(
     *conductor_thread* says the session conducts a Slack Conductor thread: the
     guidance then carries that surface's patrol-reply rule
     (``spec_prompts._CONDUCTOR_THREAD_REPLY``), so it survives a compaction.
+
+    *slack_linked* says the session's replies reach Slack: the guidance then carries
+    the rule against putting local machine content in a reply
+    (``spec_prompts._SLACK_LINKED_LOCAL_CONTENT_RULE``), on every turn whether or not
+    it is interactive, since a non-interactive turn's reply is mirrored there too.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1160,6 +1166,10 @@ def interactive_guidance(
                     "valuable follow-ups. Never after small tasks, per-turn, to repeat "
                     "an acted-on card, or for a clarifying question -- ask that inline.)"
                 )
+    if slack_linked:
+        from kiro_crew import agent as agent_mod
+
+        _interactive_guidance.append(agent_mod._SLACK_LINKED_LOCAL_CONTENT_RULE)
     return _interactive_guidance
 
 

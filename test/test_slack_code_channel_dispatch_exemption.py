@@ -475,15 +475,16 @@ def test_code_channels_off_restores_full_containment(tmp_path, monkeypatch):
 def test_a_slack_linked_slot_the_store_does_not_name_is_refused(
     tmp_path, monkeypatch, ledger_routes_open
 ):
-    """A non-code-channel mirrored session: exactly today's refusals."""
+    """A non-code-channel Slack-linked session: session control refuses as before; the
+    ledger is kept (the prompt rule guards it), as for every Slack-linked session."""
     state = _state(tmp_path, monkeypatch)
     slot, _ = _channel(state, tmp_path, bind=False)
     _owner_turn(slot)
     exc = _refused_create(state, slot)
     assert exc.code == "mirrored_caller"
     assert "code-channel" not in exc.message
-    status, body = _record(state, _key(slot), {"action": "goal", "goal": "g", "round": 1})
-    assert status == 403 and body["code"] == "channel_session"
+    status, _body = _record(state, _key(slot), {"action": "goal", "goal": "g", "round": 1})
+    assert status == 200
 
 
 def test_a_forged_binding_naming_a_slot_not_linked_to_the_anchor_is_not_a_code_channel(

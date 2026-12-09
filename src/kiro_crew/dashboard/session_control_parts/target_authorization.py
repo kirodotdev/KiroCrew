@@ -178,11 +178,15 @@ class OwnerDmVerdict:
     queue-entry ``meta`` shape (:func:`containment_meta`), built from the very row
     the clauses judged: the object :func:`record_audience_admission` stores, so the
     audience a gate admits and the audience it records cannot be two different rows.
+    ``slack_only`` is True when that same row reaches Slack and nothing else (see
+    :func:`_slack_only`); only the work-ledger gate reads it, to keep the ledger for a
+    Slack-linked session. The session-control gates never do.
     """
 
     refusal: str
     mirrored: bool
     admission: dict[str, Any]
+    slack_only: bool = False
 
 
 def owner_dm_refusal(state: "DashboardState", slot: "_ChatSlot") -> str:
@@ -367,7 +371,39 @@ def judge_owner_dm(state: "DashboardState", slot: "_ChatSlot") -> OwnerDmVerdict
         refusal=_owner_dm_clauses(state, slot, sessions, binding),
         mirrored=True if probed is None else bool(probed),
         admission=_meta_from_probe(state, slot, probed),
+        slack_only=_slack_only(slot, binding),
     )
+
+
+def _slack_only(slot: "_ChatSlot", binding: tuple[Any, str, str] | None) -> bool:
+    """Whether *slot*'s replies reach Slack and no other channel, on the read *binding*.
+
+    The work ledger stays reachable from such a session: the owner decided to guard it
+    with a prompt rule (``spec_prompts._SLACK_LINKED_LOCAL_CONTENT_RULE``) rather than a
+    refusal. Every other reach keeps its full containment, so a session that ALSO
+    mirrors to another channel, an unreadable store, and an unattended tab (a cron or
+    workflow run) all read False.
+
+    * A channel-born slot: its key is a Slack conversation's, and its mirror, if any, is
+      Slack's as well.
+    * A dashboard-born slot: linked to a Slack thread (the store synthesizes the Slack
+      mirror from it) or mirrored to Slack, with no other channel mirror beside it.
+    """
+    # Function-local: a module-level name here would join the facade's forwarded set.
+    from kiro_crew.constants import SLACK_NAMESPACE
+    from kiro_crew.mrkdwn_title import is_slack_session_key
+
+    if binding is None:
+        return False
+    mirror, slack_thread, _slack_channel = binding
+    if mirror is not None and str(getattr(mirror, "channel_type", "") or "") != SLACK_NAMESPACE:
+        return False
+    link = _channel_link_of(slot)
+    if link:
+        return is_slack_session_key(link)
+    if str(getattr(slot, "key", "")).startswith(UNATTENDED_SLOT_PREFIXES):
+        return False
+    return mirror is not None or bool(slack_thread)
 
 
 def _owner_dm_clauses(
@@ -470,6 +506,18 @@ def session_owner_dm_refusal(state: "DashboardState", session_key: str) -> str:
     if slot is None:
         return "the session key resolves to no open slot"
     return owner_dm_refusal(state, slot)
+
+
+def session_slack_only(state: "DashboardState", session_key: str) -> bool:
+    """:attr:`OwnerDmVerdict.slack_only` for a caller known only by its session key.
+
+    The ledger gate's after-the-read re-check asks it beside
+    :func:`session_owner_dm_refusal`, resolving the slot the same way; a key that
+    resolves to no open slot reads False.
+    """
+    slot_key = caller_slot_key(state, session_key)
+    slot = state.get_slot(slot_key) if slot_key else None
+    return slot is not None and judge_owner_dm(state, slot).slack_only
 
 
 def _refuse_moved_caller_identity(

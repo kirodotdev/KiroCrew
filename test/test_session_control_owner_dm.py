@@ -615,21 +615,15 @@ def test_a_dashboard_session_mirrored_to_the_owners_dm_conducts(
             ChannelLink("webex", channel_id="room-1"),
             "the outbound mirror is not on a verified owner-DM surface",
         ),
-        # A Slack thread as the mirror itself (the store synthesizes the link).
-        (
-            _owner_discord,
-            DISCORD_DM_PAIRING,
-            ChannelLink("slack", channel_id="C0PEOPLE", thread_id="1786300000.000200"),
-            "the outbound mirror is not on a verified owner-DM surface",
-        ),
     ],
-    ids=["guild-thread", "strangers-dm", "two-identities", "forum-topic", "webex", "slack-thread"],
+    ids=["guild-thread", "strangers-dm", "two-identities", "forum-topic", "webex"],
 )
 def test_a_dashboard_session_mirrored_anywhere_else_is_still_refused(
     tmp_path, monkeypatch, open_ledger_gate, register, pairing, mirror, why
 ):
     """Every other mirror keeps today's refusal, with today's codes: the exemption
-    admits exactly one shape and the clause that failed is named."""
+    admits exactly one shape and the clause that failed is named. (A Slack link is
+    judged at the ledger gate by ``test_slack_linked_session.py``: it keeps the ledger.)"""
     state = _state(tmp_path, monkeypatch)
     register(state, dm_pairings=pairing)
     caller = _mirrored_slot(state, "chat-mirrored", mirror)

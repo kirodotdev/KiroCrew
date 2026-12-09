@@ -48,6 +48,7 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
+from kiro_crew.mrkdwn_title import is_slack_linked_slot
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.session_context_scope import build_kwargs as _context_scope_kwargs
 from kiro_crew.user_json import wide_bom_reason
@@ -1157,6 +1158,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         from kiro_crew.slack.code_channels.thread_runtime import conductor_thread_of
 
         _conductor_thread = conductor_thread_of(slot) is not None
+        # A session whose replies reach Slack carries the local-content rule on every
+        # turn (a Slack-born tab, or a dashboard tab linked to a Slack thread).
+        _slack_linked = is_slack_linked_slot(slot)
         # Folder steering directories, resolved LIVE from the committed
         # folder tree rather than from a value cached on the slot, so a
         # folder edit or a re-file reaches the chats already inside it at
@@ -1332,6 +1336,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # message with exactly the arguments it always did.
                 **({"shared_crew": True} if _shared_crew else {}),
                 **({"conductor_thread": True} if _conductor_thread else {}),
+                **({"slack_linked": True} if _slack_linked else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
             )
