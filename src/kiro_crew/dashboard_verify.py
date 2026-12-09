@@ -488,7 +488,6 @@ class _Document:
     html: str
     #: Zero-based line of the composed document on which the page's first line sits.
     first_line: int
-    #: Lines the page occupies.
     page_lines: int
 
     def locate(self, line: int | None, column: int | None) -> tuple[int | None, int | None]:

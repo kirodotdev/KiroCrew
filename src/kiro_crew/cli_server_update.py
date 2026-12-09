@@ -427,7 +427,6 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # transport setup (`_fetch_env`, below).
     _git_env = git_command_env()
 
-    # Detect current branch
     try:
         branch_result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],

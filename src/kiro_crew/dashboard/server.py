@@ -1657,7 +1657,6 @@ async def start_dashboard(
     _reaper.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     state._terminal_reaper = _reaper  # prevent GC
 
-    # Start terminal title poller (pushes live foreground-command / cwd titles)
     _title_poller = asyncio.create_task(handlers.poll_terminal_titles(app))
     _title_poller.add_done_callback(lambda t: t.result() if not t.cancelled() else None)
     state._terminal_title_poller = _title_poller  # prevent GC

@@ -931,7 +931,7 @@ async def _detect_installed_probe(
     for entry in entries:
         name = entry.get("name", "")
         if name in installed_map:
-            continue  # already known, skip detection
+            continue
         detect_cmd = entry.get("detectInstalled", "")
         if not detect_cmd:
             continue

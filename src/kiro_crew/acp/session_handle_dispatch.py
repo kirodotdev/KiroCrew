@@ -715,7 +715,6 @@ async def _dispatch_events(
                 continue
 
             if msg is None:
-                # Runtime process died — sentinel
                 raise self._died("Runtime process died during prompt")
 
             # What Claude Code's background work sent before this frame, drawn

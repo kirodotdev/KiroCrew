@@ -890,7 +890,6 @@ def validate_config_data(data: dict) -> dict:
     # 5. Run schema validation (``schema_check``: jsonschema's errors, in its order)
     validator = _schema_validator(JSON_SCHEMA)
     if not validator.is_valid(data):
-        # Collect all errors (including nested ones)
         for err in validator.iter_errors(data):
             dot_path = _dot_path_from_json_path(err.absolute_path)
             if not dot_path:

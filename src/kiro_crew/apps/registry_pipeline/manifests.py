@@ -409,7 +409,6 @@ async def _fetch_app_manifest(
         if content is None:
             return None
         data = loads_user_json(content)
-        # A manifest that is not a JSON object (``["x"]``, ``"str"``) is no manifest.
         return data if isinstance(data, dict) else None
     except (asyncio.TimeoutError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         logger.debug(
