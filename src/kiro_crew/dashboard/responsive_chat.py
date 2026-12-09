@@ -550,14 +550,34 @@ def notify_user_input(
         autonudge = get_instance()
         if autonudge is not None:
             autonudge.notify_user_input(
-                slot.key,
-                human=person
-                and not card_origin
-                and request.get("is_dashboard_user") is True
-                and request.get("internal_auth") is not True,
+                slot.key, human=_person_is_back(request, person=person, card_origin=card_origin)
             )
     except Exception:
         logger.warning("autonudge.notify_user_input failed", exc_info=True)
+
+
+def _person_is_back(request: web.Request, *, person: bool, card_origin: bool = False) -> bool:
+    """Whether this send proves the session's person is back: a dashboard user's own."""
+    return (
+        person
+        and not card_origin
+        and request.get("is_dashboard_user") is True
+        and request.get("internal_auth") is not True
+    )
+
+
+def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -> None:
+    """A person's steer reached the running turn: end the loop's approval hold.
+
+    Unlike :func:`notify_user_input`, this leaves the loop's timer alone. The running
+    turn's end arms the loop, and a timer that end has already armed must stay: the
+    slot reads as running until the end's queue hand-off clears ``slot.task``, and the
+    end of an agent-started turn arms nothing.
+    """
+    if _person_is_back(request, person=person):
+        from kiro_crew.autonudge import release_approval_hold_for
+
+        release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)
 
 
 def _owner_sent(request: web.Request) -> bool:
@@ -852,7 +872,7 @@ async def _steer_first(
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None
-    notify_user_input(request, slot)
+    note_person_steer(request, slot)
     observe_user_message(request, message)
     if outcome == STEER_REQUEUED:
         # The turn's teardown already owns it as a priority queue entry.
