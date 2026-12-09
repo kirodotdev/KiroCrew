@@ -2545,8 +2545,8 @@ Topic names come from the layout file as it is; the pass that removes a forgotte
 row clears the name of a topic it was in only when the name came from forgotten
 rows alone (see below). Until that pass, a topic that still
 holds a row the store forgot goes unnamed in every overview, a poll's too
-(`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
-file attached), since its name may be made of that memory's words. Which rows the
+(`memory_graph_forgotten.forgotten_in`, the forgotten rows with their topics),
+since its name may be made of that memory's words. Which rows the
 store forgot since the last pass is read from its revision and event logs after
 the marks that pass recorded in the layout's meta (`forget_marks`: each log's last
 id and that row's time, `memory_graph_forgotten.store_marks`). When a marked row
