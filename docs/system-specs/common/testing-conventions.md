@@ -3276,6 +3276,14 @@ about the code. Each is a hermeticity gap, and each has one fix:
   made-up names for every test; a test about particular names pins its own on top, and
   the lookup's own test captures the real function at import (`_REAL_HOST_NAMES` in
   `test_slack_code_channel_board.py`).
+- **The ssh floor asks DNS whether a host name is this machine.** A name in an ssh
+  target position that the textual layers cannot place goes to
+  `argv_floor._resolved_host_verdict`, whose worker runs `getaddrinfo` on it and caches
+  the answer for the process. `_pin_host_verdicts_not_self`
+  (`test/conftest_floor_seams.py`) answers "not self" for every test, which is what DNS
+  says for a made-up name; a test of the verdict layer binds the real function back
+  (`_REAL_RESOLVED_HOST_VERDICT` in `test/denied_commands_security_helpers.py`) and
+  stubs the resolver under it.
 - **A live ssh-agent is the operator's, not the test's.** A registry git network step
   that keeps the ssh agent repairs a stale `SSH_AUTH_SOCK` from the agent sockets on the
   host (`subprocess_env._git_network_step_env`), so on a developer host with a live
