@@ -528,7 +528,7 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     lines = []
     for c in comments:
         root = by_id.get(c.get("thread_id") or c.get("id"), c)
-        status = root.get("status") or c.get("status", "open")
+        status = root.get("status", "open")
         # Agent provenance rides on the structured is_agent field, not the
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
