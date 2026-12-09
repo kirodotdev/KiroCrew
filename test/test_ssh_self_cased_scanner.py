@@ -53,6 +53,25 @@ def test_the_scanner_leg_reads_a_body_as_typed(cmd):
     assert _bodies._folded_scanner_reaches_self(cmd.lower(), cmd) is False, cmd
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    ["sudo -H ls s?\\\nh l*", "sudo -P ls s?\\\nh l*"],
+    ids=["H", "P"],
+)
+def test_the_folded_line_is_read_as_typed(cmd):
+    # A ``\``-newline split command word is read off the folded line with its words as typed.
+    assert _denied_by(cmd) is None, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["sudo -H s?\\\nh -p 22 %s id" % _L, "sudo -h x s?\\\nh -p 22 %s id" % _L],
+    ids=["H", "h"],
+)
+def test_a_folded_self_target_after_a_cased_option_is_still_refused(cmd):
+    assert _denied_by(cmd) == _RULE, cmd
+
+
 def test_dropping_the_as_typed_twin_reddens_a_cased_allow(monkeypatch):
     # Mutant: the scanner judges every body lowered.
     monkeypatch.setattr(_bodies, "_carry_case", lambda before, after, cased: None)

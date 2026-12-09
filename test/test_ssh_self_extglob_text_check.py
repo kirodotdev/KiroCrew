@@ -142,6 +142,10 @@ _KNOWN_OVER_REFUSED = (
     "a[n+(1)]=x",
     "echo ${arr[$((i*(j+1)))]}",
     "\\b(?:curl|wget)\\b[^#]*\\|\\s*(?:ba|z)?sh\\b",
+    # A quote after a [ that starts no plain class keeps the word unsure to the end of the
+    # text, so a later group refuses. Run the later command on its own.
+    "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",
+    "python3 -c 'd={}; print(d[\"k\"])'; python3 -c 'print(2*(3))'",
     "python3 -c \"import requests; print(requests.get('http://localhost:8000/n').json()['n']*(1 + 1))\"",
 )
 

@@ -1290,11 +1290,15 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     # Read the FOLDED line through the own-line reading, which glob-matches a command word
     # against the ssh verbs; it only ADDS a refusal where folding exposes such a word.
     folded = _fold_outside_quoted_heredocs(text_lower)
+    # The folded words as typed (``sudo -H`` takes no value, ``-h`` does), when they fold alike.
+    raw_folded = _fold_outside_quoted_heredocs(raw_text) if raw_text is not None else None
+    if raw_folded is not None and raw_folded.lower() != folded:
+        raw_folded = None
     if (
         folded != text_lower
         and _line_may_name_ssh_verb(folded)
         and not _line_may_name_ssh_verb(text_lower)
-        and _is_ssh_to_self(folded, own_line=True)
+        and _is_ssh_to_self(folded, own_line=True, raw_text=raw_folded)
     ):
         return True
     # Extra pass, ADDED to the readings above: escape the quote an own-line body

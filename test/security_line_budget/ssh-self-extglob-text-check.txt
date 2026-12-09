@@ -1,4 +1,4 @@
-+522
++526
 `argv_floor_ssh_extglob.py` is a refuse-only check the ssh-to-self floor runs before every
 other reading: it refuses a line when some view of the submitted text (lowered, ANSI-C
 decoded, line continuations folded, quotes and backslashes removed) holds an extglob word that
@@ -13,3 +13,5 @@ The check reads each view once: its parentheses are matched with one stack pass,
 characters and openers are counted into prefix sums, and a word is matched against the eight
 fixed names by a position-set walk over its pieces rather than a regex that can backtrack.
 The facade manifest in argv_floor.py lists the module's names for type checkers.
+The folded-line reading of a backslash-newline split command word reads the words as typed,
+as the unfolded line does, so a cased wrapper option keeps its arity.
