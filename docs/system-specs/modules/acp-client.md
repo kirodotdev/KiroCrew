@@ -7065,6 +7065,9 @@ records the truth again. `kirocrew doctor`'s engine row reads the floor's own
 verdicts for a stored Kiro CLI pick; otherwise it reads the verdict for the binary
 its help row read, starting the engine only when none is recorded. Either way it
 prints the refusal as the engine gap.
+For a stored Kiro CLI pick, the rows that matter only to KAS sessions (spec
+permissions, tool names) print only where the floor moves the pick onto KAS: both
+verdicts pass and KAS is selectable here.
 The decision is per spawn, so a later kiro-cli install or sign-in moves the next
 process back. It is never silent: `kas_route.note_spawn_route` logs each change
 of route (WARNING when automatic) and keeps the last spawn's route in a process
