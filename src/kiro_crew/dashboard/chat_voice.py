@@ -838,7 +838,7 @@ _voices_cache_ts: float = 0.0
 #: different account or region has a different catalogue, so a cache from
 #: another pair is a miss.
 _voices_cache_key: tuple[str, str] | None = None
-_VOICES_CACHE_TTL = 3600  # 1 hour
+_VOICES_CACHE_TTL_SECS = 3600
 
 _system_voices_cache: list[dict[str, str]] | None = None
 _system_voices_cache_ts: float = 0.0
@@ -858,7 +858,10 @@ async def api_voice_system_voices(request: web.Request) -> web.Response:
         return web.json_response({"available": False, "voices": []})
 
     now = time.time()
-    if _system_voices_cache is not None and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL:
+    if (
+        _system_voices_cache is not None
+        and (now - _system_voices_cache_ts) < _VOICES_CACHE_TTL_SECS
+    ):
         return web.json_response({"available": True, "voices": _system_voices_cache})
     try:
         voices = await list_system_voices()
@@ -922,7 +925,7 @@ async def api_voice_voices(request: web.Request) -> web.Response:
     if (
         _voices_cache is not None
         and _voices_cache_key == cache_key
-        and (now - _voices_cache_ts) < _VOICES_CACHE_TTL
+        and (now - _voices_cache_ts) < _VOICES_CACHE_TTL_SECS
     ):
         return web.json_response({"voices": _voices_cache})
 
