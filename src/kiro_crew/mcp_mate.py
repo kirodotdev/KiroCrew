@@ -132,6 +132,24 @@ def _error_for(name: str, d: dict[str, Any]) -> str | None:
     return _error(d)
 
 
+def _write_refused(name: str, d: dict[str, Any], not_saved: str, check: str) -> str | None:
+    """A write's refusal text; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing, and the route then still saves. "Not saved" would make the Bot save
+    again: a second report and notification, a second reading. A refused
+    connection never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return redact(
+            f"Error: {d.get('error')}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. {check} Do not say it failed."
+        )
+    refused = _error_for(name, d)
+    return f"{refused}\n{not_saved}" if refused else None
+
+
 def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
     return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
 
@@ -176,9 +194,14 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
             {"id": args.get("id", ""), "current": args.get("current", "")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The reading was not saved; do not say it was.",
+            "Check its latest reading with goal_read before recording it again.",
+        )
         if refused:
-            return f"{refused}\nThe reading was not saved; do not say it was."
+            return refused
         return _render({**d, "next": "Saved; it shows on your Goals tab."})
     if name == "save_goal_report":
         d = _post(
@@ -186,9 +209,14 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
             {k: args.get(k, "") for k in ("kind", "title", "markdown", "html")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The report was not saved; do not say it was.",
+            "Check the reports goal_read lists before saving it again.",
+        )
         if refused:
-            return f"{refused}\nThe report was not saved; do not say it was."
+            return refused
         return _render(
             {
                 **d,
@@ -216,9 +244,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 
     if name == "save_notes":
         d = _post("/api/member/self/notes", {"text": args.get("text", "")}, session_key=sk)
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "Your notes were not saved; do not say they were.",
+            "Saving the same text again is safe: it replaces the notes.",
+        )
         if refused:
-            return f"{refused}\nYour notes were not saved; do not say they were."
+            return refused
         return _render({**d, "next": "Saved; they open your next turn."})
 
     if name == "memory_list":
@@ -241,9 +274,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if not fields:
             return "Error: update_self needs at least one of display_name, description, avatar."
         d = _post("/api/member/self/update", {"fields": fields}, session_key=sk)
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "Nothing about you changed; do not say it did.",
+            "Calling it again with the same values is safe: an applied change answers that nothing changed.",
+        )
         if refused:
-            return f"{refused}\nNothing about you changed; do not say it did."
+            return refused
         changed = d.get("changed") or []
         if not changed:
             return _render({**d, "next": "Those were already your values; nothing changed."})
