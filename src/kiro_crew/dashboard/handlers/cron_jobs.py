@@ -1096,6 +1096,11 @@ async def api_crons_create(request: web.Request) -> web.Response:
             },
             status=400,
         )
+    if at_ts is not None and "at_ts" not in schedule_kwargs:
+        # The repeating schedule won, as in cron_add, which says so in these words.
+        from kiro_crew.cron_service.schedule import ONE_SHOT_TIME_IGNORED_WARNING
+
+        flag_warnings.append(ONE_SHOT_TIME_IGNORED_WARNING)
     try:
         job = await _persist_holding_folder(
             state,
