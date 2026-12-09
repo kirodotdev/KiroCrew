@@ -184,6 +184,14 @@ _BRACKET_RANGES = (
     "shopt -s extglob\nss[z-a]@(|x) %s id" % _L,
     # An opener after a [ that starts no plain class makes the whole word anything.
     "shopt -s extglob\ns[s@(q|z)]h -p 22 %s id" % _L,
+    # A separator inside an expansion does not end that word.
+    "shopt -s extglob\ns[s$(:;)@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s$(: )@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s$((0|0))@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s`:;`@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s${x:-;}@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns[s$(</dev/null)@(q|z)]h -p 22 %s id" % _L,
+    "shopt -s extglob\nrsyn[c$(:;)@(q|z)] -a /etc/hostname %s:/tmp/x" % _L,
 )
 
 
