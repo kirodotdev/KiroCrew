@@ -5428,6 +5428,7 @@
       "cancel_and_move_back_to_input": "Annuler et revenir à la saisie",
       "cancel_queued_message": "Annuler le message en file d'attente",
       "edit_queued_message": "Modifier le message en file d'attente",
+      "edit_paste_files_refused": "Impossible d’ajouter des fichiers à un message en file d’attente, donc le fichier collé n’a pas été ajouté. Pour l’envoyer, colle-le dans la zone de message.",
       "hidden_attachments_many": "+{{count}} pièces jointes",
       "hidden_attachments_one": "+{{count}} pièce jointe",
       "hidden_attachments_other": "+{{count}} pièces jointes",

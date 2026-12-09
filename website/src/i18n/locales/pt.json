@@ -5428,6 +5428,7 @@
       "cancel_and_move_back_to_input": "Cancelar e voltar para a entrada",
       "cancel_queued_message": "Cancelar mensagem na fila",
       "edit_queued_message": "Editar mensagem na fila",
+      "edit_paste_files_refused": "Não é possível adicionar arquivos a uma mensagem na fila, então o arquivo colado não foi adicionado. Para enviá-lo, cole-o na caixa de mensagem.",
       "hidden_attachments_many": "+{{count}} anexos",
       "hidden_attachments_one": "+{{count}} anexo",
       "hidden_attachments_other": "+{{count}} anexos",

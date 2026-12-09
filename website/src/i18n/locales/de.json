@@ -5328,6 +5328,7 @@
       "cancel_and_move_back_to_input": "Abbrechen und zur Eingabe zurückkehren",
       "cancel_queued_message": "Wartende Nachricht abbrechen",
       "edit_queued_message": "Wartende Nachricht bearbeiten",
+      "edit_paste_files_refused": "Einer wartenden Nachricht können keine Dateien hinzugefügt werden, daher wurde die eingefügte Datei nicht hinzugefügt. Füge sie ins Nachrichtenfeld ein, um sie zu senden.",
       "hidden_attachments_one": "+{{count}} Anhang",
       "hidden_attachments_other": "+{{count}} Anhänge",
       "hidden_lines_one": "+{{count}} Zeile",

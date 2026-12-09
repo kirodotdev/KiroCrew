@@ -4368,7 +4368,8 @@
       "hidden_attachments_one": "[+{{count}} àţţàçĥɱèñţ ···········]",
       "hidden_attachments_other": "[+{{count}} àţţàçĥɱèñţş ············]",
       "hidden_lines_one": "[+{{count}} ĺìñè ·········]",
-      "hidden_lines_other": "[+{{count}} ĺìñèş ···········]"
+      "hidden_lines_other": "[+{{count}} ĺìñèş ···········]",
+      "edit_paste_files_refused": "[Ƒìĺèş çàñ'ţ ƀè àððèð ţø à ǫùèùèð ɱèşşàğè, şø ţĥè þàşţèð ƒìĺè ẁàş ñøţ àððèð. Ţø şèñð ìţ, þàşţè ìţ ìñ ţĥè ɱèşşàğè ƀøẋ. ···································]"
     },
     "reasoningEffortDropdown": {
       "effort": "[Èƒƒøŕţ ·········]",
