@@ -254,7 +254,7 @@ class TestHiddenRowsInHistory:
         lines = [json.dumps({"_type": "metadata", "created_at": "2026-11-01T00:00:00", **meta})]
         for i, chart in enumerate(charts):
             lines.append(json.dumps({"role": "user", "content": "report", "ts": _ts(2 * i)}))
-            row = {"role": "assistant", "content": f"run {i}\n\n![chart]({chart})"}
+            row = {"role": "assistant", "content": f"run {i}\n\n![chart]({chart.as_posix()})"}
             lines.append(json.dumps({**row, "ts": _ts(2 * i + 1)}))
         (tmp_path / f"{_safe_key(KEY)}.jsonl").write_text("\n".join(lines) + "\n", "utf-8")
 
@@ -265,14 +265,14 @@ class TestHiddenRowsInHistory:
         copy_key = log.get_metadata(row["key"])["linked_session_key"]
         copy_dir = tmp_path / f"{_safe_key(copy_key)}.attachments"
         # The job keeps its own rows, naming its own folder.
-        assert sum(str(job_dir) in m["content"] for m in log.read_messages(KEY)) == pictures
+        assert sum(job_dir.as_posix() in m["content"] for m in log.read_messages(KEY)) == pictures
         log.delete_session(KEY)
         assert not any(chart.exists() for chart in charts)
 
         shown = [m["content"] for m in log.read_messages(copy_key) if "![" in m["content"]]
         assert len(shown) == pictures
         for i, content in enumerate(shown):
-            assert content.startswith(f"run {i}\n\n![chart](") and str(copy_dir) in content
+            assert content.startswith(f"run {i}\n\n![chart](") and copy_dir.as_posix() in content
             stored = Path(content.split("](", 1)[1].rstrip(")"))
             assert stored.parent == copy_dir and stored.read_bytes() == _png(i)
 
