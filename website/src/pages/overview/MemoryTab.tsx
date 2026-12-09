@@ -43,6 +43,7 @@ import { useSortableTable } from '../../hooks/useSortableTable'
 import SortableHeader from '../../components/SortableHeader'
 
 import { i18nT } from '../../i18n/t'
+import { uiLocation } from '../../uiLocations/uiLocation'
 import { compareText, fmtDateTimeNumeric } from '../../i18n/format'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 
@@ -985,7 +986,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
               </label>
             )}
             <Btn onClick={saveSettings} disabled={settingsSaving}>{settingsSaved ? <><Check className="lucide-inline" /> {i18nT('pages.overview.memoryTab.saved')}</> : i18nT('pages.overview.memoryTab.save')}</Btn>
-            <Btn className="whitespace-nowrap" onClick={consolidate} disabled={consolidating}>{consolidating ? <><Hourglass className="lucide-inline" /> {i18nT('pages.overview.memoryTab.running')}</> : <><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryTab.summarize_now')}</>}</Btn>
+            <Btn {...uiLocation('memory.summarize-now')} className="whitespace-nowrap" onClick={consolidate} disabled={consolidating}>{consolidating ? <><Hourglass className="lucide-inline" /> {i18nT('pages.overview.memoryTab.running')}</> : <><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryTab.summarize_now')}</>}</Btn>
             {/* What Summarize now does, in one line under the row: the blind reader
                 hesitated over "summarize WHAT" without it, and an info button would
                 be a third control beside Save and Summarize now. */}

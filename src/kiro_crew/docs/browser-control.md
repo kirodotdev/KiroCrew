@@ -150,10 +150,12 @@ on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
 It asks you on its own card in the chat with **Allow** and **Deny** that lists
 every entry, marking a folder or a pattern, even on the default agent, unless you
-trust all tools or YOLO is on. To skip that card on one site, trust reading,
-clicking, typing and uploading there from the **Trust** menu of an approval
-card, which appears when your agent asks before each step (see "Trust one site"
-below); uploads there then run without a card while the tab stays on that site.
+trust all tools or YOLO is on. To skip that card on one site, pick "Trust <site>
+for this chat: read, click, type, upload and run scripts" on the upload card
+itself, or "Trust reading, clicking, typing and uploading on" that site from the
+**Trust** menu of an approval card when your agent asks before each step (see
+"Trust one site" below). Both store the same grant for the session; uploads
+there then run without a card while the tab stays on that site.
 With either, a file in a folder the strict sandbox hides (such as `~/.config/gh` or
 `~/.kube`) still asks. The field must be shown and enabled, and each
 file must be an ordinary file (not a link), at most 25 MiB, outside

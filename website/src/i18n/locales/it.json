@@ -1,7 +1,6 @@
 {
   "commandCenter": {
     "automatic_cards": "Schede automatiche per tutte le sessioni",
-    "card_limits": "Disattivate per impostazione predefinita. Il modello in background esegue una chiamata alla volta. Al massimo un tentativo per sessione ogni {{minutes}} minuti e {{hourly}} tentativi all’ora condivisi tra tutte le sessioni, inclusi quelli falliti. Stato in tempo reale e decisioni non usano il modello.",
     "card_disabled": "I contenuti automatici sono disattivati. Stato in tempo reale e decisioni native restano disponibili.",
     "card_settings_error": "Impossibile caricare o salvare l’impostazione delle schede. Riprova.",
     "card_content_published": "Contenuto pubblicato: {{time}}",
@@ -17,7 +16,6 @@
     "purpose_missing": "L’agente non ha fornito un motivo per questa richiesta.",
     "reject_help": "Rifiuta una volta nega questa richiesta. La modalità di autorizzazione resta la stessa.",
     "shared_request_help": "Rispondere qui risolve questa richiesta. Le altre viste mostrano il risultato quando vengono aggiornate.",
-    "card_benefit": "Riepiloghi del lavoro recente e dei prossimi passi di ogni sessione, nella pagina Tutte le dashboard (dal menu ⋮ dell’elenco sessioni). Ognuno è scritto da una chiamata al modello, quindi consuma crediti del modello.",
     "from_session": "Dalla sessione: {{name}}",
     "session_label": "Sessione {{number}}",
     "worker_label": "Attività dell’agente {{number}}",
@@ -150,7 +148,8 @@
     "worker_reopen_failed": "Impossibile riaprire la sessione. Riprova.",
     "crew_approval_waiting": "Membri della squadra in attesa di una decisione su uno strumento: {{count}}",
     "crew_approval_on_card": "Decidi sulla scheda di approvazione in {{name}}.",
-    "open_approval_card": "Apri la scheda di approvazione"
+    "open_approval_card": "Apri la scheda di approvazione",
+    "card_hint": "Scrive il lavoro recente e i prossimi passi di ogni sessione per la pagina Tutte le dashboard. Al massimo un tentativo per sessione ogni {{minutes}} minuti e {{hourly}} all’ora per tutte le sessioni."
   },
   "terminalTab": {
     "rename": "Rinomina",
@@ -202,6 +201,12 @@
       "subagents_still_running_or_queued": "Ancora in esecuzione o in coda: {{list}}.",
       "subagents_could_not_be_checked": "Non è stato possibile controllare alcuni sub-agenti.",
       "file_pending_review": "Questo file di impostazioni è stato modificato fuori da {{productName}}, quindi il salvataggio non è stato fatto. Controlla prima la modifica in Impostazioni → Sicurezza (Applica o Scarta), poi riprova.",
+      "config_unreadable": "Impossibile leggere config.json, quindi non è stato salvato nulla.",
+      "config_unreadable_answers": "Impossibile leggere config.json, quindi le tue risposte non sono state salvate. Premi Continua per riprovare, oppure Salta tutto per continuare senza salvare.",
+      "config_unreadable_setup": "Impossibile leggere config.json, quindi la configurazione non è stata segnata come completata.",
+      "config_unreadable_outside_app": "Impossibile leggere config.json, quindi non è stato salvato nulla. Correggi il file, poi riprova.",
+      "file_pending_review_outside_app": "Questo file di impostazioni è stato modificato fuori da {{productName}}, quindi non è stato salvato nulla.",
+      "file_pending_review_outside_app_exit": "Questo file di impostazioni è stato modificato fuori da {{productName}}, quindi non è stato salvato nulla. Premi {{control}}, controlla la modifica in Impostazioni → Sicurezza, poi riprova.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Esegui kirocrew token in un terminale, incolla qui sotto l'URL di accesso e premi Invio.",
       "session_expired": "Sessione scaduta.",
@@ -249,6 +254,8 @@
     "discord_community": "Community Discord",
     "disk_unavailable": "Disco: non disponibile",
     "dismiss": "Ignora",
+    "do_not_disturb_unknown": "Non disturbare: lettura non riuscita",
+    "do_not_disturb_until": "Non disturbare fino alle {{time}}",
     "dsk": "DSK",
     "expand_sidebar": "Espandi la barra laterale",
     "gateway_connected": "Gateway connesso",
@@ -381,7 +388,9 @@
     "relay_remote_control_off": "L'accesso remoto a questa Crew è disattivato",
     "relay_remote_control_off_detail": "Il proprietario della Crew ha disattivato l'accesso remoto. Solo lui può riattivarlo, dal computer della Crew.",
     "relay_remote_control_off_waits": "Questa pagina si ricollega da sola appena viene riattivato.",
-    "terminal_owner_only": "Solo il proprietario della Crew può usare il terminale."
+    "terminal_owner_only": "Solo il proprietario della Crew può usare il terminale.",
+    "do_not_disturb_manual": "Non disturbare è attivo finché non lo disattivi",
+    "do_not_disturb_until_off_short": "Fino allo spegnimento"
   },
   "appSdk": {
     "chatSession": {
@@ -2358,7 +2367,6 @@
       "choose_sources": "Scegli le origini",
       "continue": "Continua",
       "could_not_save_onboarding_state": "Impossibile salvare lo stato dell'introduzione.",
-      "config_unreadable_onboarding_state": "{{productName}} non riesce a leggere il proprio config.json (in ~/.kiro/crew per impostazione predefinita), quindi non può segnare la configurazione come completata. Gli elementi importati non sono stati toccati. Chiudi la configurazione per ora e chiedi all'agente di riparare il file.",
       "close_setup_for_now": "Chiudi la configurazione per ora",
       "close_setup_for_now_hint": "Gli elementi importati restano. La configurazione si riaprirà la prossima volta.",
       "credentials_remain_with_their_source_rules_hooks": "Le credenziali restano presso la loro origine. Cronologia delle conversazioni, hook, definizioni degli agenti e l'identità della persona di un'origine non vengono importati. Le tue regole e istruzioni scritte vengono importate come memoria ad alta priorità.",
@@ -3197,6 +3205,8 @@
       "harness_mark": "Funziona su {{harness}}",
       "model_switch_applies_next_turn": "Il tuo prossimo messaggio userà il modello che scegli. Questa risposta si conclude con il modello con cui è iniziata.",
       "terminal_attachments": "Rimuovi gli allegati prima di eseguire un comando del terminale.",
+      "paste_files_refused_on_crew": "In questa finestra non si possono allegare file. Per condividere il file, incollalo nella dashboard dell’equipaggio.",
+      "paste_files_refused": "In questa chat non si possono allegare file, quindi il file incollato non è stato aggiunto.",
       "terminal_folder_attachments": "Rimuovi le cartelle allegate prima di eseguire il comando. Rimuovere una cartella elimina anche il suo riferimento {{folderRef}} dal comando.",
       "terminal_default_directory": "Directory iniziale del terminale",
       "terminal_empty": "Digita un comando dopo !. Lo controllerai prima che venga eseguito.",
@@ -3600,7 +3610,8 @@
     },
     "errorNotice": {
       "dismiss": "Ignora",
-      "review_pending_change": "Controlla la modifica"
+      "review_pending_change": "Controlla la modifica",
+      "open_config_note": "Apri la nota in Notifiche"
     },
     "excalidrawBlock": {
       "render_failed": "Impossibile visualizzare il diagramma — sorgente mostrata"
@@ -5071,7 +5082,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Scegli una modalità, un tema colori e i pannelli traslucidi — puoi cambiarli in qualsiasi momento.",
       "color_theme": "Tema colori",
       "continue": "Continua",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Non è stato possibile salvare le tue risposte — premi Avanti per riprovare, oppure Salta di nuovo per\n            continuare senza salvare.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Non è stato possibile salvare le tue risposte — premi Continua per riprovare, oppure Salta tutto per continuare senza salvare.",
       "customize_kirocrew": "Personalizza {{productName}}",
       "customize_step": "Personalizza · {{n}} di {{total}}",
       "describe_your_role": "Descrivi il tuo ruolo",
@@ -8377,10 +8388,20 @@
       "border_none": "Nessuno",
       "border_solid": "Continuo",
       "colour": "Colore",
+      "conflict_copied": "Copiato",
+      "conflict_copy_failed": "Copia non riuscita. Riprova",
+      "conflict_copy_mine": "Copia le mie note modificate",
       "conflict_keep_mine": "Mantieni la mia versione",
+      "conflict_masked_message": "Le tue ultime modifiche non sono salvate. Questa lavagna è cambiata su un altro dispositivo o scheda e contiene una credenziale nascosta, quindi qui non è possibile mantenere la tua versione. Copia prima le tue note modificate, poi ricarica la lavagna.",
       "conflict_message": "Le tue ultime modifiche non sono salvate. Ricarica per vedere l’altra versione, oppure mantieni la tua e salvala sopra l’altra.",
       "conflict_reload": "Ricarica la lavagna",
       "conflict_title": "Questa lavagna è stata modificata altrove",
+      "masked_copied_message": "La tua ultima modifica copia o sposta una credenziale nascosta in un'altra nota, cosa che non viene salvata. Annullala (Ctrl+Z o ⌘Z) per continuare a modificare o ricarica la lavagna.",
+      "masked_restored_message": "La tua ultima modifica ripristina una nota la cui credenziale nascosta era già stata eliminata, quindi non è stata salvata. Ripeti l'eliminazione (Ctrl+Maiusc+Z o ⇧⌘Z) per continuare a modificare o ricarica la lavagna.",
+      "masked_edited_message": "Una nota con più credenziali nascoste si può modificare solo prima della prima o dopo l'ultima, quindi la tua ultima modifica non è stata salvata. Annullala (Ctrl+Z o ⌘Z) per continuare a modificare o ricarica la lavagna.",
+      "masked_refused_message": "La tua ultima modifica tocca una credenziale nascosta in un modo che non si può salvare, quindi non è stata salvata. Annullala (Ctrl+Z o ⌘Z) per continuare a modificare o ricarica la lavagna.",
+      "masked_saved_note": "[REDACTED: credential] sta per una chiave salvata. Modifica le parole intorno e la chiave resta. Se lo elimini, elimini la chiave.",
+      "masked_stale_message": "Un altro dispositivo o scheda ha modificato questa lavagna, e contiene una credenziale nascosta, quindi la tua versione non può essere salvata sopra. Copia prima le tue note modificate, poi ricarica la lavagna per continuare.",
       "custom_colour": "Colore personalizzato",
       "default_colour": "Colore predefinito",
       "delete": "Elimina",
@@ -8429,7 +8450,6 @@
       "past_version": "Versione precedente: sola lettura",
       "linked_file": "File collegato: sola lettura",
       "load_failed": "Impossibile caricare la lavagna",
-      "hidden_text": "Testo nascosto: sola lettura",
       "zoom_menu": "Opzioni di zoom",
       "reset_zoom": "Reimposta lo zoom al 100%",
       "saturation_brightness": "Saturazione e luminosità",
@@ -9834,6 +9854,7 @@
         "err_full": "Crew ha salvato il numero massimo di scelte per cartella, quindi questa non è stata salvata. Rimuovi le voci vecchie da project_hooks_consent.json e riprova.",
         "err_write": "Crew non è riuscito a salvare la tua scelta per questa cartella. Controlla il log del gateway e riprova.",
         "err_folder": "Crew non ha trovato questa cartella, quindi la tua scelta non è stata salvata. Ricarica la pagina e riprova.",
+        "err_changed": "Gli hook di questa cartella sono cambiati dopo che questo elenco è stato mostrato, quindi non sono stati attivati. Invia un messaggio per vedere il nuovo elenco.",
         "err_other": "Crew non ha salvato la tua scelta. Ricarica la pagina e riprova.",
         "read_failed": "Crew non è riuscito a verificare se gli hook del progetto sono attivi. Ricarica la pagina per vedere lo stato attuale.",
         "details": "Dettagli",
@@ -11417,6 +11438,7 @@
         "feed_lost": "Aggiornamenti in tempo reale da {{name}} persi.",
         "feed_lost_hint": "Gli aggiornamenti si sono fermati. Riprova per rimetterti in pari.",
         "file_on_crew": "L'agente su {{name}} ha inviato {{file}}. Il file resta su {{name}}.",
+        "drop_files_refused": "In questa finestra non si possono allegare file. Per condividere il file, rilascialo nella dashboard dell’equipaggio.",
         "approval_hint": "Approva esegue solo questo comando. Rifiuta lo salta; l’agente continua senza.",
         "override_hint": "Una regola di sicurezza ha bloccato questo comando. Rifiutalo qui o consentilo nella dashboard di {{name}}.",
         "retry": "Riprova",
@@ -12612,6 +12634,8 @@
       "mint_failure_grant_unproven": "Non è stato possibile confermare l'accesso salvato. Prova a connetterti di nuovo.",
       "mint_failure_process_gone": "Il processo di autorizzazione si è interrotto prima del completamento dell’approvazione. Prova a connetterti di nuovo.",
       "mint_failure_kiro_cli_missing": "Per connettersi, kiro-cli deve essere installato e con l'accesso effettuato su questo computer. Installa kiro-cli, esegui kiro-cli login e riprova.",
+      "mint_failure_no_sign_in_request": "{{provider}} non ha chiesto l’accesso, quindi non è stato connesso nulla. Riconnetterti qui non cambierà le cose.",
+      "mint_failure_no_sign_in_request_kas": "{{provider}} non ha chiesto l’accesso, quindi non è stato connesso nulla. Attiva «Accesso MCP tramite {{productName}}» per connetterlo.",
       "mint_failure_server_absent": "La voce del server MCP è scomparsa prima che l’autorizzazione potesse iniziare. Prova a connetterti di nuovo.",
       "mint_failure_sign_in_rejected": "Il provider non ha accettato l’accesso. Connetti di nuovo.",
       "mint_failure_sign_in_timed_out": "Accesso scaduto. Connetti di nuovo.",
@@ -13154,8 +13178,7 @@
     "developer": {
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
-        "orchestrator_memory_description": "Usa i ricordi esistenti di Kiro nelle chat personali. Le modifiche si applicano all’avvio di una sessione dell’agente; avvia una nuova chat per usare l’impostazione aggiornata.",
-        "orchestrator_memory_hint": "Usa Kiro Memory insieme alla memoria esistente di {{productName}} per accedere ai ricordi salvati in altri client Kiro. Qui questi ricordi sono di sola lettura. Il comportamento di apprendimento di {{productName}} e la memoria separata di ogni Bot restano invariati. Finché è disattivato, le chat di Kiro Agent qui non usano ricordi di Kiro, qualunque sia l’impostazione della memoria negli altri client Kiro.",
+        "orchestrator_memory_hint": "Le chat personali possono leggere i ricordi salvati da altri client Kiro, in sola lettura. Disattivato, le chat di Kiro Agent qui non ne leggono nessuno, e la memoria propria di {{productName}} resta uguale. Vale dalla prossima nuova chat.",
         "orchestrator_memory_preview": "Anteprima",
         "orchestrator_memory_save_failed": "Impossibile salvare l’impostazione di Kiro Memory. Riprova.",
         "approval_agent_spec": "Chiede prima di ogni strumento, perché {{productName}} glielo impone.",
@@ -13200,12 +13223,10 @@
         "claude_code_description": "Claude Code gira su questo computer. Usa il tuo accesso Claude, non il tuo account Kiro.",
         "kiro_account_not_signed_in": "Accesso non effettuato",
         "kiro_account_signed_in_as": "Accesso effettuato come {{name}}",
-        "kiro_row_runs_on_kas": "Il tuo Kiro CLI ora esegue Kiro Agent, quindi qui non c’è niente da cambiare. Kiro Agent funziona tramite kiro-cli quando Motore, nella riga di Kiro Agent, è impostato su Kiro CLI.",
-        "kiro_runs_on_kas": "Il tuo Kiro CLI ora esegue Kiro Agent, quindi le nuove sessioni usano già Kiro Agent. Salvare Kiro Agent qui per allinearli?",
+        "kiro_runs_on_kas": "Il tuo Kiro CLI ora esegue Kiro Agent, quindi le nuove sessioni lo usano già. Salva Kiro Agent per allineare.",
         "kiro_runs_on_kas_save": "Salva Kiro Agent come mia impostazione",
         "kiro_runs_on_kas_saved": "Salvato: Kiro Agent.",
         "kiro_runs_on_kas_states": "La tua impostazione: {{saved}} · Le nuove sessioni usano: {{running}}",
-        "kiro_runs_on_kas_your_setting": "La tua impostazione",
         "loading_configuration": "Caricamento della configurazione…",
         "mcp_concern_auto_approve": "Le regole di approvazione automatica che il tuo file di configurazione dell'agente imposta — {{name}} non le applica",
         "mcp_concern_denied_tools": "Gli strumenti che hai spento: qui restano disponibili",
@@ -13262,7 +13283,7 @@
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Sovrappone alla chat una diagnostica live di scorrimento e ancoraggi",
         "scroll_inspector": "Ispettore di scorrimento",
         "slow_frame_log": "Registro dei frame lenti",
-        "slow_frame_log_desc": "Conserva i frame e le interazioni più lenti di questa scheda, con lo script dietro a ciascuno. Resta in questa scheda e non viene inviato nulla. Disattivandolo si svuota.",
+        "slow_frame_log_desc": "Registra i frame più lenti di questa scheda e lo script dietro ciascuno. Non viene inviato nulla, e disattivarlo lo cancella.",
         "slow_frame_log_empty": "Ancora niente di lento registrato.",
         "slow_frame_log_interactions": "Interazioni lente",
         "slow_frame_log_frames": "Frame lunghi",
@@ -13273,15 +13294,14 @@
       },
       "deepseekKey": {
         "title": "Chiave del provider",
-        "intro": "Incolla la chiave API che DeepSeek Harness usa per i modelli ospitati di DeepSeek. Viene salvata in Impostazioni > Segreti e la configurazione ne conserva solo un riferimento. Un modello servito su questa macchina non ha bisogno di chiavi.",
+        "intro": "Incolla la chiave API per i modelli ospitati di DeepSeek. Viene salvata in Impostazioni > Segreti. Un modello su questa macchina non ne ha bisogno.",
         "desc_api_key": "La tua chiave API DeepSeek, dalla piattaforma DeepSeek.",
         "value_missing": "La chiave indicata qui non è più in Segreti, quindi le nuove sessioni di DeepSeek Harness vengono rifiutate. Salva una nuova chiave oppure rimuovila.",
         "read_failed": "Impossibile leggere le impostazioni di DeepSeek Harness. Ricarica la pagina per riprovare."
       },
       "featurePreviewsTab": {
         "chat_on_a_crew": "Chatta su un Crew",
-        "chat_on_a_crew_desc": "Aggiunge “New chat on crew” al menu di creazione, che avvia una sessione su una crew remota, cioè un altro computer che hai connesso in Impostazioni > Crew remota, e mostra le sessioni di ogni crew connessa in un proprio gruppo nell’elenco delle sessioni. Incompleto.",
-        "chat_on_a_crew_desc_summary": "Avvia chat su una crew remota connessa.",
+        "chat_on_a_crew_desc": "Aggiunge “New chat on crew” al menu di creazione. Avvia una chat su un’altra macchina che hai collegato in Impostazioni → Crew remota. Le sessioni di ogni Crew hanno un proprio gruppo nell’elenco delle sessioni.",
         "inbound_webhook_tokens_registered_contexts_and_r": "Token dei webhook in ingresso, contesti registrati e cronologia delle esecuzioni. L’API funziona, ma la pagina non è finita.",
         "open_webhooks": "Apri Webhooks",
         "webhooks": "Webhooks",
@@ -13453,74 +13473,54 @@
         "decisions_runtime_error": "Impossibile avviare il modello.",
         "decisions_runtime_retry": "Riprova",
         "folder_conductor": "Conductor della cartella",
-        "folder_conductor_desc": "Porta in cima alla cartella la chat che ha avviato le altre chat di quella cartella: una barra colorata sul bordo sinistro e una piccola etichetta conductor accanto al nome dell'agente. Questo cambia l'ordine dell'elenco delle sessioni, quindi l'elenco resta com'è finché non la attivi. La voce di chat nel menu della cartella c'è sempre.",
-        "folder_conductor_desc_summary": "Porta in cima la chat che ha avviato le chat di una cartella.",
+        "folder_conductor_desc": "Sposta la chat che ha avviato le altre chat di una cartella in cima alla cartella, con un tag conductor.",
         "dashboard_stale_fields": "Segnala i campi del Dashboard non aggiornati",
-        "dashboard_stale_fields_desc": "Quando un Bot non riscrive per un giorno (o per il limite proprio del campo) un campo che scrive sulla sua pagina Dashboard, la pagina lo segna come «potrebbe non essere aggiornato» e al Bot viene ricordato di riscriverlo al turno successivo e nei check-in.",
-        "dashboard_stale_fields_desc_summary": "Segnala i campi del Dashboard scritti da un Bot non più aggiornati.",
+        "dashboard_stale_fields_desc": "Segnala un campo che un bot non aggiorna da un giorno, o dal limite proprio del campo, e ricorda al bot di riscriverlo.",
         "session_harness": "Harness dell’agente per le chat di lavoro",
-        "session_harness_desc": "Una chat principale può avviare ogni chat di lavoro su un altro Harness dell’agente, come Claude o Codex, invece di quello scelto in Impostazioni > Harness dell’agente. L’impostazione di Harness dell’agente propria di un Bot continua a funzionare in entrambi i casi.",
-        "session_harness_desc_summary": "Permette a una chat principale di eseguire le sue chat di lavoro su un altro Harness dell’agente, come Claude o Codex.",
+        "session_harness_desc": "Una chat principale può eseguire ogni chat esecutore su un altro Harness dell’agente, come Claude o Codex.",
         "dashboard_stale_wake": "Sveglia i Bot per aggiornare i campi non aggiornati",
-        "dashboard_stale_wake_desc": "Quando un campo che un Bot scrive sulla sua pagina del Dashboard non è più aggiornato, {{productName}} avvia un breve turno nella chat di quel Bot chiedendogli di riscriverlo, anche senza check-in attivi. Al massimo un turno di questo tipo per Bot ogni 30 minuti, e ognuno consuma crediti.",
-        "dashboard_stale_wake_desc_summary": "Chiede a un Bot di aggiornare i suoi campi non aggiornati.",
+        "dashboard_stale_wake_desc": "Avvia un breve turno nella chat del bot per aggiornare un campo scaduto, anche con i check-in disattivati. Ogni turno usa crediti. Succede al massimo una volta per bot ogni 30 minuti.",
         "bridge_approvals": "Invia le approvazioni in attesa alle app di chat",
-        "bridge_approvals_desc": "Quando si apre un’approvazione di uno strumento o un agente ti fa una domanda, {{productName}} invia una nota alle app di chat a cui consegna il ponte delle notifiche. La campanella della dashboard non suona per questo. Su Slack, rispondi con i pulsanti della nota. Su Telegram, Discord o Webex, rispondi alla nota: approva o rifiuta un’approvazione, oppure invia il numero di una delle risposte elencate nella nota. Per tutto il resto, rispondi nella dashboard.",
-        "bridge_approvals_desc_summary": "Avvisa un'app di chat collegata quando uno strumento ha bisogno di approvazione.",
+        "bridge_approvals_desc": "Invia una nota alle app di chat del tuo bridge di notifiche quando uno strumento chiede un’approvazione o un agente fa una domanda. La campanella della dashboard non suona per questo. Su Slack, rispondi con i pulsanti della nota. Su Telegram, Discord o Webex, rispondi approve, deny o il numero di una risposta. Rispondi a tutto il resto nella dashboard.",
         "chat_runtime_sharing": "Condivisione del runtime ACP",
-        "chat_runtime_sharing_desc": "Le chat con l'interruttore qui sotto attivo condividono un programma in background e rispondono contemporaneamente, quindi una risposta lunga in una chat non fa mai aspettare le altre. Se il programma condiviso si arresta, tutte le sue chat si riavviano. Le chat non vedono mai i messaggi delle altre. Un programma esegue fino a 10 chat per impostazione predefinita. Le chat Kiro CLI, le chat KAS con un motore più vecchio e le chat con l'interruttore disattivato mantengono ciascuna il proprio programma. Vale per le chat avviate dopo la modifica. Disattivato, ogni nuova chat avvia il proprio programma, che usa più memoria.",
+        "chat_runtime_sharing_desc": "Le nuove chat su un harness attivo qui sotto condividono un programma in background per risparmiare memoria. Rispondono nello stesso momento e non vedono i messaggi delle altre. Se il programma si ferma, tutte le sue chat si riavviano.",
         "chat_runtime_sharing_harness_kas": "Chat che usano Kiro Agent",
-        "chat_runtime_sharing_harness_kas_desc": "Attivato: le nuove chat di questo harness condividono un programma in background e usano meno memoria. Disattivato: ogni chat ha il proprio programma.",
         "chat_runtime_sharing_harness_codex": "Chat che usano OpenAI Codex",
-        "chat_runtime_sharing_harness_codex_desc": "Attivato: le nuove chat di questo harness condividono un programma in background e usano meno memoria. Disattivato: ogni chat ha il proprio programma.",
         "chat_runtime_sharing_harness_claude": "Chat che usano Claude Code",
-        "chat_runtime_sharing_harness_claude_desc": "Attivato: condividono un programma e usano meno memoria. Disattivato: ogni nuova chat ha il suo.",
         "chat_runtime_sharing_harness_goose": "Chat che usano Goose",
-        "chat_runtime_sharing_harness_goose_desc": "Attivato: le nuove chat di questo harness condividono un programma in background e usano meno memoria. Disattivato: ogni chat ha il proprio programma.",
         "chat_runtime_sharing_harness_deepseek": "Chat che usano DeepSeek Harness",
-        "chat_runtime_sharing_harness_deepseek_desc": "Attivato: le nuove chat di questo harness condividono un programma in background e usano meno memoria. Disattivato: ogni chat ha il proprio programma.",
         "chat_runtime_sharing_harness_save_failed": "Impossibile salvare l'interruttore. Riprova.",
         "chat_runtime_sharing_harness_load_failed": "Impossibile caricare questi interruttori.",
-        "chat_runtime_sharing_desc_summary": "Risparmia memoria del computer eseguendo più chat in un unico programma in background. Scegli tu quali tipi di chat lo condividono. Rispondono contemporaneamente e non vedono i messaggi delle altre. Disattivalo e ogni nuova chat torna ad avere il proprio programma.",
         "kas_subagents": "Sub-agent KAS",
-        "kas_subagents_desc": "Attivo, nelle chat KAS: l'agente predefinito affida compiti brevi, dentro il proprio turno, al suo aiutante integrato o a un massimo di 8 dei tuoi agenti, che restano vincolati alle regole dell'agente della chat e si fermano con il turno; un sub-agent che spawn_run avvia su un altro agente esegue senza chiedere solo ciò che la chat che lo ha avviato esegue senza chiedere; un elenco di comandi denyByDefault resta valido anche quando l'agente approva in anticipo la shell; e un agente che esclude lo strumento dei sub-agent, o che usa una di tre forme di deniedCommands, viene letto come lo legge kiro-cli, e la chat lo indica all'avvio. Disattivo: {{productName}} avvia i sub-agent dell'agente predefinito come sessioni a sé, che puoi aprire e arrestare nel pannello dei subagenti.",
-        "kas_subagents_desc_summary": "Su KAS, l'agente predefinito esegue brevi sub-agent dentro il motore e alcuni permessi degli agenti vengono letti come li legge kiro-cli, nelle chat e nei sub-agent avviati dopo il cambio.",
+        "kas_subagents_desc": "Nelle chat KAS, l’agente predefinito esegue sub-agent rapidi dentro il proprio turno. Disattivo, i sub-agent girano come sessioni a sé nel pannello Sottoagenti.",
         "pod_host_sign_in": "Lascia che le macchine di test di Dev Fleet usino l'accesso di questo computer",
-        "pod_host_sign_in_desc": "Dev Fleet è l'app che avvia copie di test di {{productName}}. Le macchine di test che eseguono la CLI di Kiro o che hanno un proprio accesso continuano ad accedere come prima. Un accesso aziendale non viene mai usato. Disattivato: ogni macchina accede da sola.",
-        "pod_host_sign_in_desc_summary": "Le macchine di test dell'app Dev Fleet accedono a nome tuo, quindi non devi accedere su ognuna. Le loro chat contano sul tuo piano. Il tuo accesso di lunga durata resta su questo computer.",
+        "pod_host_sign_in_desc": "Il tuo accesso a lungo termine resta su questo computer. Le macchine di test che usano la Kiro CLI o hanno un proprio accesso continuano ad accedere da sole. Dev Fleet non usa mai un accesso aziendale.",
+        "pod_host_sign_in_desc_summary": "Le macchine di test di Dev Fleet accedono come te, a meno che abbiano un proprio accesso. Le loro chat contano nel tuo piano.",
         "visual_refresh": "Rinnovo visivo",
-        "visual_refresh_desc": "Attiva il restyling in corso della dashboard. Non è ancora cambiato nulla: le parti compaiono man mano che sono pronte e potrebbero sembrare incomplete o cambiare tra un aggiornamento e l'altro. Disattivalo per tornare all'aspetto attuale.",
-        "visual_refresh_desc_summary": "Un nuovo aspetto per la dashboard. Per ora non cambia nulla.",
+        "visual_refresh_desc": "Un nuovo aspetto della dashboard, ancora in lavorazione. Per ora non cambia nulla.",
         "worker_grill": "Controllo rapido dei worker prima di una scelta difficile",
-        "worker_grill_desc": "Quando un conductor incontra una scelta con due strade e sbagliare è difficile da rimediare, propone di farla discutere prima a due o tre worker, invece di un dibattito di 45 minuti. Controllano i fatti da soli e chiudono con un breve riepilogo: la risposta, il perché, e cosa hanno scelto per te. Non ti convince? Avviane un'altra.",
-        "worker_grill_desc_summary": "Due o tre worker mettono alla prova una scelta importante e ti danno un breve riepilogo.",
+        "worker_grill_desc": "Prima di una scelta difficile da annullare, un conductor può far verificare i fatti a due o tre esecutori e darti un breve riepilogo.",
         "crew_client": "Kiro Managed Environments",
-        "crew_client_desc": "Le macchine usano l'accesso della tua azienda. Finché hai effettuato l'accesso con esso, non puoi chattare con l'agente su questo computer, e il modulo di accesso te lo dice prima. Per chattare di nuovo qui, accedi con un altro account.",
-        "crew_client_desc_summary": "Aggiunge macchine remote gestite da Kiro ad Aggiungi Crew in Impostazioni > Crew remota. Attivarlo non ne apre nessuna finché non ne avvii una.",
+        "crew_client_desc": "Aggiunge macchine remote gestite da Kiro ad Aggiungi Crew in Impostazioni > Crew remota. Finché usi il loro accesso aziendale, non puoi chattare con l’agente su questo computer.",
         "app_browser_sdk": "Accesso delle app al browser",
-        "app_browser_sdk_desc": "Un'app che chiede l'accesso al browser può mostrare nella sua pagina il browser dal vivo delle proprie chat, leggere quelle pagine, e fare clic e scrivere lì. Ogni parte attende la tua approvazione nella pagina dell'app. Finché è disattivato, nessuna app ottiene nulla, nemmeno una approvata.",
-        "app_browser_sdk_desc_summary": "Le app possono mostrare, leggere e usare le schede del browser delle proprie chat dopo la tua approvazione.",
+        "app_browser_sdk_desc": "Approvi ogni parte nella pagina dell’app: mostrare, leggere, oppure cliccare e scrivere nelle schede del browser delle sue chat. Finché è disattivato, nessuna app accede al browser, nemmeno un’app che hai approvato.",
         "widgets": "Widget del telefono",
-        "widgets_desc": "I tuoi Bot imparano a salvare widget della schermata Home con il loro Dashboard. L’app Kiro Mobile non può ancora mostrarli: questa Crew non fornisce widget a un telefono. Finché è disattivato, i Bot non sanno dei widget e non possono salvarli.",
-        "widgets_desc_summary": "Permette ai tuoi Bot di preparare widget della schermata Home per l’app Kiro Mobile. Al telefono non arriva ancora nulla.",
+        "widgets_desc": "I Bot possono salvare widget della schermata Home con il loro Dashboard. L’app Kiro Mobile non può ancora mostrarli.",
         "crew_oauth": "Accesso MCP tramite {{productName}}",
-        "crew_oauth_desc": "{{productName}} accede da solo ai server MCP e passa l'accesso alle chat di un harness supportato, come Kiro Agent, Claude o Codex. Le chat di kiro-cli accedono come prima. Scollega un server in Connessioni per togliere l'accesso.",
-        "crew_oauth_desc_summary": "Permette alle chat di usare i server MCP a cui {{productName}} accede, come GitHub, Asana, Google e i server che aggiungi. Attivalo, poi collegali in Impostazioni > Connessioni.",
+        "crew_oauth_desc": "Le chat su un harness supportato, come Kiro Agent, Claude o Codex, possono usare i server MCP a cui {{productName}} accede. Le chat di Kiro CLI accedono da sole. Collega o scollega i server in Impostazioni → Connessioni.",
         "explore": "Esplora",
         "explore_desc": "Aggiunge Esplora alla barra in alto: funzioni da provare, i tuoi progressi e una scheda «Prova oggi» in una nuova chat.",
-        "explore_desc_summary": "Funzioni da provare, nella barra superiore.",
         "remote_dispatch": "Invio remoto",
         "remote_dispatch_desc": "Consente alle chat in Conductor mode di eseguire attività sulle macchine che hai collegato in Remote Crew.",
-        "remote_dispatch_desc_summary": "Esegue le attività di Conductor mode su macchine connesse.",
         "remote_dispatch_save_failed": "Impossibile salvare l'invio remoto. Riprova.",
         "remote_dispatch_load_failed": "Impossibile leggere l'impostazione di invio remoto.",
         "remote_dispatch_connect": "Collega le macchine in <0>Settings › Remote Crew</0>.",
         "bot_chat_app_tools": "Strumenti delle app nelle chat dei Bot",
-        "bot_chat_app_tools_desc": "Per fermare un solo bot, deselezionalo nella pagina dell'app.",
-        "bot_chat_app_tools_desc_summary": "Consente alle app che autorizzi di aggiungere i loro strumenti alla chat di un Bot. Ogni chiamata segue l'impostazione di approvazione di quel Bot.",
+        "bot_chat_app_tools_desc": "Le app che autorizzi aggiungono i loro strumenti alla chat di un Bot, e ogni chiamata segue l’impostazione di approvazione del Bot. Togli la spunta a un Bot nella pagina dell’app per fermarlo.",
         "crew_reply_status": "Stato degli esecutori sotto la risposta",
-        "crew_reply_status_desc": "Sotto l'ultima risposta conclusa di un conductor, una riga dice quanti dei suoi esecutori hanno bisogno di te, sono bloccati, in corso o in attesa. Un clic apre Esecutori nel pannello laterale. Utile con la barra laterale chiusa, su un telefono o in vista divisa. Le risposte precedenti non mostrano nulla, e la riga sparisce quando nessun esecutore è occupato.",
-        "crew_reply_status_desc_summary": "L'ultima risposta di un conductor dice cosa fanno i suoi esecutori."
+        "crew_reply_status_desc": "Una riga sotto l’ultima risposta di un conductor dice cosa fanno i suoi esecutori. Un clic apre Esecutori.",
+        "kas_subagents_permissions": "Un sub-agente esegue senza approvazione solo ciò che la sua chat esegue senza approvazione. Una lista denyByDefault vale comunque, anche se la shell è pre-approvata.",
+        "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -13562,7 +13562,7 @@
         "change_profile_effect": "Una chat che usa questo accesso avvia un nuovo agente sul nuovo profilo prima del suo prossimo turno. I crediti vengono poi letti dal nuovo profilo.",
         "sign_out": "Esci",
         "could_not_sign_out": "Impossibile uscire",
-        "signed_in_body_no_refresh": "Gli agenti vengono eseguiti con questo account Kiro. Questo accesso non ha un token di aggiornamento e non può rinnovarsi da solo: accedi di nuovo prima che scada.",
+        "signed_in_body_no_refresh": "Gli agenti lavorano con questo account Kiro. Questo accesso non può rinnovarsi da solo, quindi accedi di nuovo prima che scada.",
         "search_label": "Esci o cambia account Kiro",
         "search_description": "Esci dall’accesso a Kiro usato dai tuoi agenti, oppure accedi con un altro account.",
         "api_key_ignored": "KIRO_API_KEY è impostata, ma Kiro Agent non la usa. Per accedere con la chiave, imposta <settingRef/> su true e riavvia {{productName}}.",
@@ -13637,7 +13637,7 @@
         "desc_ollama_host": "L'indirizzo di Ollama, ad esempio http://localhost:11434.",
         "desc_openai_api_key": "La tua chiave API di OpenAI.",
         "field_label_optional": "{{name}} (facoltativo)",
-        "intro": "Scegli il provider con cui parla Strands e incolla ciò che gli serve. Chiavi e altri valori vanno in Impostazioni > Segreti, e la configurazione ne conserva solo un riferimento.",
+        "intro": "Scegli il provider e incolla ciò che serve. Le chiavi vengono salvate in Impostazioni > Segreti.",
         "model_desc_default": "Lascia vuoto per usare il modello predefinito.",
         "model_desc_required": "L'id di modello elencato dal tuo provider. Questo provider ne richiede uno.",
         "model_label": "Modello",
@@ -14636,6 +14636,7 @@
       "cron": "Cron",
       "heartbeat": "Heartbeat",
       "hooks": "Hook",
+      "note_key_missing": "Quella nota ora non è in Notifiche.",
       "notifications": "Notifiche",
       "select_a_notification": "Seleziona una notifica",
       "total": "Totale",
@@ -14788,7 +14789,7 @@
         "auto_update": "Aggiornamento automatico",
         "ceiling_on_the_auto_sized_concurrent_subagent_co": "Limite massimo per il numero di subagenti concorrenti calcolato automaticamente (si applica solo quando Subagenti concorrenti massimi = 0). La formula memoria/CPU dell’host non lo supera mai. Intervallo 3–64. Predefinito: 32.",
         "config_summary": "Riepilogo della configurazione",
-        "controls_how_many_subagents_can_run_concurrently": "Controlla quanti subagenti possono essere eseguiti contemporaneamente e quante chiamate a strumenti sono consentite a ciascun subagente. Le modifiche hanno effetto al prossimo avvio di un subagente.",
+        "controls_how_many_subagents_can_run_concurrently": "Imposta quanti subagenti possono funzionare insieme e quante chiamate di strumenti riceve ciascuno. Premi Salva. Le modifiche valgono dal subagente successivo.",
         "default": "Predefinito",
         "default_agent": "agente predefinito",
         "description": "Descrizione",
@@ -14824,7 +14825,6 @@
         "sandbox": "Sandbox",
         "save": "Salva",
         "saved": "Salvato",
-        "subagent_save_note": "Aiutanti che un agente avvia per compiti secondari. Le modifiche valgono quando premi Salva.",
         "saving": "Salvataggio…",
         "session_timeout": "Timeout della sessione",
         "subagent_settings": "Impostazioni dei subagenti",
@@ -14834,8 +14834,7 @@
         "using_global_memory_settings": "Vengono usate le impostazioni globali della memoria",
         "using_legacy_mode_agent_default_agent_as_agent_t": "Modalità legacy in uso — agent.default_agent come agente personalizzato",
         "warm_pool": "Sessioni preavviate",
-        "warm_pool_description": "Tiene alcuni agenti avviati in background, così una nuova chat si apre subito.",
-        "warm_pool_save_note": "Tiene agenti avviati così le nuove chat si aprono subito. Le modifiche si salvano subito e puoi annullarle.",
+        "warm_pool_description": "Tiene avviati alcuni agenti così una nuova chat si apre subito. Le modifiche si salvano subito.",
         "workspace": "Workspace",
         "workspaces": "Workspace",
         "new_workspace": "Nuovo workspace",
@@ -14998,21 +14997,26 @@
       "memoryGraphTab": {
         "updated_ago": "Aggiornato {{ago}}",
         "loading_graph_data": "Caricamento dei dati del grafo…",
+        "counting_selection": "Conteggio della selezione…",
         "memory_graph": "Grafo della memoria",
         "no_memory_data_to_visualize_add_preferences_proj": "Nessun dato di memoria da visualizzare. Aggiungi prima preferenze, progetti o lezioni.",
         "refresh": "Aggiorna",
         "search_memory_nodes": "Cerca tra i nodi della memoria",
         "search_nodes": "Cerca tra i nodi…",
         "load_failed": "Impossibile caricare il grafo della memoria",
-        "load_failed_unknown": "La lettura non è riuscita senza indicare un motivo.",
         "retry": "Riprova",
         "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La ricerca e la scheda Ricordi funzionano ancora.",
         "fit_view": "Adatta alla vista",
+        "select_area": "Seleziona un'area",
+        "select_drag_hint": "Trascina per selezionare un'area",
         "keyboard_hint": "Le frecce ti spostano tra le memorie, Invio ne apre una.",
-        "hold_space_to_pan": "Tieni premuto Spazio per spostare",
         "build_title_one": "Disposizione di {{formatted}} memoria",
         "build_title_many": "Disposizione di {{formatted}} memorie",
         "build_title_other": "Disposizione di {{formatted}} memorie",
+        "catch_up_placing_one": "Posizionamento di {{formatted}} nuova memoria",
+        "catch_up_placing_many": "Posizionamento di {{formatted}} nuove memorie",
+        "catch_up_placing_other": "Posizionamento di {{formatted}} nuove memorie",
+        "catch_up_placing_unknown": "Posizionamento delle nuove memorie",
         "build_phase_load": "Caricamento delle regole sui segreti",
         "build_phase_read": "Lettura delle memorie",
         "build_phase_group": "Raggruppamento per temi",
@@ -16621,9 +16625,9 @@
         "a_newer_version_is_available": "È disponibile una versione più recente.",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "Questa installazione non può applicare gli aggiornamenti da sola, quindi si limita ad avvisare.",
-        "auto_update_notify_manual_apply": "Qui gli aggiornamenti non si installano automaticamente. Quando ce n’è uno disponibile, usa Aggiorna per installarlo.",
+        "auto_update_notify_manual_apply": "Qui non si installano da soli. Usa Aggiorna quando ce n’è uno.",
         "install_app_updates_automatically": "Installa automaticamente gli aggiornamenti dell’app",
-        "install_app_updates_automatically_hint": "Scarica le nuove versioni in background e le installa la prossima volta che chiudi l’app.",
+        "install_app_updates_automatically_hint": "Scarica in background e installa quando chiudi l’app.",
         "remind_me_about_updates": "Ricordami gli aggiornamenti",
         "remind_me_about_updates_hint": "Mostra la finestra di aggiornamento, la notifica di sistema e il pulsante di aggiornamento nella barra superiore. Se disattivato, restano nascosti e gli aggiornamenti attendono in Impostazioni → Informazioni. Un aggiornamento obbligatorio viene sempre mostrato.",
         "update_reminders_setting_unavailable": "Impossibile caricare l’impostazione dei promemoria di aggiornamento. Finché non viene caricata, l’interruttore mostra il valore predefinito: attivo.",
@@ -16631,7 +16635,7 @@
         "automatic_updates": "Aggiorna automaticamente il gateway",
         "gateway_auto_update_unknown_hint": "Si saprà se questo interruttore vale qui dopo il primo controllo degli aggiornamenti, poco dopo l’avvio.",
         "gateway_auto_update_mandatory_note": "Una policy richiede una versione più recente di questa; quando ce n'è una disponibile, viene preparata qualunque sia questa impostazione e parte al prossimo riavvio del gateway.",
-        "gateway_auto_update_description": "Gli aggiornamenti vengono scaricati automaticamente e hanno effetto al prossimo riavvio di {{productName}}. Nulla si riavvia da solo. Disattivato, resta sulla versione attuale.",
+        "gateway_auto_update_description": "Scarica gli aggiornamenti. Si applicano al riavvio di {{productName}}.",
         "gateway_updates_heading": "Aggiornamenti gateway",
         "gateway_auto_update_desktop_context": "I tuoi agenti e le chat funzionano in un programma in background chiamato gateway, installato separatamente da {{productName}}. Questo interruttore mantiene aggiornato il gateway, non l'app. Il gateway non si riavvia mai da solo.",
         "automatic_updates_are_unavailable_in_this_build": "Gli aggiornamenti automatici non sono disponibili in questa build",
@@ -16655,8 +16659,8 @@
         "channel_help_show_all": "▸ Che differenza c'è tra Stable, Insider e Nightly?",
         "channel_switch_failed": "Impossibile cambiare canale",
         "check_for_updates": "Controlla gli aggiornamenti",
+        "last_checked_ago": "Ultimo controllo {{ago}}",
         "checking_for_updates": "Ricerca aggiornamenti in corso...",
-        "checks_for_updates_automatically_you_can_also_ch": "controlla automaticamente gli aggiornamenti. Puoi anche controllare adesso.",
         "close": "Chiudi",
         "copied": "Copiato",
         "copy_command": "Copia comando",
@@ -16682,8 +16686,9 @@
         "restart_confirm": "Clicca di nuovo per riavviare",
         "restart_failed": "Riavvio non riuscito",
         "restart_gateway": "Riavvia il gateway",
-        "restart_row_note": "Riavvia il gateway senza aggiornare. Su macOS e Linux riparte da zero nello stesso processo, quindi il suo ID di processo resta lo stesso. Le sessioni attive si disconnettono per un istante.",
-        "desktop_restart_row_note": "Riavvia il gateway che questa app esegue su questo computer, senza aggiornare. Le risposte in corso si interrompono e l'app si riconnette quando il gateway torna disponibile.",
+        "restart_row_note": "Riavvia senza aggiornare. Le sessioni si disconnettono per poco. Su macOS e Linux l’ID del processo resta lo stesso.",
+        "restart_row_consequence": "Riavvia senza aggiornare. Le sessioni si disconnettono per poco.",
+        "desktop_restart_row_note": "Riavvia il gateway di questa app senza aggiornare. Le risposte in corso si fermano.",
         "desktop_restart_unavailable": "L'app non può riavviare il suo gateway in questo momento. Attendi che finisca di connettersi, poi riprova.",
         "upcoming_update_title": "Prossimo aggiornamento",
         "upcoming_update_announced": "Annunciato",
@@ -16731,8 +16736,6 @@
         "what_s_new": "Novità",
         "you_are_on_the_latest_version": "Stai usando la versione più recente.",
         "you_re_on_the_latest_version": "Stai usando la versione più recente.",
-        "checks_for_updates_with_timing": "{{name}} controlla automaticamente gli aggiornamenti. {{timing}} Puoi anche controllare ora.",
-        "last_checked_ago_next_check_in": "Ultimo controllo {{ago}}, prossimo controllo automatico {{next}}.",
         "arm_no_longer_offered": "Questo aggiornamento non è più disponibile: stai già usando la versione più recente.",
         "arm_offer_withdrawn": "Questo aggiornamento non è più disponibile: il tuo canale ora offre un’altra versione, che comparirà qui tra un momento.",
         "arm_check_failed": "Non è stato possibile controllare l’ultima versione, quindi l’aggiornamento non è stato preparato. Premi «{{label}}» per riprovare.",
@@ -16755,7 +16758,7 @@
         "auto_download_refresh_failed": "Impossibile aggiornare l’impostazione di download automatico, quindi viene mostrato l’ultimo valore letto.",
         "auto_download_unreadable": "Impossibile leggere se gli aggiornamenti dell’app vengono scaricati automaticamente.",
         "auto_update_save_failed": "Impossibile salvare l’impostazione degli aggiornamenti automatici.",
-        "auto_update_pinned_user": "config.local.json imposta auto_update, che prevale su questo interruttore. Per modificarlo qui, rimuovi quella voce, poi applica la modifica in Impostazioni → Sicurezza se te lo chiede.",
+        "auto_update_pinned_user": "Impostato da auto_update in config.local.json. Per cambiarlo, rimuovi quella voce, poi applica la modifica in Impostazioni → Sicurezza se te lo chiede.",
         "auto_update_pinned_policy": "{{label}} decide questa impostazione su questa installazione, quindi non si può modificare qui. {{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "Copia non riuscita. Seleziona il comando e copialo manualmente.",
         "update_info_unavailable": "Impossibile leggere la versione e il canale di aggiornamento di questa build dall’app.",
@@ -17542,19 +17545,19 @@
       },
       "defaultMcpGrantsSection": {
         "title": "Server MCP dell'agente",
-        "intro": "Dai all'agente predefinito due set opzionali di strumenti {{productName}}. Nessuno strumento viene eseguito senza la tua approvazione. Le chat aperte ricevono la modifica subito, e una chat che non riesce a caricarla dal vivo si riavvia. Le sessioni worker non ricevono mai questi set.",
+        "intro": "Nessuno strumento di questi set viene eseguito senza la tua approvazione. Le chat aperte che non riescono a caricare una modifica si riavviano.",
         "dashboard_label": "Strumenti di controllo della dashboard",
         "dashboard_desc": "kirocrew-dashboard: organizza cartelle e tag della barra laterale, e apri, leggi, invia a o interrompi le tue altre sessioni.",
         "debug_label": "Strumenti di debug del gateway",
         "debug_desc": "kirocrew-debug: leggi quale codice esegue il gateway, perché una chiamata è stata rifiutata, e lo stato dei processi e dell'host registrato.",
-        "session_control_off": "Il controllo sessioni è disattivato, quindi gli strumenti di sessione di questo set rifiutano ogni chiamata. Gli strumenti per cartelle e tag funzionano ancora. Il controllo sessioni è l'impostazione agent.session_control in config.json.",
+        "session_control_off": "Il controllo sessioni è disattivato, quindi gli strumenti di sessione di questo set rifiutano ogni chiamata.",
         "failed_to_load": "Impossibile caricare le impostazioni MCP dell'agente.",
         "failed_to_load_session_control": "Impossibile caricare l'impostazione del controllo sessioni, quindi questa pagina non può dire se gli strumenti di sessione di questo set funzionano.",
         "retry": "Riprova",
         "state_mounted": "Sull'agente predefinito",
         "state_not_mounted": "Non sull'agente predefinito",
         "state_by_hand": "Aggiunto a mano. Toglilo nella configurazione dell'agente.",
-        "add_button": "Aggiungi gli MCP dashboard e debug all'agente predefinito",
+        "add_button": "Aggiungi all’agente predefinito",
         "remove_button": "Rimuovi gli MCP dashboard e debug",
         "remove_confirm_title": "Rimuovere entrambi i set MCP?",
         "remove_confirm_body": "Questo toglie entrambi i set di strumenti dall'agente predefinito, compreso un set che hai approvato da una chat. Le chat aperte perdono questi strumenti, e una chat che non riesce a toglierli dal vivo si riavvia. Un server che hai aggiunto a mano alla configurazione dell'agente resta.",
@@ -17567,8 +17570,7 @@
       "sessionControlSection": {
         "title": "Controllo delle sessioni",
         "session_control_tools": "Consenti agli agenti di controllare le tue altre sessioni",
-        "session_control_tools_desc": "Se disattivato, gli agenti non possono più aprire, inviare messaggi, fermare o chiudere le tue altre sessioni. La modifica vale subito, anche nelle sessioni in corso.",
-        "session_control_tools_hint": "Se attivato, un agente con gli strumenti della dashboard può aprire sessioni e leggere, inviare messaggi, fermare o chiudere le tue altre sessioni in questo workspace. Disattivarlo non ferma nessuna delle tue sessioni, e i tuoi Bot e il tuo Conductor continuano a guidare le sessioni che hanno avviato.",
+        "session_control_tools_hint": "Se attivato, un agente con gli strumenti della dashboard può aprire sessioni e leggere, inviare messaggi, fermare o chiudere le tue altre sessioni in questo workspace. Una modifica vale subito, anche per le sessioni in corso. Disattivarlo non ferma nessuna delle tue sessioni, e i tuoi Bot e il tuo Conductor continuano a guidare le sessioni che hanno avviato.",
         "failed_to_save": "Impossibile salvare l'impostazione del controllo delle sessioni. Riprova.",
         "failed_to_save_overlay": "Impossibile salvare l'impostazione del controllo delle sessioni",
         "failed_to_load": "Impossibile caricare l'impostazione del controllo delle sessioni.",
@@ -17577,7 +17579,6 @@
       "developerPanel": {
         "developer_tools": "Strumenti per sviluppatori",
         "feature_previews": "Anteprime delle funzionalità",
-        "feature_previews_intro": "Funzionalità non finite. Attivane una per provarla.",
         "group_crew_and_bots": "Crew e Bot",
         "group_chats_and_dashboards": "Chat e Dashboard",
         "group_engines_and_workspaces": "Motori e spazi di lavoro",
@@ -17585,10 +17586,11 @@
         "gateway": "Gateway",
         "how_to_set_up_an_ssh_tunnel": "Come configurare un tunnel SSH",
         "run_a_local_gateway": "Esegui un gateway locale",
-        "turn_it_off_only_when_a_gateway_already_answers": "Avvia un gateway su questa macchina. Lascialo attivo a meno che la porta di questa app non raggiunga già una Crew su un'altra macchina; altrimenti l'app non potrà connettersi alla prossima apertura, che è quando questa impostazione ha effetto. Serve che la Crew sia salvata per questa porta con “Set Remote Host…” nel menu Connection, più un tunnel: spunta “Keep an SSH tunnel to this crew open” lì (macOS e Linux) oppure mantieni attivo un tuo tunnel SSH. Le connessioni di Impostazioni → Crew remota si fermano quando questa opzione è disattivata, quindi non contano.",
+        "turn_it_off_only_when_a_gateway_already_answers": "Avvia un gateway su questa macchina all’apertura dell’app. Prima di disattivarlo, salva la Crew con “Set Remote Host…” nel menu Connection. Poi spunta lì “Keep an SSH tunnel to this crew open” (macOS e Linux), oppure mantieni attivo un tuo tunnel SSH. Le connessioni di Impostazioni → Crew remota si fermano quando questa opzione è disattivata, quindi non contano.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "Lascialo attivo, a meno che “Set Remote Host…” e un tunnel raggiungano già una crew. Altrimenti l'app non potrà connettersi.",
         "feature_previews_save_denied": "Solo il proprietario di questo {{productName}} può modificare le anteprime delle funzionalità, quindi «{{name}}» è stato ripristinato.",
-        "feature_previews_save_failed": "Impossibile salvare «{{name}}», quindi è stato ripristinato. Riprova."
+        "feature_previews_save_failed": "Impossibile salvare «{{name}}», quindi è stato ripristinato. Riprova.",
+        "uses_model_credits": "Consuma crediti del modello."
       },
       "discordPanel": {
         "allowed_server_channel_ids": "ID dei canali del server consentiti",
@@ -18003,6 +18005,13 @@
         "deliver_to": "Invia a",
         "deliver_to_group": "Invia le notifiche di {{name}} a",
         "desktop_alerts": "Avvisi desktop",
+        "dnd_load_failed": "Impossibile leggere Non disturbare, quindi il suo stato attuale non è noto.",
+        "dnd_on_until": "Attivo fino alle {{time}}",
+        "dnd_save_failed": "Impossibile modificare Non disturbare. Riprova.",
+        "dnd_state_unknown": "Sconosciuto",
+        "do_not_disturb": "Non disturbare",
+        "do_not_disturb_description": "Trattiene badge, banner, suoni, notifiche push e messaggi delle app di chat su tutti i dispositivi, per tutti su questa installazione. Le notifiche trattenute aspettano nella campanella, sotto «Mostra silenziate».",
+        "do_not_disturb_exceptions": "Le notifiche critiche, le approvazioni e una chat che ti chiede qualcosa o che fallisce passano comunque.",
         "no_channels": "Nessuna sorgente di notifica per il momento.",
         "notify_when_a_background_chat_finishes": "Avvisa quando una chat in background termina",
         "notify_when_a_background_chat_finishes_description": "Mostra una notifica di sistema con il nome della chat terminata, ma solo mentre questa finestra è ridotta a icona o dietro un’altra app.",
@@ -18010,6 +18019,8 @@
         "notify_min_turn_description": "Salta la notifica per un turno che finisce prima di questo tempo, così le risposte rapide non ti disturbano. Un turno che si ferma per farti una domanda o che fallisce notifica comunque.",
         "notify_min_turn_every": "Ogni turno",
         "notify_min_turn_longer_than": "Più di {{duration}}",
+        "quiet_worker_chats": "Silenzia le chat aperte da Bot e attività pianificate",
+        "quiet_worker_chats_description": "Le chat aperte da Bot e attività pianificate non emettono suoni e non mostrano notifiche desktop in questo browser. Continuano a comparire nella campanella e nel banner dell’app. Una domanda, un turno non riuscito o un’approvazione di uno strumento da quelle chat ti avvisa comunque. Le notifiche push non cambiano.",
         "transport_unavailable": "non disponibile",
         "unread_only_when_done_or_waiting": "Segna le sessioni come non lette solo quando hanno bisogno di te",
         "unread_only_when_done_or_waiting_description": "Una sessione in background viene segnata come non letta quando il suo agente finisce o aspetta la tua risposta, non a ogni nuovo messaggio.",
@@ -18165,7 +18176,9 @@
         "channel_tip_terminal": "Quando la shell di una scheda del terminale esce con un errore o viene terminata forzatamente. La scheda si chiude, quindi il codice di uscita viene conservato qui.",
         "channel_memory": "Errori ripetuti",
         "channel_tip_memory": "Una volta a settimana, quando un errore di uno strumento dell’agente ha continuato a ripetersi. Solo se hai attivato l’avviso settimanale in Memoria.",
-        "channel_tip_relay": "Una volta per crew, quando una Crew condivisa che puoi aprire tramite il relay compare per la prima volta nel tuo elenco."
+        "channel_tip_relay": "Una volta per crew, quando una Crew condivisa che puoi aprire tramite il relay compare per la prima volta nel tuo elenco.",
+        "dnd_until_off": "Finché non lo disattivo",
+        "dnd_on_manual": "Attivo finché non lo disattivi"
       },
       "privacyPanel": {
         "recordMetricsLabel": "Registra le metriche",
@@ -18247,7 +18260,6 @@
       },
       "releases": {
         "badge_unreleased": "Non rilasciata",
-        "detail_no_date": "Data sconosciuta",
         "detail_on_prerelease": "Stai usando la build anticipata {{version}}",
         "empty_in_progress": "Le note di rilascio per questa versione non sono ancora state scritte.",
         "empty_released": "Questa versione è stata rilasciata senza note di rilascio.",
@@ -18275,7 +18287,7 @@
         "lts_note": "Questa installazione è sulla linea LTS. LTS ha numeri di versione propri e si aggiorna solo dal canale LTS, quindi le release open source con numeri più alti sono una linea separata, non aggiornamenti per questa installazione. Questa build non include note di rilascio per le versioni LTS."
       },
       "reportProblemCard": {
-        "blurb": "Qualcosa non funziona? Inviaci un report diagnostico — i log vengono prima ripuliti dai segreti.",
+        "blurb": "Invia un report di diagnostica. I segreti vengono prima rimossi dai log.",
         "report_a_problem": "Segnala un problema",
         "support": "Assistenza"
       },
@@ -19990,7 +20002,7 @@
       "appUpdates": {
         "title": "Aggiornamenti delle app installate",
         "mode_label": "Aggiorna le app automaticamente",
-        "mode_hint": "Controlla ogni 6 ore e installa le nuove versioni quando l'app è inattiva. Gli aggiornamenti che chiedono nuove autorizzazioni aspettano te.",
+        "mode_hint": "Controlla ogni 6 ore e aggiorna le app inattive. Gli aggiornamenti con nuovi permessi ti aspettano.",
         "save_failed": "Impossibile salvare l'impostazione di aggiornamento delle app.",
         "load_failed": "Impossibile caricare le impostazioni di aggiornamento delle app."
       }
@@ -21187,7 +21199,6 @@
     "notSendingUnreadableHome": "Nessun segnale inviato: non è stato possibile leggere la directory dei dati.",
     "overlayOverrideNote": "Una voce telemetry.beacon_enabled in config.local.json sovrascrive questa impostazione. Rimuovila da quel file per gestire la telemetria qui.",
     "payloadFields": "ID di installazione casuale · versione dell’app · versione minore di Python · canale di installazione · flag di primo avvio",
-    "settingsDescription": "Telemetria, dati locali e controlli della privacy",
     "settingsLabel": "Privacy",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -21275,83 +21286,64 @@
         "label": "Informazioni"
       },
       "agent": {
-        "description": "Quale agente avviano le nuove sessioni",
         "label": "Harness dell’agente"
       },
       "browser": {
-        "description": "Quale browser usa Kiro, come si collega e la vista live nella chat",
         "label": "Browser"
       },
       "channels": {
-        "description": "Piattaforme di chat su cui l'agente può inviare e ricevere messaggi",
         "label": "Piattaforme di chat"
       },
       "chat": {
-        "description": "Comportamento dei messaggi, cronologia, timestamp e contesto",
         "label": "Chat"
       },
       "computerUse": {
-        "description": "Consenti all'agente di leggere e controllare le finestre delle app desktop tramite l'accessibilità",
         "label": "Uso del computer"
       },
       "developer": {
-        "description": "Anteprime delle funzionalità, log, metriche di sistema e diagnostica",
         "label": "Sviluppatore"
       },
       "display": {
-        "description": "Preferenze di zoom, carattere e tema colori",
         "label": "Visualizzazione"
       },
       "general": {
-        "description": "Lingua, scorciatoie, importazione ed esportazione",
         "label": "Generale"
       },
       "instances": {
-        "description": "Gestisci le crew remote tramite SSH o AWS Session Manager; passa da una all'altra dall'intestazione in alto",
         "label": "Crew remota"
       },
       "memory": {
-        "description": "Memoria globale e memoria di ogni Bot: fatti, lezioni ed esperienze",
         "label": "Memoria"
       },
       "notifications": {
-        "description": "Effetti sonori e preferenze di avviso per origine",
         "label": "Notifiche"
       },
       "security": {
-        "description": "Postura di sicurezza, livelli di difesa e certificazioni",
         "label": "Sicurezza"
       },
       "shortcuts": {
-        "description": "Riferimento e preferenze delle scorciatoie da tastiera",
         "label": "Scorciatoie"
       },
       "skills": {
-        "description": "Generazione automatica di skill dalle sessioni e gate di approvazione",
         "label": "Skill"
       },
       "usage": {
-        "description": "Sessioni, messaggi e tempo di programmazione",
         "label": "Utilizzo"
       },
       "voice": {
-        "description": "Impostazioni per la sintesi vocale e il riconoscimento vocale (dettatura)",
         "label": "Voce"
       },
       "webhooks": {
-        "label": "Webhooks",
-        "description": "Consenti a un sistema esterno di avviare un turno dell'agente"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
         "description": "Archivia chiavi API e credenziali in modo sicuro"
       },
       "connections": {
-        "label": "Connessioni",
-        "description": "Connetti servizi ufficiali e configura le loro app OAuth"
+        "label": "Connessioni"
       },
       "kiroAccount": {
-        "description": "Accedi a Kiro, cambia account o esci",
         "go_to": "Vai ad Account Kiro",
         "label": "Account Kiro"
       }
@@ -22033,7 +22025,6 @@
     "coderSetup2": "Prepara un modello Linux con il runtime Kiro e gli strumenti di sviluppo. Verifica la creazione degli spazi di lavoro e l’accesso CLI al di fuori di Crew.",
     "coderSetup3": "Salva qui sotto URL, modello e cartella di lavoro. Non inserire credenziali. La persistenza dei file dipende dal modello.",
     "managementHint": "Archiviare una chat ferma il suo workspace e lo elimina 7 giorni dopo.",
-    "settingsDescription": "Esegui le chat su workspace Coder remoti",
     "globalDefaults": "Impostazioni predefinite globali",
     "defaultEnabled": "Avvia le nuove chat su un profilo",
     "defaultEnabledHint": "Attivo: le nuove chat della dashboard partono con il profilo scelto qui sotto. Disattivo: vengono eseguite su questa macchina.",
@@ -22043,8 +22034,7 @@
     "defaultProfile": "Predefinito per le nuove chat",
     "defaultProfileHint": "Le nuove chat che avvii nella dashboard girano qui, a meno che tu non scelga un altro profilo nel menu «Esegui questa chat su» prima del primo messaggio. Chat esistenti, job pianificati e conversazioni dei canali continuano a girare dove girano ora.",
     "title": "Ambienti di sessione",
-    "description": "Mostra le impostazioni di Session Environments. Le chat esistenti restano su questo computer; una chat si sposta solo se scegli un profilo per lei prima del primo messaggio.",
-    "description_summary": "Esegue una chat nel proprio spazio di lavoro remoto.",
+    "description": "Mostra le impostazioni di Ambienti di sessione. Per eseguire una chat in remoto, scegli un profilo prima del suo primo messaggio. Le chat esistenti restano su questa macchina.",
     "url": "URL di Coder",
     "urlHint": "Usa l’URL della distribuzione senza credenziali, parametri di query o frammenti, per esempio https://coder.example.com.",
     "profiles": "Profili",
@@ -22522,7 +22512,6 @@
     "setup_status_not_in_build": "Non disponibile in questa build",
     "queued_crew": "In attesa del limite del Crew",
     "queued_crew_counts": "Limite del Crew: {{n}} su {{limit}} in esecuzione",
-    "settings_tab_description": "Chi usa questo Crew",
     "send_race_dismiss": "Ignora",
     "setup_status_not_set_up": "Non configurato",
     "refused_crew_active": "Il Crew ha raggiunto il limite. La bozza è conservata. Riprova tra poco.",
@@ -22689,10 +22678,8 @@
     "adv_load_failed": "Impossibile caricare queste impostazioni.",
     "adv_save_failed": "Impossibile salvare. Riprova.",
     "preview_title": "Crew condivisa",
-    "preview_desc": "Scheda Persone, inviti e sessioni condivise",
     "preview_env_on": "Attivo tramite ambiente",
     "preview_restart_notice": "Riavvia il gateway per applicare",
-    "preview_restart_hint": "Ha effetto dopo un riavvio",
     "preview_restart": "Riavvia il gateway",
     "preview_restarting": "Riavvio…",
     "preview_load_failed": "Impossibile leggere l’impostazione della Crew condivisa.",
@@ -22722,7 +22709,8 @@
     "source_make_invite_link": "Crea link di invito",
     "setup_source": "Configura {{name}}",
     "people_list_note": "La stessa persona può comparire una volta per ogni fonte da cui è entrata.",
-    "invite_revoke_invite": "Revoca invito"
+    "invite_revoke_invite": "Revoca invito",
+    "preview_hint": "Aggiunge la scheda Persone, gli inviti e le sessioni condivise. Ha effetto dopo un riavvio del gateway."
   },
   "milestone": {
     "crew_mode": {
@@ -22833,8 +22821,7 @@
   },
   "connectedComputers": {
     "preview": {
-      "description": "Le chat su questo server possono lavorare in una cartella sul tuo computer.",
-      "hint": "Il tuo computer si collega a questo server e condivide solo la cartella che approvi. Disattivarlo interrompe la condivisione e non elimina mai file. Remote Crew fa il contrario: ti permette di usare questo server da un altro dispositivo.",
+      "hint": "Le chat di questo server possono lavorare in una cartella che approvi sul tuo computer. Disattivarlo interrompe la condivisione e non elimina mai file.",
       "label": "Computer connessi",
       "shared_crew_off": "Disattivato in un Crew condiviso"
     }

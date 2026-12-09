@@ -15,7 +15,7 @@ import { i18nT } from '../../i18n/t'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useSettingsDeepLinkTarget } from '../../components/settings'
 import { settingAnchorSelector } from '../../hooks/useSettingHighlight'
-import { apiErrorCode } from '../../api/apiError'
+import { apiErrorCode, saveFailureText } from '../../api/apiError'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
 import {
   TURN_LIMIT_DEFAULT, type CompletionKeepMode, COMPLETION_KEEP_CHARS_DEFAULT, type ClampNotice,
@@ -119,7 +119,7 @@ export function useChatPanelTypedFields({
     onError: (err: unknown) => setFolderRootError({
       message: apiErrorCode(err) === 'invalid_session_folder_root'
         ? i18nT('pages.settings.chatPanel.session_folder_root_invalid')
-        : i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'),
+        : saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')),
       report: reportForError(err),
     }),
   })
@@ -274,7 +274,7 @@ export function useChatPanelTypedFields({
   const keepModeMut = useMutation({
     mutationFn: (v: CompletionKeepMode) => api.patchConfig('agent.completion_keep', v),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-    onError: () => setSaveError(i18nT('pages.settings.chatPanel.failed_to_save_completion_keep_mode')),
+    onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_completion_keep_mode'))),
   })
   return {
     localKeepChars, setLocalKeepChars, keepCharsMut, localTurnLimit, setLocalTurnLimit,

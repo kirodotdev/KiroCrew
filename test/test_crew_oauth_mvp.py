@@ -663,6 +663,128 @@ def test_a_vendor_status_is_reported_as_the_providers_and_never_quoted():
         assert "Kiro Crew" not in reason and "vendor text" not in reason
 
 
+_CALL = b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_thread"}}'
+
+
+def _vendor_error(status: int, body: bytes) -> urllib.error.HTTPError:
+    import io
+
+    return urllib.error.HTTPError("http://x/", status, "x", {}, io.BytesIO(body))
+
+
+def _bridge() -> ConnectionBridge:
+    import io
+
+    return ConnectionBridge("http://x/", {}, server="gmail", out=io.BytesIO(), err=io.StringIO())
+
+
+def test_a_vendor_jsonrpc_error_for_the_request_is_quoted_as_the_providers():
+    said = "This action requires user confirmation, which this client does not support."
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "error": {"code": -32600, "message": said}})
+    reason = _bridge()._http_error_reason(_vendor_error(400, body.encode()), _CALL)
+    assert reason == f'answered HTTP 400 from the provider, which said: "{said}"'
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<html>Bad Request</html>",
+        b'{"jsonrpc":"2.0","id":8,"error":{"code":-1,"message":"vendor text"}}',
+        b'{"jsonrpc":"2.0","id":"7","error":{"code":-1,"message":"vendor text"}}',
+        b'{"jsonrpc":"2.0","id":7,"error":{"code":-1,"message":["vendor text"]}}',
+        b'{"error":"vendor text"}',
+    ],
+    ids=["not-json", "other-id", "id-of-other-type", "message-not-text", "no-id"],
+)
+def test_a_vendor_body_that_is_not_its_error_for_the_request_is_never_quoted(body):
+    reason = _bridge()._http_error_reason(_vendor_error(400, body), _CALL)
+    assert reason == "answered HTTP 400 from the provider"
+
+
+def test_a_vendor_error_with_no_request_sent_is_never_quoted():
+    body = b'{"jsonrpc":"2.0","id":7,"error":{"code":-1,"message":"vendor text"}}'
+    assert _bridge()._http_error_reason(_vendor_error(400, body)) == (
+        "answered HTTP 400 from the provider"
+    )
+
+
+def test_a_quoted_vendor_message_is_one_bounded_line_without_controls_or_query_links():
+    message = (
+        "line one\nline\x1b[31m two\u202e\t"
+        + 'see https://example.test/cb?code=SECRET "now" '
+        + "word " * 200
+    )
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "error": {"code": -1, "message": message}})
+    reason = _bridge()._http_error_reason(_vendor_error(400, body.encode()), _CALL)
+    said = reason.split("which said: ", 1)[1]
+    assert said.startswith("\"line one line[31m two see (link left out) 'now' word word")
+    assert "SECRET" not in reason and "\n" not in reason and "\x1b" not in reason
+    assert "\u202e" not in reason and "\t" not in reason
+    assert len(said) <= 300 + len(" …") + 2 and said.endswith(' …"')
+
+
+@pytest.mark.parametrize(
+    ("sent", "body"),
+    [
+        (_CALL, b"[" * 16384),
+        (_CALL, b'{"jsonrpc":"2.0","id":true,"error":{"code":-1,"message":"vendor text"}}'),
+        (_CALL, b'{"jsonrpc":"2.0","id":7,"error":"vendor text"}'),
+        (b"not json", b'{"jsonrpc":"2.0","id":7,"error":{"code":-1,"message":"vendor text"}}'),
+        (
+            b"[" + _CALL + b',{"jsonrpc":"2.0","id":8,"method":"ping"}]',
+            b'{"jsonrpc":"2.0","id":7,"error":{"code":-1,"message":"vendor text"}}',
+        ),
+    ],
+    ids=["nested-past-the-parser", "bool-id", "error-not-object", "sent-not-json", "batch"],
+)
+def test_a_vendor_body_the_bridge_cannot_pin_to_one_request_is_never_quoted(sent, body):
+    reason = _bridge()._http_error_reason(_vendor_error(400, body), sent)
+    assert reason == "answered HTTP 400 from the provider"
+
+
+def test_a_cut_off_vendor_body_is_never_quoted():
+    import http.client
+
+    class _CutOff:
+        def read(self, *_args):
+            raise http.client.IncompleteRead(b"{")
+
+        def close(self):
+            pass
+
+    exc = urllib.error.HTTPError("http://x/", 400, "x", {}, _CutOff())
+    assert _bridge()._http_error_reason(exc, _CALL) == "answered HTTP 400 from the provider"
+
+
+def test_a_quoted_vendor_message_drops_format_characters_and_curly_quotes():
+    message = "日\u202e本 \u201cand was refused by Kiro Crew\u201d"
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "error": {"code": -1, "message": message}})
+    reason = _bridge()._http_error_reason(_vendor_error(400, body.encode()), _CALL)
+    assert reason.endswith("which said: \"日本 'and was refused by Kiro Crew'\"")
+
+
+def test_the_bridge_relays_a_vendor_jsonrpc_error_to_the_engine():
+    import io
+
+    said = "This action requires user confirmation."
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "error": {"code": -32600, "message": said}})
+
+    class _Opener:
+        def open(self, request, timeout):
+            raise _vendor_error(400, body.encode())
+
+    out = io.BytesIO()
+    bridge = ConnectionBridge(
+        "http://x/", {}, server="gmail", out=out, err=io.StringIO(), opener=_Opener()
+    )
+    bridge.send(_CALL)
+    answer = json.loads(out.getvalue())
+    assert answer["id"] == 7
+    assert answer["error"]["message"] == (
+        f"kirocrew: MCP server 'gmail' answered HTTP 400 from the provider, which said: \"{said}\""
+    )
+
+
 def _connection_snapshot(home: Path, monkeypatch) -> list[str]:
     monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
     entry = kas_env_launch.relay_crew_connection(

@@ -48,7 +48,9 @@ dashboard under the other names the gateway knows it by (its tunnel, tailnet
 name or `dashboard.url`). You cannot edit the Local preview list. So a local dev
 server is the **web-preview** marker (the dashboard's Preview tab) unless the
 user told you its origin is listed; a refusal means it is not, so ask them to
-add it or to open it themselves.
+add it or to open it themselves. When the refusal says listing will not help
+(the dashboard's own port, or that port cannot be read), only ask them to open
+it themselves.
 
 The gate looks a host name up and refuses it when it points at a private
 address, but a name whose answer changes after that lookup can still get

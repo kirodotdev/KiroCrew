@@ -697,6 +697,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_subagent_delivery_pending": ("value", "{}"),
     "_subagents_inline_collected": ("value", "set()"),
     "_summary_in_flight": ("value", "False"),
+    "_summary_turn_generation": ("value", "0"),
     "_summary_turn_mark": ("value", "0"),
     "_swap_in_flight": ("value", "False"),
     "_synthesis_armers": ("value", "set()"),

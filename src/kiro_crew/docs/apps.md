@@ -31,6 +31,11 @@ unaffected: it reads your own machine, so everything installed is still listed.
 **Sources** (the gear in the Discover header) is where you add an organization's own
 registry, or install a local directory from a path.
 
+Installing or updating an App Store app needs git on this machine. Without it, the
+install or update stops before it starts and leaves the app as it was: the page says
+git is missing, links to a git download for your system, and offers **Retry**. On
+Windows, Retry also finds a Git for Windows you install after the gateway started.
+
 Library's header has a **Discover apps** button that opens Discover. To take the
 Discover row off the left rail, turn off **Show Discover in the sidebar** in
 **Settings → Display → Sidebar**. The switch is kept per browser, like a sidebar pin.

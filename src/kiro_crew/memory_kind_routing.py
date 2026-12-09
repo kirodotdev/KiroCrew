@@ -34,7 +34,8 @@ this code at all.
   facts, as before, and an ``event`` is still counted as one. An item the call
   leaves unlabelled writes as ``off`` would. A call that fails, times out, is
   throttled or answers no usable JSON raises :class:`KindLabelUnavailable`, and
-  the pass writes nothing and is charged like an unusable reply.
+  the pass writes nothing and is charged like an unusable reply; the attempt whose
+  charge would abandon the span writes it without its routed items instead.
   Nothing already stored is changed.
 
 ``shadow`` is not one of these modes, so a stored one reads as the default
@@ -397,6 +398,14 @@ async def label_enforce_kinds(result: dict, fenced: dict, ask: LabelCall) -> dic
         **result,
         "semantic": [stamped.get(id(item), item) for item in result.get("semantic") or ()],
     }
+
+
+def without_routed(result: dict) -> dict:
+    """*result* with its routed items left out, for a pass that cannot label them."""
+    items = result.get("semantic")
+    if not isinstance(items, list):
+        return result
+    return {**result, "semantic": [item for item in items if not is_routed(item)]}
 
 
 def _sibling_base(key: str) -> str | None:

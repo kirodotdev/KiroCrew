@@ -57,6 +57,7 @@ import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
 import { useAppSelector } from '../../store'
 import { GuideTrustRootProvider } from '../../guide/trustRoot'
+import { saveFailureText } from '../../api/apiError'
 
 export type { LinkPatternRule, LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
 export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
@@ -157,7 +158,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     mutationFn: ({ path, value }: { path: string; value: string }) =>
       api.patchConfig(path, value),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-    onError: () => setSaveError(i18nT('pages.settings.chatPanel.failed_to_save_profile')),
+    onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_profile'))),
   })
 
   // ── Prevent sleep while running (server-side; gateway-host behavior) ──
@@ -165,7 +166,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const preventSleepMut = useMutation({
     mutationFn: (v: boolean) => api.patchConfig('dashboard.prevent_sleep', v),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-    onError: () => setSaveError(i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config')),
+    onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_dashboard_config'))),
   })
 
   // ── Session summaries (server-side; spends tokens per changed turn) ──
@@ -181,7 +182,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       // menu row and Pin Summary), which never goes stale on its own.
       qc.invalidateQueries({ queryKey: ['session-summary'] })
     },
-    onError: () => setSaveError(i18nT('pages.settings.chatPanel.failed_to_save_session_summaries')),
+    onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_session_summaries'))),
   })
 
   // ── Since you left briefs (server-side; read on each qualifying return) ──
@@ -189,7 +190,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const warmTaskBriefMut = useMutation({
     mutationFn: (v: boolean) => api.patchConfig('dashboard.warm_task_brief', v),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
-    onError: () => setSaveError(i18nT('pages.settings.chatPanel.failed_to_save_warm_task_brief')),
+    onError: (err: unknown) => setSaveError(saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_warm_task_brief'))),
   })
 
   // ── Auto-title refresh cadence (server-side; one background call per refresh) ──
@@ -207,8 +208,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       path: () => TITLE_REFRESH_PATH,
       displayValue: v => v,
       applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, TITLE_REFRESH_PATH, v),
-      onFailure: () => {
-        setPathSaveError(TITLE_REFRESH_PATH, i18nT('pages.settings.chatPanel.failed_to_save_title_refresh'))
+      onFailure: (err: unknown) => {
+        setPathSaveError(TITLE_REFRESH_PATH, saveFailureText(err, i18nT('pages.settings.chatPanel.failed_to_save_title_refresh')))
         setChatSaveFailTick(t => t + 1)
       },
       onSupersede: clearOwnPathError,

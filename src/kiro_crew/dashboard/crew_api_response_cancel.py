@@ -2,9 +2,12 @@
 
 What this route serves:
 
-* The machine owner alone, as the other ``/v1/responses`` routes do. A Shared Crew
-  teammate, an app credential and an internal caller get ``403 owner_only`` before
-  anything is read or stopped.
+* The machine owner, and an app credential of local authorization whose scope the
+  route's row in ``crew_api_scopes`` admits (``responses:write``). Each stops only
+  its own turns: the owner the owner's, an app the turns its own grant started. Any
+  other turn is an id nobody has, ``404 not_found``, and is not stopped. A Shared
+  Crew teammate and an internal caller get ``403 owner_only`` before anything is
+  read or stopped.
 * A turn still running is stopped as a caller that left stops it
   (``stop_slot_turn``), and the answer waits until the request that runs the turn
   has kept it. The answer is then the turn's ``Response`` as a read gives it:
@@ -44,7 +47,7 @@ from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
-from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_conversations import caller_of, refused
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _find, _missing, _unreadable, _Unreadable
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore, belongs_to
@@ -62,14 +65,16 @@ def _response(found: dict[str, Any]) -> dict[str, Any]:
 
 async def _cancel(request: web.Request) -> web.Response:
     operation = OWNER_ONLY_PUBLIC_ROUTES[CANCEL_PATH]
-    denied = await _host_owner_refusal(request, operation)
+    denied = await refused(request, operation)
     if denied is not None:
         return denied
+    caller = caller_of(request)
     store: ResponseStore = request.app[STORE_KEY]
     running = store.live.get(request.match_info["response_id"])
-    # A grant's turn is absent to this route, as it is to the read below: it is
-    # stopped by pausing or revoking its grant, or from the owner's dashboard.
-    if running is not None and belongs_to(running, None):
+    # Another caller's turn is absent to this route, as it is to the read below. The
+    # owner stops a grant's turn by pausing or revoking the grant, or from the
+    # dashboard.
+    if running is not None and belongs_to(running, caller.grant):
         state = request.app["state"]
         slot = running["slot"]
         stream = running["stream"]
@@ -85,7 +90,7 @@ async def _cancel(request: web.Request) -> web.Response:
         # request is cancelled.
         await asyncio.wait({running["ended"]}, timeout=native_cancel_ack_timeout_secs())
     try:
-        built = await _find(request, operation, _response)
+        built = await _find(request, operation, _response, caller=caller)
     except _Unreadable:
         return _unreadable(request)
     if built is None:
@@ -159,6 +164,8 @@ async def stop_turns_of_ended_grants(request: web.Request) -> int:
     return stopped
 
 
-#: POST /v1/responses/{response_id}/cancel. Served by the owner gate, then by the
-#: machine-owner check in the handler.
-api_response_cancel = owner_route(_cancel, OWNER_ONLY_PUBLIC_ROUTES[CANCEL_PATH])
+#: POST /v1/responses/{response_id}/cancel. Served by the owner gate, which judges an
+#: app credential by the route's scope row, then by the handler's own caller check.
+api_response_cancel = owner_route(
+    _cancel, OWNER_ONLY_PUBLIC_ROUTES[CANCEL_PATH], app_route=("POST", CANCEL_PATH)
+)

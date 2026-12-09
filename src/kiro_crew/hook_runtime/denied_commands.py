@@ -260,7 +260,7 @@ def effective_denied_regexes_from_config() -> list[str]:
     Convenience for surfaces with neither a HookManager nor a parsed config in
     hand (cron vetting). The denied-command opt-out state comes from the keystone
     ``denied_commands.json`` (NOT config.json). Fail-soft: on any load error,
-    falls back to the full built-in set (fail-closed — safer for a deny gate) so
+    falls back to the default-on built-in set plus the ceiling's pins (fail-closed) so
     a glitch can never silently drop enforcement.
     """
     try:
@@ -268,4 +268,4 @@ def effective_denied_regexes_from_config() -> list[str]:
         return resolve_effective_denied_regexes(cfg)
     except Exception:
         logger.debug("effective denied-set load failed; failing closed", exc_info=True)
-        return security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), ())
+        return security.default_effective_denied()

@@ -567,14 +567,14 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             <div className="text-2xl font-bold tracking-tight text-text-strong">{title}</div>
             {headerRight && headerRightDock === 'header' && headerRight}
           </div>
-          {/* role=list, not listbox: these rows NAVIGATE (push a level), they
-            * are not a selection — and a listbox may contain only options and
-            * groups, which the separators and headers here are not. Groups
-            * carry the header text as their accessible name; the visual header
-            * stays aria-hidden so it is not announced twice. No row is
-            * `aria-current`: nothing is open at the root, and `tab` is only the
-            * default for the pane. */}
-          <div role="list" aria-label={title} className="flex flex-col gap-0.5 pb-2">
+          {/* A group of lists, not one list and not a listbox: these rows
+            * NAVIGATE (push a level), they are not a selection, and a list may
+            * own only listitems, so the section groups cannot sit between the
+            * list and its items. Each section is a labelled group holding its
+            * own list; the visual header stays aria-hidden so it is not
+            * announced twice. No row is `aria-current`: nothing is open at the
+            * root, and `tab` is only the default for the pane. */}
+          <div role="group" aria-label={title} className="flex flex-col gap-0.5 pb-2">
             {groupedTabs.map(({ group, items }, gi) => {
               const rows = items.map(t => (
                 <div key={t.key} role="listitem">
@@ -598,10 +598,10 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
                   <div className="text-[11px] text-muted uppercase tracking-wider font-medium px-2.5 pt-3 pb-1 select-none" aria-hidden="true">
                     {group}
                   </div>
-                  {rows}
+                  <div role="list">{rows}</div>
                 </div>
               ) : (
-                <React.Fragment key={`g${gi}`}>{rows}</React.Fragment>
+                <div key={`g${gi}`} role="list" className="flex flex-col gap-0.5">{rows}</div>
               )
             })}
           </div>
@@ -643,7 +643,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
-      {!isMobile && <nav className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+      {!isMobile && <nav aria-label={title} className="w-[200px] shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
           <div data-testid="side-panel-nav-title" className="text-sm font-semibold text-muted px-2.5 py-2 mb-1 shrink-0">{title}</div>
           {/* Pinned sidebar-top slot: stays put while the tab list scrolls. The
             * dropdown it may open renders full-rail-width and downward (dock

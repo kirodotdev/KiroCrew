@@ -15,9 +15,11 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from context_composition_contract_helpers import _FrozenClock
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
 
+from kiro_crew import context as ctx
 from kiro_crew import injection_receipts, memory_recall_tools
 from kiro_crew.config import KiroCrewConfig  # noqa: F401 -- loads the config package first
 from kiro_crew.context import ContextBuilder
@@ -227,6 +229,9 @@ class TestOffMode:
     def test_off_writes_nothing_and_the_prompt_is_the_same(
         self, builder, home, receipts, monkeypatch
     ) -> None:
+        # The three builds compare byte for byte; the [CURRENT DATE] line reads
+        # one frozen instant, so every build carries the same minute.
+        monkeypatch.setattr(ctx, "datetime", _FrozenClock)
         _dream(home, "off")
         off = _build(builder, QUERY, True, "slack:C1:1")
         assert _stamps(receipts) == {}

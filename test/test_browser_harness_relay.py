@@ -1050,3 +1050,184 @@ def test_every_relay_start_mints_its_own_secret() -> None:
 def test_constants_pin_the_contract() -> None:
     assert relay_mod.RELAY_ID_BASE == 1_000_000_000
     assert relay_mod.LOOPBACK_HOST == "127.0.0.1"
+
+
+# ── callback tasks: held until done, logged once, cancelled by close ──
+
+
+class _Parker:
+    """A callback that parks on a future nothing else references, until cancelled."""
+
+    def __init__(self) -> None:
+        self.parked = asyncio.Event()
+        self.cancelled = False
+
+    async def __call__(self, *_args: Any) -> None:
+        self.parked.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+
+@pytest_asyncio.fixture
+async def unretrieved() -> AsyncIterator[list[dict[str, Any]]]:
+    """Every exception the loop reports through its handler ("never retrieved")."""
+    loop = asyncio.get_running_loop()
+    seen: list[dict[str, Any]] = []
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, ctx: seen.append(ctx))
+    try:
+        yield seen
+    finally:
+        loop.set_exception_handler(previous)
+
+
+async def _own_session_event(relay: CdpRelay, browser: FakeBrowser, on_event: Any) -> None:
+    sid = await relay.attach("T-user", on_event)
+    await browser.emit({"method": "Page.x", "sessionId": sid, "params": {}})
+
+
+async def _browser_pause(relay: CdpRelay, browser: FakeBrowser, on_paused: Any) -> None:
+    relay.on_browser_paused = on_paused
+    await browser.emit({"method": "Fetch.requestPaused", "params": {"requestId": "R"}})
+
+
+def _relay_failures(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r for r in caplog.records if r.name == relay_mod.__name__ and "failed" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [_own_session_event, _browser_pause], ids=["session", "paused"])
+async def test_a_callback_that_raises_is_logged_once_and_never_left_unretrieved(
+    relay: CdpRelay,
+    browser: FakeBrowser,
+    caplog: pytest.LogCaptureFixture,
+    unretrieved: list[dict[str, Any]],
+    start: Any,
+) -> None:
+    async def boom(*_args: Any) -> None:
+        raise ValueError("boom")
+
+    with caplog.at_level(logging.WARNING, logger=relay_mod.__name__):
+        await start(relay, browser, boom)
+        await _until(lambda: _relay_failures(caplog))
+    assert relay._callbacks == set()
+    failed = _relay_failures(caplog)
+    assert len(failed) == 1 and isinstance(failed[0].exc_info[1], ValueError)  # type: ignore[index]
+    gc.collect()
+    assert unretrieved == []
+
+
+@pytest.mark.asyncio
+async def test_a_callback_ending_on_a_closed_relay_logs_no_warning(
+    relay: CdpRelay, browser: FakeBrowser, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def closed(*_args: Any) -> None:
+        raise RelayClosed("relay closed")
+
+    with caplog.at_level(logging.DEBUG, logger=relay_mod.__name__):
+        await _browser_pause(relay, browser, closed)
+        await _until(lambda: any("relay closed" in r.getMessage() for r in caplog.records))
+    warned = [
+        r for r in caplog.records if r.name == relay_mod.__name__ and r.levelno >= logging.WARNING
+    ]
+    assert warned == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [_own_session_event, _browser_pause], ids=["session", "paused"])
+async def test_a_callback_still_running_survives_gc_and_close_cancels_it(
+    browser: FakeBrowser, start: Any
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    await start(relay, browser, parker)
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    gc.collect()
+    assert len(relay._callbacks) == 1, "the callback task was garbage-collected mid-run"
+    await relay.close()
+    assert parker.cancelled and relay._callbacks == set()
+    await relay.close()  # a second close is a no-op
+
+
+@pytest.mark.asyncio
+async def test_close_cancels_a_create_reply_held_for_an_adoption_still_running(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    relay.on_tab_adopted = parker
+    async with Client(relay) as client:
+        await client.send({"id": 1, "method": "Target.createTarget", "params": {}})
+        await asyncio.wait_for(parker.parked.wait(), _WAIT)
+        held = [t for t in relay._callbacks if t.get_name() == "cdp-relay-adopted-reply"]
+        adopting = list(relay._adopting.values())
+        assert len(held) == 1 and len(adopting) == 1
+        await relay.close()
+        assert parker.cancelled and relay._callbacks == set()
+        assert held[0].cancelled() and adopting[0].cancelled()
+
+
+@pytest.mark.asyncio
+async def test_emulate_waiting_on_an_adoption_the_close_cancels_raises_relay_closed(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parker = _Parker()
+    relay.on_tab_adopted = parker
+    await relay._record_agent_target("T-agent")
+    waiting = asyncio.create_task(
+        relay.emulate("T-agent", "Emulation.setEmulatedMedia", {"media": "print"})
+    )
+    await asyncio.wait_for(parker.parked.wait(), _WAIT)
+    await relay.close()
+    with pytest.raises(RelayClosed):
+        await asyncio.wait_for(waiting, _WAIT)
+
+
+@pytest.mark.asyncio
+async def test_a_callback_that_finishes_is_dropped_from_the_held_set(
+    relay: CdpRelay, browser: FakeBrowser
+) -> None:
+    heard: list[str] = []
+
+    async def on_paused(msg: dict[str, Any]) -> None:
+        heard.append(str((msg.get("params") or {}).get("requestId")))
+
+    await _browser_pause(relay, browser, on_paused)
+    await _until(lambda: heard == ["R"] and not relay._callbacks)
+
+
+@pytest.mark.asyncio
+async def test_a_close_cut_while_a_callback_unwinds_still_releases_the_connection(
+    browser: FakeBrowser,
+) -> None:
+    relay = CdpRelay()
+    await relay.start(browser.ws_url)
+    parked, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_to_unwind(_msg: dict[str, Any]) -> None:
+        parked.set()
+        try:
+            await asyncio.get_running_loop().create_future()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    await _browser_pause(relay, browser, slow_to_unwind)
+    await asyncio.wait_for(parked.wait(), _WAIT)
+    closing = asyncio.create_task(relay.close())
+    await until_parked(release)  # close cancelled the callback and waits on it
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert relay._up is None and relay._runner is None
+    release.set()
+    await _until(lambda: not relay._callbacks)

@@ -9,6 +9,8 @@
     "credits": "credits",
     "discord_community": "Discord community",
     "dismiss": "Dismiss",
+    "do_not_disturb_unknown": "Do not disturb: couldn't read",
+    "do_not_disturb_until": "Do not disturb until {{time}}",
     "dsk": "DSK",
     "k_search_for_anything": "{{shortcut}} — Search for anything…",
     "kiro_credit_usage_checking": "Kiro account & credits — checking…",
@@ -58,7 +60,9 @@
     "v": "v",
     "what_s_new": "What's new",
     "you_re_on_the_latest_version": "You're on the latest version",
-    "terminal_owner_only": "Only the Crew's owner can use the Terminal."
+    "terminal_owner_only": "Only the Crew's owner can use the Terminal.",
+    "do_not_disturb_manual": "Do not disturb is on until you turn it off",
+    "do_not_disturb_until_off_short": "Until off"
   },
   "appSdk": {
     "chatSession": {
@@ -2344,7 +2348,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Choose a mode, a color theme and translucent panels — you can change it anytime.",
       "color_theme": "Color theme",
       "continue": "Continue",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Couldn't save your answers — press Next to retry, or Skip again to\n            continue without saving.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Couldn't save your answers — press Continue to retry, or Skip all to continue without saving.",
       "customize_kirocrew": "Customize {{productName}}",
       "describe_your_role": "Describe your role",
       "e_g_solutions_architect_sre_founder": "e.g. solutions architect, SRE, founder",
@@ -3647,10 +3651,20 @@
       "border_none": "None",
       "border_solid": "Solid",
       "colour": "Colour",
+      "conflict_copied": "Copied",
+      "conflict_copy_failed": "Couldn't copy. Try again",
+      "conflict_copy_mine": "Copy my edited notes",
       "conflict_keep_mine": "Keep my version",
+      "conflict_masked_message": "Your latest changes are not saved. This canvas changed on another device or tab and holds a hidden credential, so keeping your version isn't possible here. Copy your edited notes first, then reload the canvas.",
       "conflict_message": "Your latest changes are not saved. Reload to see the other version, or keep yours and save it over the other one.",
       "conflict_reload": "Reload the canvas",
       "conflict_title": "This canvas changed somewhere else",
+      "masked_copied_message": "Your last change copies or moves a hidden credential to another note, which isn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_restored_message": "Your last change brings back a note whose hidden credential was already deleted, so it wasn't saved. Redo the deletion (Ctrl+Shift+Z or ⇧⌘Z) to keep editing, or reload the canvas.",
+      "masked_edited_message": "A note with several hidden credentials can only be edited before the first one or after the last one, so your last change wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_refused_message": "Your last change touches a hidden credential in a way that can't be saved, so it wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_saved_note": "[REDACTED: credential] stands for a saved key. Edit the words around it and the key stays. Delete it to delete the key.",
+      "masked_stale_message": "Another device or tab changed this canvas, and it holds a hidden credential, so your version can't be saved over it. Copy your edited notes first, then reload the canvas to keep working.",
       "custom_colour": "Custom colour",
       "default_colour": "Default colour",
       "delete": "Delete",
@@ -3716,7 +3730,6 @@
       "past_version": "Past version: read only",
       "linked_file": "Linked file: read only",
       "load_failed": "The canvas couldn't load",
-      "hidden_text": "Hidden text: read only",
       "zoom_menu": "Zoom options",
       "reset_zoom": "Reset zoom to 100%",
       "saturation_brightness": "Saturation and brightness",
@@ -3781,8 +3794,7 @@
   },
   "connectedComputers": {
     "preview": {
-      "description": "Chats on this server can work in a folder on your own computer.",
-      "hint": "Your computer connects to this server and shares only the folder you approve. Turning this off stops sharing and never deletes files. Remote Crew is the reverse: it lets you use this server from another device.",
+      "hint": "Chats on this server can work in a folder you approve on your own computer. Turning this off stops sharing and never removes files.",
       "label": "Connected computers",
       "shared_crew_off": "Off on a shared Crew"
     }
@@ -5713,8 +5725,7 @@
     "developer": {
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
-        "orchestrator_memory_description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-        "orchestrator_memory_hint": "Uses Kiro Memory alongside {{productName}}’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. {{productName}}’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
+        "orchestrator_memory_hint": "Personal chats can read memories saved by other Kiro clients, read-only. Off, Kiro Agent chats here read none of them, and {{productName}}'s own memory stays the same. Applies from the next new chat.",
         "orchestrator_memory_preview": "Preview",
         "orchestrator_memory_save_failed": "Could not save the Kiro Memory setting. Try again.",
         "approval_agent_spec": "Asks before each tool, because {{productName}} tells it to.",
@@ -5758,12 +5769,10 @@
         "claude_code_description": "Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.",
         "kiro_account_not_signed_in": "Not signed in",
         "kiro_account_signed_in_as": "Signed in as {{name}}",
-        "kiro_row_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so there is nothing to switch here. Kiro Agent runs through kiro-cli when Engine in the Kiro Agent row is set to Kiro CLI.",
-        "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use Kiro Agent. Save Kiro Agent here to match?",
+        "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use it. Save Kiro Agent to match.",
         "kiro_runs_on_kas_save": "Save Kiro Agent as my setting",
         "kiro_runs_on_kas_saved": "Saved: Kiro Agent.",
         "kiro_runs_on_kas_states": "Your setting: {{saved}} · New sessions use: {{running}}",
-        "kiro_runs_on_kas_your_setting": "Your setting",
         "loading_configuration": "Loading configuration…",
         "mcp_concern_auto_approve": "The auto-approve rules your agent config file sets — {{name}} does not apply them",
         "mcp_concern_denied_tools": "The tools you turned off — they stay available here",
@@ -5810,7 +5819,7 @@
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "Overlays the chat with live scroll and anchor diagnostics",
         "scroll_inspector": "Scroll inspector",
         "slow_frame_log": "Slow frame log",
-        "slow_frame_log_desc": "Keeps this tab's slowest frames and interactions, with the script behind each one. It stays in this tab and nothing is sent. Turning it off clears it.",
+        "slow_frame_log_desc": "Records this tab's slowest frames and the script behind each. Nothing is sent, and turning it off clears it.",
         "slow_frame_log_empty": "Nothing slow recorded yet.",
         "slow_frame_log_interactions": "Slow interactions",
         "slow_frame_log_frames": "Long frames",
@@ -5821,7 +5830,7 @@
       },
       "deepseekKey": {
         "title": "Provider key",
-        "intro": "Paste the API key DeepSeek Harness uses for DeepSeek's hosted models. It goes to Settings > Secrets, and the config keeps only a reference to it. A model served on this machine needs no key.",
+        "intro": "Paste the API key for DeepSeek's hosted models. It is stored in Settings > Secrets. A model on this machine needs no key.",
         "desc_api_key": "Your DeepSeek API key, from the DeepSeek platform.",
         "value_missing": "The key this names is no longer in Secrets, so new DeepSeek Harness sessions are refused. Save a new key, or remove it.",
         "read_failed": "Could not read your DeepSeek Harness settings. Reload the page to try again."
@@ -5846,7 +5855,7 @@
         "desc_ollama_host": "The Ollama address, for example http://localhost:11434.",
         "desc_openai_api_key": "Your OpenAI API key.",
         "field_label_optional": "{{name}} (optional)",
-        "intro": "Pick the provider Strands talks to and paste what it needs. Keys and other values go to Settings > Secrets, and the config keeps only a reference to them.",
+        "intro": "Pick the provider and paste what it needs. Keys are stored in Settings > Secrets.",
         "model_desc_default": "Leave it empty to use the default model.",
         "model_desc_required": "The model id your provider lists. This provider needs one.",
         "model_label": "Model",
@@ -7053,13 +7062,13 @@
       },
       "memoryGraphTab": {
         "loading_graph_data": "Loading graph data…",
+        "counting_selection": "Counting selection…",
         "memory_graph": "Memory Graph",
         "no_memory_data_to_visualize_add_preferences_proj": "No memory data to visualize. Add preferences, projects, or lessons first.",
         "refresh": "Refresh",
         "search_memory_nodes": "Search memory nodes",
         "search_nodes": "Search nodes…",
         "load_failed": "Could not load the memory graph",
-        "load_failed_unknown": "The read failed without a reason.",
         "retry": "Retry"
       },
       "memoryTab": {
@@ -7918,10 +7927,8 @@
         "autonomous_agent_management_runs_locally_open_so": "Autonomous agent management · runs locally · open source",
         "browse_this_branch_on_github": "Browse this branch on GitHub",
         "check_for_updates": "Check for updates",
+        "last_checked_ago": "Last checked {{ago}}",
         "checking_for_updates": "Checking for updates...",
-        "checks_for_updates_automatically_you_can_also_ch": "checks for updates automatically. You can also check now.",
-        "checks_for_updates_with_timing": "{{name}} checks for updates automatically. {{timing}} You can also check now.",
-        "last_checked_ago_next_check_in": "Last checked {{ago}}, next automatic check {{next}}.",
         "close": "Close",
         "couldn_t_check_for_updates_reason": "Couldn't check for updates: {{reason}}",
         "couldn_t_check_for_updates_2": "Couldn't check for updates.",
@@ -8350,7 +8357,7 @@
         "gateway": "Gateway",
         "how_to_set_up_an_ssh_tunnel": "How to set up an SSH tunnel",
         "run_a_local_gateway": "Run a local gateway",
-        "turn_it_off_only_when_a_gateway_already_answers": "Start a gateway on this machine. Leave it on unless this app's port already reaches a crew on another machine, or the app cannot connect the next time it opens, which is when this takes effect. That needs the crew saved for this port with “Set Remote Host…” in the Connection menu, plus a tunnel: tick “Keep an SSH tunnel to this crew open” there (macOS and Linux) or keep your own SSH tunnel running. Settings → Remote Crew connections stop when this is off, so they do not count.",
+        "turn_it_off_only_when_a_gateway_already_answers": "Starts a gateway on this machine when the app opens. Before you turn it off, save the crew with “Set Remote Host…” in the Connection menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own SSH tunnel. Settings → Remote Crew connections stop when this is off, so they don't count.",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect."
       },
       "displayPanel": {
@@ -8534,6 +8541,13 @@
         "channel_member": "Bot messages",
         "channel_apps": "App updates",
         "channel_turn": "Chat errors",
+        "dnd_load_failed": "Couldn't read Do not disturb, so its current state is unknown.",
+        "dnd_on_until": "On until {{time}}",
+        "dnd_save_failed": "Couldn't change Do not disturb. Try again.",
+        "dnd_state_unknown": "Unknown",
+        "do_not_disturb": "Do not disturb",
+        "do_not_disturb_description": "Holds badges, banners, sounds, push and chat app messages on every device, for everyone on this install. Held notifications wait in the bell, under Show muted.",
+        "do_not_disturb_exceptions": "Critical notifications, approvals, and a chat that asks you something or fails still come through.",
         "mute_for_1h": "For 1 hour",
         "mute_for_2h": "For 2 hours",
         "mute_notification_sources_or_override_their_prio": "Mute notification sources or override their priority. Muted notifications stay in history but never badge, sound, or banner.",
@@ -8572,7 +8586,9 @@
         "push_error_unsubscribe": "Couldn't turn off notifications for this device. Try again, or reload the page.",
         "priority_critical": "Critical",
         "priority_default": "Default",
-        "priority_passive": "Passive"
+        "priority_passive": "Passive",
+        "dnd_until_off": "Until I turn it off",
+        "dnd_on_manual": "On until you turn it off"
       },
       "postureDisclosure": {
         "unavailable": "unavailable",
@@ -8601,7 +8617,6 @@
       },
       "releases": {
         "badge_unreleased": "Unreleased",
-        "detail_no_date": "Date unknown",
         "detail_on_prerelease": "You are on the prerelease {{version}}",
         "empty_in_progress": "Release notes for this version have not been written yet.",
         "empty_released": "This version shipped without release notes.",
@@ -9732,8 +9747,7 @@
   "settings": {
     "tabs": {
       "webhooks": {
-        "label": "Webhooks",
-        "description": "Let an outside system start one agent turn"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
@@ -9870,7 +9884,6 @@
     "send_race_send_now": "Send after {{name}}'s message",
     "sent_by_an_app": "Sent by an app",
     "session_state_failed": "Could not load this session's sharing details.",
-    "settings_tab_description": "Who uses this Crew",
     "settings_tab_label": "People",
     "setup_guide_link": "Read the {{name}} guide",
     "setup_kiro_login": "Kiro Login",
@@ -10022,10 +10035,8 @@
     "adv_load_failed": "Could not load these settings.",
     "adv_save_failed": "Could not save. Try again.",
     "preview_title": "Shared Crew",
-    "preview_desc": "People tab, invites and shared sessions",
     "preview_env_on": "On via environment",
     "preview_restart_notice": "Restart the gateway to apply",
-    "preview_restart_hint": "Takes effect after a restart",
     "preview_restart": "Restart gateway",
     "preview_restarting": "Restarting…",
     "preview_load_failed": "Could not read the Shared Crew setting.",
@@ -10060,7 +10071,8 @@
     "source_make_invite_link": "Make invite link",
     "setup_source": "Set up {{name}}",
     "people_list_note": "The same person can appear once for each source they came in through.",
-    "invite_revoke_invite": "Revoke invite"
+    "invite_revoke_invite": "Revoke invite",
+    "preview_hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart."
   },
   "shell": {
     "nav": {

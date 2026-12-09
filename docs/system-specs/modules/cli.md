@@ -4409,11 +4409,12 @@ git config that names a command git would run, each with the checkout untouched
 - Topbar shows a `📦 v<version>` badge (the live `__version__`) — click to check and view changelog
 - If newer version found: badge turns into "📦 Update Available"
 - Clicking opens a dismissible changelog modal with rendered markdown and the
-  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). When a policy
-  command owns updates (`update_managed_by == "command"`, which the gateway
-  publishes on every provider check, "already latest" included), the modal shows
-  the policy note above the rows. The gateway switch reads the saved value each
-  time the modal opens.
+  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). The modal draws
+  only those switches, with no policy note: when a policy command owns updates
+  (`update_managed_by == "command"`, which the gateway publishes on every
+  provider check, "already latest" included), Settings → About explains the
+  update policy, where the update itself is offered. The gateway switch reads
+  the saved value each time the modal opens.
 - "Update Now" button: `POST /api/update` arms the update, which the next start
   applies before it serves anything. A 409 renders inline in the modal through
   `ErrorNotice`; on a voluntary update the notice offers "Ask the agent" (the

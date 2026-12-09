@@ -1,6 +1,16 @@
 import { Fragment, type ReactNode } from 'react'
 
-import { FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
+import {
+  CONFIG_UNREADABLE_URL,
+  configUnreadableAnswersMessage,
+  configUnreadableMessage,
+  configUnreadableOutsideAppMessage,
+  configUnreadableSetupMessage,
+  FILE_PENDING_REVIEW_URL,
+  filePendingReviewMessage,
+  filePendingReviewOutsideAppMessage,
+} from '../api/apiError'
+import { useInAppLinks, useOutsideAppExit } from './InAppLinks'
 import { addressNamedByMessage } from '../api/edgeAuthChallenge'
 import { i18nT } from '../i18n/t'
 
@@ -25,15 +35,51 @@ export function withOriginLink(message: string): ReactNode {
   // message `friendlyErrText` produced for that code, so no server text can
   // become this link; the target is a fixed in-app route.
   if (message === filePendingReviewMessage()) {
-    return (
-      <>
-        {message}{' '}
-        <a href={FILE_PENDING_REVIEW_URL} className="underline hover:no-underline">
-          {i18nT('components.errorNotice.review_pending_change')}
-        </a>
-      </>
-    )
+    return <RecoveryNotice kind="pending" message={message} />
   }
+  // Same rule for a save refused because config.json does not parse: the link
+  // opens the bell note that names the line to fix. Customize step 2 shows its
+  // own wording of that refusal, linked the same way.
+  if (
+    message === configUnreadableMessage()
+    || message === configUnreadableAnswersMessage()
+    || message === configUnreadableSetupMessage()
+  ) {
+    return <RecoveryNotice kind="config" message={message} />
+  }
+  return originLinked(message)
+}
+
+/**
+ * An in-app recovery link and the sentence it follows. The link is offered only
+ * inside the app (`useInAppLinks`): on a screen drawn before it, the new tab
+ * opens that same screen again, so a config.json refusal there gets the plain
+ * "fix the file, then try again" line and a pending change its sentence alone.
+ */
+function RecoveryNotice({ kind, message }: { kind: 'pending' | 'config'; message: string }) {
+  const inApp = useInAppLinks()
+  const exit = useOutsideAppExit()
+  if (!inApp) {
+    return <>{kind === 'config' ? configUnreadableOutsideAppMessage() : filePendingReviewOutsideAppMessage(exit)}</>
+  }
+  return (
+    <>
+      {message}{' '}
+      {/* A new tab: the page that failed may hold answers only in memory (the
+          Customize window does), and leaving it in place would drop them. */}
+      <a
+        href={kind === 'config' ? CONFIG_UNREADABLE_URL : FILE_PENDING_REVIEW_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline hover:no-underline"
+      >
+        {i18nT(kind === 'config' ? 'components.errorNotice.open_config_note' : 'components.errorNotice.review_pending_change')}
+      </a>
+    </>
+  )
+}
+
+function originLinked(message: string): ReactNode {
   const origin = addressNamedByMessage(message)
   if (origin === null) return message
 

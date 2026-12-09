@@ -1,7 +1,6 @@
 {
   "commandCenter": {
     "automatic_cards": "为所有会话自动生成卡片",
-    "card_limits": "默认关闭。后台模型一次处理一个调用。每个会话每 {{minutes}} 分钟最多尝试一次，所有会话合计每小时最多尝试 {{hourly}} 次，包含失败的尝试。实时状态和决策不调用模型。",
     "card_disabled": "自动内容已关闭。实时状态和原生决策控件仍可使用。",
     "card_settings_error": "无法读取或保存卡片设置，请重试。",
     "card_content_published": "内容发布于 {{time}}",
@@ -17,7 +16,6 @@
     "purpose_missing": "代理没有提供此请求的原因。",
     "reject_help": "拒绝本次会拒绝此请求，权限模式保持不变。",
     "shared_request_help": "在此回应即可解决此请求。其他视图会在刷新后显示结果。",
-    "card_benefit": "汇总每个会话的近期工作和后续步骤，显示在“全部仪表板”页面上（在会话列表的 ⋮ 菜单中打开）。每张卡片都由一次模型调用生成，因此会消耗模型额度。",
     "from_session": "来自会话：{{name}}",
     "session_label": "会话 {{number}}",
     "worker_label": "工作任务 {{number}}",
@@ -132,7 +130,8 @@
     "worker_reopen_failed": "无法重新打开该会话。请重试。",
     "crew_approval_waiting": "等待工具决定的团队成员：{{count}}",
     "crew_approval_on_card": "请在 {{name}} 的审批卡片上决定。",
-    "open_approval_card": "打开审批卡片"
+    "open_approval_card": "打开审批卡片",
+    "card_hint": "为“全部仪表板”页面写下每个会话的近期工作和后续步骤。每个会话每 {{minutes}} 分钟最多尝试一次，所有会话合计每小时最多 {{hourly}} 次。"
   },
   "terminalTab": {
     "rename": "重命名",
@@ -182,6 +181,12 @@
       "subagents_still_running_or_queued": "仍在运行或排队：{{list}}。",
       "subagents_could_not_be_checked": "部分子代理无法检查。",
       "file_pending_review": "此设置文件在 {{productName}} 之外被修改，所以这次没有保存。先在“设置 → 安全”中查看这项更改（应用或放弃），然后再试一次。",
+      "config_unreadable": "无法读取 config.json，所以什么都没有保存。",
+      "config_unreadable_answers": "无法读取 config.json，所以你的回答没有保存。按“继续”重试，或点击“全部跳过”以不保存继续。",
+      "config_unreadable_setup": "无法读取 config.json，所以设置没能标记为完成。",
+      "config_unreadable_outside_app": "无法读取 config.json，所以没有保存任何内容。修好文件后再试一次。",
+      "file_pending_review_outside_app": "此设置文件在 {{productName}} 之外被修改，所以没有保存任何内容。",
+      "file_pending_review_outside_app_exit": "此设置文件在 {{productName}} 之外被修改，所以没有保存任何内容。点击“{{control}}”，在“设置 → 安全”中查看这项更改，然后再试一次。",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "在终端中运行 kirocrew token，然后将登录 URL 粘贴到下方并按 Enter。",
       "session_expired": "会话已过期。",
@@ -229,6 +234,8 @@
     "discord_community": "Discord 社区",
     "disk_unavailable": "磁盘：不可用",
     "dismiss": "忽略",
+    "do_not_disturb_unknown": "勿扰：读取失败",
+    "do_not_disturb_until": "勿扰至 {{time}}",
     "dsk": "DSK",
     "expand_sidebar": "展开侧边栏",
     "gateway_connected": "网关已连接",
@@ -347,7 +354,9 @@
     "relay_remote_control_off": "此 Crew 的远程访问已关闭",
     "relay_remote_control_off_detail": "Crew 的所有者关闭了远程访问。只有所有者能在 Crew 所在的电脑上重新开启。",
     "relay_remote_control_off_waits": "重新开启后，此页面会自动重新连接。",
-    "terminal_owner_only": "只有 Crew 所有者可以使用终端。"
+    "terminal_owner_only": "只有 Crew 所有者可以使用终端。",
+    "do_not_disturb_manual": "勿扰模式已开启，直到你关闭",
+    "do_not_disturb_until_off_short": "直到关闭"
   },
   "appSdk": {
     "chatSession": {
@@ -2266,7 +2275,6 @@
       "choose_sources": "选择来源",
       "continue": "继续",
       "could_not_save_onboarding_state": "无法保存引导状态。",
-      "config_unreadable_onboarding_state": "{{productName}} 无法读取其 config.json（默认位于 ~/.kiro/crew），因此无法将设置标记为完成。已导入的内容不受影响。请先暂时关闭设置，然后让智能体修复该文件。",
       "close_setup_for_now": "暂时关闭设置",
       "close_setup_for_now_hint": "已导入的内容会保留。下次会再次打开设置。",
       "credentials_remain_with_their_source_rules_hooks": "凭证保留在原处。对话历史、钩子、agent 定义以及来源的人格身份不会被导入。你自己编写的规则和指令会作为高优先级记忆导入。",
@@ -3073,6 +3081,8 @@
       "harness_mark": "运行于 {{harness}}",
       "model_switch_applies_next_turn": "你下一条消息会用你选的模型。这条回复会用开始时的模型完成。",
       "terminal_attachments": "运行终端命令前，请移除附件。",
+      "paste_files_refused_on_crew": "此窗口无法附加文件。要分享该文件，请将其粘贴到该团队自己的控制台中。",
+      "paste_files_refused": "此聊天无法附加文件，因此未添加粘贴的文件。",
       "terminal_folder_attachments": "运行前先移除文件夹附件。移除文件夹也会移除命令中对应的 {{folderRef}} 引用。",
       "terminal_default_directory": "终端启动目录",
       "terminal_empty": "请在 ! 后输入命令。运行前你会先确认它。",
@@ -3458,7 +3468,8 @@
     },
     "errorNotice": {
       "dismiss": "忽略",
-      "review_pending_change": "查看更改"
+      "review_pending_change": "查看更改",
+      "open_config_note": "在“通知”中打开这条提示"
     },
     "excalidrawBlock": {
       "render_failed": "无法渲染此图 — 显示源码"
@@ -4893,7 +4904,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "选择模式、配色主题和半透明面板 — 可随时更改。",
       "color_theme": "配色主题",
       "continue": "继续",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "无法保存你的回答 — 按“下一步”重试，或再次点击“跳过”以不保存继续。",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "无法保存你的回答 — 按“继续”重试，或点击“全部跳过”以不保存继续。",
       "customize_kirocrew": "自定义 {{productName}}",
       "customize_step": "自定义 · 第 {{n}} 步，共 {{total}} 步",
       "describe_your_role": "描述你的角色",
@@ -8055,10 +8066,20 @@
       "border_none": "无",
       "border_solid": "实线",
       "colour": "颜色",
+      "conflict_copied": "已复制",
+      "conflict_copy_failed": "复制失败。请重试",
+      "conflict_copy_mine": "复制我编辑过的便签",
       "conflict_keep_mine": "保留我的版本",
+      "conflict_masked_message": "最近的更改尚未保存。这块画布已在另一台设备或标签页中更改，并含有隐藏凭据，因此无法在此保留你这个版本。请先复制编辑过的便签，再重新加载画布。",
       "conflict_message": "最新更改尚未保存。重新加载以查看另一个版本，或保留你的版本并覆盖保存。",
       "conflict_reload": "重新加载画布",
       "conflict_title": "此画布已在别处更改",
+      "masked_copied_message": "你最近一次更改把隐藏凭据复制或移动到另一条便签，这不会被保存。撤销它（Ctrl+Z 或 ⌘Z）以继续编辑，或重新加载画布。",
+      "masked_restored_message": "你最近一次更改恢复了一条隐藏凭据已被删除的便签，因此未保存。重做删除（Ctrl+Shift+Z 或 ⇧⌘Z）以继续编辑，或重新加载画布。",
+      "masked_edited_message": "含有多个隐藏凭据的便签只能编辑第一个之前或最后一个之后，因此你最近一次更改未保存。撤销它（Ctrl+Z 或 ⌘Z）以继续编辑，或重新加载画布。",
+      "masked_refused_message": "你最近一次更改以无法保存的方式改动了隐藏凭据，因此未保存。撤销它（Ctrl+Z 或 ⌘Z）以继续编辑，或重新加载画布。",
+      "masked_saved_note": "[REDACTED: credential] 代表一个已保存的密钥。编辑它周围的文字，密钥会保留。删除它，密钥也会被删除。",
+      "masked_stale_message": "另一台设备或标签页更改了这块画布，其中含有隐藏凭据，因此无法用你的版本覆盖保存。请先复制你编辑过的便签，再重新加载画布继续。",
       "custom_colour": "自定义颜色",
       "default_colour": "默认颜色",
       "delete": "删除",
@@ -8107,7 +8128,6 @@
       "past_version": "历史版本：只读",
       "linked_file": "关联文件：只读",
       "load_failed": "无法加载画布",
-      "hidden_text": "隐藏的文本：只读",
       "zoom_menu": "缩放选项",
       "reset_zoom": "将缩放重置为 100%",
       "saturation_brightness": "饱和度和亮度",
@@ -9452,6 +9472,7 @@
         "err_full": "Crew 能保存的文件夹选择已达上限，这次的选择没有保存。请从 project_hooks_consent.json 中删除旧条目后重试。",
         "err_write": "Crew 无法保存你对这个文件夹的选择。请查看网关日志后重试。",
         "err_folder": "Crew 找不到这个文件夹，你的选择没有保存。请刷新页面后重试。",
+        "err_changed": "显示这份列表后，这个文件夹的钩子已更改，因此没有开启。发送一条消息即可查看新列表。",
         "err_other": "Crew 没有保存你的选择。请刷新页面后重试。",
         "read_failed": "Crew 没能确认项目钩子是否已开启。请重新加载页面，查看当前状态。",
         "details": "详情",
@@ -10921,6 +10942,7 @@
         "feed_lost": "与 {{name}} 的实时更新已断开。",
         "feed_lost_hint": "更新已停止。重试以同步最新内容。",
         "file_on_crew": "{{name}} 上的代理发送了 {{file}}。文件保留在 {{name}} 上。",
+        "drop_files_refused": "此窗口无法附加文件。要分享该文件，请将其拖放到该团队自己的控制台中。",
         "approval_hint": "批准只运行这一条命令。拒绝会跳过它；代理会在没有它的情况下继续。",
         "override_hint": "一条安全规则拦截了这条命令。可以在这里拒绝，或在 {{name}} 自己的控制台中允许它。",
         "retry": "重试",
@@ -11980,6 +12002,8 @@
       "mint_failure_grant_unproven": "无法确认已保存的登录。请重新连接。",
       "mint_failure_process_gone": "授权进程在批准完成前停止。请重试连接。",
       "mint_failure_kiro_cli_missing": "连接需要在此计算机上安装并登录 kiro-cli。请安装 kiro-cli，运行 kiro-cli login，然后重试连接。",
+      "mint_failure_no_sign_in_request": "{{provider}} 没有要求登录，所以没有连接任何内容。在这里再次连接也不会有变化。",
+      "mint_failure_no_sign_in_request_kas": "{{provider}} 没有要求登录，所以没有连接任何内容。开启“由 {{productName}} 登录 MCP”即可连接。",
       "mint_failure_server_absent": "MCP 服务器条目在授权开始前消失。请重试连接。",
       "mint_failure_sign_in_rejected": "提供方未接受此次登录。请重新连接。",
       "mint_failure_sign_in_timed_out": "登录已超时。请重新连接。",
@@ -12484,8 +12508,7 @@
     "developer": {
       "agentBackendTab": {
         "orchestrator_memory_label": "Kiro Memory",
-        "orchestrator_memory_description": "在个人聊天中使用 Kiro 已有的记忆。更改在智能体会话启动时生效；请开始新聊天以使用更新后的设置。",
-        "orchestrator_memory_hint": "将 Kiro Memory 与 {{productName}} 现有的记忆一起使用，以访问其他 Kiro 客户端保存的记忆。这些记忆在这里为只读。{{productName}} 的学习行为和每个 Bot 各自独立的记忆保持不变。关闭时，无论其他 Kiro 客户端如何设置记忆，这里的 Kiro Agent 聊天都不会使用 Kiro 记忆。",
+        "orchestrator_memory_hint": "个人对话可以只读地读取其他 Kiro 客户端保存的记忆。关闭时，这里的 Kiro Agent 对话不读取这些记忆，{{productName}} 自己的记忆保持不变。从下一个新对话开始生效。",
         "orchestrator_memory_preview": "预览",
         "orchestrator_memory_save_failed": "无法保存 Kiro Memory 设置，请重试。",
         "approval_agent_spec": "每次用工具前都会先问，因为 {{productName}} 就是这么定的。",
@@ -12530,12 +12553,10 @@
         "claude_code_description": "Claude Code 在这台电脑上运行。它使用你的 Claude 登录，而不是 Kiro 账户。",
         "kiro_account_not_signed_in": "未登录",
         "kiro_account_signed_in_as": "已登录为 {{name}}",
-        "kiro_row_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，所以这里没有需要切换的。当 Kiro Agent 一行里的引擎设为 Kiro CLI 时，Kiro Agent 通过 kiro-cli 运行。",
-        "kiro_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，所以新会话已经在用 Kiro Agent。要在这里保存 Kiro Agent 以保持一致吗？",
+        "kiro_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，新会话已在使用它。保存 Kiro Agent 让设置保持一致。",
         "kiro_runs_on_kas_save": "将 Kiro Agent 保存为我的设置",
         "kiro_runs_on_kas_saved": "已保存：Kiro Agent。",
         "kiro_runs_on_kas_states": "你的设置：{{saved}} · 新会话使用：{{running}}",
-        "kiro_runs_on_kas_your_setting": "你的设置",
         "loading_configuration": "正在加载配置…",
         "mcp_concern_auto_approve": "代理配置文件设定的自动批准规则 — {{name}} 不会套用它们",
         "mcp_concern_denied_tools": "你关掉的工具——在这里仍然可用",
@@ -12590,7 +12611,7 @@
         "overlays_the_chat_with_live_scroll_and_anchor_dia": "在聊天上叠加实时滚动与锚点诊断信息",
         "scroll_inspector": "滚动检查器",
         "slow_frame_log": "慢帧记录",
-        "slow_frame_log_desc": "记下此标签页里最慢的帧和交互，以及各自背后的脚本。只留在此标签页里，不会发送任何数据。关闭后记录会清空。",
+        "slow_frame_log_desc": "记录此标签页最慢的帧及其背后的脚本。不会发送任何内容，关闭后即清除。",
         "slow_frame_log_empty": "还没有记录到慢的帧或交互。",
         "slow_frame_log_interactions": "慢交互",
         "slow_frame_log_frames": "长帧",
@@ -12601,15 +12622,14 @@
       },
       "deepseekKey": {
         "title": "提供方密钥",
-        "intro": "粘贴 DeepSeek Harness 访问 DeepSeek 托管模型所用的 API 密钥。密钥保存到“设置 > 密钥”，配置中只保留对它的引用。在本机运行的模型不需要密钥。",
+        "intro": "粘贴 DeepSeek 托管模型的 API 密钥。它保存在“设置 > 密钥”中。本机运行的模型无需密钥。",
         "desc_api_key": "你的 DeepSeek API 密钥，可在 DeepSeek 平台获取。",
         "value_missing": "此处引用的密钥已不在“密钥”中，因此新的 DeepSeek Harness 会话会被拒绝。请保存新密钥，或将其移除。",
         "read_failed": "无法读取你的 DeepSeek Harness 设置。请重新加载页面后重试。"
       },
       "featurePreviewsTab": {
         "chat_on_a_crew": "在团队上聊天",
-        "chat_on_a_crew_desc": "在新建菜单里加入“New chat on crew”，用它创建的会话运行在远程 Crew 上，也就是你在“设置 > 远程 Crew”里连接的另一台机器；并在会话列表中把每个已连接 Crew 的会话显示为单独的分组。尚未完善。",
-        "chat_on_a_crew_desc_summary": "在已连接的远程团队上开启对话。",
+        "chat_on_a_crew_desc": "在新建菜单中添加“New chat on crew”。它会在你于 设置 → 远程 Crew 中连接的另一台机器上开始对话。每个 Crew 的会话在会话列表中各有一组。",
         "inbound_webhook_tokens_registered_contexts_and_r": "入站 Webhook 令牌、已注册的上下文和运行历史。API 可用，但页面尚未完成。",
         "open_webhooks": "打开 Webhook",
         "webhooks": "Webhook",
@@ -12781,74 +12801,54 @@
         "decisions_runtime_error": "无法启动模型。",
         "decisions_runtime_retry": "重试",
         "folder_conductor": "文件夹调度者",
-        "folder_conductor_desc": "把开启本文件夹其他对话的那个对话提到该文件夹最上面：左边一道强调色竖线，智能体名字旁边一个小小的 conductor 标签。这会改变会话列表的排序，所以开启之前列表保持原样。文件夹菜单里的对话入口一直都在。",
-        "folder_conductor_desc_summary": "把开启文件夹内对话的那个对话移到最上面。",
+        "folder_conductor_desc": "把启动文件夹内其他聊天的那个聊天移到该文件夹顶部，并加上 conductor 标签。",
         "dashboard_stale_fields": "标出过期的 Dashboard 字段",
-        "dashboard_stale_fields_desc": "Bot 在 Dashboard 页面上写入的字段超过一天（或该字段设定的时限）没有更新时，页面会标出它多久没更新，并在 Bot 下一轮对话和定时签到里提醒它重写。",
-        "dashboard_stale_fields_desc_summary": "标出 Bot 写的、已过期的 Dashboard 字段。",
+        "dashboard_stale_fields_desc": "标记机器人一天内（或在字段自身期限内）未更新的字段，并提醒机器人重新写入。",
         "session_harness": "为工作对话选择代理运行框架",
-        "session_harness_desc": "主对话可以把每个工作对话放在另一个代理运行框架上，比如 Claude 或 Codex，而不是“设置 > 代理运行框架”里选的那个。Bot 自己的代理运行框架设置照常有效。",
-        "session_harness_desc_summary": "让主对话把它的工作对话放在另一个代理运行框架上，比如 Claude 或 Codex。",
+        "session_harness_desc": "主聊天可以让每个执行者聊天在另一个代理运行框架上运行，例如 Claude 或 Codex。",
         "dashboard_stale_wake": "叫醒 Bot 更新过期字段",
-        "dashboard_stale_wake_desc": "Bot 在 Dashboard 页面上写的字段过期时，即使没开任何定时检查，{{productName}} 也会在这个 Bot 的聊天里发起一轮简短对话，请它重新写这些字段。每个 Bot 每 30 分钟最多一轮，每轮都会消耗额度。",
-        "dashboard_stale_wake_desc_summary": "请 Bot 更新它的过期字段。",
+        "dashboard_stale_wake_desc": "在机器人对话中开始一个简短轮次，更新已过期的字段，即使签到已关闭。每个轮次都消耗额度。每个机器人每 30 分钟最多一次。",
         "bridge_approvals": "把待处理的审批发到聊天应用",
-        "bridge_approvals_desc": "工具审批打开或代理向你提问时，{{productName}} 会把一条相关提示发到通知桥接所投递的聊天应用。仪表板的铃铛不会为此响起。在 Slack 中，用提示里的按钮回答。在 Telegram、Discord 或 Webex 中，回复该提示：批准或拒绝审批，或发送提示中所列答案的编号。其他情况请在仪表板中处理。",
-        "bridge_approvals_desc_summary": "工具需要审批时，通知已连接的聊天应用。",
+        "bridge_approvals_desc": "当工具需要批准或代理提出问题时，向通知桥接的聊天应用发送一条提醒。仪表板铃铛不会为此响起。在 Slack 中，用提醒上的按钮回答。在 Telegram、Discord 或 Webex 中，回复 approve、deny 或答案编号。其他内容请在仪表板中回答。",
         "chat_runtime_sharing": "ACP 运行时共享",
-        "chat_runtime_sharing_desc": "下方开关已打开的聊天共用一个后台程序，同时回复，一个聊天回复得久，其他聊天也不用等。共用的程序停止时，里面的所有聊天都会重启。聊天之间永远看不到彼此的消息。默认一个程序最多运行 10 个聊天。Kiro CLI 聊天、引擎较旧的 KAS 聊天，以及开关关闭的聊天，仍然各用一个程序。只对更改之后开始的聊天生效。关闭后，每个新聊天各开一个程序，会占用更多内存。",
+        "chat_runtime_sharing_desc": "在下方开启的运行框架上，新对话共用一个后台程序以节省内存。它们可以同时回复，看不到彼此的消息。如果该程序停止，它的所有对话都会重启。",
         "chat_runtime_sharing_harness_kas": "使用 Kiro Agent 的聊天",
-        "chat_runtime_sharing_harness_kas_desc": "打开：这个 harness 的新聊天共用一个后台程序，省内存。关闭：每个聊天各用一个程序。",
         "chat_runtime_sharing_harness_codex": "使用 OpenAI Codex 的聊天",
-        "chat_runtime_sharing_harness_codex_desc": "打开：这个 harness 的新聊天共用一个后台程序，省内存。关闭：每个聊天各用一个程序。",
         "chat_runtime_sharing_harness_claude": "使用 Claude Code 的聊天",
-        "chat_runtime_sharing_harness_claude_desc": "打开：共用一个程序，占用更少内存。关闭：每个新聊天各用一个程序。",
         "chat_runtime_sharing_harness_goose": "使用 Goose 的聊天",
-        "chat_runtime_sharing_harness_goose_desc": "打开：这个 harness 的新聊天共用一个后台程序，省内存。关闭：每个聊天各用一个程序。",
         "chat_runtime_sharing_harness_deepseek": "使用 DeepSeek Harness 的聊天",
-        "chat_runtime_sharing_harness_deepseek_desc": "打开：这个 harness 的新聊天共用一个后台程序，省内存。关闭：每个聊天各用一个程序。",
         "chat_runtime_sharing_harness_save_failed": "开关没能保存，请重试。",
         "chat_runtime_sharing_harness_load_failed": "这些开关没能加载。",
-        "chat_runtime_sharing_desc_summary": "让多个聊天在同一个后台程序里运行，少占电脑内存。哪类聊天共用由你来选。它们同时回复，看不到彼此的消息。关闭后，每个新聊天重新各用一个程序。",
         "kas_subagents": "KAS 子代理",
-        "kas_subagents_desc": "开启后，在 KAS 对话中：默认代理在这一轮内把简短任务交给内置助手，或交给你自己的代理（最多 8 个）；它们受对话代理规则约束，并随这一轮一起停止；spawn_run 在另一个代理上启动子代理时，只有启动方对话无需询问就能运行的操作，它才无需询问就运行；即使代理预先批准了 shell，denyByDefault 命令列表仍然有效；排除子代理工具，或使用三种 deniedCommands 写法之一的代理，按 kiro-cli 的方式读取，对话开始时会说明。关闭：{{productName}} 把默认代理的子代理作为独立会话启动，你可以在子代理面板中打开或停止它们。",
-        "kas_subagents_desc_summary": "在 KAS 上，默认代理在引擎内运行简短子代理，部分代理权限按 kiro-cli 的方式读取，对切换之后启动的对话和子代理生效。",
+        "kas_subagents_desc": "在 KAS 聊天中，默认代理在本轮内运行快速子代理。关闭时，子代理作为独立会话在子代理面板中运行。",
         "pod_host_sign_in": "让 Dev Fleet 测试机使用这台电脑的登录",
-        "pod_host_sign_in_desc": "Dev Fleet 是启动 {{productName}} 测试副本的应用。运行 Kiro CLI 或已有自己登录的测试机照旧登录。公司登录不会被使用。关闭时：每台自行登录。",
-        "pod_host_sign_in_desc_summary": "Dev Fleet 应用启动的测试机以你的身份登录，不用每台都登录一次。它们的对话计入你的套餐。长期登录凭据留在这台电脑上。",
+        "pod_host_sign_in_desc": "你的长期登录保留在这台电脑上。运行 Kiro CLI 或有自己登录的测试机器仍自行登录。Dev Fleet 从不使用公司登录。",
+        "pod_host_sign_in_desc_summary": "Dev Fleet 测试机器以你的身份登录，除非它们有自己的登录。它们的对话计入你的套餐。",
         "visual_refresh": "视觉焕新",
-        "visual_refresh_desc": "开启仪表板正在进行中的新样式。目前还没有任何改动：各部分完成后会陆续出现，可能看起来未完成，或在更新之间发生变化。关闭即可恢复当前外观。",
-        "visual_refresh_desc_summary": "仪表板的新样式。目前还没有任何变化。",
+        "visual_refresh_desc": "正在制作的仪表板新外观。目前还没有任何变化。",
         "worker_grill": "难选的事，先让 worker 快速过一遍",
-        "worker_grill_desc": "conductor 遇到有两条路、选错很难挽回的选择时，会提议先让两三个 worker 快速讨论，而不是走一场 45 分钟的辩论。事实由它们自己查清，最后给你一份简报：结论、理由，以及替你选了什么。不满意就再开一场。",
-        "worker_grill_desc_summary": "两三个 worker 先检验一个重要的选择，最后给你一份简报。",
+        "worker_grill_desc": "遇到难以撤销的选择前，conductor 可以让两三个执行者核实事实，再交给你一份简短结论。",
         "crew_client": "Kiro Managed Environments",
-        "crew_client_desc": "这些机器使用你公司的登录。用它登录期间，你无法在这台电脑上和 agent 对话，登录表单会先告诉你这一点。要在这里再次对话，请换用其他账号登录。",
-        "crew_client_desc_summary": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。打开开关后，在你自己启动之前不会启动任何机器。",
+        "crew_client_desc": "在“设置 > 远程 Crew”的“添加 Crew”里加入由 Kiro 管理的远程机器。使用它们的公司登录期间，无法在这台电脑上与代理聊天。",
         "app_browser_sdk": "应用浏览器访问",
-        "app_browser_sdk_desc": "申请浏览器访问的应用，可以在自己页面上显示它对话里的实时浏览器、读取这些页面，并在上面点击和输入。每一项都要你在应用页面上批准。关闭时，任何应用都拿不到这些能力，已批准的也一样。",
-        "app_browser_sdk_desc_summary": "经你批准后，应用可以显示、读取和操作它自己对话里的浏览器标签页。",
+        "app_browser_sdk_desc": "在应用页面上逐项批准：在它自己对话的浏览器标签页中显示、读取，或点击和输入。关闭时，任何应用都无法访问浏览器，你批准过的应用也不行。",
         "widgets": "手机小组件",
-        "widgets_desc": "你的 Bot 会学会随 Dashboard 一起保存主屏幕小组件。Kiro Mobile 应用暂时还不能显示它们：这个 Crew 不向手机提供小组件。关闭时，Bot 不会得知小组件，也无法保存。",
-        "widgets_desc_summary": "让你的 Bot 为 Kiro Mobile 应用准备主屏幕小组件。目前还不会有任何内容到达你的手机。",
+        "widgets_desc": "Bot 可以随 Dashboard 保存主屏幕小组件。Kiro Mobile 应用暂时还不能显示它们。",
         "crew_oauth": "由 {{productName}} 登录 MCP",
-        "crew_oauth_desc": "{{productName}} 自己登录 MCP 服务器，并把登录交给它支持的运行框架上的聊天，例如 Kiro Agent、Claude 或 Codex。kiro-cli 聊天照旧登录。在“连接”页面断开服务器即可收回权限。",
-        "crew_oauth_desc_summary": "让聊天使用 {{productName}} 登录的 MCP 服务器，例如 GitHub、Asana、Google 和你添加的服务器。打开后，到“设置 > 连接”中连接它们。",
+        "crew_oauth_desc": "在支持的运行框架（如 Kiro Agent、Claude 或 Codex）上，对话可以使用由 {{productName}} 登录的 MCP 服务器。Kiro CLI 对话自行登录。在 设置 → 连接 中连接或断开服务器。",
         "explore": "探索",
         "explore_desc": "在顶栏加入探索：可试用功能、你的进度，以及新聊天里的“今天试试”卡片。",
-        "explore_desc_summary": "在顶栏列出可以试用的功能。",
         "remote_dispatch": "远程派发",
         "remote_dispatch_desc": "让 Conductor mode 聊天在你于 Remote Crew 中连接的机器上运行任务。",
-        "remote_dispatch_desc_summary": "在已连接的机器上运行 Conductor mode 任务。",
         "remote_dispatch_save_failed": "无法保存远程派发设置。请重试。",
         "remote_dispatch_load_failed": "无法读取远程派发设置。",
         "remote_dispatch_connect": "在 <0>Settings › Remote Crew</0> 中连接机器。",
         "bot_chat_app_tools": "Bot 聊天里的应用工具",
-        "bot_chat_app_tools_desc": "要停掉某一个 Bot，在 app 页面取消勾选它。",
-        "bot_chat_app_tools_desc_summary": "允许你授权的应用把工具加进 Bot 的聊天里。每次调用都按这个 Bot 自己的批准设置处理。",
+        "bot_chat_app_tools_desc": "你允许的应用会把工具加进 Bot 聊天，每次调用都按该 Bot 的批准设置处理。要停用某个 Bot，在应用页面取消勾选它。",
         "crew_reply_status": "回复下方的执行者状态",
-        "crew_reply_status_desc": "在 conductor 最新一条已结束的回复下方，用一行字说明有几个执行者需要你、卡住、运行中或在等待。点一下就在侧边面板打开执行者。侧边栏收起、用手机或分屏时有用。更早的回复不显示；没有执行者在忙时这一行会消失。",
-        "crew_reply_status_desc_summary": "conductor 最新一条回复下显示它的执行者在做什么。"
+        "crew_reply_status_desc": "conductor 最新回复下方用一行说明其执行者在做什么。点一下即可打开执行者。",
+        "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
+        "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -12890,7 +12890,7 @@
         "change_profile_effect": "使用此登录的聊天会在下一轮之前以新配置文件启动新的代理。之后从新配置文件读取额度。",
         "sign_out": "登出",
         "could_not_sign_out": "无法登出",
-        "signed_in_body_no_refresh": "Agent 以这个 Kiro 账号运行。此登录没有刷新令牌，无法自动续期——请在到期前重新登录。",
+        "signed_in_body_no_refresh": "代理以此 Kiro 账户运行。此登录无法自动续期，请在过期前重新登录。",
         "search_label": "登出或切换 Kiro 账号",
         "search_description": "登出 agent 使用的 Kiro 登录，或换一个账号登录。",
         "api_key_ignored": "已设置 KIRO_API_KEY，但 Kiro Agent 没有使用它。要使用该密钥登录，请将 <settingRef/> 设为 true，然后重启 {{productName}}。",
@@ -12965,7 +12965,7 @@
         "desc_ollama_host": "Ollama 地址，例如 http://localhost:11434。",
         "desc_openai_api_key": "你的 OpenAI API 密钥。",
         "field_label_optional": "{{name}}（可选）",
-        "intro": "选择 Strands 使用的提供商，并粘贴它需要的内容。密钥和其他值保存到“设置 > 密钥”，配置中只保留对它们的引用。",
+        "intro": "选择提供方并粘贴所需内容。密钥保存在“设置 > 密钥”中。",
         "model_desc_default": "留空则使用默认模型。",
         "model_desc_required": "提供商列出的模型 ID。此提供商必须填写。",
         "model_label": "模型",
@@ -13900,6 +13900,7 @@
       "cron": "Cron",
       "heartbeat": "心跳",
       "hooks": "钩子",
+      "note_key_missing": "这条提示现在不在“通知”里。",
       "notifications": "通知",
       "select_a_notification": "选择一条通知",
       "total": "总计",
@@ -14052,7 +14053,7 @@
         "auto_update": "自动更新",
         "ceiling_on_the_auto_sized_concurrent_subagent_co": "自动调整的并发子代理数上限（仅当“最大并发子代理数”为 0 时生效）。主机内存/CPU 计算公式绝不会超过此值。范围 3–64。默认值：32。",
         "config_summary": "配置摘要",
-        "controls_how_many_subagents_can_run_concurrently": "控制可同时运行的子代理数量，以及每个子代理允许的工具调用次数。更改会在下次生成子代理时生效。",
+        "controls_how_many_subagents_can_run_concurrently": "设置可同时运行的子代理数量，以及每个子代理的工具调用次数。点击 保存。更改对下一个子代理生效。",
         "default": "默认",
         "default_agent": "默认代理",
         "description": "描述",
@@ -14088,7 +14089,6 @@
         "sandbox": "沙箱",
         "save": "保存",
         "saved": "已保存",
-        "subagent_save_note": "代理为旁支任务启动的助手。点击“保存”后修改才生效。",
         "saving": "保存中…",
         "session_timeout": "会话超时",
         "subagent_settings": "子代理设置",
@@ -14098,8 +14098,7 @@
         "using_global_memory_settings": "使用全局记忆设置",
         "using_legacy_mode_agent_default_agent_as_agent_t": "正在使用旧版模式 — 以 agent.default_agent 作为自定义代理",
         "warm_pool": "预启动会话",
-        "warm_pool_description": "在后台预先启动几个代理，让新对话立即打开。",
-        "warm_pool_save_note": "预先启动代理，让新对话立即打开。修改会立即保存，也可以改回去。",
+        "warm_pool_description": "预先启动几个代理，让新聊天立即打开。更改会立即保存。",
         "workspace": "工作区",
         "workspaces": "工作区",
         "new_workspace": "新建工作区",
@@ -14252,19 +14251,22 @@
       "memoryGraphTab": {
         "updated_ago": "更新于{{ago}}",
         "loading_graph_data": "正在加载图谱数据…",
+        "counting_selection": "正在统计所选内容…",
         "memory_graph": "记忆图谱",
         "no_memory_data_to_visualize_add_preferences_proj": "没有可视化的记忆数据。请先添加偏好设置、项目或经验。",
         "refresh": "刷新",
         "search_memory_nodes": "搜索记忆节点",
         "search_nodes": "搜索节点…",
         "load_failed": "无法加载记忆图谱",
-        "load_failed_unknown": "读取失败，未给出原因。",
         "retry": "重试",
         "canvas_unavailable": "此浏览器无法绘制图谱。搜索和“记忆”标签页仍可使用。",
         "fit_view": "适应视图",
+        "select_area": "选择区域",
+        "select_drag_hint": "拖动以框选区域",
         "keyboard_hint": "用方向键在记忆之间移动，按 Enter 打开。",
-        "hold_space_to_pan": "按住空格键平移",
         "build_title_other": "正在为 {{formatted}} 条记忆排布图谱",
+        "catch_up_placing_other": "正在放置 {{formatted}} 条新记忆",
+        "catch_up_placing_unknown": "正在放置新记忆",
         "build_phase_load": "加载保密规则",
         "build_phase_read": "读取记忆",
         "build_phase_group": "按主题分组",
@@ -15757,9 +15759,9 @@
         "a_newer_version_is_available": "有新版本可用。",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "此安装方式无法自行应用更新，因此仅作通知。",
-        "auto_update_notify_manual_apply": "此处不会自动安装更新。有可用更新时，请使用“更新”来安装。",
+        "auto_update_notify_manual_apply": "此处不会自动安装。有更新时请点击“更新”。",
         "install_app_updates_automatically": "自动安装应用更新",
-        "install_app_updates_automatically_hint": "在后台下载新版本，并在你下次退出应用时安装。",
+        "install_app_updates_automatically_hint": "在后台下载，退出应用时安装。",
         "remind_me_about_updates": "提醒我更新",
         "remind_me_about_updates_hint": "显示更新弹窗、系统通知和顶栏中的更新按钮。关闭后它们将被隐藏，更新仍可在“设置 → 关于”中查看。必需的更新始终会显示。",
         "update_reminders_setting_unavailable": "无法加载更新提醒设置。加载完成前，开关显示默认值：开启。",
@@ -15767,7 +15769,7 @@
         "automatic_updates": "自动更新网关",
         "gateway_auto_update_unknown_hint": "首次检查更新后（启动后不久）即可知道此开关是否适用于这里。",
         "gateway_auto_update_mandatory_note": "策略要求使用比当前更新的版本；有可用版本时，无论此开关如何设置都会准备好，并在你下次重启网关时开始运行。",
-        "gateway_auto_update_description": "更新会自动下载，并在你下次重启 {{productName}} 时生效。不会自行重启。关闭后，保留当前版本。",
+        "gateway_auto_update_description": "自动下载更新，重启 {{productName}} 后生效。",
         "gateway_updates_heading": "网关更新",
         "gateway_auto_update_desktop_context": "代理和聊天在名为网关的后台程序中运行，网关与 {{productName}} 分开安装。此开关使网关保持最新，而不是此应用；网关不会自行重启。",
         "automatic_updates_are_unavailable_in_this_build": "此构建版本不支持自动更新",
@@ -15791,8 +15793,8 @@
         "channel_help_show_all": "▸ 稳定版、尝鲜版和每日构建有何区别？",
         "channel_switch_failed": "无法切换渠道",
         "check_for_updates": "检查更新",
+        "last_checked_ago": "上次检查 {{ago}}",
         "checking_for_updates": "正在检查更新…",
-        "checks_for_updates_automatically_you_can_also_ch": "会自动检查更新。你也可以立即检查。",
         "close": "关闭",
         "copied": "已复制",
         "copy_command": "复制命令",
@@ -15818,8 +15820,9 @@
         "restart_confirm": "再次点击以重启",
         "restart_failed": "重启失败",
         "restart_gateway": "重启网关",
-        "restart_row_note": "在不更新的情况下重启网关。在 macOS 和 Linux 上，它会在同一进程中重新启动，因此进程 ID 保持不变。活动会话会短暂断开。",
-        "desktop_restart_row_note": "在不更新的情况下，重启此应用在这台电脑上运行的网关。正在进行的回复会停止，网关恢复后应用会重新连接。",
+        "restart_row_note": "重启但不更新。会话会短暂断开。在 macOS 和 Linux 上进程 ID 保持不变。",
+        "restart_row_consequence": "重启但不更新。会话会短暂断开。",
+        "desktop_restart_row_note": "重启此应用的 gateway，不更新。正在进行的回复会停止。",
         "desktop_restart_unavailable": "应用暂时无法重启网关。请等待连接完成后再试。",
         "upcoming_update_title": "即将推出的更新",
         "upcoming_update_announced": "已预告",
@@ -15867,8 +15870,6 @@
         "what_s_new": "新增内容",
         "you_are_on_the_latest_version": "你已使用最新版本。",
         "you_re_on_the_latest_version": "你已使用最新版本。",
-        "checks_for_updates_with_timing": "{{name}} 会自动检查更新。{{timing}}你也可以立即检查。",
-        "last_checked_ago_next_check_in": "上次检查 {{ago}},下次自动检查 {{next}}。",
         "arm_no_longer_offered": "此更新已不再提供——你已在使用最新版本。",
         "arm_offer_withdrawn": "此更新已不再提供——你的渠道现在提供另一个版本，稍后将显示在这里。",
         "arm_check_failed": "无法检查最新版本，因此未准备更新。请按“{{label}}”重试。",
@@ -15891,7 +15892,7 @@
         "auto_download_refresh_failed": "无法刷新自动下载设置，因此显示的是上次读取的值。",
         "auto_download_unreadable": "无法读取应用更新是否自动下载。",
         "auto_update_save_failed": "无法保存自动更新设置。",
-        "auto_update_pinned_user": "config.local.json 设置了 auto_update，它会覆盖此开关。要在此更改，请移除该条目；如果“设置 → 安全”提示应用这项更改，再应用它。",
+        "auto_update_pinned_user": "由 config.local.json 中的 auto_update 设置。要更改，请删除该项，如有提示，再在 设置 → 安全 中应用该修改。",
         "auto_update_pinned_policy": "在此安装上，此设置由 {{label}} 决定，因此无法在此更改。{{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "复制失败。请选中命令并手动复制。",
         "update_info_unavailable": "无法从应用读取此构建的版本和更新渠道。",
@@ -16654,19 +16655,19 @@
       },
       "defaultMcpGrantsSection": {
         "title": "代理 MCP 服务器",
-        "intro": "为默认代理提供两组可选的 {{productName}} 工具。未经你的批准，任何工具都不会运行。已打开的聊天会立即收到更改，无法实时加载的聊天会重新启动。工作者会话永远不会获得这些工具组。",
+        "intro": "未经你的批准，这些工具组中的任何工具都不会运行。无法加载更改的已打开聊天会重新启动。",
         "dashboard_label": "仪表板控制工具",
         "dashboard_desc": "kirocrew-dashboard：整理侧边栏文件夹和标签，并打开、读取、发送到或停止你的其他会话。",
         "debug_label": "网关调试工具",
         "debug_desc": "kirocrew-debug：读取网关运行的代码、调用被拒原因，以及进程与已记录的主机状态。",
-        "session_control_off": "会话控制已关闭，因此此组中的会话工具会拒绝所有调用。文件夹和标签工具仍可使用。会话控制是 config.json 中的 agent.session_control 设置。",
+        "session_control_off": "会话控制已关闭，因此此组中的会话工具会拒绝所有调用。",
         "failed_to_load": "无法加载代理 MCP 设置。",
         "failed_to_load_session_control": "无法加载会话控制设置，因此此页面无法判断此组中的会话工具是否可用。",
         "retry": "重试",
         "state_mounted": "已添加到默认代理",
         "state_not_mounted": "未添加到默认代理",
         "state_by_hand": "手动添加。请在代理配置中移除它。",
-        "add_button": "将仪表板和调试 MCP 添加到默认代理",
+        "add_button": "添加到默认代理",
         "remove_button": "移除仪表板和调试 MCP",
         "remove_confirm_title": "要移除这两组 MCP 吗？",
         "remove_confirm_body": "这会从默认代理移除这两组工具，包括你在聊天中批准添加的工具组。已打开的聊天将失去这些工具，无法实时移除的聊天会重新启动。你手动添加到代理配置中的服务器会保留。",
@@ -16679,8 +16680,7 @@
       "sessionControlSection": {
         "title": "会话控制",
         "session_control_tools": "允许代理控制你的其他会话",
-        "session_control_tools_desc": "关闭后，代理不能再打开、停止或关闭你的其他会话，也不能向其发送消息。更改立即生效，正在运行的会话也一样。",
-        "session_control_tools_hint": "开启时，代理若有仪表板工具，可在此工作区打开会话，并读取、停止或关闭其他会话，或向其发送消息。关闭不会停止你的任何会话，Bot 和 Conductor 仍可操作自己启动过的会话。",
+        "session_control_tools_hint": "开启时，代理若有仪表板工具，可在此工作区打开会话，并读取、停止或关闭其他会话，或向其发送消息。更改立即生效，正在运行的会话也一样。关闭不会停止你的任何会话，Bot 和 Conductor 仍可操作自己启动过的会话。",
         "failed_to_save": "无法保存会话控制设置。请再试一次。",
         "failed_to_save_overlay": "无法保存会话控制设置",
         "failed_to_load": "无法加载会话控制设置。",
@@ -16689,7 +16689,6 @@
       "developerPanel": {
         "developer_tools": "开发者工具",
         "feature_previews": "功能预览",
-        "feature_previews_intro": "尚未完成的功能。打开一个即可试用。",
         "group_crew_and_bots": "Crew 与 Bot",
         "group_chats_and_dashboards": "对话与 Dashboard",
         "group_engines_and_workspaces": "引擎与工作区",
@@ -16697,10 +16696,11 @@
         "gateway": "网关",
         "how_to_set_up_an_ssh_tunnel": "如何设置 SSH 隧道",
         "run_a_local_gateway": "运行本地网关",
-        "turn_it_off_only_when_a_gateway_already_answers": "在这台机器上启动网关。除非本应用的端口已经连到另一台机器上的 Crew，否则请保持开启；不然下次打开应用时（也就是此设置生效时）将无法连接。为此需要用 Connection 菜单中的“Set Remote Host…”为此端口保存该 Crew，并且要有隧道：在那里勾选“Keep an SSH tunnel to this crew open”（macOS 和 Linux），或自己保持 SSH 隧道运行。关闭此项后，设置 → 远程 Crew 中的连接会停止，所以不算数。",
+        "turn_it_off_only_when_a_gateway_already_answers": "应用打开时在本机启动网关。关闭它之前，用 Connection 菜单中的“Set Remote Host…”保存该 Crew。然后在那里勾选“Keep an SSH tunnel to this crew open”（macOS 和 Linux），或运行你自己的 SSH 隧道。关闭此项后，设置 → 远程 Crew 中的连接会停止，所以不算数。",
         "turn_it_off_only_when_a_gateway_already_answers_summary": "除非已通过“Set Remote Host…”和隧道连到某个团队，否则请保持开启。不然应用将无法连接。",
         "feature_previews_save_denied": "只有此 {{productName}} 的所有者可以更改功能预览，因此“{{name}}”已恢复原状。",
-        "feature_previews_save_failed": "无法保存“{{name}}”，因此已恢复原状。请重试。"
+        "feature_previews_save_failed": "无法保存“{{name}}”，因此已恢复原状。请重试。",
+        "uses_model_credits": "会消耗模型额度。"
       },
       "discordPanel": {
         "allowed_server_channel_ids": "允许的服务器频道 ID",
@@ -17113,6 +17113,13 @@
         "deliver_to": "发送到",
         "deliver_to_group": "将 {{name}} 的通知发送到",
         "desktop_alerts": "桌面通知",
+        "dnd_load_failed": "无法读取勿扰模式，当前状态未知。",
+        "dnd_on_until": "开启至 {{time}}",
+        "dnd_save_failed": "无法更改勿扰模式，请重试。",
+        "dnd_state_unknown": "未知",
+        "do_not_disturb": "勿扰模式",
+        "do_not_disturb_description": "在所有设备上、为此安装的所有人暂缓通知角标、横幅、声音、推送和聊天应用消息。暂缓的通知会留在铃铛的“显示已静音”下。",
+        "do_not_disturb_exceptions": "紧急通知、审批请求，以及向你提问或失败的聊天仍会送达。",
         "no_channels": "暂无通知来源。",
         "notify_when_a_background_chat_finishes": "后台聊天完成时通知",
         "notify_when_a_background_chat_finishes_description": "显示一条系统通知，其中包含已完成聊天的名称；仅在此窗口最小化或被其他应用遮挡时显示。",
@@ -17120,6 +17127,8 @@
         "notify_min_turn_description": "完成时间短于此值的轮次不再通知，避免简短的回复打扰你。因向你提问而停下或失败的轮次仍会通知。",
         "notify_min_turn_every": "每一轮",
         "notify_min_turn_longer_than": "超过{{duration}}",
+        "quiet_worker_chats": "静音由 Bot 和定时任务打开的聊天",
+        "quiet_worker_chats_description": "由 Bot 和定时任务打开的聊天在此浏览器中不再播放声音，也不显示桌面通知。它们仍会出现在铃铛和应用内横幅中。来自这类聊天的提问、失败的轮次或工具审批仍会提醒你。推送通知不受影响。",
         "transport_unavailable": "不可用",
         "unread_only_when_done_or_waiting": "仅在需要你处理时将会话标记为未读",
         "unread_only_when_done_or_waiting_description": "后台会话只在代理完成或等待你回复时标记为未读，而不是每条新消息都标记。",
@@ -17275,7 +17284,9 @@
         "channel_tip_terminal": "当终端标签页的 shell 以错误退出或被强制终止时。标签页会关闭，因此退出代码保留在这里。",
         "channel_memory": "重复失败",
         "channel_tip_memory": "每周一次，当智能体的某个工具失败反复出现时。仅在你在“记忆”中开启每周提醒后。",
-        "channel_tip_relay": "当你可通过中继打开的共享 Crew 首次出现在列表中时，每个 Crew 一次。"
+        "channel_tip_relay": "当你可通过中继打开的共享 Crew 首次出现在列表中时，每个 Crew 一次。",
+        "dnd_until_off": "直到我关闭",
+        "dnd_on_manual": "开启，直到手动关闭"
       },
       "privacyPanel": {
         "recordMetricsLabel": "记录指标",
@@ -17335,7 +17346,6 @@
       },
       "releases": {
         "badge_unreleased": "未发布",
-        "detail_no_date": "日期未知",
         "detail_on_prerelease": "你正在使用预览版 {{version}}",
         "empty_in_progress": "此版本的更新日志尚未撰写。",
         "empty_released": "此版本发布时未附更新日志。",
@@ -17359,7 +17369,7 @@
         "lts_note": "此安装属于 LTS 版本线。LTS 有独立版本号，只从 LTS 渠道更新，因此版本号更高的开源版本属于另一条版本线，并不是它的更新。此构建不包含 LTS 版本的发布说明。"
       },
       "reportProblemCard": {
-        "blurb": "遇到问题？发送一份诊断报告给我们 — 日志会先移除密钥。",
+        "blurb": "发送诊断报告。日志中的密钥会先被清除。",
         "report_a_problem": "反馈问题",
         "support": "支持"
       },
@@ -19058,7 +19068,7 @@
       "appUpdates": {
         "title": "已安装应用的更新",
         "mode_label": "自动更新应用",
-        "mode_hint": "每 6 小时检查一次，并在应用空闲时安装新版本。需要新权限的更新会等待你确认。",
+        "mode_hint": "每 6 小时检查一次，并更新空闲的应用。需要新权限的更新会等你确认。",
         "save_failed": "无法保存应用更新设置。",
         "load_failed": "无法加载应用更新设置。"
       }
@@ -20185,7 +20195,6 @@
     "notSendingUnreadableHome": "没有发送心跳：无法读取数据目录。",
     "overlayOverrideNote": "config.local.json 中的 telemetry.beacon_enabled 条目会覆盖此设置。请在该文件中移除它，以便在此处管理遥测。",
     "payloadFields": "随机安装 ID · 应用版本 · Python 次版本号 · 安装渠道 · 首次运行标记",
-    "settingsDescription": "遥测、本地数据和隐私控制",
     "settingsLabel": "隐私",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -20273,83 +20282,64 @@
         "label": "关于"
       },
       "agent": {
-        "description": "新会话启动哪个代理",
         "label": "代理运行框架"
       },
       "browser": {
-        "description": "Kiro 用哪个浏览器、怎么连上，以及聊天里的直播画面",
         "label": "浏览器"
       },
       "channels": {
-        "description": "代理可收发消息的聊天平台",
         "label": "聊天平台"
       },
       "chat": {
-        "description": "消息行为、历史、时间戳与上下文",
         "label": "聊天"
       },
       "computerUse": {
-        "description": "让助手通过辅助功能读取并操作桌面应用窗口",
         "label": "电脑操作"
       },
       "developer": {
-        "description": "功能预览、日志、系统指标与诊断",
         "label": "开发者"
       },
       "display": {
-        "description": "缩放、字体与配色主题偏好设置",
         "label": "显示"
       },
       "instances": {
-        "description": "通过 SSH 或 AWS Session Manager 管理远程 Crew；可在顶部标题栏切换",
         "label": "远程 Crew"
       },
       "memory": {
-        "description": "全局记忆和每个 Bot 的记忆：事实、经验和经历",
         "label": "记忆"
       },
       "notifications": {
-        "description": "音效与各来源提醒偏好设置",
         "label": "通知"
       },
       "usage": {
-        "label": "用量",
-        "description": "会话、消息与写代码的时间"
+        "label": "用量"
       },
       "general": {
-        "label": "通用",
-        "description": "语言、快捷入口、导入与导出"
+        "label": "通用"
       },
       "security": {
-        "description": "安全态势、防御层级与认证",
         "label": "安全"
       },
       "shortcuts": {
-        "description": "键盘快捷键参考与偏好设置",
         "label": "快捷键"
       },
       "skills": {
-        "description": "从会话自动生成技能以及审批门控",
         "label": "技能"
       },
       "voice": {
-        "description": "文字转语音与语音转文字（听写）设置",
         "label": "语音"
       },
       "webhooks": {
-        "label": "Webhooks",
-        "description": "让外部系统启动一次助手轮次"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
         "description": "安全存储 API 密钥和凭据"
       },
       "connections": {
-        "label": "连接",
-        "description": "连接官方服务并设置其 OAuth 应用"
+        "label": "连接"
       },
       "kiroAccount": {
-        "description": "登录 Kiro、切换账户或退出登录",
         "go_to": "前往 Kiro 账户",
         "label": "Kiro 账户"
       }
@@ -21019,7 +21009,6 @@
     "coderSetup2": "准备包含 Kiro 运行时和开发工具的 Linux 模板。在 Crew 之外验证工作区创建和 CLI 访问。",
     "coderSetup3": "在下方保存部署地址、模板和工作文件夹。不要输入凭据。文件持久性取决于模板。",
     "managementHint": "归档聊天会停止其工作区，并在 7 天后删除。",
-    "settingsDescription": "在远程 Coder 工作区中运行聊天",
     "globalDefaults": "全局默认设置",
     "defaultEnabled": "新聊天使用配置方案启动",
     "defaultEnabledHint": "开启：仪表板中的新聊天会使用下方所选配置方案启动。关闭：在本机上运行。",
@@ -21029,8 +21018,7 @@
     "defaultProfile": "新聊天的默认环境",
     "defaultProfileHint": "你在仪表板中新建的聊天会在这里运行，除非你在第一条消息之前在“在何处运行此聊天”菜单中选择其他配置方案。现有聊天、计划任务和频道对话会继续在当前位置运行。",
     "title": "会话环境",
-    "description": "显示 Session Environments 设置。现有聊天保留在本机；只有在第一条消息之前为聊天选择了配置方案，它才会转移。",
-    "description_summary": "让对话在自己的远程工作区里运行。",
+    "description": "显示会话环境设置。要远程运行对话，请在第一条消息前选择配置方案。现有对话留在这台机器上。",
     "url": "Coder 地址",
     "urlHint": "请使用不含凭据、查询参数或片段标识的部署地址，例如 https://coder.example.com。",
     "profiles": "配置方案",
@@ -21504,7 +21492,6 @@
     "setup_status_not_in_build": "此版本不可用",
     "queued_crew": "等待 Crew 限额",
     "queued_crew_counts": "Crew 限额：{{limit}} 个中有 {{n}} 个在运行",
-    "settings_tab_description": "谁在使用此 Crew",
     "send_race_dismiss": "关闭",
     "setup_status_not_set_up": "未设置",
     "refused_crew_active": "Crew 已达上限。草稿已保留。稍后再试。",
@@ -21671,10 +21658,8 @@
     "adv_load_failed": "无法加载这些设置。",
     "adv_save_failed": "无法保存，请重试。",
     "preview_title": "共享 Crew",
-    "preview_desc": "人员页、邀请和共享会话",
     "preview_env_on": "由环境变量开启",
     "preview_restart_notice": "需要重启网关才会生效",
-    "preview_restart_hint": "重启后生效",
     "preview_restart": "重启网关",
     "preview_restarting": "正在重启…",
     "preview_load_failed": "无法读取共享 Crew 设置。",
@@ -21704,7 +21689,8 @@
     "source_make_invite_link": "生成邀请链接",
     "setup_source": "设置 {{name}}",
     "people_list_note": "同一个人从几个来源进入，就会出现几次，每个来源一次。",
-    "invite_revoke_invite": "撤销邀请"
+    "invite_revoke_invite": "撤销邀请",
+    "preview_hint": "添加人员页、邀请和共享会话。重启网关后生效。"
   },
   "milestones": {
     "getting_started_result": "第一个完成的成果",
@@ -21801,8 +21787,7 @@
   },
   "connectedComputers": {
     "preview": {
-      "description": "这台服务器上的聊天可以在你自己电脑上的文件夹中工作。",
-      "hint": "你的电脑会连接到这台服务器，并且只共享你批准的文件夹。关闭后会停止共享，绝不会删除文件。Remote Crew 正好相反：它让你从另一台设备使用这台服务器。",
+      "hint": "此服务器上的聊天可以在你电脑上经你批准的文件夹中工作。关闭后停止共享，绝不会删除文件。",
       "label": "已连接的电脑",
       "shared_crew_off": "共享 Crew 中已停用"
     }

@@ -422,7 +422,8 @@ class TestPrivacyFlagsAndPrune:
         assert self.KEY in sm._data
         assert sm.get_flag(self.KEY, "temporary") is True
         assert sm.get_flag(self.KEY, "incognito") is True
-        assert SessionMap().get_flag(self.KEY, "temporary") is True
+        # Off the loop, as the gateway builds it: only there does a held-file read retry.
+        assert (await asyncio.to_thread(SessionMap)).get_flag(self.KEY, "temporary") is True
         # The stamp is the mode the worker saw: not loosened, not yet tightened.
         assert log.get_metadata(self.KEY).get("memory_mode") == "incognito"
         # The channel gate, hydrating from the map alone, reads the tightened mode.
