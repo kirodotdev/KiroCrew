@@ -3322,7 +3322,7 @@ An update has the gateway's own updater, which runs unwrapped, do it instead. Th
 start-up repair of a missing console script (`install_repair._check_console_script`) has
 no such fallback: it runs `dep_sync --repair-missing-package` at `strict`, so on a gateway
 that runs from the checkout's own venv the reinstall fails at pip's first write, and on
-each start the gateway reports a failed reinstall and asks for a manual update. For Dev
+each start the gateway reports a failed reinstall and prints the pip command to run from the operator's own terminal (`<venv python> -m pip install -e <checkout>`), because the `kirocrew` command cannot start without the entry script that is missing. For Dev
 Fleet and the `venv_sync` hook the refusal comes before anything runs: `dep_sync.venv_not_mapped_to`, which Dev Fleet Pull + Build and the
 App SDK's `venv_sync` hook ask before their fetch, merge or pip step, also answers a
 sentence when this process could not create a file in `<repo>/.venv`'s `site-packages`

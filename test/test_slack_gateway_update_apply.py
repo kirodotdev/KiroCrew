@@ -386,6 +386,33 @@ class TestBrazilInstallAndDeps:
         assert spawn.await_args.kwargs["env"] == {"SCRUBBED": "1"}
         assert spawn.await_args.kwargs["start_new_session"] is gw.platform_compat.IS_POSIX
 
+    def test_check_console_script_failed_reinstall_prints_a_command_that_can_run(
+        self, tmp_path, capsys
+    ):
+        """With the entry script gone, ``kirocrew update`` cannot start, so the
+        failure line names the pip command to run from a terminal instead."""
+        (tmp_path / ".install-method").write_text("pip")
+        venv_py = gw.dep_sync.project_venv_python(tmp_path)
+        venv_py.parent.mkdir(parents=True)
+        proc = _fake_async_proc()
+        proc.returncode = 1
+        orch = _make_orchestrator()
+
+        async def fake_prepare(cmd, **kwargs):
+            return list(cmd), {}, None
+
+        with patch.dict("os.environ", {"KIROCREW_PROJECT_DIR": str(tmp_path)}, clear=False):
+            with patch.object(gw, "sandboxed_spawn_argv_async", side_effect=fake_prepare):
+                with patch.object(
+                    gw, "create_subprocess_limited", new_callable=AsyncMock, return_value=proc
+                ):
+                    asyncio.run(orch._check_console_script())
+
+        out = capsys.readouterr().out
+        assert "reinstall failed" in out
+        assert "-m pip install -e" in out
+        assert "kirocrew update" not in out
+
     def test_check_console_script_reinstalls_on_dangling_symlink(self, tmp_path):
         (tmp_path / ".install-method").write_text("pip")
         venv_py = gw.dep_sync.project_venv_python(tmp_path)
