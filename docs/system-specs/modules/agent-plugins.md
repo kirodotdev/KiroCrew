@@ -9,7 +9,7 @@ Decision:
 [2026-11-07-installed-kiro-powers-are-listed-not-loaded-until-the-plugin-rulings.md](../../decisions/2026-11-07-installed-kiro-powers-are-listed-not-loaded-until-the-plugin-rulings.md).
 
 Kiro Crew's client for the [Agent Plugins](https://agent-plugins.org/) 1.0.0
-standard. This module discovers and validates plugins. It never activates one:
+and 1.1.0 standard. This module discovers and validates plugins. It never activates one:
 turning a plugin on and handing its skills and MCP servers to sessions are later
 phases of the RFC, held until the rulings that decision names (§6). Its one
 runtime caller is the owner's read-only list (§6), which only reads.
@@ -64,14 +64,23 @@ missing, malformed or oversized index lists nothing and has none.
 ## 3. Rules applied
 
 Written from the spec text, which wins over the published schemas. Schemas are
-never fetched; only the 1.0.0 identifiers are recognised.
+never fetched; only the 1.0.0 and 1.1.0 identifiers are recognised, each
+exactly. No other identifier, a 1.1.x patch or a 1.2.0 included, is mapped
+onto their rules (§5.2 lets a client map only versions it knows are
+compatible), so it is "unsupported Agent Plugins version: <id>". The
+manifest's `$schema` picks the rules for the plugin, and `mcp.json` must
+declare the matching version (§10.1).
 
-- **Manifest (§5).** `$schema` must be the 1.0.0 manifest identifier; another
-  `agent-plugins.org` identifier is "unsupported version". `name` follows §5.5.
-  Unknown top-level fields and a non-object `extensions` are reported and
-  ignored; every other type violation (including an `author` field outside
-  `name`/`email`/`url`) rejects the plugin. `extensions` values are kept
-  unvalidated (§8.1).
+- **Manifest (§5).** `$schema` must be the 1.0.0 or 1.1.0 manifest identifier;
+  another `agent-plugins.org` identifier is "unsupported Agent Plugins
+  version". `name` follows §5.5. Unknown top-level fields are reported and
+  ignored under both versions; every other type violation (including an
+  `author` field outside `name`/`email`/`url`) rejects the plugin. A non-object
+  `extensions` is reported and ignored under 1.0.0, and from 1.1.0 rejects the
+  plugin, as does a namespace whose value is not an object. Namespace contents
+  are kept unvalidated (§8.1). 1.1.0 adds the string fields `displayName`,
+  `privacyPolicyUrl` and `termsOfServiceUrl`, checked by type only (§5.4); in a
+  1.0.0 manifest they are unknown fields.
 - **Containment (§4.1).** Every package path is tested on its resolved target, so
   a link may point anywhere inside the plugin root and nowhere outside it.
 - **Skills (§7.1).** Only immediate children of `skills/` holding a regular-file
@@ -101,6 +110,10 @@ never fetched; only the 1.0.0 identifiers are recognised.
     tokens, values hold no control characters, and no name repeats under
     different casing.
   - Any other `type`, including `http`, is unknown.
+  - From 1.1.0 any entry may carry `extensions`, held to the manifest's 1.1.0
+    rule: an object of objects, contents kept unvalidated. A malformed value
+    skips that entry. In a 1.0.0 `mcp.json` it is an unknown field, so the
+    entry is skipped.
 
 Valid entries are stored as written. Placeholder expansion needs the data
 directory and belongs to the launcher.
@@ -189,7 +202,9 @@ the dashboard half is `website/src/pages/overview/KiroPowersTab.tsx` with
   `{"plugins": [...], "index_error": ...}`, one entry per `discover()` record in
   its order: `name`, `state`, `reason`, `failed` (the `reason` reports a failed
   read, §2), `legacy_power` (a `not-a-plugin` whose folder holds a `POWER.md`),
-  `loaded`, `version`, `description`, `servers` (`name`, `type`, and `command`
+  `loaded`, `version`, `display_name` (a 1.1.0 `displayName`, `null` when
+  absent or only whitespace, which §5.4 lets a client fall back from),
+  `description`, `servers` (`name`, `type`, and `command`
   or `url`), `skills` (`name`, `description`) and `issues` (`component`,
   `entry`, `message`, `failed`). `index_error` is why `installed.json` could not
   be read, else `null`. `loaded` is `false` for every record: nothing reaches a
@@ -202,7 +217,8 @@ the dashboard half is `website/src/pages/overview/KiroPowersTab.tsx` with
 - **Dashboard.** Customize > Kiro Powers lists every record with a "Not loaded"
   mark and a plain reason: a legacy `POWER.md` Power, a folder that is not an
   Agent Plugin, an invalid plugin (with discovery's own reason), or a valid
-  plugin that Kiro Crew does not load yet. It shows what a valid plugin would
+  plugin that Kiro Crew does not load yet. A plugin with a `display_name` is
+  titled by it, with its installed name beside it. It shows what a valid plugin would
   contribute and every reported issue. A failed read (`failed` on a record or
   an issue) is an error notice that names the plugin and hands the failure to
   the agent instead; a broken rule stays plain text. An `index_error` is the

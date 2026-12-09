@@ -30,6 +30,7 @@ function rec(over: Partial<AgentPluginRecord> & { name: string }): AgentPluginRe
     legacy_power: false,
     loaded: false,
     version: null,
+    display_name: null,
     description: null,
     servers: [],
     skills: [],
@@ -52,6 +53,20 @@ const ownerRefusal = () =>
 const appQueryDefaults = { queryDefaults: { staleTime: Infinity } }
 
 describe('KiroPowersTab', () => {
+  it('titles a plugin by its displayName and keeps the installed name beside it', async () => {
+    vi.spyOn(api, 'agentPlugins').mockResolvedValue({
+      plugins: [rec({ name: 'lint', display_name: 'Lint Tools' }), rec({ name: 'plain' })],
+      index_error: null,
+    })
+    renderWithProviders(<KiroPowersTab />)
+
+    const [named, plain] = await screen.findAllByTestId('kiro-power-row')
+    expect(within(named).getByTestId('kiro-power-display-name').textContent).toBe('Lint Tools')
+    expect(within(named).getByText('lint')).toBeTruthy()
+    expect(within(plain).queryByTestId('kiro-power-display-name')).toBeNull()
+    expect(within(plain).getByText('plain')).toBeTruthy()
+  })
+
   it('lists every installed Power as not loaded, with its reason', async () => {
     vi.spyOn(api, 'agentPlugins').mockResolvedValue({
       plugins: [
