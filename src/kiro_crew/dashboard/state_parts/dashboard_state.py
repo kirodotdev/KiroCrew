@@ -433,7 +433,7 @@ class DashboardState:
         )
         self.cloud_launch_sync: bool = False  # tests set True to run launches inline
         self.cloud_launch_reaped: bool = False  # orphan reap is once per process
-        self.cloud_launch_lock: Any = None  # asyncio.Lock serializing launch creation
+        self.cloud_launch_lock: LoopBoundLock | None = None  # serializes launch creation
         self.cloud_launch_reap_lock: Any = None  # held across the once-per-process reap
         # MCP gateway control plane — wired by GatewayOrchestrator AFTER
         # dashboard init (the broker starts before dashboard_state exists).
