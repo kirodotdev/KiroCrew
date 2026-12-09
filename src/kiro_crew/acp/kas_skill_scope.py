@@ -62,6 +62,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.kas_permissions import _MAX_PATTERN_LENGTH, _MAX_PATTERNS_PER_RULE
 
 logger = logging.getLogger(__name__)
@@ -1060,13 +1061,17 @@ def _unsafe_to_copy(opened: str) -> bool:
 
 #: What :func:`_skill_facts` learned of each skill file, kept across session starts
 #: under the identity the file had just before it was read (:func:`_identity`), so a
-#: new chat does not screen and parse an unchanged tree again.
+#: new chat does not screen and parse an unchanged tree again. Nothing is kept on
+#: Windows (:data:`_CTIME_IS_CREATION`).
 _SKILL_FACTS: dict[str, tuple[tuple[int, ...], tuple[int, str, bool, bool]]] = {}
 # shortcut: cleared whole when full; the next start reads every file again, never a wrong answer.
 _SKILL_FACTS_MAX = 4 * _MAX_SKILL_FILES
 #: A file changed this recently is not kept: a kernel with coarse timestamps can give
 #: a second same-size write within one tick the same identity.
 _SETTLED_NS = 2_000_000_000
+#: Windows reports creation time as ``st_ctime_ns``, so an in-place write does not move
+#: it and a same-size edit that puts the mtime back keeps the identity.
+_CTIME_IS_CREATION = platform_compat.IS_WINDOWS
 
 
 def _identity(st: os.stat_result) -> tuple[int, ...]:
@@ -1080,8 +1085,8 @@ def _skill_facts(path: Path) -> tuple[int, str, bool, bool] | None:
     read refuses it.
 
     Kept across session starts while the file keeps the identity it had when it
-    was read. No text is kept and a refusal is not kept: a copy is always made from
-    a fresh screened read.
+    was read, except on Windows, where the identity cannot see an edit. No text is
+    kept and a refusal is not kept: a copy is always made from a fresh screened read.
     """
     try:
         current = _identity(path.stat())
@@ -1099,7 +1104,7 @@ def _skill_facts(path: Path) -> tuple[int, str, bool, bool] | None:
     # Only a name KAS accepts can clash with a copy's (``_free_name``), so no other is kept.
     name = str((front or {})["name"]) if resource else ""
     facts = (size, name if _valid_kas_name(name) else "", native, resource)
-    if seen - max(st.st_mtime_ns, st.st_ctime_ns) >= _SETTLED_NS:
+    if not _CTIME_IS_CREATION and seen - max(st.st_mtime_ns, st.st_ctime_ns) >= _SETTLED_NS:
         if len(_SKILL_FACTS) >= _SKILL_FACTS_MAX:
             _SKILL_FACTS.clear()
         _SKILL_FACTS[str(path)] = (_identity(st), facts)
