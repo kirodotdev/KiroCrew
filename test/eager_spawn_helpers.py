@@ -7,6 +7,7 @@ eager-spawn config and live-watch primers, and the resolved-binding builder.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,9 +26,27 @@ def _isolate_armed_registry():
     """Every successful ``_eager_spawn`` registers in the module-global
     ``_armed_prefetches``; clear it around every test so registrations made
     by one test can never trigger a spurious over-cap eviction in another."""
-    chat_runner._armed_prefetches.clear()
+    registries = (
+        chat_runner._armed_prefetches,
+        chat_runner._starting_spawns,
+        chat_runner._superseded_starts,
+        chat_runner._start_registrations,
+        chat_runner._focus_holders,
+    )
+    for registry in registries:
+        registry.clear()
     yield
-    chat_runner._armed_prefetches.clear()
+    for registry in registries:
+        registry.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_eager_spawn_sem(monkeypatch):
+    monkeypatch.setattr(
+        chat_runner,
+        "_eager_spawn_sem",
+        asyncio.Semaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT),
+    )
 
 
 @pytest.fixture(autouse=True)

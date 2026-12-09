@@ -212,6 +212,34 @@ class TestPrewarmAdmission:
         state.sessions.get_or_create.assert_not_awaited()
         assert not chat_runner._armed_prefetches
 
+    @pytest.mark.asyncio
+    async def test_a_turn_that_starts_during_the_probe_evicts_nothing(self, monkeypatch):
+        slot = _ChatSlot("t1")
+        turn = asyncio.get_running_loop().create_future()
+
+        def probe():
+            slot.task = turn
+            return 1
+
+        monkeypatch.setattr(chat_runner, "_prewarm_allowance", probe)
+        chat_runner._armed_prefetches.clear()
+        chat_runner._armed_prefetches["dashboard:old"] = None
+        state = _mock_state(slot)
+        state.sessions.remove_if_unclaimed = AsyncMock(return_value=True)
+        try:
+            with (
+                patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+                patch.object(chat_runner, "resolve_agent_bindings", return_value=self._bindings()),
+            ):
+                await _eager_spawn(state, slot)
+            assert slot.running
+            state.sessions.get_or_create.assert_not_awaited()
+            state.sessions.remove_if_unclaimed.assert_not_awaited()
+            assert list(chat_runner._armed_prefetches) == ["dashboard:old"]
+        finally:
+            turn.set_result(None)
+            chat_runner._armed_prefetches.clear()
+
     @pytest.mark.parametrize("held", [True, False])
     @pytest.mark.asyncio
     async def test_the_subagent_pressure_hold_blocks_a_new_prewarm(self, monkeypatch, held):
@@ -665,3 +693,71 @@ class TestPrewarmAdmission:
         ):
             await _eager_spawn(state, slot)
         assert seen and seen[0] != loop_thread
+
+    @pytest.mark.asyncio
+    async def test_a_focused_worker_start_closed_while_it_waits_for_a_permit_returns(
+        self, monkeypatch
+    ):
+        from kiro_crew.dashboard import crewmate_worktree_scope
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+        slot = _ChatSlot("w1")
+        slot.agent = MATE_WORKER_AGENT
+        slots = {"w1": slot}
+        state = _mock_state(slot)
+        state.get_slot = MagicMock(side_effect=slots.get)
+        settled = asyncio.Event()
+
+        async def settle(_state, _slot):
+            settled.set()
+            return True
+
+        monkeypatch.setattr(crewmate_worktree_scope, "settle_worker_project", settle)
+        reads: list[str] = []
+        project = _ChatSlot.project
+
+        def read_project(self):
+            if self is slot and settled.is_set():
+                reads.append(self.key)
+            return project.fget(self)
+
+        monkeypatch.setattr(_ChatSlot, "project", property(read_project, project.fset))
+        consume = AsyncMock()
+        monkeypatch.setattr(chat_runner, "_consume_pending_reset", consume)
+        sem = chat_runner._eager_spawn_sem
+        waiting = asyncio.Event()
+        acquire = sem.acquire
+
+        async def recording_acquire():
+            if sem.locked():
+                waiting.set()
+            return await acquire()
+
+        monkeypatch.setattr(sem, "acquire", recording_acquire)
+        for _ in range(chat_runner._EAGER_SPAWN_MAX_CONCURRENT):
+            await acquire()
+        held = chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+        try:
+            with (
+                patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)),
+                patch.object(chat_runner, "resolve_agent_bindings", return_value=self._bindings()),
+            ):
+                task = asyncio.ensure_future(
+                    _eager_spawn(state, slot, allow_resume=True, focus_resume=True)
+                )
+                await await_until(waiting)
+                assert settled.is_set()
+                assert not task.done()
+                del slots["w1"]
+                for _ in range(held):
+                    sem.release()
+                held = 0
+                await await_until(task)
+        finally:
+            for _ in range(held):
+                sem.release()
+        assert reads == []
+        consume.assert_not_awaited()
+        state.sessions.get_or_create.assert_not_awaited()
+        assert sem._value == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
+        assert chat_runner._armed_prefetches == {}
