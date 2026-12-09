@@ -156,6 +156,27 @@ def _check_default_profile_is_saved(section: object, value: object) -> None:
         raise _UnknownDefaultProfile(f"default_profile {value!r} is not one of the saved profiles")
 
 
+def _drop_retired_keys(section: object) -> None:
+    """Remove a removed provider's saved list (``RETIRED_SECTION_KEYS``) in place.
+
+    Run under the config lock on the saved section before every
+    ``session_environments`` write applies, so the first write after the
+    upgrade migrates it. A default naming only one of its profiles becomes ""
+    (this machine), as the loader reads it (``names_retired_profile``); one
+    an active profile also holds is kept. With the list gone, a later write,
+    or a later choice of an active profile that reuses the id, is never
+    mistaken for that old default.
+    """
+    from kiro_crew.config.session_environments import RETIRED_SECTION_KEYS, names_retired_profile
+
+    if not isinstance(section, dict) or not any(k in section for k in RETIRED_SECTION_KEYS):
+        return
+    if names_retired_profile(section):
+        section["default_profile"] = ""
+    for key in RETIRED_SECTION_KEYS:
+        section.pop(key, None)
+
+
 def _session_environment_key_validators() -> dict[str, Any]:
     """The loader's own validator for each optional ``session_environments`` key.
 
@@ -172,13 +193,12 @@ def _session_environment_key_validators() -> dict[str, Any]:
         "default_profile": validate_default_profile,
         "sprites_profiles": _keep_saved_profiles("sprites_profiles"),
         "boxd_profiles": _keep_saved_profiles("boxd_profiles"),
-        "kiro_cloud_profiles": _keep_saved_profiles("kiro_cloud_profiles"),
         "stop_on_shutdown": validate_stop_on_shutdown,
     }
 
 
 def _keep_saved_profiles(key: str) -> Callable[[object], list[dict[str, Any]]]:
-    """The saved Sprites, boxd or Kiro Cloud profiles the loader keeps, entry by entry.
+    """The saved Sprites or boxd profiles the loader keeps, entry by entry.
 
     The loader drops a malformed or duplicate entry and keeps every valid one, so
     an omitted list is carried the same way: one hand-edited entry does not take
@@ -188,14 +208,12 @@ def _keep_saved_profiles(key: str) -> Callable[[object], list[dict[str, Any]]]:
     from kiro_crew.config.session_environments import (
         SessionEnvironmentsError,
         load_boxd_profiles,
-        load_kiro_cloud_profiles,
         load_sprites_profiles,
     )
 
     load = {
         "sprites_profiles": load_sprites_profiles,
         "boxd_profiles": load_boxd_profiles,
-        "kiro_cloud_profiles": load_kiro_cloud_profiles,
     }[key]
 
     def keep(value: object) -> list[dict[str, Any]]:
@@ -219,8 +237,9 @@ def _keep_omitted_session_environment_keys(saved: object, value: dict) -> dict:
     the loader reads it: a profile list keeps each entry the loader keeps, a value
     it would not accept at all (a hand edit) is not carried, and a saved default profile
     that no profile list of the merged section has is dropped rather than kept
-    dangling. Profile lists are merged first, so a default naming a kept Sprites,
-    boxd or Kiro Cloud profile survives a save that omitted that list."""
+    dangling. Profile lists are merged first, so a default naming a kept Sprites
+    or boxd profile survives a save that omitted that list. A retired key
+    (``RETIRED_SECTION_KEYS``) is not carried, so a save drops it from disk."""
     from kiro_crew.config.session_environments import (
         SECTION_OPTIONAL_KEYS,
         SessionEnvironmentsError,
@@ -251,10 +270,11 @@ def _drop_dangling_default_profile(section: object) -> None:
     """Drop a saved default that no profile list of ``section`` still holds.
 
     Run on the merged section after every ``session_environments`` write, under
-    the config lock. A leaf write of the ``kiro_cloud_profiles`` list can remove
-    the profile the default names (a Sprites or boxd list write that would is
-    refused before it gets here); left in place, that default would
-    run every new chat on this machine and make the next whole-section save fail.
+    the config lock. A saved default can name a profile no list holds any more
+    (one of the removed Kiro Cloud Sessions profiles, say; a Sprites or boxd list
+    write that would remove it is refused before it gets here); left in place,
+    that default would run every new chat on this machine and make the next
+    whole-section save fail.
     It is dropped, as a whole-section save that removes the default's profile
     drops it, rather than refusing the write. "" (this machine) is kept. A
     hand-edited default that is not a string the loader would never read either,
@@ -273,7 +293,6 @@ def _profile_ids(section: dict) -> set[str]:
     id that is not a string, say) names no profile and cannot fail the write."""
     from kiro_crew.config.session_environments import (
         load_boxd_profiles,
-        load_kiro_cloud_profiles,
         load_session_environments,
         load_sprites_profiles,
     )
@@ -285,7 +304,6 @@ def _profile_ids(section: dict) -> set[str]:
             *coder,
             *load_sprites_profiles(section),
             *load_boxd_profiles(section),
-            *load_kiro_cloud_profiles(section),
         )
     }
 
@@ -794,6 +812,8 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                     raise ValueError(f"config section '{part}' is not an object")
                 section = nxt
             stored = value
+            if parts[0] == "session_environments":
+                _drop_retired_keys(section if len(parts) > 1 else section.get(parts[0]))
             if path_key == "session_environments.default_profile":
                 # Under the lock, against the profiles saved at this write.
                 _check_default_profile_is_saved(section, value)

@@ -3690,6 +3690,8 @@
       "text_size": "Text size",
       "text_size_custom": "Custom text size",
       "edge_white": "White (default)",
+      "shadow": "Shadow",
+      "shadow_mixed": "Shadow (some shapes): click to turn on for all",
       "empty_title": "A blank canvas",
       "eyedropper": "Eyedropper",
       "eyedropper_label": "Pick a colour from the screen",
