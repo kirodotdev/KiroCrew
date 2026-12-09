@@ -1388,7 +1388,11 @@ call the gateway's `POST /api/restart`: that replaces the process in place with
 `os.execv`, so on macOS and Linux the port is down while the pid stays, and the
 liveness monitor reads a rebind slower than its six missed probes as a wedge
 and kills it; on Windows the exec starts a new process and exits the old one,
-so the app loses its child and no longer stops the gateway on quit. A restart
+so the app loses its child and no longer stops the gateway on quit. Before it
+stops anything the page reads `GET /api/restart`, which restarts nothing: while
+work is running it shows the same "Work is still running" dialog, with the work
+named, as every other restart control, and the app restarts only on "Restart
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
 through the app ends turns that are mid-reply the way quitting does; they keep
 their Resume button.
 

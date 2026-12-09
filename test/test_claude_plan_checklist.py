@@ -377,16 +377,17 @@ def test_a_read_only_snapshot_drops_a_tick_held_over_an_editable_list() -> None:
 # ── 5. The gate ────────────────────────────────────────────────────────────────
 
 
-def test_the_plan_checklist_set_names_claude_alone() -> None:
-    assert ACP_BACKENDS_PLAN_CHECKLIST == frozenset({ACP_BACKEND_CLAUDE})
+def test_the_plan_checklist_set_names_claude_and_codex() -> None:
+    assert ACP_BACKENDS_PLAN_CHECKLIST == frozenset({ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX})
     # The question the dashboard asks of a turn's provider translates the same set.
     assert capabilities_for(ACP_BACKEND_CLAUDE).keeps_own_checklist is True
-    for backend in (ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE, ACP_BACKEND_CODEX, "nope"):
+    assert capabilities_for(ACP_BACKEND_CODEX).keeps_own_checklist is True
+    for backend in (ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE, "nope"):
         assert capabilities_for(backend).keeps_own_checklist is False
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE, ACP_BACKEND_CODEX])
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KIRO, ACP_BACKEND_OPENCODE])
 async def test_a_harness_outside_the_set_reads_no_checklist_from_a_plan(backend: str) -> None:
     events = await _turn(_client(backend), _messages(_frames()))
     assert _todos(events) == []

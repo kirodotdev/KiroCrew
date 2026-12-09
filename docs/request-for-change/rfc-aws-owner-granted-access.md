@@ -29,7 +29,9 @@ the verdicts; nothing was run against a real account. PR 3 is
 partly built by [#43553](https://github.com/kirodotdev/KiroCrew/pull/43553): three of M10's
 print rules (`credential-exfil-aws-configure-export-credentials`,
 `credential-exfil-aws-configure-get-secret` and `credential-exfil-ada-credentials-print` in
-`security/denied_rules_catalog.py`). Not built from PR 3: M10's rule for the file
+`security/denied_rules_catalog.py`). Since 782a29e8c5 the `ada credentials print` row is
+pin-only (`PIN_ONLY_DENIED_RULES`): the command is allowed by default, as in kiro-cli,
+and refused only where a governance pin names it. Not built from PR 3: M10's rule for the file
 `AWS_SHARED_CREDENTIALS_FILE` names, and M9. The design sections below were read at
 `origin/main` `0baf480a06` and describe main before PR 1; the PR 1 parts marked
 "as built" were read at `c48cd2bdcb`. A citation names

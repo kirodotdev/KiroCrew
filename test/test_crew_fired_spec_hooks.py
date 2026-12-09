@@ -328,7 +328,7 @@ def test_every_skipped_spec_hook_is_audited_once(monkeypatch):
 
     audited: list = []
     monkeypatch.setattr(
-        agent_mod, "_sel_hook_rejected", lambda event, value, reason: audited.append(reason)
+        agent_mod, "_sel_hook_rejected", lambda event, value, reason, **_: audited.append(reason)
     )
     docs = [
         {
@@ -479,7 +479,7 @@ def test_a_command_past_the_bound_is_dropped_with_its_length_and_the_fix(monkeyp
 
     audited: list = []
     monkeypatch.setattr(
-        agent_mod, "_sel_hook_rejected", lambda event, value, reason: audited.append(reason)
+        agent_mod, "_sel_hook_rejected", lambda event, value, reason, **_: audited.append(reason)
     )
     command = "x" * (spec_hooks._MAX_COMMAND_LEN + 1)
     with caplog.at_level("WARNING", logger=spec_hooks.logger.name):

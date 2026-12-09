@@ -477,7 +477,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_policy_notice",
             "async function",
-            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy') -> 'bool'",
+            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False) -> 'bool'",
         ),
         (
             "_reject_attributed",
@@ -487,7 +487,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -562,7 +562,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_prepare_spec_hooks",
             "async function",
-            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool, str | None]'",
+            "(state: \"'DashboardState'\", slot: \"'_ChatSlot'\", client: 'Any', agent: 'str', *, is_new: 'bool') -> 'tuple[list, bool | str, str | None]'",
         ),
         (
             "_notice_spec_hooks_run_nowhere",

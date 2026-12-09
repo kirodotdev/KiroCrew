@@ -229,6 +229,7 @@ from kiro_crew.subagent_manager import (
 )
 from kiro_crew.subagent_manager.continuation import (  # noqa: F401 - resolved by continuation.py via bind_component_globals
     _not_running,
+    _run_require,
     _run_silent,
 )
 from kiro_crew.subagent_manager.monitoring import (  # noqa: F401 - resolved by monitoring.py via bind_component_globals
@@ -301,6 +302,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _injection_notice_outcome,
     completion_notes,
     delivery_is_parked,
+    read_worktree_note,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _CGROUP_FLAGS_READ_CAP,
@@ -436,6 +438,10 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _context_groups_field,
     _context_groups_of,
     _DoneFlag,
+    idle_since_activity,
+    queue_record_write,
+    queue_records_write,
+    seed_run_folder,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401

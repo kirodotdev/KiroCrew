@@ -902,7 +902,7 @@ has no back action of its own.
 A named member's Memory view is Settings → Memory with its store in the URL
 (`/settings/memory?store=<named-store>`). Settings draws its back row and the
 Memory title as it does for any other tab: `SettingsPage` sets
-`SidePanelLayout.paneOwnsHeader` only for Overview's Usage and WakaTime drill-ins.
+`SidePanelLayout.paneOwnsHeader` only for the Usage tab's Usage and WakaTime drill-ins.
 The picker updates router search parameters, so the view follows selection and
 reload. The member workspace uses separate Memories, Profile and Recovery
 sections; profile drafts remain mounted while hidden. `MemoryTab` publishes

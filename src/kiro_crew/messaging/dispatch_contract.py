@@ -96,6 +96,17 @@ class ChannelTurn:
 
     ``None`` keeps the previous behavior exactly, so channels that do not set it
     are unaffected."""
+    honor_auto_approve: bool = True
+    """Whether the operator's auto-approve grants apply to this turn's sender.
+
+    ``False`` for a sender the channel admits but does not treat as its owner. The
+    process-wide YOLO grant, a trusted session and the ``spawn_run`` hook all
+    approve ahead of the approval ladder, so leaving them in place would hand the
+    owner's grant to every allow-listed peer. With it off, ``auto_approve_session``
+    and the hook predicate are not passed to ``TurnDriver`` and the ladder alone
+    decides: no decider means the tool is denied. ``tool_gate`` is unaffected.
+    Defaults True, so every existing adopter is byte-identical."""
+
     minimal_context: bool = False
     """Assemble the prompt WITHOUT the operator's private context.
 
@@ -410,8 +421,10 @@ class TurnRecord:
     after it acquired its session. ``user_text`` is the prompt as prepared;
     ``reply_text`` is exactly what the driver accumulated (the partial text when
     ``failed``), so an adapter that files whitespace as no reply normalizes it
-    itself. ``is_new`` is whether THIS message opened the conversation (the first
-    acquire, never a replay's, never a resumed session). ``notice`` is the
+    itself; a turn the handle cut at its time limit also carries the
+    ``UNFINISHED_TURN_NOTICE`` the chat was sent after that text. ``is_new`` is
+    whether THIS message opened the conversation (the first acquire, never a
+    replay's, never a resumed session). ``notice`` is the
     driver's empty-turn verdict; ``error`` the exception a ``failed`` turn died
     with, unredacted: the adapter that writes it owns its redaction.
     """

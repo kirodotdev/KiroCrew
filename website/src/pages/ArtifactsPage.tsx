@@ -1,4 +1,4 @@
-import { safeSetItem } from '../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -139,10 +139,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // Default to "All" artifacts, but remember the last visit's choice: if the
   // user last selected "Starred", start there again.
   const [pinnedOnly, setPinnedOnly] = useState(
-    () => localStorage.getItem('mc-artifacts-pinned-only') === '1',
+    () => safeGetItem('mc-artifacts-pinned-only') === '1',
   )
   const [view, setView] = useState<'grid' | 'table'>(
-    () => (localStorage.getItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
+    () => (safeGetItem('mc-artifacts-view') === 'table' ? 'table' : 'grid'),
   )
   // Table column sort persists beside the view choice; null renders the
   // server's order, and stale storage safely falls back to that default.
@@ -218,7 +218,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // collapsed by default, expanded ids persisted per browser.
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem('mc-artifact-folders-expanded') || '[]')
+      const raw = JSON.parse(safeGetItem('mc-artifact-folders-expanded') || '[]')
       return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [])
     } catch { return new Set() }
   })

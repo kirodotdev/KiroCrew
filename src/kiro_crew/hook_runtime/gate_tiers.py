@@ -903,8 +903,8 @@ def _tier_search_target(facts: GateFacts, tier: GateTier) -> ToolHookResult | No
     (ratcheted in the tests), so a built-in's only possible hit is the incidental
     one this tier exists to drop.
     """
-    search_target = _search_deny_target(facts.call.raw_params)
-    if search_target:
+    targets = (_search_deny_target(facts.call.raw_params, trim=t) for t in (True, False))
+    for search_target in filter(None, dict.fromkeys(targets)):
         reason = facts.authority.is_denied_synthesized_target(
             search_target,
             facts.manager.operator_denied_regexes(),
@@ -1436,20 +1436,13 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
     from kiro_crew.platform import allowed_paths
-    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
-    from kiro_crew.security import paths_resolver
-    from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
+    from kiro_crew.security.paths_resolver import (
+        PathResolutionStalled,
+        _fold_same_file_alias,
+        _resolved_forms_bounded,
+    )
 
-    raw = os.path.expanduser(target)
-    expanded = paths_resolver._fold_windows_alias(raw)
-    plain = os.path.normcase(expanded)
-    if expanded != raw and (  # kept raw where Win32 opens another file than the plain spelling
-        os.path.normcase(os.path.abspath(expanded)) != plain
-        or (raw.startswith(("\\\\?\\", "\\??")) and "/" in raw)  # verbatim "/", or rooted \??/
-        or plain.endswith(":\\")  # the volume, not the folder
-        or names_a_verbatim_only_file("\\\\?\\" + expanded)
-    ):
-        expanded = raw
+    expanded = _fold_same_file_alias(os.path.expanduser(target))
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"

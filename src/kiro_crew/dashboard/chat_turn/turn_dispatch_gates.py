@@ -464,11 +464,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # state resets only when the cycle lands or terminates), and a
     # post-token CONTINUE replay is a runner-authored continuation of an
     # interrupted turn — restoring there would swap the model mid-answer.
+    # The first prompt after a model-access swap is that swap's own replay
+    # (the user's message, or an owed completion requeued as a completion),
+    # and its walk index is 0 because that swap is no chain walk: restoring
+    # there would re-send it to the model that just refused the account.
+    _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
+    if _sends_prompt:
+        slot._model_access_swap_unserved = False
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
+        and not _model_access_unserved
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 

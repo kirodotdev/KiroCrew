@@ -291,7 +291,7 @@ export default function SkillDirectoryBrowser({
           {treeLoading && <div className="text-muted text-[12px] p-2 animate-pulse">{i18nT('components.skillDirectoryBrowser.loading_tree')}</div>}
           {treeErr && <div className="text-danger text-[12px] p-2 flex items-start gap-1.5"><AlertCircle size={14} className="shrink-0" />{i18nT('components.skillDirectoryBrowser.failed_to_load_tree')}</div>}
           {!treeLoading && !treeErr && root.children.length === 0 && (
-            <div className="text-muted/70 text-[12px] italic p-2">{i18nT('components.skillDirectoryBrowser.empty_skill_folder')}</div>
+            <div className="text-muted text-[12px] italic p-2">{i18nT('components.skillDirectoryBrowser.empty_skill_folder')}</div>
           )}
           {!treeLoading && root.children.map(c => (
             <TreeRow

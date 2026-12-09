@@ -197,8 +197,7 @@ export default function WakaTimeTab() {
     <div className="space-y-4">
       {oauthErrorNotice}
       {oauthConnectedNotice}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <p className="text-muted text-[12.5px] -mt-1">{i18nT('pages.overview.wakatimeTab.subtitle')}</p>
+      <div className="flex items-center justify-end gap-2 flex-wrap">
         <WakaTimeConnect statsReading={isFetching} onDisconnect={() => setOauthResult(null)}
           desktopNotice={desktopNotice} setDesktopNotice={setDesktopNotice} />
       </div>

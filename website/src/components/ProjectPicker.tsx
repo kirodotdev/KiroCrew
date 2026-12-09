@@ -11,6 +11,7 @@ import { NewFolderForm, NewFolderToggle } from './ProjectPickerNewFolder'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
 import { endsWithSeparator, isWindowsPath, lastSegment, parentIsDriveList, pathSeparator, stripTrailingSeparator } from '../utils/browsePath'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { includesFolded } from '../utils/fuzzyMatch'
 import { searchErrorCause, type SearchErrorCause } from '../lib/searchErrorCause'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../lib/electron'
 
@@ -632,10 +633,10 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
       })
     }).finally(() => setNativePickBusy(false))
   }
-  const rq = recentQuery.trim().toLowerCase()
-  const filteredRecent = rq ? recentDirs.filter(d => d.toLowerCase().includes(rq)) : recentDirs
-  const fq = favoriteQuery.trim().toLowerCase()
-  const filteredFavorites = fq ? favoriteDirs.filter(d => d.toLowerCase().includes(fq)) : favoriteDirs
+  const rq = recentQuery.trim()
+  const filteredRecent = rq ? recentDirs.filter(d => includesFolded(d, rq)) : recentDirs
+  const fq = favoriteQuery.trim()
+  const filteredFavorites = fq ? favoriteDirs.filter(d => includesFolded(d, fq)) : favoriteDirs
   // Membership by string, against the list the SERVER returned. The add path stores a resolved
   // path, and so does every writer of the recents list, so a recents row and its favourite
   // entry are the same bytes.

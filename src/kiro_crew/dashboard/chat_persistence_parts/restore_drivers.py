@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _window_tail,
         crew_bound_on_disk,
         effective_session_key,
+        first_row_time,
         foreground_slot_keys,
         live_loop_slot_keys,
         logger,
@@ -787,6 +788,13 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         kiro_model_map=kiro_model_map,
                         lazy=_may_restore_as_row(restored, key, looped),
                     )
+                    first_row_at = (
+                        await asyncio.to_thread(
+                            first_row_time, conv_log, slot_transcript_key(key), meta
+                        )
+                        if meta and not meta.get("created_at")
+                        else ""
+                    )
                     restored += _apply_restored_open_slot(
                         state,
                         key,
@@ -797,6 +805,7 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         member_identity=member_identity,
                         agent=agent,
                         effort_marker=effort_marker,
+                        first_row_at=first_row_at,
                         unrestored=unrestored,
                         # Opts into the post-hop re-checks (close tombstone +
                         # deletion): this driver's read ran in a worker thread, so
@@ -1010,6 +1019,11 @@ async def restore_recent_sessions_async(
             )
             if meta is None or (messages is None and tail is None):
                 continue
+            first_row_at = (
+                await asyncio.to_thread(first_row_time, conv_log, key, meta)
+                if not meta.get("created_at")
+                else ""
+            )
             # POST-HOP REVALIDATION: the off-loop read left the pre-hop answers
             # seconds stale, so ask both again on the loop before mutating:
             #
@@ -1057,6 +1071,7 @@ async def restore_recent_sessions_async(
                     member_identity=_member_id,
                     agent=agent,
                     effort_marker=effort_marker,
+                    first_row_at=first_row_at,
                     pending_backfills=pending_backfills,
                     lazy_tail=tail,
                 )

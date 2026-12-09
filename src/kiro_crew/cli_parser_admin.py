@@ -207,6 +207,11 @@ def register_security_parser(sub: _Commands) -> None:
         ),
     )
     sec_sub.add_parser("verify", help="Verify security event log HMAC integrity")
+    report = sec_sub.add_parser(
+        "report", help="Write one evidence file of the security facts; changes no security setting"
+    )
+    help_text = "Write the report to FILE (owner-only; never overwrites), else print it"
+    report.add_argument("--out", metavar="FILE", help=help_text)
 
 
 def register_eval_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) -> None:

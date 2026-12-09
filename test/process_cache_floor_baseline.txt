@@ -7,12 +7,6 @@ _llama_lib_path.py::_dropped_inherited
 _process_group_supervisor.py::_libc
 _ssl_compat.py::_TRUSTSTORE_CONTEXT_BUILT
 _ssl_compat.py::_TRUSTSTORE_FAILURE
-acp/_frame_record.py::_pending_stand_down
-acp/_frame_record.py::_skip_last_error
-acp/_frame_record.py::_skip_warned_at
-acp/_frame_record.py::_writer
-acp/launch.py::_resolution_generation
-acp/runtime_session_load.py::_PENDING_ABANDONED_CLOSES
 agent_discovery_parts/spec_snapshot.py::_LIST_AGENTS_CACHE
 agent_discovery_parts/spec_snapshot.py::_PARSED_SPECS_CACHE
 agent_discovery_parts/spec_snapshot.py::_PROJECT_NAMES_CACHE
@@ -55,8 +49,6 @@ apps/builtins/aws_control/backend/backup_parts/state.py::_unpersisted_versions
 apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_lock_refs
 apps/builtins/aws_control/backend/routes_parts/common.py::_drive_key_locks
 apps/builtins/aws_control/backend/routes_parts/common.py::_usage_cache
-apps/builtins/aws_control/crew/runtime/container/common/objects.py::_caller_account
-apps/builtins/aws_control/crew/runtime/container/microvm/hooks.py::_children
 apps/builtins/aws_control/hooks.py::_task
 apps/builtins/dev_fleet/fleet_state.py::_CTX_CACHE
 apps/builtins/dev_fleet/fleet_state.py::_CTX_LOG_CACHE
@@ -134,8 +126,6 @@ artifacts.py::_default_store
 artifacts.py::_root_locks
 atomic_write.py::_READ_DEGRADE_SEEN
 atomic_write.py::_default_mode
-auth/refresh.py::_identity_locks
-auth/store.py::_REFUSED_IN_PROCESS
 autonudge_judge.py::_PR_BODIES
 autonudge_judge.py::_PR_BODIES_DROPPED
 aws_consent.py::_probe_cache
@@ -227,6 +217,8 @@ context.py::_inflight_store_opens
 context.py::_vector_stores
 context_assembly/store_admission.py::_memory_prefetches
 crash_guard.py::_CRASH_LOG
+crew_image/runtime/container/common/objects.py::_caller_account
+crew_image/runtime/container/microvm/hooks.py::_children
 crew_log/bus.py::_delta_boards
 crew_log/bus.py::_subscribers
 crew_log/eager.py::_queue

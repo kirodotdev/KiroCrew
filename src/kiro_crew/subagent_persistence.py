@@ -301,13 +301,32 @@ def _result_written_at(agent_dir: Path) -> float:
 
     Only the run writes ``result.txt`` (as output streams, and once more at its
     ending before ``result_complete``); delivery and retention only read or
-    remove it, so its mtime is when the run stopped producing. A run with no
-    output has no file, and the caller falls back to the tombstone.
+    remove it, so its mtime is when the run stopped producing. That is the run's
+    ending only for a completed run: the other endings leave a file under the cap
+    as it streamed. A run with no output has no file, and the caller falls back
+    to the tombstone.
     """
     try:
         return _finite_time((agent_dir / "result.txt").stat().st_mtime)
     except OSError:
         return 0.0
+
+
+def resumed_as_of(tombstone: dict | None) -> str:
+    """The run id a restart's resume continues this run under, or ``""``.
+
+    ``resume_and_settle`` writes ``recovery_action: "resumed"`` and ``resumed_as``
+    on the old run's tombstone. Only an id-shaped value is returned, so a read that
+    echoes it never carries a path or free text.
+    """
+    resumed_as = (tombstone or {}).get("resumed_as")
+    if (
+        (tombstone or {}).get("recovery_action") == "resumed"
+        and isinstance(resumed_as, str)
+        and resumed_as.isalnum()
+    ):
+        return resumed_as
+    return ""
 
 
 def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict | None:
@@ -335,13 +354,25 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
     tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
     tombstone = tombstone_read[0]
     ended = _finite_time((tombstone or {}).get("died")) or _finite_time(state.get("updated_at"))
-    # The end of the RUN, not of its bookkeeping. On the queued and digest-held
-    # paths the first tombstone is the delivery acknowledgement, so its ``died``
-    # includes the wait for the parent. The earlier of it and the result file's
-    # mtime is the one the run wrote. Only the duration uses it: the age cutoff
-    # stays on the latest timestamp, so a just-delivered run stays in the panel.
-    written = _result_written_at(agent_dir)
-    ran_until = min(ended, written) if (ended and written) else (ended or written)
+    # The runtime the run recorded on its tombstone (an ending of a run that
+    # started writes it, and later writes carry it), the value ``spawn_status``
+    # reports. A tombstone that records none (a refusal, a queued stop, a restart
+    # with no ending to carry) falls back to a derived span: the end of the
+    # RUN, not of its bookkeeping. On the queued and digest-held paths the first
+    # tombstone is the delivery acknowledgement, so its ``died`` includes the wait
+    # for the parent, and the earlier of it and the result file's mtime is taken.
+    # That mtime is the ending only for a completed run, which rewrites the file;
+    # any other ending leaves it at the last streamed chunk. Only the duration
+    # uses these: the age cutoff stays on the latest timestamp, so a
+    # just-delivered run stays in the panel.
+    elapsed = 0.0
+    if (tombstone or {}).get("started") == state.get("started"):
+        # A tombstone left by an earlier claim of the row is another run's.
+        elapsed = _finite_time((tombstone or {}).get("elapsed"))
+    if not elapsed:
+        written = _result_written_at(agent_dir)
+        ran_until = min(ended, written) if (ended and written) else (ended or written)
+        elapsed = ran_until - started if ran_until > started else 0.0
     if max(started, ended) < cutoff:
         return None
     outcome, error, stopped = classify_persisted_ending(agent_dir, tombstone_read)
@@ -357,11 +388,15 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "app": app,
         "parent_session": parent_session,
         "started": started,
-        "elapsed": ran_until - started if ran_until > started else 0.0,
+        "elapsed": elapsed,
         "outcome": outcome,
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,
     }
+    # The run a restart's resume carries this work on under, as the single-card
+    # read reports it, so a listing does not show resumed work as a failure.
+    if resumed_as := resumed_as_of(tombstone):
+        record["resumed_as"] = resumed_as
     if include_result:
         record["result"] = _panel_result_text(agent_dir)
     return record

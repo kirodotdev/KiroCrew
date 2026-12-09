@@ -81,7 +81,6 @@ export function SessionsPerCreatorSetting() {
     <>
       <SettingsInput
         label={i18nT('pages.settings.chatPanel.sessions_per_creator')}
-        description={i18nT('pages.settings.chatPanel.sessions_per_creator_desc')}
         hint={i18nT('pages.settings.chatPanel.sessions_per_creator_hint')}
         type="number"
         value={draft}

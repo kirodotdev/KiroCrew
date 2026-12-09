@@ -276,7 +276,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "with a longer reach than an egress response, not a lesser one. Every "
         "body passes the shared credential chain (inside URLs too) in the "
         "emitter rather than at its call sites, so a new call site cannot forget, "
-        "and a redaction that fails writes the empty string instead of the input.",
+        "and a redaction that fails writes the empty string instead of the input. "
+        "An app's own entries (`apps/chat_slot_crew_log.py`) pass the same chain over "
+        "every key and value of their `data`, through `_safe_work_value`, before "
+        "they are sized and queued.",
     ),
     (
         "Live browser metadata broadcasts",
@@ -1255,5 +1258,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "match, so each one passes the "
         "exfiltration-URL and credential redactors (`redact`) before it leaves the "
         "record, and a release compares the list it was sent with that same view.",
+    ),
+    (
+        "A relayed remote pane's reads",
+        "dashboard/instance_pane_body_redaction.py",
+        "Every text and JSON body the pane relay and its doc relay return from a remote "
+        "crew, on its way to the capability holder's browser. Only the credential "
+        "redactor runs, in full (`always_scan`), whatever the remote owner's switch says: "
+        "the body is the remote's own read, not model output carrying a link; binary "
+        "bodies and event streams pass unchanged, and a text body over 8 MiB is refused.",
     ),
 )

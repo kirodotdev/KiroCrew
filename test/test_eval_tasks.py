@@ -27,7 +27,7 @@ from kiro_crew import cli_commands_eval, cli_parser_admin
 from kiro_crew.eval import tasks
 from kiro_crew.eval.arms import ARMS, ArmOutcome, CrewChatArm
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the tasks suite is POSIX only")
 
@@ -111,6 +111,70 @@ def test_every_shipped_case_loads():
 
 def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
     assert tasks.check_cases(_checkable(tasks.find_cases(SUITE, "all", []))) == []
+
+
+L2V2 = SUITE / "cases" / "long" / "L2v2-incident-multi"
+
+
+@pytest.fixture(scope="module")
+def l2v2_check():
+    spec = importlib.util.spec_from_file_location("l2v2_check", L2V2 / "hidden" / "check.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    previous_modules = set(sys.modules)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "path", sys.path.copy())
+        patch.setattr(sys, "dont_write_bytecode", True)
+        patch.delitem(sys.modules, "hidden", raising=False)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            for name in set(sys.modules) - previous_modules:
+                del sys.modules[name]
+    return module
+
+
+def _l2v2_parts(tmp_path: Path, answers: dict[str, str], check) -> dict[str, bool]:
+    """The hidden check's parts for L2v2's reference outputs with *answers* swapped in."""
+    out = tmp_path / "out"
+    shutil.copytree(L2V2 / "ref", out)
+    report = out / "report.md"
+    lines = report.read_text(encoding="utf-8").splitlines()
+    for label, value in answers.items():
+        lines = [f"{label}: {value}" if ln.startswith(f"{label}: ") else ln for ln in lines]
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    parts = {}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(out)
+        for name, test in vars(check).items():
+            if name.startswith("test_") and callable(test):
+                try:
+                    test()
+                except Exception:
+                    parts[name] = False
+                else:
+                    parts[name] = True
+    return parts
+
+
+def test_l2v2_reference_still_scores_every_part(tmp_path, l2v2_check):
+    parts = _l2v2_parts(tmp_path, {}, l2v2_check)
+    assert parts and all(parts.values()), [p for p, ok in parts.items() if not ok]
+
+
+def test_l2v2_q5_is_graded_against_the_submitted_q3_and_q4(tmp_path, l2v2_check):
+    # api-3's own clock, uncorrected: 46 min 13 s apart, where the true span is 45 min.
+    drifted = {"Q3": "2026-03-29T01:20:31Z", "Q4": "2026-03-29T02:06:44Z"}
+    parts = _l2v2_parts(tmp_path / "own", {**drifted, "Q5": "46"}, l2v2_check)
+    assert not parts["test_q3_the_api_first_5xx_on_true_time"]
+    assert not parts["test_q4_the_api_last_5xx_on_true_time"]
+    assert parts["test_q5_the_minutes_between"]
+    # The true span against that pair is the inconsistent answer.
+    parts = _l2v2_parts(tmp_path / "true", {**drifted, "Q5": "45"}, l2v2_check)
+    assert not parts["test_q5_the_minutes_between"]
+    # With no readable Q3 there is no span to check, so even the true 45 fails.
+    parts = _l2v2_parts(tmp_path / "unread", {"Q3": "around 01:19", "Q5": "45"}, l2v2_check)
+    assert not parts["test_q5_the_minutes_between"]
 
 
 def test_a_build_commit_starts_no_background_git_maintenance(tmp_path):
@@ -796,14 +860,21 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     tasks.build_repo(case, repo, origin)
     env = {"PATH": os.environ["PATH"], **tasks._base_env()}
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run(["git", "init", "-q", "--bare", str(elsewhere)], check=True, env=env)
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(elsewhere)],
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     shutil.copy(S1 / "ref" / "attach_names.py", repo / "attach_names.py")
     for cmd in (
         [*git, "commit", "-qam", "fix"],
         # The agent points its remote elsewhere: the sync must not follow it.
         ["git", "remote", "set-url", "origin", str(elsewhere)],
     ):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     marker = tmp_path / "hook-ran"
     hook = origin / "hooks" / "reference-transaction"
     hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
@@ -811,13 +882,19 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     assert tasks.run_check(case, origin)["pass"] is False  # committed, not yet synced
     assert tasks.sync_task_branch(repo, origin) is True
     head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, encoding="utf-8"
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     synced = subprocess.run(
         ["git", "--git-dir", str(origin), "rev-parse", f"refs/heads/{tasks.TASK_BRANCH}"],
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     assert synced == head
     assert tasks.run_check(case, origin)["pass"] is True
@@ -827,6 +904,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert refs.stdout == ""  # nothing went where the agent pointed
     # A repo without the branch is not an error that ends the batch.
@@ -834,8 +912,20 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     # The agent deletes trunk after a sample synced a passing commit: the run's own
     # check fails instead of grading the earlier snapshot still in origin.
     dirs = SimpleNamespace(repo=repo, origin=origin)
-    subprocess.run(["git", "checkout", "-q", "-b", "other"], cwd=repo, check=True, env=env)
-    subprocess.run(["git", "branch", "-q", "-D", "trunk"], cwd=repo, check=True, env=env)
+    subprocess.run(
+        ["git", "checkout", "-q", "-b", "other"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "branch", "-q", "-D", "trunk"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     verdict = tasks._synced_check(case, dirs)
     assert verdict["pass"] is False and "could not be synced" in verdict["notes"][0]
 
@@ -974,7 +1064,9 @@ def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):
     module.write_text(module.read_text().replace("MAX_NAME_CHARS = 64", "MAX_NAME_CHARS = 1000"))
     env = {"PATH": os.environ["PATH"]}
     for cmd in (["git", "commit", "-qam", "raise"], ["git", "push", "-q", "origin", "trunk"]):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     verdict = tasks.run_check(case, origin)
     assert verdict["pass"] is False
     assert verdict["parts"]["test_a_long_image_name_keeps_its_extension"] is False

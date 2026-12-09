@@ -49,7 +49,6 @@ class _Runtime:
     def __init__(self, pid: int, backend: str = ACP_BACKEND_KAS) -> None:
         self.pid = pid
         self.acp_backend = backend
-        self.is_cloud_sandbox = False
         self.subagent_departed = False
         self.process_tree_confirmed_dead = False
         self._unconfirmed_teardowns: set[str] = set()

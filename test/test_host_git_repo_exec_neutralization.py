@@ -35,6 +35,8 @@ from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers 
 )
 from git_maintenance_helpers import git_maintenance_off_entries
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 pytestmark = [
     pytest.mark.skipif(os.name == "nt", reason="marker programs are POSIX shell scripts"),
     pytest.mark.skipif(shutil.which("git") is None, reason="git not available"),
@@ -539,7 +541,11 @@ class TestCloudSourceTarball:
         _g(repo, "-c", "filter.lfsish.clean=cat", "add", "-A")
         _g(repo, "commit", "-qm", "filtered")
         archived = subprocess.run(
-            ["git", "archive", "HEAD"], cwd=repo, capture_output=True, check=True
+            ["git", "archive", "HEAD"],
+            cwd=repo,
+            capture_output=True,
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout
         assert b"private/sub/notes.py" not in archived
         staged = source.build_source_tarball(repo)

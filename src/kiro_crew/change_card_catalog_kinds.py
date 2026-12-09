@@ -258,6 +258,8 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "browser.isolation": ("per_session", "shared"),
     # Off, password boxes show in the live picture.
     "browser.live.mask_passwords": (True, False),
+    # On, every page in Kiro's Chromium may reach private-network addresses.
+    "browser.local_network_access": (False, True),
     # On, Kiro's Chromium starts signed in to the edition's sites.
     "browser.credentials.enabled": (False, True),
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
@@ -357,6 +359,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # Text for the tool-free title turns only (a dashboard chat's, and a Slack or
         # Telegram conversation's name): it shapes a name and reaches no other prompt.
         "dashboard.title_instructions",
+        "dashboard.title_refresh_enabled",
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",
         "dashboard.update_nudge",
@@ -480,10 +483,6 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
-        # A Kiro Cloud profile moves a session's agent and tools into a Kiro
-        # cloud sandbox outside Kiro Crew's tool gate, with the repositories
-        # it names checked out there.
-        "session_environments.kiro_cloud_profiles",
     }
 )
 

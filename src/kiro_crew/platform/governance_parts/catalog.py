@@ -577,15 +577,10 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # ``extension_governance.developer_mode_permitted`` is the one reader. RFC
     # LTS edition, appendix row "App developer mode".
     "capabilities.app_dev_mode": ScopeSpec(CAPABILITY, capability_default=True),
-    # Kiro Cloud Sessions (``session_environments.kiro_cloud_profiles``): the session's
-    # agent and tools run in Kiro's cloud, where none of this ceiling is applied.
-    # Consulted at ONE chokepoint, the launch seam
-    # (``coder.session_launch.kiro_cloud_governance_refusal``), and only when the
-    # policy or the session's profile governs any other scope: then the start
-    # is refused unless the POLICY enables this row (a profile may withdraw it but
-    # not grant it). A ceiling that cannot be read refuses. Opt-in
-    # (capability_default=False), like messaging and publish. Data row only --
-    # CONTRACT_VERSION and the evaluator are untouched.
+    # Kiro Cloud Sessions, a session environment that has been removed. Nothing
+    # reads this row any more. It stays so a policy that names it still parses: an
+    # unknown governed key fails the whole policy closed (``parsing``), and the
+    # row has no successor for ``RETIRED_SCOPES``. Data row only.
     "capabilities.kiro_cloud_sessions": ScopeSpec(CAPABILITY, capability_default=False),
     # Opt-in: on a host whose policy governs any scope, credential redaction stays on
     # unless the top policy tier enables this row (``redaction_switch.owner_may_disable``,

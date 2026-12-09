@@ -60,6 +60,7 @@ from kiro_crew.browser_harness import (
 from kiro_crew.browser_harness import governance as browse_governance
 from kiro_crew.browser_harness import (
     install,
+    local_network,
     sign_in_guard,
     user_agent,
 )
@@ -714,6 +715,7 @@ class HarnessSupervisor:
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
                 raise browse_governance.BrowsingDenied()
             # Before the daemon: no agent op can reach the browser until this returns.
+            await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
             await self._apply_credentials(relay, choice, "start")
             daemon = await self._start_daemon(state.python, relay_url, browser_proc)
             handle = HarnessHandle(choice, relay, daemon, None, browser_proc)
@@ -810,6 +812,7 @@ class HarnessSupervisor:
             )
             return
         choice = handle.choice
+        await local_network.grant_if_on(relay, choice.kind, self._config_reader, browser_context_id)
         target = credentials.Target(kind=choice.kind, headless=choice.headless, reason="context")
         provider = self._provider()
         try:
@@ -1015,7 +1018,12 @@ class HarnessSupervisor:
             raise BrowserUnavailable("Kiro's Chromium is not downloaded: install it in Settings")
         profile = self.profile_dir
         await prepare_profile(profile)
-        argv = [str(exe), *_CHROMIUM_ARGS, f"--user-data-dir={profile}"]
+        argv = [
+            str(exe),
+            *_CHROMIUM_ARGS,
+            *local_network.METADATA_LAUNCH_ARGS,
+            f"--user-data-dir={profile}",
+        ]
         if choice.headless:
             argv.extend([_HEADLESS_ARG, *user_agent.headless_launch_args(state.chromium)])
         if platform_compat.effective_uid() == _ROOT_UID:
@@ -1340,14 +1348,16 @@ def _default_config_reader() -> Mapping[str, Any]:
     """The ``browser`` config section, tolerant of a build that has not shipped it."""
     from kiro_crew.config import KiroCrewConfig
 
-    section = getattr(KiroCrewConfig.load(), "browser", None)
-    if section is None:
-        return {}
+    cfg = KiroCrewConfig.load()
+    section = getattr(cfg, "browser", None)
+    out: dict[str, Any] = {}
     if dataclasses.is_dataclass(section) and not isinstance(section, type):
-        return dataclasses.asdict(section)
-    if isinstance(section, Mapping):
-        return dict(section)
-    return {}
+        out = dataclasses.asdict(section)
+    elif isinstance(section, Mapping):
+        out = dict(section)
+    if getattr(cfg, "_base_unreadable", False) or getattr(cfg, "_overlay_unreadable", False):
+        out[local_network.CONFIG_UNREADABLE] = True
+    return out
 
 
 async def _devtools_ws_url(profile: Path) -> str | None:

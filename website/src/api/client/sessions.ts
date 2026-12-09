@@ -35,6 +35,8 @@ export interface MessageSearchHit {
   ts?: string
   mid?: string
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
 }
 
 export interface MessageSearchResult {
@@ -160,7 +162,8 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
     // `folderId` keeps the sessions filed in exactly that folder, newest close
     // first, for a folder menu's Recently closed submenu.
     sessions: (limit = 30, offset = 0, preview = false, excludeOpen = false, userOnly = false, folderId?: string) => fetch('/api/sessions?limit=' + limit + '&offset=' + offset + (preview ? '&preview=1' : '') + (excludeOpen ? '&exclude_open=1' : '') + (userOnly ? '&user_only=1' : '') + (folderId ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
-    sessionsSearch: (q: string, limit = 50) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit).then(j),
+    // `folderId` scopes the search to that folder and every folder nested under it.
+    sessionsSearch: (q: string, limit = 50, folderId?: string) => fetch('/api/sessions/search?q=' + encodeURIComponent(q) + '&limit=' + limit + (folderId != null ? '&folder_id=' + encodeURIComponent(folderId) : '')).then(j),
     // Search all chats: every matching message, grouped by chat, with optional
     // bot, speaker and date filters (`GET /api/sessions/search/messages`).
     sessionsSearchMessages: (params: MessageSearchParams, signal?: AbortSignal) => {

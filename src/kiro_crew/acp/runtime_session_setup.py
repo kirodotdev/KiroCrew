@@ -557,7 +557,9 @@ async def _kas_custom_agents(
         member_dispatch=member_dispatch,
         crew_panel=crew_panel,
         session_key=session_key,
-        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {})),
+        # What the engine announced, and what Crew knows from its version alone.
+        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
+        | kas_engine_features.harness_version_features(self._harness),
         session_cwd=session_cwd,
         ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
         governance_app=governance_app,

@@ -137,7 +137,7 @@ class TestOneSchedulePerScope:
         assert store.state_of("t0") == model.RETRY_WAIT
         assert all(store.state_of(f"t{i}") == model.WAITING_DEPENDENCY for i in range(1, 5))
         sched = coord.schedule(GH)
-        assert sched is not None and sched.phase == PHASE_PROBE and sched.in_flight == {"t0"}
+        assert sched is not None and sched.phase == PHASE_PROBE and sched.in_flight == {"t0": 1}
 
     def test_probe_failing_costs_the_scope_one_attempt_not_five(
         self, store: TaskStore, clock: Clock
@@ -291,7 +291,7 @@ class TestOneSchedulePerScope:
         assert coord.tick() == ["t1", "t2", "t3"]
         sched = coord.schedule(GH)
         assert sched is not None
-        assert sched.phase == PHASE_RAMP and sched.in_flight == {"t0", "t1", "t2", "t3"}
+        assert sched.phase == PHASE_RAMP and sched.in_flight == {"t0": 1, "t1": 1, "t2": 1, "t3": 1}
 
         reset_at = clock.t + 500.0
         v_server = coord.report("t1", _signal(retry_at=reset_at), generation=_rewoken(store, "t1"))

@@ -112,6 +112,8 @@ interface ConnectionCardProps {
    *  on the connected row; it never removes an action, because the sign-in runs
    *  on Kiro CLI and its grant is real for Kiro CLI chats. */
   backendLacksOauth?: boolean
+  /** Turning MCP sign-in by Kiro Crew on would serve this card. */
+  crewSignInOffered?: boolean
   /** The `needs-configuration` card is waiting for Crew's own sign-in, not for an
    *  OAuth app: its instruction and its link point at that setting. */
   needsCrewSignIn?: boolean
@@ -573,6 +575,7 @@ function ConnectionCard({
   grantSharedWith,
   grantSharedUnconfirmed,
   backendLacksOauth = false,
+  crewSignInOffered = false,
   needsCrewSignIn = false,
   crewSignInNotOwned = false,
   crewMintRefused,
@@ -1408,16 +1411,23 @@ function ConnectionCard({
               const helpLabel = slot.value.help
                 ? t('pages.connectionsPage.documentation')
                 : ''
+              const settingLabel = slot.value.crewSignIn
+                ? t('pages.connectionsPage.open_crew_sign_in_setting')
+                : ''
               return (
                 <div
                   key={slot.slug}
                   aria-hidden="true"
-                  data-placeholder={[slot.value.text, slot.value.detail, revokeLabel, helpLabel].filter(Boolean).join(' ')}
+                  data-placeholder={[slot.value.crewSignIn?.text ?? slot.value.text, slot.value.detail, revokeLabel, helpLabel, settingLabel].filter(Boolean).join(' ')}
                   className="invisible col-start-1 row-start-1 before:content-[attr(data-placeholder)]"
                 />
               )
             }
             const isError = slot.value.kind === 'error'
+            // A card that MCP sign-in by Kiro Crew would serve once turned on: the
+            // line that names that switch, with its link.
+            const crewSignInText = crewSignInOffered ? slot.value.crewSignIn?.text : undefined
+            const shownText = crewSignInText ?? slot.value.text
             return (
               <div
                 key={slot.slug}
@@ -1445,8 +1455,8 @@ function ConnectionCard({
                      generic action failure; the single-flight refusal separately
                      has no diagnosis to hand over, being self-describing and
                      self-correcting (wait for the running test, click again). */
-                  <ErrorNotice variant="inline" message={slot.value.text} report={slot.value.report} />
-                ) : slot.value.text}
+                  <ErrorNotice variant="inline" message={shownText} report={slot.value.report} />
+                ) : shownText}
                 {slot.value.detail && (
                   <>
                     {' '}
@@ -1467,6 +1477,17 @@ function ConnectionCard({
                     <a href={slot.value.help.href} target="_blank" rel="noopener noreferrer" className="font-medium text-accent hover:text-accent-hover">
                       {t('pages.connectionsPage.documentation')} <ExternalLink className="lucide-inline" aria-hidden="true" />
                     </a>
+                  </>
+                )}
+                {crewSignInText && (
+                  <>
+                    {' '}
+                    <Link
+                      to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: CREW_SIGN_IN_SETTING_ID })}
+                      className="font-medium text-accent hover:text-accent-hover"
+                    >
+                      {t('pages.connectionsPage.open_crew_sign_in_setting')}
+                    </Link>
                   </>
                 )}
               </div>

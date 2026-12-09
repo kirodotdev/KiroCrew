@@ -74,6 +74,11 @@ export interface Shape {
   hex?: string
   /** A custom outline colour, `#RRGGBB`. Overrides `borderColor`. */
   borderHex?: string
+  /**
+   * Whether a solid shape or sticky casts a drop shadow. New shapes are stored with
+   * `false`; unset is a shape from before the option existed, which keeps its shadow.
+   */
+  shadow?: boolean
   /** A text box only: its text colour; unset, the theme's ink. */
   ink?: Swatch
   /** A text box only: a custom text colour, `#RRGGBB`. Overrides `ink`. */
@@ -334,6 +339,9 @@ export const center = (s: Shape): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 })
 
 /** Height of a section's title tab, drawn above its box. */
 export const SECTION_TITLE_H = 30
+
+/** A shape that carries text to style: a section title and a picture have none. */
+export const hasText = (s: Shape) => s.kind !== 'section' && s.kind !== 'image'
 
 /**
  * How much a section's label is drawn larger than the canvas is, so it keeps its

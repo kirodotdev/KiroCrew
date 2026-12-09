@@ -312,9 +312,9 @@
             "GRAPHQL mutation disablePullRequestAutoMerge"
           ],
           "agentTools": [
-            "issue_radar_record_investigation@81390e307611",
-            "issue_radar_crew_read@2f3f1cfbcf3c",
-            "issue_radar_crew_record@aaec88986d42"
+            "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+            "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+            "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f"
           ]
         },
         "agentTools": {
@@ -609,10 +609,10 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "7078677df2b6958fbb81064087ad50ad88fa6f31",
-      "version": "1.0.12",
-      "treeSha256": "4030f516fcf2b2693942156dd123f6d20a28cc53c27a694c03b3a0f3ffca02ee",
-      "archiveSha256": "2ff998b1ba043f41edeb6266365efcf2df5b24f62a412e27495048a3b8f35674",
+      "commit": "eaff4c0f4aeeea64a10c38465bee999f1bdad7d7",
+      "version": "1.0.13",
+      "treeSha256": "034f1d9c012daf4cab00bea8b291c4bb73bba50ee2cb3ba286a614232d3c2737",
+      "archiveSha256": "b48449c587746e63b80ffd406a83b3b47fa90d4f0f572805063fe41a3ff838f1",
       "minAppSdkLevel": 36,
       "legacyNav": {
         "route": "/auto-improvement",
@@ -649,7 +649,7 @@
             "/api/chat/slots"
           ],
           "agentTools": [
-            "design_tweak_update_thread@5a64bf635d64"
+            "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e"
           ]
         },
         "agentTools": {
@@ -782,11 +782,11 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "8382917ef0eac04d349fed4f4ad5d90329226ae7",
-      "version": "0.1.2",
-      "treeSha256": "4c51069de5b7b08b66d1ad86ff3556e05ca5ffae6a0b38fc65da453b72845c68",
-      "archiveSha256": "7218e3482b0af62ed170ed13e51a289e21a6ddbeaaec84aa696956bc4f3ebda6",
-      "minAppSdkLevel": 2,
+      "commit": "2d1938e4aff72adf89df54ee0b166e513e3cfbe7",
+      "version": "0.1.8",
+      "treeSha256": "675195ded92aaa39bd9b347497ab6cd23dd7179658c164d966c74afae028734b",
+      "archiveSha256": "4e3361f3fc78ef6c1ab507fda3b3fa78e2aa21dd2d039dbc70e2263efb9891d8",
+      "minAppSdkLevel": 61,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
@@ -795,10 +795,10 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "03dd8a8162b23c4696d781bed3161f2fc756022a",
-      "version": "1.0.3",
-      "treeSha256": "44851bebf6d84fc21334f86911dc4d9d1c2d0947e7cdfd6f1fdcd0da3f3ff6a6",
-      "archiveSha256": "e35b9af1d576fe1e58d74d2298f4f5929d42db172f914edc812afbdebf396586",
+      "commit": "cf857a417c598c8edd08d650a3008d8c367a323f",
+      "version": "1.0.4",
+      "treeSha256": "df2ed6e9557521ed0b637926eb07dfea517671f992e93f34efac55af3465774b",
+      "archiveSha256": "a8854c6ea16d629bb544279a239ecf3a97aaddd1a43f442b18e731acf35b74ab",
       "minAppSdkLevel": 62,
       "legacyNav": {
         "route": "/dev-fleet",
@@ -874,10 +874,10 @@
     {
       "name": "md-notebook",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-      "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
-      "version": "1.0.3",
-      "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
-      "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+      "commit": "2125c49f867db2902c2e15a52aa1c0f901aa4c65",
+      "version": "1.0.5",
+      "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
+      "archiveSha256": "10494185c45ffe2b76c1b610a4ccaebbe8d1132d6e5c44c8a909879654a322da",
       "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/md-notebook",
@@ -1070,7 +1070,7 @@
             "configuredChannels"
           ],
           "agentTools": [
-            "ops_mission_control_api@f9ca1fe71886"
+            "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c"
           ]
         },
         "agentNames": [

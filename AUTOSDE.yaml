@@ -327,7 +327,7 @@ custom-rules:
         rootdir conftest plus that app's own
         `tests/conftest.py` where one exists (`auto_improvement` has one;
         the other apps do not), and
-        `aws_control/crew/runtime/container_tests/` sees the rootdir conftest
+        `src/kiro_crew/crew_image/runtime/container_tests/` sees the rootdir conftest
         plus its own.
         So a test there gets the host floor -- which now includes the data home,
         the import-time `~/.kiro` bindings, the SEL dir, the subagent registry,
@@ -1418,7 +1418,9 @@ custom-rules:
       - a name the diff MOVES or RENAMES whose reset moves with it in the same
         PR, and a name the diff only reads or deletes. A moved name listed in
         `test/process_cache_floor_baseline.txt` with no reset IS flagged: the
-        ratchet keys its baseline on `path::name`, so the move needs the reset;
+        ratchet keys its baseline on `path::name`, so the move needs the reset.
+        A first production READER of a name listed there with no reset IS
+        flagged too: the reader turns a leftover entry into an answer (D11);
       - code under `if __name__ == "__main__":` or a CLI entry that no test
         imports and calls.
       When unsure whether a value is per-test, say why in an advisory finding
@@ -1833,6 +1835,14 @@ custom-rules:
       A cap on how many items are stored bounds memory only when every STORED
       FIELD of an item is bounded too. 4096 rows of an unbounded title is
       unbounded, and the cap's own comment will say the growth is refused.
+
+      Beyond the bounds required below, this rule asks for no cap. FLAG a missing
+      bound only when the finding names what runs out without it (memory, disk, a
+      hang, a leak, another program's crash).
+
+      At its limit, a bound keeps the rest working: page, split, or refuse only the
+      part that is over and say so. FLAG a bound that drops or denies everything
+      because one part was over, or that the person cannot see.
 
       Found in review here: the native-child roster capped its ROW COUNT at 4096
       and type-checked the id, while each row also retained a backend-authored

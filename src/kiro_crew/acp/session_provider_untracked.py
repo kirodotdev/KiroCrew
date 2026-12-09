@@ -44,12 +44,9 @@ def native_turn_running(self: AcpSessionProvider) -> bool:
 
     Read as exactly ``True`` from both probes, so a runtime that cannot answer
     (a double, a stand-in) reads not running and never triggers the cancel below.
-    A Kiro Cloud turn (``turn_survives_disconnect``) never counts: it runs off this
-    process, so a local reset would not end it.
     """
     return (
-        self.turn_survives_disconnect is not True
-        and self._runtime.is_alive() is True
+        self._runtime.is_alive() is True
         and self._runtime.session_prompt_unanswered(self._handle.session_id) is True
     )
 

@@ -1,7 +1,8 @@
-"""Whether a checkout's own agent-spec hooks run in a KAS session, per folder.
+"""Whether a checkout's own hooks run in a KAS session, per folder.
 
 A project-only agent (one ``<folder>/.kiro/agents`` declares and the user level
-does not) carries ``hooks``: commands from a cloned folder. They run only when
+does not) carries ``hooks``, and ``<folder>/.kiro/hooks/*.json`` holds standalone
+hook files: both are commands from a cloned folder. They run only when
 :func:`hooks_enabled` says so for that folder, decided in this order:
 
 1. The owner's own choice in Crew, ``on`` or ``off``. A Crew ``off`` beats
@@ -29,7 +30,7 @@ import json
 import logging
 import os
 import threading
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.config.loader_locations import project_hooks_consent_path
 
@@ -51,8 +52,33 @@ class StoreUnreadable(OSError):
     """The record exists but cannot be read, so no writer may rewrite it."""
 
 
+#: The *path* :class:`HookFilesUnreadable` and :func:`blocked_hook_path` give when
+#: what did not read is Crew's own consent record, not a file of the folder. Its
+#: file name only, so the row and the refusal name it without the data home.
+CONSENT_RECORD = "project_hooks_consent.json"
+
+
+class HookFilesUnreadable(OSError):
+    """A folder's hook files could not be read completely under a yes, so whatever
+    decides gating must fail toward it (:func:`consented_project_hook_files`).
+
+    *path* is what did not read: relative to the folder, :data:`CONSENT_RECORD` for
+    the consent record, ``""`` when the failure is the folder itself. *reason* is
+    the operating system's short reason for it (:func:`read_failure_reason`), for
+    the refusal text."""
+
+    def __init__(self, message: str, *, path: str = "", reason: str = "") -> None:
+        super().__init__(message)
+        self.path = path
+        self.reason = reason
+
+
 class StoreFull(Exception):
     """A new folder's choice was refused: the record is at :data:`_MAX_FOLDERS`."""
+
+
+class HooksChanged(Exception):
+    """A Turn on was refused: the folder's hooks changed after the row it came from was drawn."""
 
 
 def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
@@ -121,14 +147,24 @@ def _is_fingerprint(value: object) -> bool:
 
 
 #: One ``.kiro/agents`` file as one scan read it: its file name, the agent name it
-#: answers to, and its parsed spec (``None`` when it did not read).
+#: answers to, and its parsed spec (``None`` when it did not read). A standalone
+#: ``.kiro/hooks/*.json`` file is one too: its file is :data:`HOOK_FILE_PREFIX` plus
+#: its name, it answers to no agent (``""``), and its spec is ``{"hooks": ...}``.
 _Scanned = tuple[str, str, dict[str, Any] | None]
+
+#: The prefix of a standalone hook file's entry in a scan. An agent file's entry is
+#: a bare file name, so the two never meet.
+HOOK_FILE_PREFIX = ".kiro/hooks/"
+
+
+def _is_hook_file(entry: _Scanned) -> bool:
+    return entry[0].startswith(HOOK_FILE_PREFIX)
 
 
 def _scan(folder: str) -> list[_Scanned]:
     """Every spec file of *folder*'s ``.kiro/agents``, read ONCE, in the order and by
     the name rule the firing path resolves an agent with (``project_agent_files``,
-    ``project_agent_name``)."""
+    ``project_agent_name``), then its standalone hook files (:func:`_scan_hook_files`)."""
     from kiro_crew.agent_discovery import (
         _project_agent_fallback_name,
         _read_agent_spec,
@@ -144,7 +180,130 @@ def _scan(folder: str) -> list[_Scanned]:
         fallback = _project_agent_fallback_name(path)
         name = (spec_str(spec, "name", fallback) or fallback) if spec is not None else fallback
         scanned.append((path.name, name, spec))
+    scanned.extend(_scan_hook_files(folder))
     return scanned
+
+
+def _scan_hook_files(folder: str) -> list[_Scanned]:
+    """*folder*'s standalone ``.kiro/hooks/*.json`` files, each read ONCE.
+
+    *folder* is a :func:`folder_key` (a resolved directory). The directory is
+    listed once (:func:`_list_hook_files`) and each file read symlink- and
+    hardlink-safe, the opened file inside *folder* (``safe_read_file_bytes_nolink``).
+    A link the listing finds is skipped, even one inside the checkout, and a
+    ``.kiro/hooks`` that leads out of the checkout is never read. A checkout at HOME,
+    whose ``.kiro/hooks`` is the user's own hooks directory, has none.
+
+    Completeness is recorded HERE, once: a listing that fails, or a file within the
+    cap that does not read, adds :data:`_INCOMPLETE` to the scan, and
+    :func:`consented_project_hook_files` raises on it under a yes. The marker is in
+    the fingerprint, so an incomplete scan never matches a complete one. A file that
+    reads but is not a v1 hook document keeps an ``invalid`` entry: it changes the
+    fingerprint and nothing of it runs. Files past the cap are named only.
+    """
+    # circular import: spec_hooks reads this module at call time.
+    from kiro_crew.agent_sdk.spec_hooks import _MAX_HOOK_FILE_BYTES, _MAX_HOOK_FILES
+    from kiro_crew.hooks import safe_read_file_bytes_nolink
+
+    hooks_dir = os.path.join(folder, ".kiro", "hooks")
+    names, complete = _list_hook_files(folder)
+    scanned: list[_Scanned] = []
+    for index, name in enumerate(names):
+        if index >= _MAX_HOOK_FILES:
+            scanned.append((HOOK_FILE_PREFIX + name, "", {"hooks": {"past_cap": True}}))
+            continue
+        try:
+            raw = safe_read_file_bytes_nolink(
+                os.path.join(hooks_dir, name),
+                folder,
+                max_bytes=_MAX_HOOK_FILE_BYTES,
+                within_root_is_canonical=True,
+            )
+        except Exception:  # noqa: BLE001 - recorded as incomplete below
+            raw = None
+        if raw is None:
+            complete = False
+            scanned.append((HOOK_FILE_PREFIX + name, "", {"hooks": {"unread": True}}))
+            continue
+        try:
+            doc = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            doc = None
+        if isinstance(doc, dict) and isinstance(doc.get("hooks"), list):
+            hooks: object = doc["hooks"]
+        else:
+            hooks = {"invalid": hashlib.sha256(raw).hexdigest()}
+        scanned.append((HOOK_FILE_PREFIX + name, "", {"hooks": hooks}))
+    if not complete:
+        scanned.append(_INCOMPLETE)
+    return scanned
+
+
+#: The scan entry that records a scan of a folder's hook files as incomplete.
+_INCOMPLETE: _Scanned = (HOOK_FILE_PREFIX, "", {"hooks": {"incomplete": True}})
+
+
+def _list_hook_files(folder: str) -> tuple[list[str], bool]:
+    """The sorted names of *folder*'s ``.kiro/hooks/*.json`` regular files, and whether
+    the listing completed. The ONE listing of that directory in this module.
+
+    A missing directory is a complete, empty listing. Any other failure to open it
+    (permission, a loop, not a directory), to iterate it or to classify an entry is
+    incomplete. A link is skipped, never followed. A checkout at HOME lists none: its
+    ``.kiro/hooks`` is the user's own (or was, before the setting moved it).
+    """
+    hooks_dir = os.path.join(folder, ".kiro", "hooks")
+    try:
+        at_home = os.path.samefile(folder, os.path.expanduser("~"))
+    except FileNotFoundError:
+        at_home = False  # no HOME: the folder is not it
+    except OSError:
+        return [], False
+    if at_home or _is_user_hooks_dir(hooks_dir):
+        return [], True
+    # A ``.kiro/hooks`` that is a link (or a junction) is followed only while it
+    # resolves inside the checkout; one that leads out is never read.
+    try:
+        real_dir = os.path.realpath(hooks_dir, strict=True)
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return [], False
+    try:
+        inside = os.path.commonpath([real_dir, folder]) == folder
+    except ValueError:  # another drive on Windows: outside the checkout
+        inside = False
+    if not inside:
+        return [], True
+    try:
+        listing = os.scandir(hooks_dir)
+    except FileNotFoundError:
+        return [], True
+    except OSError:
+        return [], False
+    names: list[str] = []
+    try:
+        with listing:
+            for entry in listing:
+                if not entry.name.endswith(".json") or entry.is_symlink():
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    names.append(entry.name)
+    except OSError:
+        return [], False
+    return sorted(names), True
+
+
+def _is_user_hooks_dir(hooks_dir: str) -> bool:
+    """Whether *hooks_dir* is the directory the user's own hook files load from."""
+    # circular import: spec_hooks reads this module at call time.
+    from kiro_crew.agent_sdk.spec_hooks import _user_hooks_dir
+
+    user = _user_hooks_dir()
+    try:
+        return user is not None and os.path.samefile(hooks_dir, user)
+    except OSError:
+        return False
 
 
 def _digest(scanned: list[_Scanned]) -> str:
@@ -161,7 +320,8 @@ def _digest(scanned: list[_Scanned]) -> str:
 
 
 def hooks_fingerprint(folder: str) -> str:
-    """sha256 of every hook definition *folder*'s ``.kiro/agents`` specs declare.
+    """sha256 of every hook definition *folder*'s ``.kiro/agents`` specs declare,
+    and of each of its ``.kiro/hooks/*.json`` files (:func:`_scan_hook_files`).
 
     An ``on`` is bound to this, not to the path alone: a folder deleted and
     re-created (or re-cloned) at the same path with other hooks gives another
@@ -201,21 +361,26 @@ def _crew_choice(key: str, seen: list[_Scanned] | None) -> str | None:
                 current = _digest(scanned)
             except Exception:  # noqa: BLE001 - fail closed: unread hooks are not consented
                 logger.warning("could not read the folder's hooks; project hooks stay off")
+                if seen is not None:
+                    seen[:] = [_INCOMPLETE]  # recorded, so a gating read still sees it
                 return STALE
             stored = doc.get("hook_fingerprints", {}).get(key)
-            if stored is None:
-                doc["hook_fingerprints"] = {**doc.get("hook_fingerprints", {}), key: current}
+            if stored is None and _INCOMPLETE not in scanned:
+                # An ``on`` from before fingerprints was given to the agent files'
+                # hooks only, so it adopts those alone: a folder that also holds
+                # standalone hook files reads as STALE and asks again for them.
+                stored = _digest([s for s in scanned if not _is_hook_file(s)])
+                doc["hook_fingerprints"] = {**doc.get("hook_fingerprints", {}), key: stored}
                 try:
                     _write(doc)
                 except OSError:
                     logger.debug("could not record the project-hooks fingerprint", exc_info=True)
-                stored = current
     except StoreUnreadable:
         logger.warning("project-hooks consent store is unreadable; project hooks stay off")
         return UNREADABLE
     if seen is not None:
         seen[:] = scanned
-    if stored != current:
+    if stored is None or stored != current:
         logger.info("project hooks changed since they were turned on; they wait for a new yes")
         return STALE
     return ON
@@ -236,22 +401,39 @@ def crew_choice(folder: str | os.PathLike[str] | None) -> str | None:
     return _crew_choice(key, None)
 
 
-def _enabled(
+def _decide(
     folder: str | os.PathLike[str] | None, seen: list[_Scanned] | None
-) -> tuple[bool, str]:
+) -> tuple[bool, str, str | None]:
+    """:func:`_enabled` and the Crew choice it read (``None`` for none)."""
     key = folder_key(folder)
     choice = None if key is None else _crew_choice(key, seen)
     if choice == ON:
-        return True, SOURCE_CREW
+        return True, SOURCE_CREW, choice
     if choice is not None:  # OFF, STALE or UNREADABLE: never fall back to kiro-cli
-        return False, SOURCE_CREW
+        return False, SOURCE_CREW, choice
     from kiro_crew.kiro_cli_workspace_trust import kiro_cli_trusts_folder
 
     if folder and kiro_cli_trusts_folder(folder):
         if seen is not None and key is not None:
-            seen[:] = _scan(key)
-        return True, SOURCE_KIRO_CLI
-    return False, ""
+            try:
+                seen[:] = _scan(key)
+            except Exception:  # noqa: BLE001 - recorded, so a gating read still sees it
+                seen[:] = [_INCOMPLETE]
+        return True, SOURCE_KIRO_CLI, None
+    return False, "", None
+
+
+def _enabled(
+    folder: str | os.PathLike[str] | None, seen: list[_Scanned] | None
+) -> tuple[bool, str]:
+    enabled, source, _choice = _decide(folder, seen)
+    return enabled, source
+
+
+def _under_a_yes(enabled: bool, choice: str | None) -> bool:
+    """Whether the owner said yes to the folder's hooks: on, an on gone stale, or
+    kiro-cli's trust (*enabled*)."""
+    return enabled or choice == STALE
 
 
 def hooks_enabled(folder: str | os.PathLike[str] | None) -> tuple[bool, str]:
@@ -272,13 +454,17 @@ def consented_project_hooks(folder: str, agent_id: str) -> dict[str, Any] | None
     Taken from the SAME read the consent was checked against, so a spec rewritten
     between the check and the use cannot fire hooks nobody agreed to. ``None`` when
     the folder does not declare the agent or its hooks are off; ``{}`` for a spec
-    without ``hooks``. A declared spec that cannot be read raises ``ValueError``, so
-    PreToolUse fails closed.
+    without ``hooks``. A declared spec that cannot be read raises ``ValueError``, and
+    an incomplete scan under a yes raises :class:`HookFilesUnreadable`, so PreToolUse
+    fails closed and the refusal names the project hook files.
     """
     seen: list[_Scanned] = []
-    enabled = _enabled(folder, seen)[0]
-    for _file, name, spec in seen:  # first by file stem wins, as the firing resolver
-        if name != agent_id:
+    enabled, _source, choice = _decide(folder, seen)
+    if _under_a_yes(enabled, choice) and _INCOMPLETE in seen:
+        raise _files_unreadable(folder, seen)
+    for entry in seen:  # first by file stem wins, as the firing resolver
+        _file, name, spec = entry
+        if _is_hook_file(entry) or name != agent_id:
             continue
         if spec is None:
             # Raised for a saved "on" even when the unread file made it STALE: an
@@ -288,6 +474,205 @@ def consented_project_hooks(folder: str, agent_id: str) -> dict[str, Any] | None
             return None
         return {"hooks": spec["hooks"]} if "hooks" in spec else {}
     return None
+
+
+def _hook_file_documents(scanned: list[_Scanned]) -> list[tuple[str, list[Any]]]:
+    out: list[tuple[str, list[Any]]] = []
+    for entry in scanned:
+        file, _name, spec = entry
+        hooks = spec.get("hooks") if isinstance(spec, dict) else None
+        if _is_hook_file(entry) and isinstance(hooks, list) and hooks:
+            out.append((file[len(HOOK_FILE_PREFIX) :], hooks))
+    return out
+
+
+def blocked_hook_path(folder: str | None, *, if_turned_on: bool = False) -> str | None:
+    """Where *folder*'s blocked hooks come from, relative to it, or ``None``.
+
+    Blocked means what :func:`consented_project_hook_files` raises on for an
+    incomplete scan: the owner said yes (on, an on gone stale, or kiro-cli's trust)
+    and the scan could not read everything. The path is the first file that did
+    not read (``.kiro/hooks/<name>``), else ``.kiro/hooks`` itself. Also blocked,
+    with :data:`CONSENT_RECORD` as the path, whatever *if_turned_on* says: the
+    consent record cannot be read and the folder has hook files, which is what
+    that function refuses on too. For the notice.
+    *if_turned_on* answers for an off folder too: where it WOULD be blocked once
+    turned on, so the card can say so right after a Turn on.
+    """
+    gate = folder_gate_state(folder)
+    if gate is None:
+        return None
+    if gate.blocked_path or not if_turned_on:
+        return gate.blocked_path
+    return gate.would_block_path
+
+
+class FolderGateState(NamedTuple):
+    """:func:`folder_gate_state`: what the gate does for a folder, from ONE scan."""
+
+    #: Whether the folder's hooks run now (a Crew on, or kiro-cli's trust).
+    enabled: bool
+    #: Who decided it: :data:`SOURCE_CREW`, :data:`SOURCE_KIRO_CLI` or ``""``.
+    source: str
+    #: The Crew choice :func:`crew_choice` answers (``None`` for none).
+    choice: str | None
+    #: What did not read under a yes (the gate refuses), relative to the folder.
+    blocked_path: str | None
+    #: Where it WOULD be blocked once turned on, for an off folder.
+    would_block_path: str | None
+    #: The ``.kiro/hooks`` documents that scan read, whether or not they may run.
+    documents: list[tuple[str, list[Any]]]
+    #: Each agent name that scan's ``.kiro/agents`` files answer to, with the spec of
+    #: the first file that answers to it (``None`` when it did not read).
+    agents: dict[str, dict[str, Any] | None]
+    #: :func:`hooks_fingerprint` of that scan: a Turn on from a row drawn from this scan
+    #: sends it back (:func:`set_choice`).
+    fingerprint: str
+
+
+def folder_gate_state(folder: str | os.PathLike[str] | None) -> FolderGateState | None:
+    """The gate's whole answer for *folder* from one :func:`_decide` and its scan.
+
+    The notice row (``kas_project_hooks_state``) and the consent route's read-back
+    read this, so the state, the blocked path and the listed commands come from the
+    same read of the folder as each other, and from the decision the gate
+    (:func:`consented_project_hook_files`) makes. ``None`` for a folder that does
+    not resolve.
+    """
+    key = folder_key(folder)
+    if key is None:
+        return None
+    seen: list[_Scanned] = []
+    enabled, source, choice = _decide(key, seen)
+    if not seen:
+        # Not on and not trusted: the decision read no file, so read them once here.
+        seen = _scan(key)
+    blocked: str | None = None
+    if choice == UNREADABLE:
+        blocked = CONSENT_RECORD if _record_blocks(key) else None
+    elif _under_a_yes(enabled, choice) and _INCOMPLETE in seen:
+        blocked = _first_unread(seen)
+    would = None
+    if blocked is None and not _under_a_yes(enabled, choice) and _INCOMPLETE in seen:
+        would = _first_unread(seen)
+    agents: dict[str, dict[str, Any] | None] = {}
+    for entry in seen:  # first by file stem wins, as the firing resolver
+        if not _is_hook_file(entry):
+            agents.setdefault(entry[1], entry[2])
+    return FolderGateState(
+        enabled, source, choice, blocked, would, _hook_file_documents(seen), agents, _digest(seen)
+    )
+
+
+def _first_unread(seen: list[_Scanned]) -> str:
+    """The first hook file an incomplete scan could not read, else ``.kiro/hooks``."""
+    for file, _name, spec in seen:
+        if file.startswith(HOOK_FILE_PREFIX) and isinstance(spec, dict):
+            if spec.get("hooks") == {"unread": True}:
+                return file
+    return HOOK_FILE_PREFIX.rstrip("/")
+
+
+def read_failure_reason(folder: str | None, path: str) -> str:
+    """The operating system's short reason *path* (relative to *folder*) does not read.
+
+    ``os.strerror`` of the error one more open of it gets, such as ``Permission
+    denied``; ``""`` when it opens now or the failure has no errno (a link, a hard
+    link, a file too large). For the row and the refusal text only: it decides
+    nothing, it is not part of the fingerprint, and it never lists the directory
+    (:func:`_list_hook_files` is the one listing).
+    """
+    key = folder_key(folder)
+    if key is None or not path:
+        return ""
+    if path == CONSENT_RECORD:
+        try:
+            with open(project_hooks_consent_path(), "rb") as fh:
+                fh.read(1)
+        except OSError as exc:
+            return os.strerror(exc.errno) if exc.errno else ""
+        return ""  # opens: the record is malformed, which has no short reason
+    is_dir = path == HOOK_FILE_PREFIX.rstrip("/")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    if is_dir:
+        flags |= getattr(os, "O_DIRECTORY", 0)
+    try:
+        fd = os.open(os.path.join(key, path), flags)
+        try:
+            if not is_dir:
+                os.read(fd, 1)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return os.strerror(exc.errno) if exc.errno else ""
+    return ""
+
+
+def _record_blocks(key: str) -> bool:
+    """Whether an unreadable consent record blocks *key*: it has hook files, or its
+    hooks directory cannot be listed, so no choice is known for hooks that exist."""
+    listed, complete = _list_hook_files(key)
+    return bool(listed) or not complete
+
+
+def _files_unreadable(key: str, seen: list[_Scanned]) -> HookFilesUnreadable:
+    """The error for an incomplete scan of *key*, naming what did not read and why."""
+    path = _first_unread(seen)
+    return HookFilesUnreadable(
+        "a project hook file could not be read",
+        path=path,
+        reason=read_failure_reason(key, path),
+    )
+
+
+class ConsentedHookFiles(NamedTuple):
+    """:func:`consented_project_hook_files`: the documents that may run, and every
+    file name the same scan listed (for the cap report)."""
+
+    documents: list[tuple[str, list[Any]]]
+    names: list[str]
+
+
+def consented_project_hook_files(folder: str) -> ConsentedHookFiles:
+    """*folder*'s standalone ``.kiro/hooks/*.json`` files whose hooks may run.
+
+    ``(file name, hooks array)`` for each file that read as a v1 hook document,
+    taken from the SAME scan the consent was checked against (:func:`_decide`), so a
+    file rewritten between the check and the use cannot run hooks nobody agreed to.
+    The same two sources start them as a folder agent's own ``hooks``: the owner's
+    Turn on in Crew, or kiro-cli's trust of the folder. Empty when the folder's hooks
+    are off, or it has no such file.
+
+    The ONE place a read failure becomes a decision. :class:`HookFilesUnreadable` is
+    raised under a yes (on, an on gone stale, or kiro-cli's trust) when the scan is
+    incomplete (:func:`_scan_hook_files`); when the folder exists but does not resolve; and
+    when the consent record cannot be read and the folder has hook files. Every
+    caller that decides gating lets it through, so it fails toward gating.
+    """
+    key = folder_key(folder)
+    if key is None:
+        try:
+            os.lstat(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            return ConsentedHookFiles([], [])  # gone: nothing of it can run here
+        except (OSError, ValueError):
+            pass
+        # It is there, or cannot be checked, but does not resolve: fail closed.
+        raise HookFilesUnreadable("the project folder could not be resolved")
+    seen: list[_Scanned] = []
+    enabled, _source, choice = _decide(key, seen)
+    if choice == UNREADABLE and _record_blocks(key):
+        raise HookFilesUnreadable(
+            "the project-hooks consent record could not be read",
+            path=CONSENT_RECORD,
+            reason=read_failure_reason(key, CONSENT_RECORD),
+        )
+    if _under_a_yes(enabled, choice) and _INCOMPLETE in seen:
+        raise _files_unreadable(key, seen)
+    names = [e[0][len(HOOK_FILE_PREFIX) :] for e in seen if _is_hook_file(e) and e != _INCOMPLETE]
+    if not enabled:
+        return ConsentedHookFiles([], names)
+    return ConsentedHookFiles(_hook_file_documents(seen), names)
 
 
 def _write(doc: dict[str, Any]) -> None:
@@ -381,8 +766,12 @@ def _overwrite(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
-def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
+def set_choice(folder: str | os.PathLike[str], enabled: bool, shown: str | None = None) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
+
+    *shown* is the :attr:`FolderGateState.fingerprint` of the scan the row was drawn
+    from: an ``on`` whose folder's hooks changed since raises :class:`HooksChanged`
+    and saves nothing. ``None`` turns on the folder's current hooks.
 
     Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
     and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.
@@ -402,7 +791,11 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool) -> str:
         # The "on" covers the hooks the folder holds now (:func:`hooks_fingerprint`).
         prints = dict(doc.get("hook_fingerprints", {}))
         if enabled:
+            # An incomplete scan is fingerprinted with its marker: the folder then
+            # reads as on but blocked until its files read again (and ask again).
             prints[key] = hooks_fingerprint(key)
+            if shown is not None and shown != prints[key]:
+                raise HooksChanged("the folder's hooks changed after the row was drawn")
         else:
             prints.pop(key, None)
         doc["hook_fingerprints"] = prints

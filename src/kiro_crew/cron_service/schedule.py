@@ -187,6 +187,11 @@ def never_fires_fix_hint(job_id: str) -> str:
     return f"change it with: kirocrew cron update {job_id} --cron <expression>"
 
 
+#: What a create answers when a one-shot time (``at``, ``delay`` or ``at_time``)
+#: arrives beside ``cron`` or ``every``: the repeating schedule is the one stored.
+ONE_SHOT_TIME_IGNORED_WARNING = "at/delay/at_time is not used; the job repeats"
+
+
 def raised_interval_warning(requested: object, schedule: CronSchedule) -> str:
     """A one-line caveat when *schedule* runs less often than the interval asked for, else ``""``.
 

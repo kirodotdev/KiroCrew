@@ -444,7 +444,7 @@ async def _initialize_handshake(
     names overload instead of a killed process. Any other timeout, and an
     exited process, propagate unchanged.
     """
-    if self.acp_backend == ACP_BACKEND_KAS and not self.is_cloud_sandbox:
+    if self.acp_backend == ACP_BACKEND_KAS:
         # The process default for sessions that state no policy of their own.
         client_capabilities = with_client_meta_settings(
             client_capabilities, kas_memory.memory_settings(kas_memory.MODE_DISABLED)

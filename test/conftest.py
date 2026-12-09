@@ -389,6 +389,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _drop_abandoned_load_barriers_of_closed_loops,
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
     _isolate_advertised_models_listener,
@@ -400,8 +401,10 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
     _reset_live_requested_auto_clients,
+    _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
+    _stop_frame_recorder_a_test_left,
 )
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
@@ -410,6 +413,7 @@ from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_app_agent_tools import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_third_party_agent_tools,
 )
+from conftest_resets_app_present import _reset_app_present  # noqa: E402,F401
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_registry_prewarm_window,
     _no_host_ssh_agent_in_registry_git_env,
@@ -470,9 +474,11 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _reset_crew_workers_cache,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
 )
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_dev_fleet_grant_card,
     _fresh_dev_fleet_inflight_begun,
 )
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -501,6 +507,9 @@ from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest
 from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unreceipted_stamp_pacing,
 )
+from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_refused_refresh_tokens,
+)
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
     _no_background_launcher_check,
@@ -516,6 +525,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_first_sight_measure,
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
+    _reset_handed_mcp_path_dirs,
     _reset_live_broker_manager,
     _reset_managed_server_tool_spellings,
     _reset_mcp_folder_scope_folders,
@@ -531,6 +541,7 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
@@ -545,6 +556,9 @@ from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_remote_crew_versions,
+)
+from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_required_harness_session_picks,
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
@@ -587,6 +601,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
     _forget_not_a_pull_request_answers,
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_crew_api_chat_places,
     _forget_gateway_instance_log,
     _fresh_would_refuse_session_key_log,
     _reset_crew_api_grant_sessions,

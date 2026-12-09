@@ -34,6 +34,7 @@ from kiro_crew.monitoring.registry import (
     publicly_armable_objectives,
 )
 from kiro_crew.session_directive import MAX_DIRECTIVE_CHARS
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 #: The facade's logger: records from this owner keep the module name they always carried,
 #: so log filters and captures keyed on it still match.
@@ -252,7 +253,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "The task to route. Usually the user's own words.",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "The task to route. Usually the user's own words. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["task"],
@@ -308,7 +313,11 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "context_summary": {
                         "type": "string",
-                        "description": "Summary of current work context for session resume",
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "Summary of current work context for session resume. "
+                            f"HARD LIMIT: {MAX_MEDIUM_STRING} characters."
+                        ),
                     },
                 },
                 "required": ["hook_id", "context_summary"],

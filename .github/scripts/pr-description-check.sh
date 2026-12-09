@@ -33,7 +33,8 @@ REQUIRED_SECTIONS='## Problem / Motivation
 ## Why it matters
 ## Not a goal
 ## What changed
-## Tests'
+## Tests
+## Real-machine verification'
 
 # Strip CR at the input. GitHub returns a web-authored PR body with CRLF line
 # endings, so a closing fence arrives as "```\r" -- and a fence closer may

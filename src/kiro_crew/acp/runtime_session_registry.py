@@ -271,9 +271,7 @@ def session_prompt_unanswered(self: AcpRuntime, session_id: str) -> bool:
     )
 
 
-async def terminate_session(
-    self: AcpRuntime, session_id: str, *, delete_cloud_session: bool = False
-) -> None:
+async def terminate_session(self: AcpRuntime, session_id: str) -> None:
     """Evict a session from kiro-cli (freeing its memory), then unregister locally.
 
     Sends the ``_kiro.dev/session/terminate`` request so the multiplexed
@@ -328,7 +326,7 @@ async def terminate_session(
         if not self._dead and self._process is not None:
             policy = self._harness.teardown
             unclaimed = session_id in self._unclaimed_new_sessions
-            if policy.local_only and not (delete_cloud_session or unclaimed):
+            if policy.local_only and not unclaimed:
                 return
             self._unconfirmed_teardowns.add(session_id)
             try:

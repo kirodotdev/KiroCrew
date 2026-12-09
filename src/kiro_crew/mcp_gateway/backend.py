@@ -108,6 +108,8 @@ from kiro_crew.sel import SecurityEventLog  # noqa: F401
 
 if False:  # typing-only import guard
     from kiro_crew.mcp_gateway.pool import PoolKey
+if TYPE_CHECKING:  # kept out of the star-import surface ``__all__`` derives from globals
+    from typing import Literal
 
 logger = logging.getLogger(__name__)
 
@@ -279,7 +281,7 @@ class Backend:
     # Initialize-cache state — first stub triggers an upstream handshake,
     # later stubs receive a synthesized response built from the cached result.
     _init_result: Optional[dict[str, Any]] = None
-    _init_state: str = "unsent"  # "unsent" | "in_flight" | "ready"
+    _init_state: Literal["unsent", "in_flight", "ready", "failed"] = "unsent"
     _init_pending: list[tuple[str, Any]] = field(default_factory=list)
     _init_first_stub: Optional[str] = None
     _init_first_id: Any = None

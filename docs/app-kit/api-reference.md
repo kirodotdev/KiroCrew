@@ -473,6 +473,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
 | `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
+| `thinking` | The running turn's reasoning row (level 65). The slot read still carries `thinking`; the embed just does not draw it. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -578,8 +579,12 @@ What the embed does not do, one line each:
   back-off counted from the first 404, up to 30 s apart, since a restarted
   gateway answers 404 for a tab it has not restored yet, and stops polling
   once the 404s have lasted 2 minutes.
-- No reasoning display. Model thinking is sent only as the `chat_thinking`
-  WebSocket event, which the poll never sees.
+- Reasoning shows only while its turn runs. The read carries the running turn's
+  reasoning so far (`thinking`, level 65), and the embed draws it as one
+  reasoning row in the turn's steps, where the dashboard's chat panes draw its
+  newest burst. A turn's reasoning is not saved, so the row is gone once the turn ends,
+  and a turn that reasoned across several tool calls shows it as one row. A host
+  before level 65 draws none.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
   approval card approves the call and sets the session's approval policy to
   auto-approve, so later tool calls in that session run without asking until
@@ -1857,6 +1862,15 @@ import { ChatMessageList } from '@kirocrew/app-sdk'
 
 That renders the built-in rows. To change one, pass `renderers`.
 
+To show a running turn's reasoning, pass the slot read's `thinking` as
+`liveThinking` (level 65). The list draws it as one reasoning row in the turn's
+steps: above the turn's open reply text, or after the rows when the turn has none
+yet or has called a tool since:
+
+```jsx
+<ChatMessageList messages={read.messages} running={read.running} liveThinking={read.thinking} />
+```
+
 ### Adding a row the transcript does not draw
 
 Four roles are deliberately undrawn — `thinking`, `system`, `done` and `queued` — because the
@@ -2039,6 +2053,14 @@ a Claude Code Workflow run (the backend's own tool) nor a Crew workflow's result
 between the end of its run and its delivery is in it; and the rows are read before
 `running` and `activity`, so read once more when a read first looks finished, in
 case the last reply landed in between. An older Gateway omits `activity`.
+
+While a turn of the session runs, the read also carries `thinking`, the turn's
+reasoning so far (level 65). It is accumulated from the text the full chat
+receives as `chat_thinking` events, but is always redacted before every reader
+receives the same copy and then cut to its newest 50,000 characters or so, as a
+background run's `thinking` is bounded. The read omits it
+when the turn has not reasoned and once the turn ends: reasoning is not saved as
+a row, so a finished turn's reasoning is not in the read.
 
 ### WebSocket Events
 
@@ -2388,7 +2410,8 @@ except SpawnError as exc:
 
 | Call | Returns | What it does |
 |------|---------|--------------|
-| `run(task, agent, *, silent=False, model="", keep=False)` | run id | Start a background agent. With no `model`, the user's `apps.<name>.model` setting applies unless the agent pins one. `keep=True` gives the run its own process and keeps its conversation for hours instead of about one |
+| `run(task, agent, *, silent=False, model="", keep=False, require=())` | run id | Start a background agent. With no `model`, the user's `apps.<name>.model` setting applies unless the agent pins one. `keep=True` gives the run its own process and keeps its conversation for hours instead of about one. `require` (level 64) names harness guarantees the run must have; see [Required harness guarantees](#required-harness-guarantees) |
+| `await can_require(require, agent)` | `"ok"` or a code | Level 64. Whether `run` with this `require` and `agent` would start now. Starts nothing |
 | `continue_(spawn_id, task, *, model="", silent=False)` | new run id | Send a follow-up task to a finished run's conversation, so the agent keeps the context of the earlier run |
 | `is_done(run_id)` | bool | True once the run has finished, whatever the outcome |
 
@@ -2406,6 +2429,47 @@ resumed, and `CONVERSATION_BUSY` when a run is still in flight on it. Answer
 either one with a fresh `run` that carries a summary of the earlier result.
 From level 22 the class is also the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
 `SpawnError`, the same class under a spelling that does not move between releases.
+
+#### Required harness guarantees
+
+Level 64. A run that reads untrusted text (game moves, web pages, tool results) can ask
+to start only on a harness that holds it to its agent's tool list:
+
+```python
+if await ctx.spawn.can_require(["tools_allowlist"], "player") == "ok":
+    run_id = await ctx.spawn.run(task, "player", require=["tools_allowlist"])
+```
+
+The only guarantee today is `tools_allowlist`: the model is offered only the tools the
+agent file lists, and no sub-agent tool. The manifest asks for it with
+`"permissions": {"harnessRequirements": ["tools_allowlist"]}`, which an install does not
+approve: it waits for the owner, as does a name an update adds. A name the host does not know
+is kept on disk and grants nothing.
+
+With `require`, the host checks the name, the owner's approval, and that the agent file is
+bounded: it lists its tools by literal name, with no `"*"`, no pattern (`*`, `?` or `[`
+anywhere in a row), no `use_subagent` or `tool_search`, and no `@` tag other than
+`@builtin/<name>` or `@<server>` / `@<server>/<tool>` for a server the agent file's own
+`mcpServers` declares; and it does not read `mcp.json` or powers. It then picks a harness that enforces every name and can start
+now: your default harness when it qualifies, else the first that does. The run may use a
+harness other than the owner's default. It is never moved to another harness later, by
+failover or otherwise, and every cold start and every `continue_` checks the same harness
+again. A refusal starts nothing and raises `SpawnError` whose `code` is one of:
+
+| Code | Meaning |
+|------|---------|
+| `unknown_requirement` | A name is not a guarantee this host knows |
+| `requirement_not_enabled` | The owner has not approved the name for your app |
+| `spec_not_bounded` | The agent file is not bounded, or was widened before its session started |
+| `no_enforcing_harness` | No harness that can start now enforces every name, or the run's own harness no longer does |
+
+`can_require` returns the same code, or `"ok"`, and audits nothing. The reasons behind a
+refusal go only to the owner's Security Event Log row; a started run's row records the
+names, the harness, its route and its engine version. Without `require` a spawn is exactly
+what it was before level 64. Check `ctx.sdk_level >= 64` first: on an older host
+`run` has no `require` keyword, so `require=` raises `TypeError` before the host checks
+anything, and `ctx.spawn.can_require` does not exist (`AttributeError`). Neither is a
+`SpawnError`.
 
 ### Durable Jobs (`ctx.job`)
 
@@ -2794,7 +2858,8 @@ async def list_drive(request, ctx):
         return web.json_response({"code": "aws_consent_required"}, status=409)
     out = await asyncio.to_thread(
         aws.checked,
-        ["s3api", "list-objects-v2", "--bucket", bucket, "--output", "json"],
+        ["s3api", "list-objects-v2", "--bucket", bucket, "--output", "json",
+         "--expected-bucket-owner", ticket.account],
         profile,
         action="s3:ListBucket",
         consent=ticket,
@@ -2804,7 +2869,7 @@ async def list_drive(request, ctx):
 
 | Member | Description |
 |---|---|
-| `run(args, profile, timeout=30, *, region="", staging=None, consent=None)` | Runs `aws <args>` and answers `(returncode, stdout, stderr)`, both redacted (an `s3 presign` answer, the share link itself, is handed over whole). Blocking: call it through `asyncio.to_thread`. *args* is one declared operation with only that operation's own flags (`aws_cli_operations.OPERATION_FLAGS`), each given once, and no value may begin with `-`; never pass `--profile`, `--region` or any other global option: the Gateway appends *profile* (`""` for the CLI's default chain) and *region* (`""` for the profile's own), and a paid call runs in its ticket's region. A local file (`--body`, `get-object`'s output file) must be inside *staging*; the Gateway opens an upload body itself |
+| `run(args, profile, timeout=30, *, region="", staging=None, consent=None)` | Runs `aws <args>` and answers `(returncode, stdout, stderr)`, both redacted (an `s3 presign` answer, the share link itself, is handed over whole). Blocking: call it through `asyncio.to_thread`. *args* is one declared operation with only that operation's own flags (`aws_cli_operations.OPERATION_FLAGS`), each given once, and no value may begin with `-`; never pass `--profile`, `--region` or any other global option: the Gateway appends *profile* (`""` for the CLI's default chain) and *region* (`""` for the profile's own), and a paid call runs in its ticket's region. An operation whose flags include `--expected-bucket-owner` must pass it as the ticket's `account` (and `copy-object` its `--expected-source-bucket-owner` too), so S3 refuses a bucket name another account now holds. A local file (`--body`, `get-object`'s output file) must be inside *staging*; the Gateway opens an upload body itself |
 | `checked(args, profile, *, action, timeout=30, region="", staging=None, consent=None)` | `run`, answering the stdout and raising `AWSError` for a non-zero exit, with the CLI's error redacted and trimmed and an IAM hint for an authorization error |
 | `with staging(prefix="aws-") as folder:` | A private folder the Gateway cuts under its masked staging root, removed when the block ends. Pass it as `staging=folder`; it is the only folder the CLI is shown, and every other folder under that root stays hidden |
 | `await authorize(service, *, profile, region)` | A `ConsentTicket` for `"s3"` or `"ce"`, or `None` when the person has not confirmed that service for that account and region (the refusal is logged). Pass it as `consent=` to every `s3`, `s3api` and `ce` call; it lasts 15 minutes, a changed or withdrawn confirmation voids it at once, and before each such call the Gateway checks the account again (one free STS call), refusing and withdrawing the confirmation if the profile now bills another account |
@@ -2815,7 +2880,7 @@ async def list_drive(request, ctx):
 A refusal raises `AwsCliRefused` before anything runs: `not_declared`, `not_approved` (an
 update added the operation and the owner has not approved it yet), `not_enabled`,
 `operation_not_allowed`, `option_not_allowed`, `file_not_allowed`, `region_mismatch`,
-`account_changed`, `account_unverified`, `invalid_args`, `invalid_profile`,
+`bucket_owner_required`, `account_changed`, `account_unverified`, `invalid_args`, `invalid_profile`,
 `invalid_region`, `consent_required`, `consent_changed`, `staging_not_owned`,
 `staging_shadowed`, `invalid_prefix` or, from `harden_bucket`, `not_just_created` (a
 bucket this `ctx.aws_cli` did not just create new, or one it already hardened). Every call
@@ -3089,6 +3154,53 @@ async def register_folder(ctx, folder: str) -> None:
 A spawned backend reads the same record with the
 [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `read_sealed_record()`, and cannot
 write it.
+
+### Core seams (`ctx.seams`)
+
+Level 66, in-process apps only. Some core features ask an app for something only the app
+can answer, and some of those answers need your app's context: which AWS profile and
+region an account-level paid service bills (`aws_account_policy`). Its provider
+protocol is in `kiro_crew.apps.seams`. `ctx.seams.register(seam, provider)` makes your
+provider the answer, so the provider can run through your context (`ctx.aws_cli`, say):
+
+```python
+class AccountPolicy:
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    async def resolve_consent_target(self):
+        ...  # (profile, region) your paid calls run under, or None
+
+    async def configured_region(self, profile):
+        ...
+
+    async def is_sso_profile(self, profile):
+        ...
+
+async def on_startup(ctx):
+    seams = getattr(ctx, "seams", None)
+    if seams is None:
+        return  # an older host: the core feature answers as with no provider
+    try:
+        seams.register("aws_account_policy", AccountPolicy(ctx))
+    except PermissionError:
+        pass  # another holder answers; yours is not used
+```
+
+- `seam` is `aws_account_policy`, the one seam core declares for a context; any other
+  name, and a `None` provider, raise `ValueError`.
+- It registers under your app's own name. There is no app id to pass.
+- One holder per seam, never replaced: when another app holds it, or a provider your app's
+  shipped copy or adopted tree registered for core holds it, the call raises
+  `PermissionError` and that holder keeps answering. Registering again from your own
+  context replaces your own provider, so a retried `on_startup` does not fail.
+- Your provider answers while your app's code is loaded. A disable, an update or an
+  uninstall removes it, and the core feature then answers as with no provider. A context
+  from before that unload cannot register again: it raises `PermissionError`, and the next
+  `on_startup` registers with its new context.
+- Each call leaves one row in the Security Event Log under `<your-app>.seams.register`,
+  `granted` or `denied`.
+- It needs no permission and serves no route.
 
 ### Model list and agent roster (`ctx.model_list`, `ctx.agent_roster`)
 
@@ -3518,7 +3630,7 @@ slots.send(state, slot, "Start with the README.")
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |
 | `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
-| `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. A bad *action* or *data* raises `ValueError` |
+| `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. Every string key and value of *data* is redacted before it is written (credential- and exfiltration-URL-shaped text is replaced), and the size limit applies to the redacted entry. A bad *action* or *data*, including *data* nested deeper than 32 levels or keys that collide once redacted, raises `ValueError` |
 | `read_log(state, key, *, since=None, limit=0, legacy=False)` | `SlotLogRead` | Your app's own entries in the crew log of your slot *key*, oldest first (sessions in the order each succeeded the last, not by their clock), across every session the slot ran under (async, level 30), and nothing else: not the turns, not another app's entries. *key* is yours when the live slot under it is, or, with none live, when its saved conversation records your app; any other raises `ChatSlotRefused`, recorded. Pass the `cursor` an earlier read returned as `since` to get only what landed after it; `restarted` is `True` when the entries start from the beginning instead (no cursor, or one that cannot continue in order), so drop what you folded from them. `limit` caps the entries (`0` is the most, 2,000), and a read it stopped answers `complete=False`: read again with its cursor. Fold the entries into your own record yourself; the Gateway keeps no fold of them. `ChatSlotLogError` with `crew_log_unreadable` when the slot's logs could not be listed or read. `legacy=True` (level 53) is for a former built-in whose adoption pin row names the core entry types its ledger appended before this seam (`legacyLogEntryTypes`): the read then also returns, from the same sessions and under the same ownership, the entries of those types the Gateway's own writer signed, each with its whole type in `legacy_type` (`""` on your own entries) and its `action` the part after the `/`. With no such row it reads what a read without it reads; a pin table or row that cannot be read raises `crew_log_unreadable`, recorded, rather than answering without them. A cursor from a read with another set of legacy types starts the read over. Nothing can be appended under a legacy type |
 | `set_close_hooks(on_closed, on_undone)` | `None` | Be told, with the slot key, when one of your slots is closed (level 24): `on_closed` runs before a person's close of your tab, or your own `archive`, commits, and `on_undone` runs when a close that already told you fails after all, so take your stop back there. Either may be a coroutine function or a plain one. A hook that raises fails the close and the tab stays, so keep it to recording the stop. Only slots carrying your app's name reach them. Registering again replaces the pair; the Gateway forgets it on a restart and on uninstall, so register at startup |
 | `clear_close_hooks()` | `None` | Drop the pair (level 24) |
@@ -4129,7 +4241,13 @@ on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path
 `aws_executable`, and level 61 adds the backend SDK's names for the classes the
 [AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
 backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
-[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents,
+and level 64 adds [`require=`](#required-harness-guarantees) on
+`ctx.spawn.run` and `ctx.spawn.can_require`;
+and level 65 adds the running turn's reasoning to the slot read, which
+[`ChatEmbed`](#embedded-chat) and `ChatMessageList` draw;
+and level 66 adds [`ctx.seams`](#core-seams-ctxseams), your provider for a seam core
+declares;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4439,7 +4557,7 @@ POST /api/member-records/{slug}
 - `GET /api/sessions`, `GET /api/sessions/search`, `GET /api/sessions/{key}`, `GET /api/sessions/{key}/meta`, `DELETE /api/sessions/{key}` and `POST /api/sessions/summarize` reach only transcripts that record the calling app as their owner. `total` counts only those, search ranks only those, and summarize skips any other key as if it were missing (so `list_sessions` with `summarize` from your app's agent returns summaries for your transcripts only). A delete is also refused when a live slot holding the transcript belongs to someone else.
 - `DELETE /api/sessions` (bulk clear) and `GET /api/sessions/clearable/count` act on every closed transcript at once, so an app is always refused them.
 - A new slot can only be opened on a fresh name or on a transcript your app already owns. `POST /api/chat/slots` with a `name`, `POST /api/chat` that would create its slot, and `POST /api/chat/slots/{slot}/resume` answer 404 for a transcript that belongs to someone else.
-- Your app's sessions run agents of your own, never one of the owner's Bots. `POST /api/chat/slots`, `POST /api/chat` on a session of yours and `POST /api/chat/slots/{slot}/agent` answer the same 404 when `agent` names a Bot that has memory of its own or a chat of its own, and `POST /v1/chat/completions` answers 404 `not_found` for one as `model`. The reserved `default` name still works. A template that shares a Bot's name is picked with `agent_kind: "template"` when you create the session. A turn on a session of yours that names a Bot anyway ends on an error row and starts no agent.
+- Your app's sessions run agents of your own, never one of the owner's Bots. The one exception is outside App Kit: a program that holds a Crew API app credential whose grant holds `bots:chat` and lists a Bot can open its own conversations with that Bot. `POST /api/chat/slots`, `POST /api/chat` on a session of yours and `POST /api/chat/slots/{slot}/agent` answer the same 404 when `agent` names a Bot that has memory of its own or a chat of its own, and `POST /v1/chat/completions` answers 404 `not_found` for one as `model`. The reserved `default` name still works. A template that shares a Bot's name is picked with `agent_kind: "template"` when you create the session. A turn on a session of yours that names a Bot anyway ends on an error row and starts no agent.
 - Apart from the missing-grant 403, every refusal returns the same body as a missing target, `{"error": "not found", "code": "slot_not_found"}`. The reason is recorded in the security-event log, and so is every access the ownership rule allows.
 - `GET /api/sessions/{key}` can answer 503 `session_busy` when the transcript is being written at that moment. Retry it.
 - Not narrowed yet: `/api/sessions/{id}/agents*`, `POST /api/sessions/restart`, and `/api/sessions/usage`, `/health` and `/memory`. Narrowing them to the app's own sessions is planned, so do not build on reaching other sessions there.
@@ -4626,7 +4744,7 @@ Silent background context for LLM — content appears in the next user-initiated
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `inject_context(slot_id, content, *, source=None, ephemeral=True, max_age=None)` | `—` (no body) | Inject context (`slot_id=None` = buffer locally) |
-| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
+| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised. An entry buffered with `max_age` is sent with the life it has left (the Gateway counts `maxAge` from the POST), and one whose life has run out is not sent |
 | `set_default_slot(slot_id)` | `None` | Auto-flush pending context on `send_message` |
 | `pending_context_count` | `int` | Number of buffered context entries |
 
@@ -4743,11 +4861,14 @@ the cookie to its own listen port, so a port-less URL matches only when the
 Gateway listens on the scheme-default port. Pass an explicit port when it listens
 elsewhere, including behind a reverse proxy that removes the port from Host.
 
-Core requests retry 429 responses for every HTTP method, with one carve-out: a
+Core requests retry 429 responses for every HTTP method, with two carve-outs: a
 `429` carrying code `context_not_queued` (a full pending-context queue) is **not**
 retried — only a turn drains that queue, so backoff cannot clear it — and surfaces
-as the `CONTEXT_NOT_QUEUED` error code. They retry 5xx responses and
-transport failures only for `GET`, `PUT`, and `DELETE`; `POST` and `PATCH` are not replayed
+as the `CONTEXT_NOT_QUEUED` error code. A `429` carrying code `capacity_reached`
+from `POST /api/chat/slots/{slot}/context` (the entry's source already holds the
+per-source maximum) is not retried either, for the same reason; it surfaces as
+`RATE_LIMITED` with `body["code"] == "capacity_reached"`. They retry 5xx
+responses and transport failures only for `GET`, `PUT`, and `DELETE`; `POST` and `PATCH` are not replayed
 when the server may already have applied them. A 401/403 refusal may still refresh authentication
 and replay once because the Gateway rejected the request before applying it.
 
@@ -4821,12 +4942,13 @@ does so before each reconnect.
 | none (client-side) | `set_default_slot(slot)` |
 
 When `send_message` targets the default slot it flushes buffered context first.
-An entry the Gateway refuses for good (`context_not_queued` or
-`context_secret_shaped`) is dropped so it cannot block the send, and the send
-still goes through. Read the `last_flush_dropped` property after the call to see
-how many entries that send dropped: `send_message` resets it to 0 before it
-sends, and a direct `flush_pending_context` call sets it too, including when the
-flush raises on a transient failure.
+An entry the Gateway refuses for good (`context_not_queued`, the per-source
+`capacity_reached` or `context_secret_shaped`) is dropped so it cannot block
+the send, and the send still goes through. Read the `last_flush_dropped`
+property after the call to see how many entries that send dropped:
+`send_message` resets it to 0 before it sends, and a direct
+`flush_pending_context` call sets it too, including when the flush raises on a
+transient failure.
 
 ```python
 await mc.send_message("slot-1", "hello")
@@ -4863,7 +4985,7 @@ All `kirocrew-client` errors are `KiroCrewError` instances with `code`,
 | `AUTH_EXPIRED` | 401/403 response | No (calls on_auth_expired if set) |
 | `VALIDATION_ERROR` | Invalid input | No |
 | `NOT_FOUND` | 404 response | No |
-| `RATE_LIMITED` | 429 response | Yes (Retry-After or backoff) |
+| `RATE_LIMITED` | 429 response | Yes (Retry-After or backoff), except a pending-context 429 with code `capacity_reached` (per-source maximum): no, only a turn drains it |
 | `CONTEXT_NOT_QUEUED` | 429 with code `context_not_queued` (pending-context queue full) | No (only a turn drains the queue) |
 | `CONTEXT_SECRET_SHAPED` | 400 with code `context_secret_shaped` (credential-shaped pending context) | No (the same bytes are always refused) |
 | `SERVER_ERROR` | 5xx response | `GET`/`PUT`/`DELETE`: yes; `POST`/`PATCH`: no |

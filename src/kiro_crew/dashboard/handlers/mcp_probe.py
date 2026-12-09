@@ -49,6 +49,7 @@ from kiro_crew.mcp_discovery import (
     redact_mcp_error,
     redact_mcp_headers,
 )
+from kiro_crew.mcp_error_hint import hint_for
 from kiro_crew.mcp_gateway.rewriter import records_dir
 from kiro_crew.sel import sel
 from kiro_crew.session import process_shutdown_requested
@@ -227,6 +228,11 @@ def _recheck_routed(rows: list[dict[str, Any]], servers: list[McpServerInfo]) ->
 def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     """Stamp ``probeFailures`` / ``probeFailing`` onto rows that have a record.
 
+    The same rows also get ``lastError`` and ``lastFailedAt`` from the record, and
+    ``lastErrorHint`` (a catalog key from ``mcp_error_hint``) when the saved error
+    has a known shape. A record exists only while the latest verdict is a failure,
+    so a row whose probe later passes carries none of the three.
+
     Applied at RESPONSE time rather than baked into the cached rows, so
     resetting a server's count shows up on the next poll instead of waiting for a
     re-probe (a reset the UI cannot see reads as a broken button).
@@ -240,6 +246,8 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     """
     if not rows:
         return
+    from kiro_crew.security import redact
+
     try:
         snap = mcp_quarantine.snapshot()
     except Exception:
@@ -250,6 +258,13 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
         if state:
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
+            if state["lastError"]:
+                # The store keeps the probe's text as written; the list's own `error`
+                # goes through `redact` before it leaves, so this copy does too.
+                row["lastError"] = redact(state["lastError"])
+                row["lastErrorHint"] = hint_for(state["lastStatus"], state["lastError"])
+            if state["lastFailedAt"]:
+                row["lastFailedAt"] = state["lastFailedAt"]
 
 
 def _annotate_agent_drops(rows: list[dict[str, Any]]) -> None:
@@ -1171,11 +1186,18 @@ async def api_mcp_quarantine_clear(request: web.Request) -> web.Response:
             resources=f"{name} consecutive probe-failure count reset",
         )
         # The cached probe rows carry the old annotation; drop the row's keys so
-        # a poll that lands before the next probe does not re-render the badge.
+        # a poll that lands before the next probe does not re-render the badge or the
+        # failure line.
         for row in _mcp_probe_cache:
             if row.get("name") == name:
-                row.pop("probeFailing", None)
-                row.pop("probeFailures", None)
+                for key in (
+                    "probeFailing",
+                    "probeFailures",
+                    "lastError",
+                    "lastErrorHint",
+                    "lastFailedAt",
+                ):
+                    row.pop(key, None)
     return web.json_response({"ok": True, "name": name, "released": released})
 
 
