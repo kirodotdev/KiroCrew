@@ -428,8 +428,8 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     preserve_remote_only = _transcripts_may_be_remote_only()
     # Built once and shared across every tab — it is identical per slot.
     kiro_model_map = _build_kiro_model_map()
-    # main's restore budget plan, kept: past the budget only a pinned or crew-bound
-    # tab is still built. The rest stay in history, out of the reopen seed.
+    # Past the budget only a pinned or crew-bound tab is still built. The rest
+    # stay in history, out of the reopen seed.
     keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
     skipped = 0
     # Which key the loop is on, so an abort can name the ones it never read. A

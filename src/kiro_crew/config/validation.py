@@ -103,10 +103,9 @@ _CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel"
 #     GET /api/channels/presets. No SCHEMA_REGISTRY entry.
 _CORE_OWNED_TOP_LIST_KEYS: frozenset = frozenset({"channel_presets"})
 
-#: Kept for the callers and tests that read or patch it. Validation always runs
-#: now: the in-house Draft-07 checker (``config.schema_check``) replaced
-#: jsonschema, which no Kiro Crew process imports any more. ``False`` still turns
-#: validation off, the survival path the tests exercise.
+#: Validation runs through the in-house Draft-07 checker (``config.schema_check``);
+#: jsonschema is not imported. Callers and tests read or patch this flag, and
+#: ``False`` turns validation off, the path the tests exercise.
 _HAS_JSONSCHEMA = True
 
 # Config-validation warnings are part of the loader's observable contract, so

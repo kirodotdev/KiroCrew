@@ -684,8 +684,8 @@ def _init_task_runner(self: GatewayOrchestrator) -> None:
                     if ch:
                         await self.slack.post_message(ch, notice)
             except Exception as exc:
-                # Not "to Slack DM" any more: the try now spans the channel
-                # ladder as well, so naming one surface would misdirect
+                # Names no single surface: the try spans the channel ladder
+                # as well as the DM, so naming one surface would misdirect
                 # whoever reads this line.
                 logger.warning("Failed to send task approval notification: %s", exc)
 

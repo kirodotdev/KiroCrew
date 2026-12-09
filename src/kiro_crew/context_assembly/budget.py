@@ -394,10 +394,9 @@ def resolve_model_window(model: str | None) -> int | None:
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
     # Delegate to the central window authority: operator window > kiro-list cache >
-    # registry > [1m] heuristic > None. It already returns None (not a silent 200k) for a
+    # registry > [1m] heuristic > None. It returns None (not a silent 200k) for a
     # genuinely-unknown model, so an unrecognized id keeps the full reference
-    # budget (via _effective_window(None)) rather than being wrongly shrunk —
-    # exactly the guarantee this function existed to provide, now centralized.
+    # budget (via _effective_window(None)) rather than being wrongly shrunk.
     return ctx.model_registry.model_window(model)
 
 

@@ -995,10 +995,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 metadata={"backend": _compact_unsupported, "slot": slot.key},
             )
             # The shared three-arm reply, not a sentence of this surface's own.
-            # An inline copy here said the harness self-manages for EVERY backend
-            # outside ``ACP_BACKENDS_COMPACT``, which is true of one of them --
-            # and this is the dashboard, where the claim is most visible. The
-            # markdown register matches what that helper already emits.
+            # The harness self-manages for only one backend outside
+            # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
+            # claim is most visible. The markdown register matches what that
+            # helper emits.
             note_regenerate_reply(
                 slot,
                 slot.append(
