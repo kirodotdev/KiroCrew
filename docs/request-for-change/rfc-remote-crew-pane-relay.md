@@ -3,8 +3,8 @@ title: Remote Crew pane relay — open a remote crew's pane through the hub's ow
 status: partial
 author: RohanK6
 created: 2026-12-01
-last-audited: 2026-12-01
-audited-at: 82c1f47f32
+last-audited: 2026-12-09
+audited-at: e1b0d43fad
 doc-pr: null
 implementation-prs: [46231]
 tracking-issues: [28937]
