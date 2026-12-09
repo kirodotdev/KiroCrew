@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import os
 from collections.abc import Iterator
 from unittest.mock import MagicMock
@@ -121,9 +122,48 @@ async def test_a_first_run_profile_save_on_an_unreadable_config_answers_config_u
         )
         answer = await resp.json()
 
+    try:
+        json.loads(broken_config)
+    except json.JSONDecodeError as err:
+        parse = err
     assert resp.status == 500, answer
-    assert answer == {"error": "failed to read config file", "code": "config_unreadable"}
+    # The screens drawn before the app save through this route and can't open the
+    # bell note, so the refusal names the file and where it stops parsing.
+    assert answer == {
+        "error": "failed to read config file",
+        "code": "config_unreadable",
+        "path": str(config_dir() / "config.json"),
+        "line": parse.lineno,
+        "column": parse.colno,
+        "reason": parse.msg,
+    }
     assert (config_dir() / "config.json").read_bytes() == broken_config
+
+
+@pytest.mark.asyncio
+async def test_a_refused_patch_on_a_config_that_parses_but_is_no_object_names_only_the_path() -> (
+    None
+):
+    path = config_dir() / "config.json"
+    path.write_bytes(b"[]\n")
+    _invalidate_config_cache()
+    async with _client() as client:
+        resp = await client.patch(
+            "/api/config/kirocrew", json={"path": "dashboard.user_role", "value": "developer"}
+        )
+        answer = await resp.json()
+
+    assert resp.status == 500, answer
+    # No line or column to name: the file parses, it just isn't one settings object.
+    assert answer == {
+        "error": "failed to read config file",
+        "code": "config_unreadable",
+        "path": str(path),
+        "line": None,
+        "column": None,
+        "reason": None,
+    }
+    assert path.read_bytes() == b"[]\n"
 
 
 _SAVES = [

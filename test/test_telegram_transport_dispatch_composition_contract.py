@@ -749,7 +749,8 @@ def _patched_names_in(source: str) -> set[str]:
 def _facade_patched_names() -> set[str]:
     """Every name any test rebinds on ``kiro_crew.telegram.transport_dispatch``."""
     found: set[str] = set()
-    roots = [REPO / "test", REPO / "src" / "kiro_crew" / "apps" / "builtins"]
+    src = REPO / "src" / "kiro_crew"
+    roots = [REPO / "test", src / "apps" / "builtins", src / "crew_image"]
     for root in roots:
         for path in root.rglob("test_*.py"):
             text = path.read_text(encoding="utf-8", errors="replace")

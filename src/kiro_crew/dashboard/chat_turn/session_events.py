@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         _TOOL_GROUP_ROLES,
         _cleared_segment_text,
         _flush_segment,
+        _reset_segment_text,
     )
     from kiro_crew.dashboard.chat_turn.turn_admission import (
         _current_binding,
@@ -323,10 +324,7 @@ async def _keep_cleared_turns(turn: _ChatTurn) -> None:
     slot._disk_older_count += foreign
     slot._disk_older_durable_count += foreign
     _drop_wire_tail(turn)
-    turn.assistant_text = _cleared_segment_text(slot)
-    # The segment a cut was deferred over is gone with this reset, so the
-    # deferral ends here (see _cut_segment).
-    turn._deferred_cut_text = ""
+    _reset_segment_text(turn)
     turn._produced_visible_output = True
     # slot_clear FIRST: it wipes the client's message list, so the
     # confirmation row must be delivered after it on every path
@@ -567,9 +565,7 @@ async def _on_agent_switched(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | N
         selected_binding = _rebased[:1] + selected_binding[1:2] + _rebased[2:]
         turn.selected_binding = selected_binding
         _drop_wire_tail(turn)
-        turn.assistant_text = _cleared_segment_text(slot)
-        # This reset ends a deferred cut too (see _cut_segment).
-        turn._deferred_cut_text = ""
+        _reset_segment_text(turn)
         turn._produced_visible_output = True
         slot.append(
             "assistant",
@@ -646,9 +642,7 @@ def _on_model_fallback(turn: _ChatTurn, event) -> None:
             slot.segment_shown_sha,
             slot.segment_removed,
         )
-    turn.assistant_text = _cleared_segment_text(slot)
-    # This reset ends a deferred cut too (see _cut_segment).
-    turn._deferred_cut_text = ""
+    _reset_segment_text(turn)
 
 
 def _restore_refused_text(turn: _ChatTurn) -> None:

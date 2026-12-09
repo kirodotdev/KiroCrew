@@ -119,11 +119,9 @@ def message_query(q: str) -> MessageQuery:
     whose rest holds only ``-exclusions``: with no term to find, every message
     without the excluded word would pass the gate.
     """
-    scope = history_search.split_title_scope(q)
-    content_q = scope.rest if scope is not None else q
-    needles, _phrase, adjacency_floor = history_search.parse_search_query(content_q)
-    if all(n.excluded for n in needles):
-        needles = []
+    from kiro_crew.search_marks import content_query
+
+    content_q, needles, adjacency_floor = content_query(q)
     return MessageQuery(needles, adjacency_floor, history_search.snippet_needle_tiers(content_q))
 
 

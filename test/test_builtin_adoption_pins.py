@@ -776,6 +776,26 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ),
         (
             {},
+            {
+                "backend/hooks.py": (
+                    "async def on_startup(ctx):\n"
+                    "    ctx.seams.register('aws_account_policy', object())\n"
+                )
+            },
+            {"ctx.seams": 66},
+        ),
+        (
+            {},
+            {"backend/_host.py": "def f(ctx):\n    return getattr(ctx, 'seams', None)\n"},
+            {"ctx.seams": 66},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "from . import seams\n\ndef f():\n    seams.register(1)\n"},
+            {},
+        ),
+        (
+            {},
             {"backend/crew.py": "async def f(ctx):\n    return await ctx.members.list()\n"},
             {"ctx.members": 36},
         ),

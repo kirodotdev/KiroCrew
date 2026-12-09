@@ -1331,10 +1331,19 @@ def _task_branch_state(
     tip = _origin_git(dirs, "rev-parse", ref)
     commit_done_s = None
     if tip and base_sha and tip != base_sha and arm_started is not None:
-        stamp = _origin_git(dirs, "log", "-1", "--format=%ct", ref)
+        stamp = _origin_git(dirs, "log", "--no-show-signature", "-1", "--format=%ct", ref)
         if stamp and stamp.isdigit():
             commit_done_s = round(max(0.0, int(stamp) - arm_started), 1)
-    stat = _origin_git(dirs, "show", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", ref)
+    stat = _origin_git(
+        dirs,
+        "show",
+        "--no-show-signature",
+        "--stat",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        ref,
+    )
     diff_stat = None
     if tip and base_sha:
         # Every commit the run made, not only the tip's (a fix commit can hide the first).

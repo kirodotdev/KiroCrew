@@ -831,6 +831,11 @@ class McpSessionReport:
     #: the buckets or of :meth:`not_ready` may call them unusable.
     _sign_in_suspected: list[str] = field(default_factory=list)
     _failures: dict[str, str] = field(default_factory=dict)
+    #: Failed servers the host says wait for a client secret or the organization
+    #: sign-in (``mcp_report_bound.blocked_on``), and the host's IdP display name,
+    #: from the latest status snapshot. Names and kinds only, never a value.
+    _blocked: dict[str, str] = field(default_factory=dict)
+    _identity_provider: str = ""
     #: Name -> the count of the frame that last reported it (:meth:`record_frame`),
     #: for the names a FRAME put where they are, as opposed to ones Kiro Crew
     #: recorded itself (a pruned server, a governed drop, a mount-check finding).
@@ -961,6 +966,8 @@ class McpSessionReport:
         self._awaiting_auth.clear()
         self._sign_in_suspected.clear()
         self._failures.clear()
+        self._blocked = {}
+        self._identity_provider = ""
         self._reattempting = frozenset()
         self._start_timed_out.clear()
         self._reload_pending = ()
@@ -1505,10 +1512,17 @@ class McpSessionReport:
             self._heard = True
             self._snapshot_at = self._folds
             whole, refused = not self._cut, self._cut.get("reports", 0)
+            said_blocked = (snapshot.blocked, snapshot.identity_provider)
+            changed_blocked = said_blocked != (self._blocked, self._identity_provider)
+            self._blocked, self._identity_provider = said_blocked
             # A status frame is the host's whole list, so what it calls dropped,
             # disabled or pending replaces what the last one said.
             said = (snapshot.dropped, snapshot.disabled, snapshot.pending)
-            changed = said != (self.registry_dropped, self._host_disabled, self._host_pending)
+            changed = changed_blocked or said != (
+                self.registry_dropped,
+                self._host_disabled,
+                self._host_pending,
+            )
             self.registry_dropped, self._host_disabled, self._host_pending = said
             # Each name the host lists here is the host's to describe, not the probe's.
             for listed in (*snapshot.dropped, *snapshot.disabled, *snapshot.pending):
@@ -1860,7 +1874,7 @@ class McpSessionReport:
         """
         if self.empty and not self._started:
             return None
-        return {
+        out: dict[str, Any] = {
             "configured": list(self.configured),
             "unresolved_refs": list(self.unresolved_refs),
             "no_tools": list(self.no_tools),
@@ -1883,3 +1897,10 @@ class McpSessionReport:
             "withheld": self.withheld(),
             "withheld_omitted": self.withheld_omitted,
         }
+        # Only when the host said so: what a failed server waits for, by name
+        # (``mcp_report_bound.BLOCKED_*``), and the IdP's display name.
+        if self._blocked:
+            out["blocked"] = dict(self._blocked)
+        if self._identity_provider:
+            out["identity_provider"] = self._identity_provider
+        return out

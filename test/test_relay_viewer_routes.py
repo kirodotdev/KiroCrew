@@ -344,6 +344,42 @@ async def test_a_crews_refusal_with_no_request_id_leaves_the_field_out(viewer, m
 
 
 @pytest.mark.asyncio
+async def test_a_repeated_crews_answer_logs_at_info_only_when_it_changes(
+    viewer, monkeypatch, caplog
+) -> None:
+    # The Remote Crews pane polls this route; an unchanged answer must not add an
+    # INFO line per poll, but every change (a new count, a refusal) still does.
+    answers: list[Any] = []
+
+    async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
+        answer = answers.pop(0)
+        if isinstance(answer, str):
+            raise cps.CpsRefused(answer, "refused", status=503)
+        return cps.CrewList(answer, 0)
+
+    monkeypatch.setattr(cps, "list_crew_endpoints", _list)
+    answers.extend([(), (), (TEAM_CREW,), cps.SIGNED_OUT, cps.SIGNED_OUT, (), ()])
+    caplog.set_level(logging.DEBUG, logger=rv.__name__)
+    async with _client() as client:
+        for _ in range(7):
+            await (await client.get("/api/relay-viewer/crews")).read()
+    lines = [
+        (r.levelname, r.getMessage())
+        for r in caplog.records
+        if r.getMessage().startswith("relay viewer: crews ->")
+    ]
+    assert lines == [
+        ("INFO", "relay viewer: crews -> 0 listed"),
+        ("DEBUG", "relay viewer: crews -> 0 listed"),
+        ("INFO", "relay viewer: crews -> 1 listed"),
+        ("INFO", f"relay viewer: crews -> {cps.SIGNED_OUT}"),
+        ("DEBUG", f"relay viewer: crews -> {cps.SIGNED_OUT}"),
+        ("INFO", "relay viewer: crews -> 0 listed"),
+        ("DEBUG", "relay viewer: crews -> 0 listed"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_token_refusal_carries_the_cps_request_id(viewer, monkeypatch) -> None:
     async def _refused(url, bearer, endpoint_id, *, token_type="", profile_arn=""):
         raise cps.CpsRefused(cps.CREW_OFFLINE, "refused", status=409, request_id="req-2")

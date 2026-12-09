@@ -208,8 +208,8 @@ class EventLog:
     _promised: set[str] = field(default_factory=set)
     #: The newest number and the size of each stream file as this process last wrote it.
     _ends: dict[str, tuple[int, int]] = field(default_factory=dict)
-    #: How many requests are held open for an event now; the route counts them.
-    waits: int = 0
+    #: How many requests each caller holds open for an event now; the route counts them.
+    waits: dict[str, int] = field(default_factory=dict)
     #: What ends at the next event of a conversation, by conversation. Event-loop only.
     _waiting: dict[str, set[asyncio.Future[None]]] = field(default_factory=dict)
     _loop: asyncio.AbstractEventLoop | None = None

@@ -37,6 +37,7 @@ from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
+    from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
@@ -146,6 +147,7 @@ class _ChatSlot:
         "_summary_turn_mark",
         "_summary_turn_generation",
         "_detail_render_lock",
+        "_live_thinking",
         "_last_stop_reason",
         "_created_by",
         "_attribution",
@@ -503,6 +505,7 @@ class _ChatSlot:
     _fork_title_spent: bool
     _summary_in_flight: bool
     _detail_render_lock: asyncio.Lock
+    _live_thinking: LiveThinking
     _summary_turn_mark: int
     _summary_turn_generation: int
     _last_stop_reason: str

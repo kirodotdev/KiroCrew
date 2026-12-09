@@ -204,6 +204,29 @@ async def _pinned_ids_for_snapshot_async() -> set:
     return await _run_off_loop(pinned_builtin_command_ids_for_snapshot)
 
 
+def profile_only_rule_ids(rules, state) -> set[str]:
+    """Ids of built-in rules the owner turned off that stay on only through a profile pin.
+
+    *rules* are snapshot rows and *state* is ``_denied_state``'s result. The
+    snapshot locks a rule any governance profile pins (``lock_reason`` is
+    ``policy``), while the gate keeps a ceiling pin on for every session and a
+    profile pin only for sessions bound to that profile. A rule turned off
+    (``disable_all`` or its id in ``disabled_ids``), locked by policy and not a
+    ceiling pin is therefore not enforced everywhere, and is in this set.
+    """
+    from kiro_crew.security import pinned_builtin_command_ids
+
+    ceiling = pinned_builtin_command_ids()
+    disabled = set(state["disabled_ids"])
+    return {
+        rid
+        for r in rules
+        if r.get("lock_reason") == "policy"
+        and (rid := r.get("id")) not in ceiling
+        and (state["disable_all"] or rid in disabled)
+    }
+
+
 def build_denied_commands_snapshot() -> dict:
     """Compute the full snapshot returned by every endpoint.
 

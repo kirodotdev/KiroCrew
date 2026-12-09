@@ -212,7 +212,6 @@ test/test_cli_lazy_imports.py
 test/test_cloud_ec2.py
 test/test_computer_use_apps.py
 test/test_computer_use_overlay.py
-test/test_computer_use_skylight.py
 test/test_config_meta_stamp.py
 test/test_connections_kiro_spec_fields.py
 test/test_connections_l0_probe.py
@@ -242,7 +241,6 @@ test/test_dashboard_file_io.py
 test/test_dashboard_files_coverage.py
 test/test_dashboard_no_legacy.py
 test/test_dashboard_sessions_memory.py
-test/test_dashboard_sessions_search.py
 test/test_dashboard_themes_coverage.py
 test/test_dashboard_ws_offloop_fanout.py
 test/test_dashboard_yolo_startup.py
