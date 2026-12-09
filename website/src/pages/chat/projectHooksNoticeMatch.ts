@@ -85,7 +85,9 @@ function projectHooksRowIdentity(meta: ProjectHooksMeta | undefined): string {
     tier === 'harness' && typeof meta?.project_hooks_backend === 'string'
       ? meta.project_hooks_backend
       : ''
-  return `${folder}\u0000${tier}\u0000${backend}`
+  // Joined on NUL, a byte no folder path, tier or backend can contain, so the key is
+  // an internal identity and never a user-visible string.
+  return [folder, tier, backend].join(String.fromCharCode(0))
 }
 
 /**
