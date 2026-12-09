@@ -1,9 +1,10 @@
-"""How often one ``GET /api/kas-bundle`` reply reads kiro-cli's sign-in store.
+"""How often one polled dashboard answer reads kiro-cli's sign-in store.
 
-The dashboard polls this route, and every read of kiro-cli's store writes a
-synchronous SEL audit row (``lts_sign_in._kiro_cli_entry``). The reply's helpers
-each ask for Kiro Crew's sign-in, which reads that store, so one reply must read
-it once and hand the answer to every helper, with that one read still audited.
+The dashboard polls ``GET /api/kas-bundle`` and ``GET /api/sessions/usage``, and
+every read of kiro-cli's store writes a synchronous SEL audit row
+(``lts_sign_in._kiro_cli_entry``). Each answer asks several questions about Kiro
+Crew's sign-in, which reads that store, so one answer must read it once and hand
+the result to every question, with that one read still audited.
 
 Real vault and kiro-cli stores in a temporary directory. Faked: the build, the
 config, kiro-cli's binary, and the relay's own sign-in check
@@ -150,4 +151,22 @@ async def test_each_reply_reads_the_store_again(host: SimpleNamespace) -> None:
     """Nothing is kept between replies: a second poll reads and audits afresh."""
     await handler._reply_payload(_FakeRequest())
     await handler._reply_payload(_FakeRequest())
+    assert host.reads == ["success", "success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crew_signed_in", [True, False], ids=["crew-signed-in", "kiro-cli-only"])
+async def test_one_usage_poll_reads_kiro_clis_store_once(
+    host: SimpleNamespace, crew_signed_in: bool
+) -> None:
+    """The usage reading's owner check asks the vault, then the route: one read."""
+    from kiro_crew.dashboard.handlers import sessions
+
+    if crew_signed_in:
+        _save_vault(host.vault)
+    # Crew signed in owns the reading; kiro-cli alone keeps the relay, so kiro-cli does.
+    assert await sessions._vault_owns_usage() is crew_signed_in
+    assert host.reads == ["success"]
+    # Nothing is kept between polls.
+    assert await sessions._vault_owns_usage() is crew_signed_in
     assert host.reads == ["success", "success"]

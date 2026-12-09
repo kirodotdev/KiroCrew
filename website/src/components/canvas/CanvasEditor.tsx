@@ -28,6 +28,7 @@ import {
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
+import { gapPath, guidesFor, inView, snapDelta, type Guides } from './canvasGuides'
 import CanvasContextMenu, { type MenuAction } from './CanvasContextMenu'
 import { newShapeStyle, sharedGroup, sharedStyle, withDefault, type StyleGroup } from './canvasDefaults'
 import {
@@ -100,6 +101,10 @@ const MAX_ZOOM = 3
 const GRID = 24
 /** Drags snap at half the dot spacing, so a shape can sit on a dot or midway. */
 const SNAP = GRID / 2
+/** How close, in screen pixels, an edge or centre must come to another shape's to snap to it. */
+const GUIDE_REACH = 6
+/** The guides' colour. */
+const GUIDE_INK = 'var(--accent)'
 const HISTORY_CAP = 100
 /** Screen px around a hovered shape that still count as hovering it, so its connect dots (14px out) stay reachable. */
 const HOVER_MARGIN = 24
@@ -268,6 +273,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   // True once the pointer was on the hovered shape or its dots: only then may its margin outrank a shape below.
   const reachedHovered = useRef(false)
   const [drag, setDrag] = useState<Drag | null>(null)
+  /** Alignment and spacing guides shown while a shape is moved, drawn or resized. */
+  const [guides, setGuides] = useState<Guides | null>(null)
   /** The open right-click menu: where (canvas px and canvas units) and which shapes it acts on. */
   const [menu, setMenu] = useState<{ x: number; y: number; at: Pt; ids: string[] } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
@@ -449,6 +456,14 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   // The drag listeners live across renders; this keeps them on the current `create`.
   const createRef = useRef(create)
   createRef.current = create
+
+  /** The shapes in view, bar those `skip` names, that guides compare against, and the snap reach in canvas units. */
+  const guideTargets = (shapes: Shape[], skip: (id: string) => boolean) => {
+    const v = viewRef.current
+    const r = root.current!.getBoundingClientRect()
+    const area = { x: -v.x / v.zoom, y: -v.y / v.zoom, w: r.width / v.zoom, h: r.height / v.zoom }
+    return { others: shapes.filter(s => !skip(s.id) && inView(s, area)), tol: GUIDE_REACH / v.zoom }
+  }
 
   /** The box a drag from `a` to `b` draws, on the grid unless `free`; stickies stay square, and so does any shape while `square` (Shift) is held. */
   const dragBox = (kind: ShapeKind, a0: Pt, b0: Pt, free = false, square = false) => {
@@ -699,6 +714,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     setLabeling(null)
     labelStart.current = null
     setDrag(null)
+    setGuides(null)
   }, [epoch])
 
   /**
@@ -888,8 +904,19 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         // The grabbed group moves as one: snapping its first shape decides the
         // step, so shapes keep their spacing relative to each other.
         const lead = drag.origin.values().next().value
-        const sdx = lead ? snap(lead.x + dx, !e.ctrlKey) - lead.x : Math.round(dx)
-        const sdy = lead ? snap(lead.y + dy, !e.ctrlKey) - lead.y : Math.round(dy)
+        let sdx = lead ? snap(lead.x + dx, !e.ctrlKey) - lead.x : Math.round(dx)
+        let sdy = lead ? snap(lead.y + dy, !e.ctrlKey) - lead.y : Math.round(dy)
+        // Guides win over the grid: the carried shapes, as one box where the pointer puts them, snap to what is in view.
+        const carried = b.shapes.filter(s => drag.origin.has(s.id))
+        if (e.ctrlKey || carried.length === 0) setGuides(null)
+        else {
+          const place = (ox: number, oy: number, s: Shape): Shape => ({ ...s, x: ox, y: oy })
+          const { others, tol } = guideTargets(b.shapes, id => drag.origin.has(id))
+          const g = snapDelta(boundsOf(carried.map(s => place(drag.origin.get(s.id)!.x + dx, drag.origin.get(s.id)!.y + dy, s)))!, others, tol, undefined, undefined, true)
+          if (g.dx !== null) sdx = Math.round(dx + g.dx)
+          if (g.dy !== null) sdy = Math.round(dy + g.dy)
+          setGuides(guidesFor(boundsOf(carried.map(s => place(drag.origin.get(s.id)!.x + sdx, drag.origin.get(s.id)!.y + sdy, s)))!, others, undefined, undefined, true))
+        }
         onChange({ ...b, shapes: b.shapes.map(s => { const o = drag.origin.get(s.id); return o ? { ...s, x: o.x + sdx, y: o.y + sdy } : s }) })
       } else if (drag.kind === 'resize') {
         const { box0, corner } = drag
@@ -900,9 +927,20 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         // follows its text, so every handle on one sets its width alone.
         const movesX = corner !== 'n' && corner !== 's'
         const movesY = corner !== 'e' && corner !== 'w' && box0.kind !== 'text'
-        // The dragged side lands on the grid; the opposite side stays put.
-        const cx = snap((left ? box0.x : box0.x + box0.w) + world.x - drag.start.x, on)
-        const cy = snap((top ? box0.y : box0.y + box0.h) + world.y - drag.start.y, on)
+        // The dragged side snaps to what is in view, else lands on the grid; the opposite side stays put.
+        // Guides read the side where the pointer puts it (not a sticky: it must stay square).
+        const rawX = (left ? box0.x : box0.x + box0.w) + world.x - drag.start.x
+        const rawY = (top ? box0.y : box0.y + box0.h) + world.y - drag.start.y
+        const xs = on && box0.kind !== 'sticky' && movesX ? [left ? 0 : 1] : []
+        const ys = on && box0.kind !== 'sticky' && movesY ? [top ? 0 : 1] : []
+        const { others, tol } = xs.length + ys.length === 0 ? { others: [], tol: 0 } : guideTargets(b.shapes, id => id === drag.id)
+        const raw = {
+          x: left ? rawX : box0.x, w: left ? box0.x + box0.w - rawX : rawX - box0.x,
+          y: top ? rawY : box0.y, h: top ? box0.y + box0.h - rawY : rawY - box0.y,
+        }
+        const g = snapDelta(raw, others, tol, xs, ys)
+        const cx = g.dx !== null ? Math.round(rawX + g.dx) : snap(rawX, on)
+        const cy = g.dy !== null ? Math.round(rawY + g.dy) : snap(rawY, on)
         const min = on ? GRID : 32
         let w = movesX ? Math.max(min, left ? box0.x + box0.w - cx : cx - box0.x) : box0.w
         let h = movesY ? Math.max(min, top ? box0.y + box0.h - cy : cy - box0.y) : box0.h
@@ -912,6 +950,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         if (box0.kind === 'image' || (e.shiftKey && movesX && movesY && box0.kind !== 'sticky')) ({ w, h } = lockAspect(box0, w, h, movesX, movesY))
         const x = left ? box0.x + box0.w - w : box0.x
         const y = top ? box0.y + box0.h - h : box0.y
+        setGuides(xs.length + ys.length === 0 ? null : guidesFor({ x, y, w, h }, others, xs, ys))
         onChange({ ...b, shapes: b.shapes.map(s => (s.id === drag.id ? { ...s, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) } : s)) })
       } else if (drag.kind === 'marquee') {
         const r = root.current!.getBoundingClientRect()
@@ -953,6 +992,23 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         // Below a few screen pixels it is still a click, not a drag.
         if (!drag.id && Math.hypot(world.x - drag.start.x, world.y - drag.start.y) * viewRef.current.zoom < 4) return
         const box = dragBox(drag.shape, drag.start, world, e.ctrlKey, e.shiftKey)
+        // The corner being drawn to snaps to what is in view, read where the pointer puts it (not a sticky, nor any shape drawn square with Shift: it must stay square).
+        const right = world.x >= drag.start.x
+        const down = world.y >= drag.start.y
+        const squared = drag.shape === 'sticky' || (e.shiftKey && drag.shape !== 'text')
+        const xs = e.ctrlKey || squared ? [] : [right ? 1 : 0]
+        const ys = e.ctrlKey || squared || drag.shape === 'text' ? [] : [down ? 1 : 0] // a text box's height follows its text
+        if (xs.length === 0) setGuides(null)
+        else {
+          const { others, tol } = guideTargets(b.shapes, id => id === drag.id)
+          // The fixed corner is where the press landed on the grid, whichever way the box was rounded.
+          const fx = snap(drag.start.x, true)
+          const fy = snap(drag.start.y, true)
+          const g = snapDelta({ x: Math.min(fx, world.x), y: Math.min(fy, world.y), w: Math.abs(world.x - fx), h: Math.abs(world.y - fy) }, others, tol, xs, ys)
+          if (g.dx !== null) { box.w = Math.max(GRID, right ? Math.round(world.x + g.dx) - fx : fx - Math.round(world.x + g.dx)); box.x = right ? fx : fx - box.w }
+          if (g.dy !== null) { box.h = Math.max(GRID, down ? Math.round(world.y + g.dy) - fy : fy - Math.round(world.y + g.dy)); box.y = down ? fy : fy - box.h }
+          setGuides(guidesFor(box, others, xs, ys))
+        }
         if (!drag.id) {
           drag.id = newId()
           const shape: Shape = { id: drag.id, ...newShape(b, drag.shape, box) }
@@ -1008,6 +1064,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         if (c && next && !sameLine(next, c) && !collapsed(next, new Map(b.shapes.map(s => [s.id, s])))) commit({ ...b, connectors: b.connectors.map(k => (k.id === c.id ? next : k)) })
       }
       setDrag(null)
+      setGuides(null)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
@@ -1386,6 +1443,18 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
           </>
         )
       })()}
+
+      {/* Alignment and spacing guides, over the shapes while one is moved, drawn or resized. */}
+      {guides && (guides.lines.length > 0 || guides.gaps.length > 0) && (
+        <svg data-testid="canvas-guides" className="pointer-events-none absolute" style={{ left: 0, top: 0, width: 1, height: 1, overflow: 'visible' }} aria-hidden>
+          <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`} stroke={GUIDE_INK} strokeWidth={1} fill="none">
+            {guides.lines.map(l => (l.axis === 'x'
+              ? <line key={`${l.axis}${l.at}`} x1={l.at} x2={l.at} y1={l.from} y2={l.to} vectorEffect="non-scaling-stroke" />
+              : <line key={`${l.axis}${l.at}`} y1={l.at} y2={l.at} x1={l.from} x2={l.to} vectorEffect="non-scaling-stroke" />))}
+            {guides.gaps.map(m => <path key={`${m.axis}:${m.from}:${m.to}:${m.at}`} d={gapPath(m, 7 / view.zoom)} vectorEffect="non-scaling-stroke" />)}
+          </g>
+        </svg>
+      )}
 
       {/* Marquee. */}
       {drag?.kind === 'marquee' && (

@@ -103,9 +103,10 @@ def random_bucket_name() -> str:
 _AWS_BIN_DIRS = (
     "/opt/homebrew/bin",  # Apple Silicon Homebrew
     "/usr/local/bin",     # Intel Homebrew + official AWS CLI v2 pkg symlink
-    # The plugin's Windows installer adds this to the registry PATH only, which a
-    # running gateway never re-reads.
+    # The plugin's and the CLI v2's Windows installers add these to the registry
+    # PATH only, which a running gateway never re-reads.
     os.path.join("Amazon", "SessionManagerPlugin", "bin"),
+    os.path.join("Amazon", "AWSCLIV2"),
 )
 # The tools in those dirs that a child runs by name: ``aws ssm start-session``
 # runs the plugin, and an ssh ``ProxyCommand`` can run either.

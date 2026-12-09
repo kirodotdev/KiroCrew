@@ -126,6 +126,28 @@ async def test_get_app_not_found(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [[], None, "x", 3])
+async def test_a_record_that_is_not_an_object_gets_a_coded_refusal(tmp_path, monkeypatch, payload):
+    home = _setup_env(tmp_path, monkeypatch)
+    src = _make_app_source(tmp_path)
+    record = home / "apps" / "api-test-app" / "installed.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(payload), encoding="utf-8")
+    before = record.read_bytes()
+    async with TestClient(TestServer(_make_app())) as client:
+        for status, resp in (
+            (409, await client.get("/api/apps/api-test-app")),
+            (400, await client.post("/api/apps/install", json={"source": str(src)})),
+            (409, await client.post("/api/apps/api-test-app/update", json={"source": str(src)})),
+        ):
+            assert resp.status == status
+            data = await resp.json()
+            assert data["code"] == "app_record_damaged"
+            assert "'api-test-app' has a damaged installed.json" in data["error"]
+    assert record.read_bytes() == before
+
+
+@pytest.mark.asyncio
 async def test_enable_disable(tmp_path, monkeypatch):
     _setup_env(tmp_path, monkeypatch)
     src = _make_app_source(tmp_path)

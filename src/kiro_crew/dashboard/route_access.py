@@ -181,6 +181,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/slots/{slot}/history/counts"): RouteAccess(
         "chat.history_counts.read", UNSTABLE
     ),
+    ("GET", "/api/chat/slots/{slot}/history/prompts"): RouteAccess(
+        "chat.history_prompts.read", UNSTABLE
+    ),
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
     ("GET", "/v1/crew/owner/grants"): RouteAccess("crew_api.grants.list", PREVIEW),
@@ -515,4 +518,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
+    # like the channel list; the write takes the channel settings gate (owner or
+    # teammate, never another dashboard session).
+    ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
+    ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
 }

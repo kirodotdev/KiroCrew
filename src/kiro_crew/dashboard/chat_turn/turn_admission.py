@@ -1834,7 +1834,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 outcome="ok",
                 metadata={"mention": original.split()[0], "slot": slot.key},
             )
-        elif _status in ("blocked", "too_large"):
+        elif _status in ("blocked", "too_large", "wrong_encoding"):
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",
@@ -1844,13 +1844,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 outcome=_status,
                 metadata={"mention": original.split()[0], "slot": slot.key},
             )
-            label = (
-                "sensitive path"
-                if _status == "blocked"
-                else f"size limit ({MAX_PROMPT_BYTES // 1000}KB)"
-            )
-            slot.append("system", f"Prompt blocked — {label}.", "msg msg-info")
-            state.push_slots_update()
+            if _status != "wrong_encoding":  # that refusal's line came back as the chip
+                label = (
+                    "sensitive path"
+                    if _status == "blocked"
+                    else f"size limit ({MAX_PROMPT_BYTES // 1000}KB)"
+                )
+                slot.append("system", f"Prompt blocked — {label}.", "msg msg-info")
+                state.push_slots_update()
             # Append-only the session's log (flag-gated, fail-soft). This gate
             # returns before the normal emit block in _turn_dispatch_gates, so without
             # these two calls a refused expansion would leave the accepted turn with no entry at

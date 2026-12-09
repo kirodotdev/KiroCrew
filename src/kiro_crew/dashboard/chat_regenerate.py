@@ -179,6 +179,18 @@ def _turn_opening_inject_kind(row: dict) -> str | None:
     return kind if kind in TURN_OPENING_INJECT_KINDS else None
 
 
+def _opens_wake_turn(row: dict) -> bool:
+    """Whether *row* is a monitor or AutoNudge wake (``nudge``) or a drained
+    sub-agent result (``subagent``) that opened a turn with no ``user`` row.
+
+    A wake steered into a running turn carries ``meta.steer`` and opens none, as
+    ``context_assembly.replay._is_steer_row`` reads it.
+    """
+    meta = row.get("meta")
+    steered = isinstance(meta, dict) and meta.get("steer") is True
+    return row.get("role") in ("nudge", "subagent") and not steered
+
+
 async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/regenerate — regenerate the last assistant reply.
 
@@ -282,9 +294,13 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
 
         # A reply to an automated message (a cron notification, an app message, an
         # automation notice) would re-run without the delivery context its turn
-        # first ran with, so nothing re-runs and nothing is removed.
+        # first ran with, so nothing re-runs and nothing is removed. A wake or a
+        # sub-agent result after the request opened a turn of its own, so re-running
+        # the request would retire that row and every reply after it.
         opener_kind = _turn_opening_inject_kind(msgs[u_idx])
-        if opener_kind and opener_kind not in _RERUN_INJECT_KINDS:
+        if (opener_kind and opener_kind not in _RERUN_INJECT_KINDS) or any(
+            _opens_wake_turn(m) for m in msgs[u_idx + 1 :]
+        ):
             return web.json_response(
                 {
                     "error": "a reply to an automated message cannot be regenerated",
@@ -785,6 +801,14 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+
+        # Only the message's author may rewrite it for everyone in the session
+        # (``shared_crew.edit_rule``). Before any mutation, under the lock.
+        from kiro_crew.shared_crew.edit_rule import refuse_unless_author
+
+        not_author = refuse_unless_author(request, msgs[index])
+        if not_author is not None:
+            return not_author
 
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the

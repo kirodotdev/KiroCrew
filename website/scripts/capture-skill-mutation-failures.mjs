@@ -171,7 +171,7 @@ try {
   // name: a bare text probe would substring-match the banner ("Could not
   // delete “My Notes”…"), making this assertion unfailable, and the rows are
   // role="button" (no option nodes exist).
-  const rowVisible = await page.getByRole('listbox', { name: 'Skills' }).getByRole('button', { name: 'Select My Notes' }).count()
+  const rowVisible = await page.getByRole('group', { name: 'Skills' }).getByRole('button', { name: 'Select My Notes' }).count()
   await page.screenshot({ path: join(OUT, 'delete-failure.png') })
 
   const deleteText = await deleteNotice.textContent()

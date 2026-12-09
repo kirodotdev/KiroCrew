@@ -144,6 +144,7 @@ class _ChatSlot:
         "_fork_title_spent",
         "_summary_in_flight",
         "_summary_turn_mark",
+        "_summary_turn_generation",
         "_detail_render_lock",
         "_last_stop_reason",
         "_created_by",
@@ -505,6 +506,7 @@ class _ChatSlot:
     _summary_in_flight: bool
     _detail_render_lock: asyncio.Lock
     _summary_turn_mark: int
+    _summary_turn_generation: int
     _last_stop_reason: str
     _created_by: str
     _attribution: Any

@@ -84,6 +84,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "agent.engine"
   },
   {
+    "id": "agent.kept-ready",
+    "labelKey": "pages.overview.kiroCrewCfgTab.pool_size",
+    "tab": "agent",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "session.pool_size",
+    "settingId": "agent.kept-ready",
+    "label": "Kept Ready",
+    "description": "How many agents to keep started and waiting. 0 turns this off."
+  },
+  {
     "id": "agent.kiro-memory",
     "label": "Kiro Memory",
     "labelKey": "pages.developer.agentBackendTab.orchestrator_memory_label",
@@ -93,6 +104,27 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "configKey": "agent.orchestrator_memory"
+  },
+  {
+    "id": "agent.max-concurrent-subagents",
+    "labelKey": "pages.overview.kiroCrewCfgTab.max_concurrent_subagents",
+    "tab": "agent",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "agent.max_subagents",
+    "settingId": "agent.max-concurrent-subagents",
+    "label": "Max Concurrent Subagents"
+  },
+  {
+    "id": "agent.max-turns-per-subagent",
+    "labelKey": "pages.overview.kiroCrewCfgTab.max_turns_per_subagent",
+    "tab": "agent",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "agent.subagent_max_turns",
+    "settingId": "agent.max-turns-per-subagent",
+    "label": "Max Turns per Subagent",
+    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000."
   },
   {
     "id": "agent.model-strands",
@@ -113,6 +145,28 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "configKey": "agent.strands_provider"
+  },
+  {
+    "id": "agent.retire-after",
+    "labelKey": "pages.overview.kiroCrewCfgTab.pool_ttl",
+    "tab": "agent",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "session.pool_ttl_secs",
+    "settingId": "agent.retire-after",
+    "label": "Retire After",
+    "description": "Restart a waiting agent after this many seconds. 0 keeps it until a chat uses it."
+  },
+  {
+    "id": "agent.uses-bot",
+    "labelKey": "pages.overview.kiroCrewCfgTab.pool_agent",
+    "tab": "agent",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "session.pool_agent",
+    "settingId": "agent.uses-bot",
+    "label": "Uses bot",
+    "description": "Which bot the waiting agents start as. Empty uses the default bot."
   },
   {
     "id": "browser.browser-isolation",
@@ -3720,6 +3774,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "label": "Default (all categories)",
     "description": "Fallback sound when no category-specific override is set"
+  },
+  {
+    "id": "notifications.do-not-disturb",
+    "label": "Do not disturb",
+    "labelKey": "pages.settings.notificationsPanel.do_not_disturb",
+    "description": "Critical notifications, approvals, and a chat that asks you something or fails still come through.",
+    "hint": "Holds badges, banners, sounds, push and chat app messages on every device, for everyone on this install. Held notifications wait in the bell, under Show muted.",
+    "tab": "notifications",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "alerts"
+    }
   },
   {
     "id": "notifications.sound-category-heartbeat",

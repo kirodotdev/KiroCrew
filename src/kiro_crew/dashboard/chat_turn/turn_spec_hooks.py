@@ -557,7 +557,14 @@ async def _surface_kas_project_hooks(
         logger.debug("could not check %r's folder hooks for the notice", agent, exc_info=True)
         return
     state_ = found.state
-    now = (state_, found.path, found.blocked_path, found.blocked_reason, found.hooks)
+    now = (
+        state_,
+        found.path,
+        found.blocked_path,
+        found.blocked_reason,
+        found.hooks,
+        found.fingerprint,
+    )
     shown = getattr(slot, "_project_hooks_last_shown", None)
     if not isinstance(shown, dict):
         shown = {}
@@ -618,6 +625,9 @@ async def _surface_kas_project_hooks(
             # Read-only list for the row's "Show commands": redacted like the
             # row's text, cut to a bounded size.
             "project_hooks_commands": _project_hook_rows(found.hooks),
+            # The folder's hooks as of the read this row was drawn from: Turn on sends
+            # it back, and the gateway saves nothing when they changed by then.
+            "project_hooks_fingerprint": found.fingerprint,
             # The same notice for the state a successful click leads to, so the
             # card never reads "off" next to "Saved".
             "project_hooks_saved_text": _redact_display_text(

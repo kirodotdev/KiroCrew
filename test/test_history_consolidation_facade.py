@@ -202,6 +202,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, live_body: 'str', description: 'str', triggers: 'str', procedure_md: 'str') -> \"'str | None'\"",
     ),
+    "_next_charge_abandons": (
+        "function",
+        False,
+        False,
+        "(self, key: 'str', span: 'AttemptedSpan') -> 'bool'",
+    ),
     "_note_environment_failure": (
         "function",
         True,

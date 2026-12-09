@@ -1003,7 +1003,8 @@ async def _deliver_send_message_fallback(
     # Only an attested, non-app caller's key names the publishing crewmate
     # (``attributable_session_key``); a bare TCP or app-token header does not.
     member = await asyncio.to_thread(member_identity_for_session, attribution_session)
-    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted.
+    # A message that offers [OPTIONS:] asks the user to choose, so it is not muted
+    # and not held by Do Not Disturb.
     publisher = None if options else attribution_session or None
     # The link back to the sender stays even then: a question is where it is needed most.
     session_meta = _publishing_session_meta(state, attribution_session)
@@ -1033,6 +1034,7 @@ async def _deliver_send_message_fallback(
         meta=session_meta,
         member=member,
         publisher_session=publisher,
+        dnd_exempt=bool(options),
     )
     # No widget on either channel path, so a parsed [OPTIONS:] trailer is
     # re-attached as a numbered list rather than dropped: the user still

@@ -828,6 +828,7 @@ def notify(
     member: dict[str, str] | None = None,
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
+    dnd_exempt: bool = False,
 ) -> None:
     """Validate and deliver a legacy notification without raising.
 
@@ -836,6 +837,7 @@ def notify(
     ``member`` attributes the note to the crewmate that published it.
     ``publisher_session`` is the attested session publishing it; its mute applies.
     ``i18n`` names the dashboard copy the bell renders in the reader's language.
+    ``dnd_exempt`` marks a note Do Not Disturb must not hold; a session mute still applies.
     """
     _notifications_for(self).notify(
         self,
@@ -849,6 +851,7 @@ def notify(
         member=member,
         publisher_session=publisher_session,
         i18n=i18n,
+        dnd_exempt=dnd_exempt,
     )
 
 

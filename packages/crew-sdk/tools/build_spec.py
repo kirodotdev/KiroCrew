@@ -57,6 +57,9 @@ def _rename_operations(paths: dict) -> None:
             used[new] = old
             op["x-crew-spec-operation-id"] = old
             op["operationId"] = new
+    unused = sorted(set(names) - set(used.values()))
+    if unused:
+        raise SystemExit(f"{NAMES_FILE.name} names operations the bundle does not hold: {unused}")
 
 
 def _load(spec_dir: Path, name: str) -> dict:

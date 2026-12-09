@@ -24,7 +24,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
-``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
+``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
 ``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
 ``_unconfirmed_creator``,
@@ -288,6 +288,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # User-turn count at the last successful summary, so the configured
     # regeneration cadence can be honored without re-reading the sidecar.
     self._summary_turn_mark = 0
+    # Transcript content generation the mark was counted under, so a rewind
+    # or Regenerate (which moves it) restarts the count instead of waiting
+    # for the shorter transcript to pass the old mark.
+    self._summary_turn_generation = 0
     # Stop reason of the most recently completed turn. Recorded because a
     # turn that ended on a timeout, cancel or tool stall did not really
     # finish, and deriving anything from it would describe work that was

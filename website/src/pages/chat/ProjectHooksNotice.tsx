@@ -24,6 +24,8 @@ function refusalSentence(err: unknown): string {
       return i18nT('pages.chat.projectHooksNotice.err_write')
     case 'project_hooks_consent_invalid_body':
       return i18nT('pages.chat.projectHooksNotice.err_folder')
+    case 'project_hooks_consent_changed':
+      return i18nT('pages.chat.projectHooksNotice.err_changed')
     default:
       return i18nT('pages.chat.projectHooksNotice.err_other')
   }
@@ -101,6 +103,7 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
   const { control: commandsControl, list: commandsList } = useHookCommands(meta)
   const folder = String(meta.project_hooks_folder)
   const chat = typeof meta.project_hooks_chat === 'string' ? meta.project_hooks_chat : ''
+  const fingerprint = typeof meta.project_hooks_fingerprint === 'string' ? meta.project_hooks_fingerprint : ''
   const startedOn = meta.project_hooks !== 'off'
   const savedText = typeof meta.project_hooks_saved_text === 'string' ? meta.project_hooks_saved_text : ''
   const onText = typeof meta.project_hooks_on_text === 'string' ? meta.project_hooks_on_text : ''
@@ -171,7 +174,13 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
     setError(null)
     try {
       // The row's own chat, so that chat does not repeat this click's result as a row.
-      await (chat ? api.setProjectHooksConsent(folder, enable, chat) : api.setProjectHooksConsent(folder, enable))
+      // When the row carries its fingerprint, a Turn on names the hooks this row was
+      // drawn from, so it never turns on hooks that changed since.
+      await (enable && fingerprint
+        ? api.setProjectHooksConsent(folder, enable, chat || undefined, fingerprint)
+        : chat
+          ? api.setProjectHooksConsent(folder, enable, chat)
+          : api.setProjectHooksConsent(folder, enable))
       setIsOn(enable)
       setState('saved')
       void readBack()
