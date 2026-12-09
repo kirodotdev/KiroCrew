@@ -76,6 +76,7 @@ from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.label_guard import (
     NAMING_PROMPT_OPENING,
     TITLE_MAX_WORDS,
+    TITLE_WRAP_CHARS,
     ends_like_sentence,
     is_verdict_reply,
     looks_like_prose,
@@ -290,8 +291,9 @@ def clean_title(raw: str) -> str:
 
     Keeps the first line only (leading whitespace and blank lines dropped
     first, so a reply that opens with a blank line still keeps its title),
-    trims quoting, trailing punctuation and a carriage return, drops
-    angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
+    trims quoting, trailing punctuation and a carriage return (the ASCII,
+    curly and CJK forms the dashboard title trims, so a zh/ja reply's 「」 and
+    。 come off), drops angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
     HTML, and a title is rendered as-is on both), then redacts and caps. Returns
     ``""`` for an empty reply or the SKIP verdict, which the caller treats as
     "not nameable yet" rather than as a failure.
@@ -304,7 +306,7 @@ def clean_title(raw: str) -> str:
     passed, so a refusal stored here renames a conversation other people see.
     """
     first_line = raw.lstrip().split("\n")[0]
-    title = first_line.strip("\"'. \t\r")
+    title = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""
