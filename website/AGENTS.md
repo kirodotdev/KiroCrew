@@ -70,10 +70,10 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
 
 ## Rules that must not wait for a pointer
 
-- **Settings primitives: pass `configKey` on every new `SettingsToggle`/`SettingsField`**
-  that writes a config path, or the `<SettingRef configKey="...">` chip silently
-  degrades to a CLI popover even though a toggle exists. Backend drift guards catch bad
-  keys, not missing ones, so this rule is the only gate for the missing case.
+- **Settings primitives: a `SettingsToggle`/`SettingsField` that writes a config path
+  passes `configKey`**, or the `<SettingRef configKey="...">` chip silently degrades to
+  a CLI popover even though a toggle exists. `src/test/settingsConfigKey.test.ts`
+  fails a new unkeyed one.
 - **Icons: use `lucide-react`; use `className="lucide-inline"` when a glyph sits
   inline with text.** Never use an emoji or hand-rolled SVG as an icon. Size props
   are valid for standalone glyphs. Enforced by `AUTOSDE.yaml`
@@ -99,7 +99,7 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   languages; add a catalog key. CI-gated.
 - **Data fetching is React Query**, never `useState` + `useEffect`. Follow the
   existing query-key convention.
-- **Animation is Framer Motion.** Do not add new CSS `@keyframes`.
+- **Animation is Framer Motion.**
 - **A persistent element that changes form or place stays one element.** When
   a user action or a state flip minimizes, collapses, relocates or replaces
   something the user already has on screen, animate that one element between the

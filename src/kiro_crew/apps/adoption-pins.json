@@ -782,11 +782,11 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "8382917ef0eac04d349fed4f4ad5d90329226ae7",
-      "version": "0.1.2",
-      "treeSha256": "4c51069de5b7b08b66d1ad86ff3556e05ca5ffae6a0b38fc65da453b72845c68",
-      "archiveSha256": "7218e3482b0af62ed170ed13e51a289e21a6ddbeaaec84aa696956bc4f3ebda6",
-      "minAppSdkLevel": 2,
+      "commit": "ad399a6397ff39a7988967a414a71f173fc20eb6",
+      "version": "0.1.7",
+      "treeSha256": "72defe115404493f22e4e1c506b35ba524edb705b729fe2ec0d3eb4bc3f9866f",
+      "archiveSha256": "b322c72183f06700708b93d7131104ea1daac45cbdf1c4583a168a0691876b6d",
+      "minAppSdkLevel": 51,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
