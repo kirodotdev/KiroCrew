@@ -708,6 +708,8 @@ class TeamsDispatcher:
                     # governance ceiling and the deny-list all run ahead of this
                     # rung in TurnDriver, so a hard DENY still wins.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound),
                     persist=(
                         None
                         if session_restricted
@@ -884,7 +886,13 @@ class TeamsDispatcher:
         # is told their message was folded in. Queue it instead -- the drained turn
         # ingests the descriptors and the picture actually arrives. Same
         # classification as the command gate: the body echo is not a file.
-        if mode != "queue" and not file_attachments(inbound.attachments):
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if (
+            mode != "queue"
+            and not file_attachments(inbound.attachments)
+            and self._is_owner(inbound)
+        ):
             provider = self.sessions.get_provider(session_key)
             steer = getattr(provider, "steer", None)
             # Only steer a GENUINELY live turn. ``is_busy`` stays true through
