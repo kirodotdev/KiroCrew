@@ -10791,6 +10791,17 @@ spec read behind the member start and the Capabilities pane.
 (`dashboard/file_api/project_dirs._read_git_meta_prefix`, a repository's `.git` pointer file and
 `HEAD`, read on a worker), so a resolver stall cooldown cannot drop a healthy repository's label.
 
+`stat_identity(..., canonical_gate=True)` and `safe_read_file_bytes_with_identity(...,
+canonical_gate=True)` take it too, with one limit: `is_sensitive_canonical_path`'s verdict on the
+`realpath` their `validate_file_path` computes stands only when that `realpath` is its own strict
+`realpath` and not a spelling the gate expands (`~`, `$VAR`, `%VAR%`). Any other path is judged
+again by the bounded gate: a strict resolution that did not complete leaves a result that can still
+hold a link, an expansion names another path, and these two have no opened-descriptor check.
+The identity allowlist and the `O_NOFOLLOW` open are unchanged.
+Their caller is the dashboard's chat-document save
+(`dashboard/handlers/artifacts_parts/session_documents._materialize_and_pin`, run on the artifact
+store's worker), so a resolver stall cooldown cannot refuse a healthy document from the chat.
+
 When one of the tests `safe_read_file_bytes_nolink` runs on the opened file refuses it, it logs
 which at DEBUG on `kiro_crew.hooks`: `validated read refused: reason=<word> nlink=<link count>`,
 with the word one of `not_regular`, `hardlink_not_admitted`, `name_mismatch`, `fd_path_unknown`,

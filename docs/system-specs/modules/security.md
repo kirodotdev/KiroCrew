@@ -3791,6 +3791,21 @@ transfer may hold its worker for a long time on a healthy mount.
     So a resolver child that misses its deadline, or a pool with no child free,
     cannot withhold a session's seed, and with it Crew's MCP tools, as if the
     folder held a link or a protected file.
+  - The chat-document save, `POST /api/artifacts/materialize`
+    (`dashboard/handlers/artifacts_parts/session_documents._materialize_and_pin`),
+    is a reader of the second shape: the whole save runs in one call on the
+    artifact store's worker, which asks `is_sensitive_canonical_path` about the
+    document's `realpath` it computes when that `realpath` is its own strict
+    `realpath` and not a spelling the gate expands (otherwise `is_sensitive_path`,
+    which resolves the expansion and follows a link the result still holds), and
+    judges the recorded documents and the read through
+    `hooks.stat_identity(..., canonical_gate=True)` and
+    `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)`, which
+    keep the bounded gate unless the `realpath` they compute is its own strict
+    `realpath` and not a spelling the gate expands. So a
+    stall cooldown over a healthy document's folder, or over the home directory's
+    own key, cannot refuse it as not a document from the chat; a wedged mount
+    blocks that worker instead of refusing within the bound.
   - Concurrent inline callers coalesce target-cache rebuilds under an off-loop
     lock. Cache hits still resolve roots freshly, and a waiter resolves them
     again after acquiring the lock, so a root retargeted while waiting cannot
