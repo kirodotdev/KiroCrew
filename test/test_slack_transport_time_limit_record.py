@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,8 +43,28 @@ _UNFINISHED = sorted(UNFINISHED_STOP_REASONS)
 assert _UNFINISHED, "the driver names no unfinished stop reason"
 
 
+class _ReceiptFails(ConversationLog):
+    """Refuses the first append, the user row's receipt write, so the turn's end
+    takes the combined fallback write instead of the reply-only append."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.refused = False
+
+    def append(self, *args: Any, **kwargs: Any) -> Any:
+        if not self.refused:
+            self.refused = True
+            raise OSError("receipt write refused")
+        return super().append(*args, **kwargs)
+
+
 def _rows(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, partial: str, stop_reason: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    partial: str,
+    stop_reason: str,
+    *,
+    receipt_fails: bool = False,
 ) -> tuple[list[dict], RecordingSlackClient]:
     monkeypatch.setattr(transport_dispatch, "_get_default_agent", lambda: "kirocrew")
     monkeypatch.setattr(
@@ -54,7 +75,7 @@ def _rows(
     slack = RecordingSlackClient()
     script = [make_event(EVENT_TEXT_CHUNK, text=partial)] if partial else []
     script.append(make_event(EVENT_COMPLETE, stop_reason=stop_reason))
-    log = ConversationLog(base_dir=tmp_path)
+    log = (_ReceiptFails if receipt_fails else ConversationLog)(base_dir=tmp_path)
 
     asyncio.run(
         transport_dispatch.handle_message_transport(
@@ -88,15 +109,17 @@ def _shown(slack: RecordingSlackClient) -> str:
         pytest.param("", UNFINISHED_TURN_NOTICE, id="textless"),
     ],
 )
+@pytest.mark.parametrize("receipt_fails", [False, True], ids=["receipt", "fallback"])
 @pytest.mark.parametrize("stop_reason", _UNFINISHED)
 def test_a_cut_off_turn_is_recorded_with_its_time_limit_sentence(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     stop_reason: str,
+    receipt_fails: bool,
     partial: str,
     recorded: str,
 ) -> None:
-    rows, slack = _rows(monkeypatch, tmp_path, partial, stop_reason)
+    rows, slack = _rows(monkeypatch, tmp_path, partial, stop_reason, receipt_fails=receipt_fails)
 
     assert "did not finish its answer" in _shown(slack)
     assert [r["role"] for r in rows] == ["user", "assistant"], rows
