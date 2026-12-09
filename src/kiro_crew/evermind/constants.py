@@ -44,8 +44,10 @@ MAX_PARALLEL_SUMMARIES = 4
 #: kept.
 SUMMARY_TRIES = 5
 
-#: Failed calls at one summary before its source is stored clipped instead (a
-#: message the model never takes would otherwise cost a call a minute for good).
+#: Failed calls in a row at one summary, each while the backend answered other
+#: calls, before its source is stored clipped instead (a message the model
+#: never takes would otherwise cost a call a minute for good). A failure while
+#: the backend does not answer is an outage and is never counted.
 SUMMARY_FAILURES = 5
 
 #: Seconds before a summary whose call failed (backend down, signed out) is

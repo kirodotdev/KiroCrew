@@ -53,6 +53,9 @@ class View:
     parts: list[Part] = field(default_factory=list)
     size: int = 0
     batch: bool = False
+    #: The tree's count of built parents when a merge last found no pair to
+    #: merge here (-1: look again). Until a parent is built no pair can appear.
+    idle: int = -1
 
 
 @dataclass(frozen=True)
@@ -121,13 +124,17 @@ def view_high_for(window_tokens: int | None) -> int:
     return max(min(share, VIEW_MAX_BYTES), NODE_BYTES * 4)
 
 
-#: An opening or closing ``recent`` tag inside a message's text.
-_RECENT_TAG = re.compile(r"<(\s*/?\s*recent\b[^>]*)>", re.IGNORECASE)
+#: An opening or closing ``chat`` or ``recent`` tag inside a line's text.
+_BLOCK_TAG = re.compile(r"<(\s*/?\s*(?:chat|recent)\b[^>]*)>", re.IGNORECASE)
 
 
 def _defang_tag(m: re.Match[str]) -> str:
-    """A ``recent`` tag in a message, as text that cannot close the block."""
+    """A block tag in a line, as text that cannot close (or open) a block."""
     return "[" + m.group(1) + "]"
+
+
+def _defang(text: str) -> str:
+    return _BLOCK_TAG.sub(_defang_tag, text) if "<" in text else text
 
 
 def roots(count: int) -> list[Part]:
@@ -165,6 +172,10 @@ class MemoryTree:
         #: Ready nodes not yet looked at by :meth:`_store_free`. A ready node's
         #: source never changes, so one that did not fit once never fits.
         self._fresh: set[Part] = set()
+        #: Nodes above the leaves built so far (a merge needs one to land).
+        self._parents = 0
+        #: No leaf before this one is unbuilt (see :meth:`_first_unbuilt`).
+        self._first = 0
         self.view = View(high)
         self.seen = View(seen_high)
         self._ready: set[Part] = set()
@@ -196,6 +207,7 @@ class MemoryTree:
         self._busy.clear()
         self._ready.clear()
         self._fresh.clear()
+        self._first = 0
         self.generation += 1
         self.view = View(self.view.high)
         self.seen = View(self.seen.high)
@@ -287,6 +299,8 @@ class MemoryTree:
     def _store(self, part: Part, text: str) -> None:
         self._nodes[part] = self.store.append_node(part[0], part[1], text)
         self._ready.discard(part)
+        if part[0]:
+            self._parents += 1
         if self._held(part):
             self._texts[part] = text
         # A leaf enters a view unbuilt, counted as 0 bytes; a higher node enters
@@ -331,8 +345,10 @@ class MemoryTree:
         self._fresh = set(self._ready)
 
     def _first_unbuilt(self) -> int:
-        leaves = [i for lv, i in self._ready if lv == 0]
-        return min(leaves) if leaves else self.count
+        """The first message whose leaf is not built (the count when all are)."""
+        while self._first < self.count and (0, self._first) in self._nodes:
+            self._first += 1
+        return self._first
 
     # Views
 
@@ -347,12 +363,22 @@ class MemoryTree:
         text = self.node(part)
         return 0 if text is None else utf8_len(text)
 
-    def _reach(self, view: View, end: int) -> None:
+    def _reach(self, view: View, end: int) -> bool:
+        """*view* to *end*; whether it lost a line (its saved lines are stale)."""
+        lost = False
         while view.parts and span(view.parts[-1])[1] >= end:
             view.size -= self._size(view.parts.pop())
-        for i in range(self._end(view), end):
+            lost = True
+        first = self._end(view)
+        for i in range(first, end):
             view.parts.append((0, i))
             view.size += self._size((0, i))
+        if lost or end - first > 1:
+            # Only one leaf at the end leaves the pairs as they were: its own
+            # parent is built after it. Leaves taken several at once (the
+            # summaries' view passing built ones) can bring a built parent.
+            view.idle = -1
+        return lost
 
     def _fit(self, at_message: bool) -> None:
         """Each view to its end, merged as it passes its high.
@@ -362,17 +388,30 @@ class MemoryTree:
         goes on at the next message (``at_message``), never at a summary
         landing, so between messages a view changes only at its end.
         """
-        before = (list(self.view.parts), self.view.batch, list(self.seen.parts), self.seen.batch)
-        self._reach(self.view, self.count)
-        self._reach(self.seen, self._first_unbuilt())
+        # A view grown by leaves at its end is not saved: a load reaches them
+        # again. Only a merge, a lost line or the merge-under-way mark is.
+        changed = self._reach(self.view, self.count)
+        changed = self._reach(self.seen, self._first_unbuilt()) or changed
+        merged = False
         for view in (self.view, self.seen):
             if view.size > view.high or (at_message and view.batch):
-                parts, size = self._merge(view)
-                if at_message or size <= max(view.high // 2, view.size - view.high):
-                    view.parts, view.size = parts, size
-                view.batch = view.size > view.high // 2
-        self._texts = {p: t for p, t in self._texts.items() if self._held(p)}
-        if before != (self.view.parts, self.view.batch, self.seen.parts, self.seen.batch):
+                if view.idle != self._parents:
+                    parts, size = self._merge(view)
+                    if len(parts) == len(view.parts):
+                        if size > view.high // 2:
+                            view.idle = self._parents  # no pair has its parent yet
+                    elif at_message or size <= max(view.high // 2, view.size - view.high):
+                        view.parts, view.size = parts, size
+                        view.idle = -1
+                        merged = True
+                batch = view.size > view.high // 2
+                changed = changed or batch != view.batch
+                view.batch = batch
+        if merged:
+            # Only a merge takes lines out of a view, so only then can a cached
+            # text stop being held.
+            self._texts = {p: t for p, t in self._texts.items() if self._held(p)}
+        if merged or changed:
             self._save_views()
 
     def _merge(self, view: View) -> tuple[list[Part], int]:
@@ -490,7 +529,8 @@ class MemoryTree:
             if span(part)[1] >= stop:
                 break
             text = self.node(part)
-            lines.append(f"{ref(part)}|{flat(text) if text is not None else NOT_SUMMARIZED}")
+            line = _defang(flat(text)) if text is not None else NOT_SUMMARIZED
+            lines.append(f"{ref(part)}|{line}")
         if budget is not None:
             kept, size = 0, 0
             for line in reversed(lines):
@@ -523,7 +563,7 @@ class MemoryTree:
         budget = RECENT_BYTES
         for i in range(self.count - 1, max(self.count - RECENT_MESSAGES, 0) - 1, -1):
             rec = self.message(i) or {}
-            line = f"{i}+0|{_RECENT_TAG.sub(_defang_tag, self.show(rec))}"
+            line = f"{i}+0|{_defang(self.show(rec))}"
             if utf8_len(line) > budget:
                 line = clip(line, budget)
             budget -= utf8_len(line)

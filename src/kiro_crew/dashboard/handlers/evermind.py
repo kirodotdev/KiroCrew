@@ -29,6 +29,9 @@ from kiro_crew.history import is_incognito_transcript
 
 _TITLE = "Evermind"
 
+#: Set on the gateway's state once the startup restore has reached the boot hook.
+_RESTORED_ATTR = "_evermind_restore_ran"
+
 
 def _service(state: DashboardState) -> Any:
     from kiro_crew.evermind.service import service_for
@@ -121,9 +124,11 @@ async def api_evermind_get(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     on = await asyncio.to_thread(enabled, state)
-    if on and EVERMIND_SLOT_KEY not in state._slots:
+    if on and EVERMIND_SLOT_KEY not in state._slots and getattr(state, _RESTORED_ATTR, False):
         # On with no session (any path that lost it): make it again, so the
-        # switch never reads on while Sessions has no Evermind chat.
+        # switch never reads on while Sessions has no Evermind chat. Not before
+        # the startup restore has run: it skips a key that already has a slot,
+        # so a session made here first would hide the saved one.
         await _ensure_slot(state)
         state.push_slots_update()
     from kiro_crew.evermind.service import summary_model
@@ -169,10 +174,14 @@ async def ensure_slot_at_boot(state: DashboardState) -> bool:
     file says on and no slot exists, and Settings would show on while Sessions has
     no Evermind row. Called once the restore has run. Returns whether it is on.
     """
-    if not await asyncio.to_thread(enabled, state):
-        return False
-    await _ensure_slot(state)
-    return True
+    try:
+        if not await asyncio.to_thread(enabled, state):
+            return False
+        await _ensure_slot(state)
+        return True
+    finally:
+        # From here on a missing session is missing for good, not still to come.
+        setattr(state, _RESTORED_ATTR, True)
 
 
 async def _ensure_slot(state: DashboardState) -> None:
@@ -229,7 +238,7 @@ async def api_evermind_clear(request: web.Request) -> web.Response:
     session's visible transcript is kept."""
     if (denied := await require_owner_dashboard_request(request, "evermind.clear")) is not None:
         return denied
-    await _service(request.app["state"]).worker.run(lambda t: t.clear())
+    await _service(request.app["state"]).forget()
     return web.json_response({"ok": True})
 
 
@@ -342,5 +351,5 @@ async def api_evermind_remove(request: web.Request) -> web.Response:
         except SlotCloseError as exc:
             return web.json_response({"error": exc.message, "code": exc.code}, status=500)
     if forget:
-        await _service(state).worker.run(lambda t: t.clear())
+        await _service(state).forget()
     return web.json_response({"ok": True})

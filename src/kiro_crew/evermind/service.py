@@ -31,7 +31,7 @@ from typing import Any
 
 from kiro_crew.evermind.constants import KIND_AGENT, KIND_EVENT, KIND_USER
 from kiro_crew.evermind.prompts import VIEW_GUIDE
-from kiro_crew.evermind.slot import SERVICE_ATTR, tree_dir
+from kiro_crew.evermind.slot import EVERMIND_SLOT_KEY, SERVICE_ATTR, tree_dir
 from kiro_crew.evermind.summarizer import Summarizer
 from kiro_crew.evermind.tree import view_high_for
 from kiro_crew.evermind.worker import TreeWorker
@@ -65,9 +65,13 @@ class EvermindService:
         # Slots whose turn landed and so owe a conversation discard at its end.
         self.landed: set[str] = set()
         self._writes: set[asyncio.Task[None]] = set()
+        # Slots whose turn under way began before :meth:`forget`: its landing
+        # writes nothing. A turn's start and end take the slot out again.
+        self._void: set[str] = set()
 
     def end_turn(self, slot_key: str) -> bool:
         """The turn of *slot_key* ended: whether it landed (and so owes a discard)."""
+        self._void.discard(slot_key)
         if slot_key in self.landed:
             self.landed.discard(slot_key)
             return True
@@ -88,6 +92,16 @@ class EvermindService:
         """Wait for the tree writes scheduled so far (tests and shutdown)."""
         while self._writes:
             await asyncio.gather(*list(self._writes), return_exceptions=True)
+
+    async def forget(self) -> None:
+        """Forget every message and summary (Clear memory, Remove with forget),
+        and everything that could bring one back: the message a stopped or
+        running turn remembered, in memory and on disk, and that turn's landing."""
+        await self.settle_writes()  # nothing scheduled may land after the clear
+        self.pending.clear()
+        self.slash.clear()
+        self._void.add(EVERMIND_SLOT_KEY)
+        await self.worker.run(lambda t: t.clear())
 
     async def load_pending(self) -> None:
         """Read the remembered messages kept by the previous gateway, once."""
@@ -217,6 +231,7 @@ async def turn_prefix(
     service = service_for(state)
     await service.load_pending()
     service.slash.discard(slot.key)
+    service._void.discard(slot.key)
     stopped = service.pending.get(slot.key)
     if slot.is_restricted:
         # A private turn is never written. A message remembered before it (a
@@ -226,10 +241,14 @@ async def turn_prefix(
             await service.write_now([stopped])
         service.remember(slot.key, None)
     elif not synthetic:
-        if stopped is not None:
+        if stopped is None:
+            service.remember(slot.key, (message_kind(text), text))
+        elif not _replays(stopped[1], text):
             # A turn the person stopped is kept, not replaced by the next one.
             await service.write_now([stopped])
-        service.remember(slot.key, (message_kind(text), text))
+            service.remember(slot.key, (message_kind(text), text))
+        # Else the runner sent the same message again by itself (the agent
+        # process died, a model swap): it stays remembered, to land once.
     if slot.blocks_reads:
         return ""
     high = view_high_for(window_tokens)
@@ -242,6 +261,12 @@ async def turn_prefix(
     return VIEW_GUIDE + "\n\n" + view + ("\n" + recent if recent else "") + "\n\n"
 
 
+def _replays(remembered: str, text: str) -> bool:
+    """Whether *text* is *remembered* sent again: the same words, alone or after
+    the notices the first try had put before them."""
+    return text == remembered or text.endswith("\n\n" + remembered)
+
+
 def turn_landed(state: Any, slot: Any, reply_mids: list[str]) -> None:
     """A Evermind turn landed: its message and reply join the tree (in the
     background) and its conversation is owed a discard. Never raises."""
@@ -252,7 +277,8 @@ def turn_landed(state: Any, slot: Any, reply_mids: list[str]) -> None:
             # A slash command's output is not the chat's words.
             service.slash.discard(slot.key)
             return
-        if slot.is_restricted:
+        if slot.is_restricted or slot.key in service._void:
+            # Private, or begun before the memory was cleared: nothing is kept.
             service.remember(slot.key, None)
             return
         pending = service.pending.get(slot.key)
@@ -292,6 +318,7 @@ def slash_command(state: Any, slot: Any) -> None:
     if stopped is not None and not slot.is_restricted:
         service.write([stopped])
     service.remember(slot.key, None)
+    service._void.discard(slot.key)
     service.slash.add(slot.key)
 
 

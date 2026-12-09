@@ -17,6 +17,7 @@ Not thread-safe: one worker owns a store (``service.py``).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -171,16 +172,23 @@ class TreeStore:
         # replaced rather than losing the whole record.
         text = json.dumps(rec, ensure_ascii=False)
         line = (text + "\n").encode("utf-8", errors="replace")
-        with open(path, "ab", opener=owner_only_opener) as fh:
-            offset = fh.tell()
+        # Unbuffered: on a full disk a buffered file would try the rest of the
+        # line again at every flush, the one before a truncate included.
+        with open(path, "ab", buffering=0, opener=owner_only_opener) as fh:
+            offset = os.fstat(fh.fileno()).st_size
             try:
-                fh.write(line)
-                fh.flush()
+                rest = memoryview(line)
+                while rest:
+                    wrote = fh.write(rest)
+                    if not wrote:
+                        raise OSError(f"could not write to {path.name}")
+                    rest = rest[wrote:]
                 os.fsync(fh.fileno())
             except BaseException:
                 # A part-written line would join the next record into one bad
                 # line, and the next start would cut every record after it.
-                fh.truncate(offset)
+                with contextlib.suppress(OSError):
+                    os.ftruncate(fh.fileno(), offset)
                 raise
         return offset
 
@@ -190,8 +198,13 @@ class TreeStore:
             log.offsets.clear()
             if log.path.exists():
                 os.truncate(log.path, 0)
-        (self.directory / VIEWS_FILE).unlink(missing_ok=True)
-        (self.directory / IMPORTS_FILE).unlink(missing_ok=True)
+        # Everything that could bring a message back goes too: the record of the
+        # turn under way, and the bytes a load once cut from a log.
+        for name in (VIEWS_FILE, IMPORTS_FILE, PENDING_FILE):
+            (self.directory / name).unlink(missing_ok=True)
+        for log in (self._messages, self._nodes):
+            for kept in self.directory.glob(f"{log.path.name}.cut-*"):
+                kept.unlink(missing_ok=True)
 
     def export_lines(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every message and node record, for an export."""

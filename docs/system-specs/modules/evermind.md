@@ -39,7 +39,9 @@ all keep it. The history delete (`DELETE /api/sessions/{key}`) and the unpin
 (`PATCH /api/chat/slots/evermind/pin`) refuse it the same way. It is removed only
 by `POST /api/evermind/remove`, which turns Evermind off first. Should the session
 still be missing while the switch is on, `GET /api/evermind` makes and pins it
-again, so Settings never reads "on" with no Evermind chat.
+again, so Settings never reads "on" with no Evermind chat. It does so only once
+the startup restore has reached the boot hook: the restore skips a key that
+already has a slot, so a session made earlier would hide the saved one.
 
 The dashboard reveals Settings > Evermind behind the `mc-preview-evermind`
 preview flag.
@@ -72,21 +74,27 @@ the tree.
 - A line not built yet renders as `(not summarized yet: zoom it)`: a turn never
   waits for a summary. The turn also gets the last `RECENT_MESSAGES` messages
   whole in `<recent>` (within `RECENT_BYTES`), so the previous reply is always in
-  view whether or not it is summarized yet. A `recent` tag inside a message is
-  written as `[recent]` / `[/recent]`, so no message can close the block.
+  view whether or not it is summarized yet. A `chat` or `recent` tag inside a
+  line of either block is written in square brackets (`[/chat]`, `[recent]`), so
+  no message or summary can close a block. The stored text is not changed.
 - A merge starts when a view passes its high and lands whole; one held up by
   missing parents goes on at the next message, never at a summary landing.
 - Storage (`evermind/store.py`): `messages.jsonl` and `nodes.jsonl` are
   append-only and read by byte offset; `views.json` is derived and replaced
-  whole. A write that fails part-way is cut back to where it started, so a
-  fragment never joins the next record. A load cuts each log back to its last
+  whole, when a merge changes a view (leaves a view gains at its end are reached
+  again at a load). A record is written unbuffered, and a write or sync that
+  fails is cut back to where it started through the file descriptor, so a
+  fragment never joins the next record, on a full disk either. A load cuts each log back to its last
   whole record before anything is appended after it (the messages log at its
   first torn, unreadable or out-of-order record), keeping the cut bytes in
   `<log>.cut-<time>`, and drops every node that reaches past the messages kept.
   The folder and every file in it are owner-only.
 - A ready node's source never changes, so each is checked once for fitting a
   line as it becomes ready (`_store_free` reads only the new ones): an import of
-  n messages reads each message once.
+  n messages reads each message once. An append does a fixed amount of work
+  besides: a view that found no pair to merge looks again only after a parent is
+  built, the cache of line texts is pruned only by a merge, and the first unbuilt
+  leaf is a pointer that only moves on.
 - Threading (`evermind/worker.py`): the tree is not thread-safe and does file
   I/O, so every read and write of it runs on one dedicated worker thread, never on
   the gateway's event loop.
@@ -101,9 +109,12 @@ chat's model). A line over `NODE_BYTES` is asked
 for again, showing where it must end, up to `SUMMARY_TRIES` times, and the
 shortest is kept; a reply that is empty is replaced by the clipped source. A call
 that fails gives its job back to the tree and the summarizer retries after
-`SUMMARY_RETRY_SECS`, so an outage only delays a node; after `SUMMARY_FAILURES`
-failed calls at one node its clipped source is stored instead, so a message the
-model never takes stops costing a call a minute. Each job carries the tree's
+`SUMMARY_RETRY_SECS`, so an outage only delays a node. A failure counts against
+a node only while the backend answers: another summary came back since the call
+began, or one small call made to see does (one per round of failures). After
+`SUMMARY_FAILURES` such failures in a row its clipped source is stored instead,
+so a message the model never takes stops costing a call a minute, and a backend
+that is down, signed out or held by the memory gate never clips a line. Each job carries the tree's
 generation, which **Clear memory** moves on: a summary written for the cleared
 tree is dropped when it returns.
 
@@ -124,7 +135,13 @@ tree is dropped when it returns.
   one (the answer after sub-agents report) writes its reply alone.
 - **A stopped turn is kept.** When the person sends a new message after stopping
   a turn, the stopped message is written to the tree first, then the new one
-  takes its place; neither is lost.
+  takes its place; neither is lost. The same message sent again by the runner
+  itself (the agent process died, a model swap), alone or after the notices its
+  first try carried, stays remembered and lands once.
+- **Clear memory.** `service.forget` (Clear memory, Remove with "forget") clears
+  the tree and all that could bring a message back: the remembered message in
+  memory and in `pending.json`, the `.cut-*` side files, and the landing of a
+  turn that was under way.
 - **Kinds.** A message automation wrote (a cron notification, a subagent report,
   a monitor wake, an auto-nudge) is recorded as `event`, never as `user`.
 - **Privacy.** An incognito or temporary slot's turns are never written to the

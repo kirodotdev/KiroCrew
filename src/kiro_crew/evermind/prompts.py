@@ -60,6 +60,10 @@ nothing else. You are not the chat's agent: write of it, and of the user, in
 the third person."""
 
 
+#: A call small enough for any model: whether the backend answers at all.
+BACKEND_CHECK = "Reply with the one word: ok"
+
+
 def over_task(line: str, cut: str) -> str:
     """Ask again for a line that came back too long, showing where it must end."""
     size = len(line.encode("utf-8"))
