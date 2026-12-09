@@ -593,6 +593,22 @@ describe('CommandBarOverlay rows', () => {
     onActivate,
   })
 
+  it('leads a session found by meaning with its Related chip, and a text hit with none', async () => {
+    sessionSearch.mockResolvedValue([
+      { ...hit('Why did Tuesday go wrong', vi.fn()), subtitle: 'the canary stage failed', badge: 'Related' },
+      { ...hit('Rollback plan', vi.fn()), id: 'sessions:text', subtitle: 'the rollback plan' },
+    ])
+    mount()
+    pressMouse(rowByText('Search Sessions'))
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'rollback' } })
+    expect(await screen.findByText('Why did Tuesday go wrong')).toBeTruthy()
+    const chips = screen.getAllByTestId('command-bar-result-badge')
+    expect(chips).toHaveLength(1)
+    expect(chips[0]).toHaveTextContent('Related')
+    // The chip leads the passage on the row's subtitle line, as its own word.
+    expect(chips[0].parentElement?.textContent).toBe('Related the canary stage failed')
+  })
+
   it('latches an Enter pressed in the debounce window and fires it on the live rows', async () => {
     // Every scoped view ranks from the DEBOUNCED query, so for one debounce interval
     // after a keystroke its rows answer the previous query. An Enter in that window
