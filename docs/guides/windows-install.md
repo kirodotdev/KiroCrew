@@ -1212,8 +1212,8 @@ is `desktop-update.log` in the data home.
   the stub on `PATH`.
 - **`kirocrew stop` reports "No Kiro Crew gateway currently running"** — a
   localized Windows edition is *not* the cause: `find_listening_pids` identifies
-  a listening row by its wildcard foreign address (`0.0.0.0:0` / `[::]:0`), which
-  no edition translates, and treats the English `LISTENING` literal only as a
+  a listening row by its foreign port 0 (`0.0.0.0:0`, `[::]:0`, or the bound
+  host, such as `127.0.0.1:0`), which no edition translates, and treats the English `LISTENING` literal only as a
   defensive second signal. If it still finds nothing while the dashboard answers,
   locate the PID by hand with `netstat -ano | findstr :5476` and stop it with
   `taskkill /F /PID <pid>`.
