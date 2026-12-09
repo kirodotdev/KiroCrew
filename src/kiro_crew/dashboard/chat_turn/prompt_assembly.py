@@ -83,6 +83,7 @@ if TYPE_CHECKING:
         _spend_context_cap_seed,
         _take_context_cap_seed,
     )
+    from kiro_crew.dashboard.chat_turn.decisions_hooks import _session_auto_approves
     from kiro_crew.dashboard.chat_turn.queue_drain import settle_drained_subagent_notices
     from kiro_crew.dashboard.chat_turn.regenerate_swap import (
         regenerate_replaced_rows,
@@ -1270,6 +1271,15 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             and not _is_synthetic
             and not turn._turn_actor
         )
+        # Read by the helpers the tool gate decides by. A card's turn takes neither
+        # grant, and a reply typed in a linked channel thread is not told: the note
+        # is for a person in the dashboard chat.
+        _auto_approves = (
+            not turn._turn_actor
+            and not turn._card_origin
+            and not turn._directive_channel_origin
+            and _session_auto_approves(state, slot)
+        )
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1334,6 +1344,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 **({"conductor_thread": True} if _conductor_thread else {}),
                 **({"sender_tags": True} if _sender_tags else {}),
                 **({"sender_tags_from": _user_prepend_offset} if _sender_tags else {}),
+                **({"auto_approves": True} if _auto_approves else {}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
