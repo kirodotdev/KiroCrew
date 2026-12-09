@@ -14,6 +14,12 @@ import type { Site } from '../../hooks/useDirectDeploy'
 import { toApiError } from '../apiError'
 import type { ClientTransport } from './transport'
 
+/** What an MCP App's stashed document keeps from its inline frame's CSP. */
+export interface SandboxDocMcpAppPolicy {
+  connect: readonly string[]
+  base_uri: readonly string[]
+}
+
 export interface AppPublishProvider {
   id: string
   label: string
@@ -103,7 +109,9 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
         body: JSON.stringify({ type: 'referenced', ...(metadata ? { metadata } : {}) }),
       }).then(j),
     createArtifact: (
-      body: { name: string; content: string; kind?: string; source?: string; description?: string; tags?: string[]; slug?: string; source_path?: string; origin_session_key?: string; folder?: string },
+      // `name` is required for a new artifact; a source_path re-promote omits it
+      // so the dedup keeps the stored one.
+      body: { name?: string; content: string; kind?: string; source?: string; description?: string; tags?: string[]; slug?: string; source_path?: string; origin_session_key?: string; folder?: string; expected_token?: string },
       // Pass the owning slot (as `dashboard:<slot>`) when the save is made on
       // behalf of a chat session, so the server's restricted-session gate sees the
       // real session instead of the shared placeholder.
@@ -227,8 +235,11 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
      *  `Content-Security-Policy: sandbox`, so the document keeps an opaque origin
      *  even opened top-level. See dashboard/handlers/sandbox_doc.py.
      */
-    sandboxDocUrl: (html: string) =>
-      post('/api/sandbox-doc', { html }).then(j) as Promise<{ url: string }>,
+    /** `mcpApp`: an MCP App's sanitized connect and base-uri origins. The
+     *  stashed document's CSP then keeps what the app's inline frame grants
+     *  (those origins and form submission) instead of the generic policy. */
+    sandboxDocUrl: (html: string, mcpApp?: SandboxDocMcpAppPolicy) =>
+      post('/api/sandbox-doc', mcpApp ? { html, mcp_app: mcpApp } : { html }).then(j) as Promise<{ url: string }>,
     /** Stash a file the page built and get back a same-origin URL that downloads
      *  it as an attachment. For browsers that drop a `blob:` download (an
      *  Android in-app browser). With `encoding: 'base64'` the bytes are kept

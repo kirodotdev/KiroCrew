@@ -212,6 +212,11 @@ interface SidePanelProps {
    *  refused chat never writes into the session that owns the key. Unset, the
    *  panel treats `slot` as confirmed. */
   persistSlot?: string
+  /** A storage key for ONE width the host keeps whatever the slot (the Bots
+   *  page's `BOTS_SIDE_PANEL_WIDTH_KEY`). Set, the width is read from and saved
+   *  to that key alone, never per chat and never the shared seed the chats
+   *  start from. Unset, the width is remembered per chat (`sidePanelWidth.ts`). */
+  widthKey?: string
   onFileOpen?: (path: string, opts?: { replaceId?: string; line?: number; endLine?: number; diffMode?: boolean; canReplace?: () => boolean }) => void
   /** Open a file's WORKING-TREE DIFF as its OWN tab (keyed `wtdiff:<path>`),
    *  coexisting with the plain file tab instead of flipping it into diff mode
@@ -357,7 +362,7 @@ interface SidePanelProps {
  * documents live as tabs instead of replacing the panel.
  */
 export default function SidePanel({
-  tabsCtl, slot, slotOwner, persistSlot, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
+  tabsCtl, slot, slotOwner, persistSlot, widthKey, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
@@ -803,7 +808,7 @@ export default function SidePanel({
   const {
     rootRef, isMobile, isBottom, setDock, effectiveWidth, effectiveHeight, dimTransition,
     resizing, slotSwitched, dimAnimating, panelResize, panelResizeV,
-  } = useSidePanelSize({ slot, slotOwner, persistSlot, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth })
+  } = useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth })
 
   return (
     <SidePanelDockHost value={canDockBottom}>

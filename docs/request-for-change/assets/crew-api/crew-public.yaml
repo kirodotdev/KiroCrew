@@ -763,7 +763,13 @@ paths:
         and so is reading a turn that ran in it: the stored responses of a conversation''s turns are kept exactly
         as long as the conversation.
         (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and
-        a dashboard chat has no conv_ id.'
+        a dashboard chat has no conv_ id.
+        Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential''s grant keeps 1,000
+        conversations with no turn in them, this request is 403 permission_error conversation_limit_reached,
+        carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting
+        does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each
+        take the last place. A turn that starts a conversation is not refused by this limit, and the machine
+        owner has no such limit.'
       requestBody:
         required: true
         content:

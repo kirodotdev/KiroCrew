@@ -1018,6 +1018,21 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     request_mid = body.get("request_mid")
     if action is None:
         return _bad("invalid_action", "action must be approve, reject or trust")
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
     if not isinstance(request_id, str) or not request_id:
         return _bad("missing_request_id", "request_id is required")
     rows = await _stamped_rows(state)

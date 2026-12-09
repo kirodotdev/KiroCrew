@@ -121,17 +121,21 @@ def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
     The fired one-shot's park is the old schedule's, so a ``target`` another writer
     made recurring takes the run's result and generation but not the park. The
     stored limit decides the pause a failed run causes (:func:`pause_at_current_limit`).
+    A run that lifts ``target``'s auto-pause re-enables it unless a person paused
+    it, as a reload derives ``enabled`` (``store._record_is_enabled``).
 
     No notice is sent here, nor anywhere in the merge: the auto-pause notice
     fires on the stored pause's rising edge, at the save itself
     (``store_sync._save``), so a provisional apply, a reload swap, or the
     flush/merge race cannot lose or double it.
     """
-    enabled, user_paused = target.enabled, target.user_paused
+    enabled, user_paused, auto_paused = target.enabled, target.user_paused, target.auto_paused
     apply_run_record(target, record)
     if target.schedule != record.schedule:
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
+    if auto_paused and not target.auto_paused and not target.user_paused:
+        target.enabled = True
     # After the restore, so a pause the stored limit lifts re-enables the job.
     pause_at_current_limit(target, record)
 

@@ -1,7 +1,9 @@
 // The look-preview frame's fences (utils/lookPreviewBoot.ts). Must stay the
 // very first import: ES modules evaluate in import order, and this has to run
 // before any module -- the base-path shim and the extension root included --
-// touches storage, fetch or a socket.
+// touches storage, fetch or a socket. (A relayed remote pane's opaque-origin
+// stand-ins, lib/opaqueOriginShim.ts, run before even this: the relay injects
+// them as the shell's first classic script, vendor/opaque-origin-shim.js.)
 import './utils/lookPreviewBoot'
 // Base-path transport shims (sub-path builds only) run before any module that
 // could capture `fetch`. A no-op in the stock build. See ./lib/basePath.ts.
@@ -32,7 +34,8 @@ import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
-import { BASE_PATH, appPathname } from './lib/basePath'
+import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
+import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
 import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/desktopWindowTarget'
 // i18n must initialize before the first render — a component rendering ahead of
@@ -353,7 +356,19 @@ function boot(startSync: boolean): void {
   })
 }
 
-if (needsHydrate()) {
+if (isRelayedPane()) {
+  // A relayed pane's storage is an in-memory stand-in that starts empty on every
+  // load, so the reload the paths below take after a restore would hydrate and
+  // reload again forever. It restores the remote's preferences once into that
+  // storage and boots without a reload or a sync (the relay denies the write).
+  // shortcut: a preference a module read at import time keeps its default here
+  // until the pane is opened directly; restore before those imports to upgrade.
+  // Its unsent drafts come back from the host first (paneDraftMirror), so the
+  // composer reads them on mount, and every later change is mirrored back.
+  void seedPaneDrafts()
+    .then(() => { mirrorPaneDrafts(); return hydrateUiPrefs() })
+    .then(() => boot(false), () => boot(false))
+} else if (needsHydrate()) {
   void hydrateUiPrefs().then(
     (restored) => {
       if (restored > 0) reloadKeepingSafe()
