@@ -245,6 +245,20 @@ rule. An installed pack cannot: `chat-drop-art` is not an `overrides.css` class
 hook, so `scopeOverridesCss` drops any rule that targets it, and palette tokens
 cannot reach the hardcoded shadow value.
 
+## Terminal text contrast
+
+The built-in terminal's 16 ANSI colours come from the active theme
+(`website/src/utils/terminalPalette.ts`), and ANSI white is the light end of
+that palette, so on a light theme it is the terminal background itself. Shells
+paint ordinary text in it (PowerShell's PSReadLine draws arguments as `\e[37m`).
+`CliPanel` therefore builds its one xterm with `minimumContrastRatio: 4.5`
+(`TERMINAL_MIN_CONTRAST_RATIO`, WCAG AA). xterm darkens or lightens a cell's
+foreground at render time only when it falls below that ratio against the cell's
+background, so the floor holds in both polarities and for every theme, an
+installed pack included. Backgrounds and colours that already pass the floor are
+unchanged. The option is set at construction and a theme change only swaps
+`options.theme`, so the floor stays in force across theme switches.
+
 ## Install Pipeline
 
 1. **Source** — a local directory (read in place, then copied into staging), an
