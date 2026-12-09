@@ -370,8 +370,10 @@ class Budget(Protocol):
     def remaining(self) -> float
 ```
 
-`total` is a **HARD ceiling, not advisory**. The concrete `context.Budget` adds
-`would_exceed(cost=0)` and `charge(cost)`:
+`Budget` itself is a hard ceiling on what is charged to it, but nothing charges it
+today, so a `budget_total` above 0 does not stop a run: a run that passes it is
+warned once and keeps going (see the open question below). The concrete
+`context.Budget` adds `would_exceed(cost=0)` and `charge(cost)`:
 
 - `remaining()` is `math.inf` when `total is None`, else `max(0, total - spent)`.
   A script that returns or records that value gets `null` in the run record
@@ -393,8 +395,9 @@ same terminal path; `parallel` and `pipeline` pass it on rather than resolving i
 `None`.
 
 > Open question: nothing in the shipped engine calls `Budget.charge()`. The
-> ceiling is enforced (`would_exceed` before each call), but `spent()` stays 0 and
-> `remaining()` stays at `total`, so a script's `ctx.budget.remaining()`-based
+> runner checks `would_exceed` before each call, but `spent()` stays 0 and
+> `remaining()` stays at `total`, so that check trips only for a total of 0 or
+> less, a script's `ctx.budget.remaining()`-based
 > early-stop never trips and no `budget_update` event is ever emitted. Wiring
 > per-call token cost into `charge()` is the missing half.
 >
@@ -788,7 +791,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Wall-clock bounds | `MIN_RUN_TIMEOUT_SECS` / `MAX_RUN_TIMEOUT_SECS` | 60s / 21600s (6h) | a caller value is clamped into the range |
 | Agent calls per run | `context.DEFAULT_MAX_AGENTS_PER_RUN` | 1000 | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Tool calls per agent step | `agent_exec._MAX_TURNS_PER_STEP` | 200 | `stream_and_collect` stops reading the turn at the next call and `StepStopWatch` fails the step as `max_turn_requests`, so its cut-off text is never the result; prevents an infinite tool loop from prompt injection |
-| Token budget | `budget_total` per run | caller-set, `None` = unbounded | `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
+| Token budget | `budget_total` per run | caller-set, `None` = unbounded | above 0: one `log` warning once the estimate passes it, the run keeps going; 0 or less: `BudgetExceeded` -> `run_failed`, `where="ceiling"` |
 | Script size | `validate.MAX_SCRIPT_BYTES` | 262144 | validation error |
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |

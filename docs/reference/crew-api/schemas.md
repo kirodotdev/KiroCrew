@@ -525,7 +525,7 @@ Only saved workflows the user marked "allow third parties"; source and intent ar
 | `workflow` | string | yes |  |
 | `args` | object | no |  |
 | `input` | string | no |  |
-| `budget_total` | integer | no | Token ceiling; cannot exceed the grant quota. |
+| `budget_total` | integer | no | Token budget to warn at; a run that passes it logs one warning and keeps going. Cannot exceed the grant quota. |
 
 ## Deleted
 

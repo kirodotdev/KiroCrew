@@ -2088,7 +2088,7 @@ components:
           type: string
         budget_total:
           type: integer
-          description: Token ceiling; cannot exceed the grant quota.
+          description: Token budget to warn at; a run that passes it logs one warning and keeps going. Cannot exceed the grant quota.
     RecallResult:
       type: object
       required:

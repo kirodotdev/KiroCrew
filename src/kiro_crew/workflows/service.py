@@ -142,7 +142,7 @@ ctx in this runtime — any other ctx attribute or method fails at runtime, so d
 not invent one.
 
 BUDGET — ctx.budget is a host-owned Budget object, NOT a number or a timeout.
-Never assign to or delete ctx.budget. The caller sets the run's token ceiling
+Never assign to or delete ctx.budget. The caller sets the run's token budget
 with budget_total when starting the workflow. Read ctx.budget.total,
 ctx.budget.spent(), or ctx.budget.remaining() to inspect it; remaining() is
 float('inf') when total is None, so do not return or log it raw. Keep any
