@@ -547,6 +547,13 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/mcp_project_file.py::api_mcp_project_file": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # A server name and one client secret of at most 4096 characters, JSON-escaped.
     "handlers/mcp_client_secret.py::_request": ("_MAX_BODY_BYTES", _BOUNDED_SIZED_TO_BODY),
+    # an issuer url, a client id and a display name
+    "handlers/mcp_org_sign_in.py::api_mcp_org_sign_in_setup": (
+        "<default>",
+        _BOUNDED_CONTROL_FIELDS,
+    ),
+    # the issuer and client ID a start or sign-out names
+    "handlers/mcp_org_sign_in.py::_confirmed": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle_tool": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle_all": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_remove": ("<default>", _BOUNDED_CONTROL_FIELDS),

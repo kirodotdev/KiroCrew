@@ -252,10 +252,18 @@ config. When the authorization server refuses the server's OAuth client while
 Kiro Crew holds no secret for it, a chat says so, with a link to that row: if it
 is a confidential client, add its secret there; otherwise check that the client
 is allowed this sign-in flow. For a `client-credentials` server the chat says
-plainly that it needs a client secret. An `enterprise` or
-`auto` server waits for your organization's sign-in, which a Kiro Crew chat
-cannot start yet; the chat says so, and removing `mode` signs in to the server
-directly.
+plainly that it needs a client secret.
+
+An `enterprise` or `auto` server gets its token from your organization's
+sign-in. Set the organization up once at the top of **MCP Servers**: **Set up**
+asks for the issuer URL and client ID your administrator registered (and an
+optional name) and writes them as the `identityProvider` block of your Kiro
+`mcp.json`. **Sign in to <host>** then opens your organization's sign-in page;
+finish it in a browser on the computer the gateway runs on, since the sign-in's
+callback listens there. The row turns **signed in**, and every new chat on Kiro
+Agent uses that one sign-in. **Sign out** removes it. A chat whose server waits
+for the sign-in says so, with a link to the row. Removing `mode` signs in to the
+server directly instead.
 
 ## Complete the browser flow and select a team/tenant
 

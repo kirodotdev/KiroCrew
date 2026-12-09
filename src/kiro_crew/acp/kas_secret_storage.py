@@ -313,8 +313,13 @@ class SecretStorageServer:
     is written, the last writer winning.
     """
 
-    def __init__(self, store: McpGrantStore | None = None) -> None:
+    def __init__(
+        self, store: McpGrantStore | None = None, *, signs_in_organization: bool = False
+    ) -> None:
         self._store = store if store is not None else default_grant_store()
+        # The engine the owner started from the organization sign-in row: its
+        # store is the new sign-in, kept past a sign-out marker, which it lifts.
+        self._signs_in_organization = signs_in_organization
         self._memory: dict[str, str] = {}
         self._seen: dict[str, str | None] = {}
         # Per sign-in key, a digest of the token pair in the entry this process
@@ -418,6 +423,12 @@ class SecretStorageServer:
         if _CLIENT_SECRET_RE.match(key) is not None and await self._removed_on_row(key, value):
             logger.info("%s: not saved: removed on its MCP Servers row", subject)
             return
+        lifting = None
+        if _IDP_SESSION_RE.match(key) is not None and self._signs_in_organization:
+            lifting = await self._signed_out_marker(key)
+        elif _IDP_SESSION_RE.match(key) is not None and await self._signed_out(key):
+            logger.info("organization sign-in: not saved: signed out on MCP Servers")
+            return
         pair = _token_pair_digest(value) if _is_sign_in_key(key) else None
         if pair is not None and pair == self._seen_pair.get(key):
             logger.info(
@@ -435,10 +446,48 @@ class SecretStorageServer:
             self._seen[key] = None
             logger.info("%s: not kept: removed on its MCP Servers row", subject)
             return
+        if lifting is not None:
+            # The new sign-in is saved: lift the marker it was saved past (that
+            # one only, so a sign-out landing meanwhile keeps its own).
+            from kiro_crew import mcp_grant_kas
+
+            marker = mcp_grant_kas.kas_idp_signed_out_marker_name(key)
+            await self._guarded(self._store.delete(marker, lifting))
+        elif _IDP_SESSION_RE.match(key) is not None and await self._signed_out(key):
+            # Signed out while this write was on its way: the sign-out writes its
+            # marker before it deletes, so only this write's revision goes.
+            await self._guarded(self._store.delete(key, self._seen[key]))
+            self._seen[key] = None
+            logger.info("organization sign-in: not kept: signed out on MCP Servers")
+            return
         if _is_sign_in_key(key):
             self._seen_pair[key] = pair
         if subject is not None:
             logger.info("%s: %s", subject, "saved" if _is_secret_key(key) else "sign-in saved")
+
+    async def _signed_out_marker(self, key: str) -> str | None:
+        """The revision of *key*'s standing sign-out marker, or ``None`` when none stands."""
+        from kiro_crew import mcp_grant_kas
+
+        found = await self._guarded(
+            asyncio.to_thread(self._store.get, mcp_grant_kas.kas_idp_signed_out_marker_name(key))
+        )
+        if found is None or found[0] != mcp_grant_kas.IDP_SIGNED_OUT:
+            return None
+        return found[1]
+
+    async def _signed_out(self, key: str) -> bool:
+        """Whether the owner signed out of this organization sign-in on MCP Servers.
+
+        ``mint_kas_idp.forget_session`` leaves the marker; the organization
+        sign-in's own engine lifts it once its new sign-in is saved.
+        """
+        from kiro_crew import mcp_grant_kas
+
+        found = await self._guarded(
+            asyncio.to_thread(self._store.get, mcp_grant_kas.kas_idp_signed_out_marker_name(key))
+        )
+        return found is not None and found[0] == mcp_grant_kas.IDP_SIGNED_OUT
 
     async def _removed_on_row(self, key: str, value: str) -> bool:
         """Whether the owner removed this very secret on its MCP Servers row.

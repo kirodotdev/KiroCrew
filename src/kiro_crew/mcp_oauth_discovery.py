@@ -54,7 +54,7 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
@@ -271,6 +271,41 @@ async def approve_discovered_oauth_endpoint(server_name: str, oauth_url: str) ->
     stays refused. A failed verification is remembered for
     ``_NEGATIVE_TTL_SECONDS``. Never raises: any failure leaves the gate as it was.
     """
+
+    async def source() -> tuple[str, Callable[[], Awaitable[Any]]] | None:
+        configured = await asyncio.to_thread(configured_mcp_url, server_name)
+        if configured is None:
+            return None
+        mcp_url = _mcp_endpoint(configured)
+        return mcp_url, lambda: _discover(mcp_url)
+
+    return await _approve_advertised(server_name, oauth_url, source)
+
+
+async def approve_identity_provider_endpoint(issuer: str, oauth_url: str, scope: str) -> bool:
+    """Approve the organization sign-in's *oauth_url* when *issuer*'s metadata names it.
+
+    The KAS Enterprise-Managed Authorization sign-in opens the authorization
+    endpoint of the issuer the owner set up (the ``identityProvider`` block of
+    ``mcp.json``). That issuer's RFC 8414 or OpenID Connect metadata, naming the
+    same issuer, must advertise the consent URL's exact host and path, as for a
+    server's own endpoint; the approval is scoped to *scope*. Same contract as
+    :func:`approve_discovered_oauth_endpoint`.
+    """
+
+    async def source() -> tuple[str, Callable[[], Awaitable[Any]]] | None:
+        checked = _validate_issuer(issuer)
+        return checked, lambda: _advertised_authorization_endpoint(checked)
+
+    return await _approve_advertised(scope, oauth_url, source)
+
+
+async def _approve_advertised(
+    server_name: str,
+    oauth_url: str,
+    source: Callable[[], Awaitable[tuple[str, Callable[[], Awaitable[Any]]] | None]],
+) -> bool:
+    """The shared approval: *source* yields ``(audited url, discovery)`` or None to refuse."""
     from kiro_crew.security import (
         oauth_rejection_is_endpoint_exemptible,
         record_discovered_oauth_endpoint,
@@ -287,12 +322,12 @@ async def approve_discovered_oauth_endpoint(server_name: str, oauth_url: str) ->
         failure_key = _failure_key(server_name, *consent)
         if _recently_failed(failure_key):
             return False
-        configured = await asyncio.to_thread(configured_mcp_url, server_name)
-        if configured is None:
+        found = await source()
+        if found is None:
             return False
-        mcp_url = _mcp_endpoint(configured)
+        audit_url, discover = found
         try:
-            advertised = await asyncio.wait_for(_discover(mcp_url), _VERIFY_TIMEOUT_SECONDS)
+            advertised = await asyncio.wait_for(discover(), _VERIFY_TIMEOUT_SECONDS)
         except Exception:
             _remember_failure(failure_key)
             raise
@@ -303,7 +338,9 @@ async def approve_discovered_oauth_endpoint(server_name: str, oauth_url: str) ->
                 server_name,
             )
             return False
-        return record_discovered_oauth_endpoint(*consent, mcp_url=mcp_url, server_name=server_name)
+        return record_discovered_oauth_endpoint(
+            *consent, mcp_url=audit_url, server_name=server_name
+        )
     except Exception:
         logger.info("OAuth endpoint discovery failed for %r", server_name, exc_info=True)
         return False
