@@ -172,6 +172,11 @@ _KNOWN_OVER_REFUSED = (
     'powershell -NoProfile -Command "$files = @(Get-ChildItem $dir)"',
     'python3 -c "print(*(f(x) for x in y))"',
     'echo "Built $pkg($arch)"',
+    # A regex group after a range class that can hold s, or after a [ that starts no plain
+    # class (a POSIX class), reads as a group the check cannot read: anything.
+    "sed -E 's/[[:space:]]+(#.*)?$//' config.ini",
+    "grep -oE 'https?://[a-z0-9.-]+(/[^ ]*)?' build.log",
+    "grep -rnE 'import [a-z_]+(\\.[a-z_]+)*' src/pkg",
     # A quote after a [ that starts no plain class keeps the word unsure to the end of the
     # text, so a later group refuses. Run the later command on its own.
     "jq '.a[\"b\"]' x.json && ls ~/pics/*(1).jpg",
