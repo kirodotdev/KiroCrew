@@ -249,7 +249,9 @@ the worker's previous report raises no wake even across the conductor's own
 writes (a `decision`, a `verdict`, an `ask`; `ledger_wake.repeats_wait`): the
 same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
-summary. A new reason or a re-worded question is news. A `done` repeat is
+summary. A new reason or a re-worded question is news. The worker's previous report is
+looked for after the item's newest `bind` only, so a new worker's first wait
+wakes the conductor even when the released worker before it said the same. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
