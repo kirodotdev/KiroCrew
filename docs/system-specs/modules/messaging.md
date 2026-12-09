@@ -2326,6 +2326,12 @@ reservation is released and the message queues. The record is
 removed only by the turn that wrote it, so a turn that took the key after a reset
 keeps its own.
 
+Telegram never steers into a compaction, whose prompt answers nothing a steer could
+join. `_handle_compact` keeps its key in `_compacting` from `try_acquire` until the
+`finally` that releases the session, and `compaction_in_flight` reports Crew's
+automatic compaction; while either holds the key, a message takes the queue path and
+is answered once the compaction gives the session back.
+
 Discord applies the same rule with `_turn_channels`, the channel and provider a
 turn records once it holds the session (in its `prepare` hook) and only that turn
 removes. It is not the published renderer: that is built before the acquire, so a
