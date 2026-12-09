@@ -71,6 +71,18 @@ def test_a_long_rewritten_id_stays_within_a_file_name() -> None:
     assert git_coord._branch_name(_LONG_ID) != git_coord._branch_name(_LONG_ID[:-1] + "2")
 
 
+def test_a_long_task_id_leaves_room_for_the_repo_in_a_windows_git_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(git_coord.platform_compat, "IS_WINDOWS", True)
+    valid_long_id = "b" * 120 + "_" + "1" * 19
+    for task_id in (_LONG_ID, valid_long_id):
+        name = Path(git_coord._worktree_dir("/r/p", task_id)).name
+        assert len(name) <= 220 - len("\\.git\\worktrees\\") - 160
+        assert name != Path(git_coord._worktree_dir("/r/p", task_id[:-1] + "2")).name
+    assert git_coord._branch_name("plain_9") == "kirocrew/task/plain_9"
+
+
 @pytest.mark.asyncio
 async def test_worktree_is_created_for_a_long_rewritten_id(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
