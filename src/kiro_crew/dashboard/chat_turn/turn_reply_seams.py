@@ -686,7 +686,7 @@ def _held_cut_close_offset(turn, text: str) -> int | None:
     """Where in *text* the construct a held steer cut waits on closes.
 
     The offset just past the first line end at which the accumulated text plus
-    that much of *text* no longer ends inside an open construct, or None when
+    that much of *text* ends outside every open construct, or None when
     no cut is held, the construct stays open, or it closes only at the end of
     *text* (the end-of-chunk payment already lands there).
     """
