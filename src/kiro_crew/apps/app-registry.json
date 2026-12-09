@@ -2,9 +2,10 @@
   {
     "name": "graveyard-bbs",
     "gitUrl": "https://github.com/tilaboy/Graveyard-BBS",
+    "repo": "https://github.com/tilaboy/Graveyard-BBS",
     "branch": "main",
     "subdirectory": "app"
-  }, 
+  },
   {
     "name": "launchdarkly",
     "gitUrl": "https://github.com/launchdarkly-labs/launchdarkly-kiro-crew-app",
