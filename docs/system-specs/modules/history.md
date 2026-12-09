@@ -1035,9 +1035,11 @@ jobs its body adds a paragraph naming them and saying the delete releases them t
 the Schedule page, where they keep running with no owning chat (the server clears
 their owner, `sessions_parts/slot_teardown.py`). The render owners call no hooks: the factories
 (`createLaneRows`, `createFolderBlocks`, `createListLanes`, `createBoardLane`) run
-once per render after the scope is built, so the row stamps (`orderStamp`, a view
-field the row never reads, which the row memo depends on) belong to that render's
-pass. Source pins read the facade and its owners together: the list-shell, search
+once per render after the scope is built, so the rows' paint ordinals (which
+decide the projection window) and the enrolled order `RowOrderPulse` reads
+belong to that render's pass. A displaced row does not re-render to slide:
+`RowOrderPulse`, one hidden member of the rows' `LayoutGroup`, re-renders when the
+enrolled order changes and so makes Framer measure the whole group. Source pins read the facade and its owners together: the list-shell, search
 row and UI-location pins join the facade with the owner files; the switchSlot
 call-site table, the hover-state rows and the restyle ratchet name each owner file;
 `useInteractiveModels.test.ts` reads `bulkModelSwitch.tsx`; and
