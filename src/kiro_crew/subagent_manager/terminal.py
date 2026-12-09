@@ -1139,6 +1139,12 @@ class TerminalCoordinator(ManagerComponent):
                     "recording and reporting it before the cancellation goes through",
                     agent_id,
                 )
+            if kill_failed is not None:
+                # Marked whichever record branch below runs, the delivered one
+                # included: a continuation reads it (``process_stop_unconfirmed``)
+                # and must not start the conversation beside a process this kill
+                # may have left running.
+                info._kill_unconfirmed = True
 
             task = self._manager._tasks.pop(agent_id, None)
             if task and not task.done():

@@ -724,6 +724,7 @@ async def _pre_tool_hooks_refused(
             pre_hook_results=pre_hook_results,
             refusal_reasons=turn._refusal_reasons,
             refusal_notices=turn._refusal_notices,
+            refusal_causes=turn._refusal_causes,
         )
         return True
     return False
@@ -1144,6 +1145,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         pre_hook_results=pre_hook_results,
                         refusal_reasons=_refusal_reasons,
                         refusal_notices=_refusal_notices,
+                        refusal_causes=turn._refusal_causes,
                     )
                     return _Flow.CONTINUE
                 approval_sent = await client.approve_tool(
@@ -1231,6 +1233,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 pre_hook_results=pre_hook_results,
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
+                refusal_causes=turn._refusal_causes,
             )
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True

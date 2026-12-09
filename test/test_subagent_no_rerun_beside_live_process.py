@@ -21,6 +21,7 @@ from subagent_force_stop_audit_helpers import (
     _hanging_reset,
     _kill_path_stubs,
     _mock_ctx_builder,
+    _overdue_run,
     _session_with_pid,
 )
 
@@ -304,3 +305,92 @@ class TestContinuationBesideAnUnendedProcess:
 
         assert kill.done()
         assert manager._conversation_busy("subagent:orig1234") is None
+
+
+async def _stop_through(manager: SubagentManager, info: SubagentInfo, stopper: str) -> None:
+    """End the run the way ``stopper`` does: a user Stop, or the reaper's deadline."""
+    if stopper == "stop":
+        assert await manager.cancel(info.id)
+    else:
+        await manager._force_reap(info.id, info, 7200.0)
+
+
+def _assert_continuation_refused(manager: SubagentManager, info: SubagentInfo) -> None:
+    with patch("kiro_crew.subagent.sel"), patch.object(manager, "spawn") as spawn:
+        follow_up = manager.continue_conversation(info.id, "more work")
+
+    spawn.assert_not_called()
+    assert follow_up is not None and follow_up.done
+    assert follow_up.error.startswith(
+        f"conversation_busy: run {info.id}'s process was not confirmed stopped"
+    )
+
+
+class TestAReapWhoseKillFailsHoldsTheConversation:
+    """A Stop, a deadline reap and a shutdown-cancelled reap all end the run through the reap.
+
+    Its kill can be refused or cut short; the run is then marked unconfirmed, so a
+    continuation is refused rather than started beside the process that may still run.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stopper", ["stop", "deadline"])
+    async def test_a_refused_kill_refuses_the_continuation(self, stopper: str) -> None:
+        manager, info, session_key = _overdue_run(f"{stopper}fail1", pid=6060)
+        manager._sessions.reset = AsyncMock(return_value=True)
+        children, alive, start_id, sweep = _kill_path_stubs()
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            children,
+            alive,
+            start_id,
+            sweep,
+            patch("kiro_crew.platform_compat.kill_process_group", MagicMock(side_effect=_REFUSAL)),
+        ):
+            await _stop_through(manager, info, stopper)
+
+        assert info.done and "kill failed" in info.error
+        assert info.process_stop_unconfirmed
+        assert manager._conversation_busy(session_key) is info
+        _assert_continuation_refused(manager, info)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stopper", ["stop", "deadline"])
+    async def test_a_confirmed_kill_leaves_the_conversation_free(self, stopper: str) -> None:
+        manager, info, session_key = _overdue_run(f"{stopper}ok1", pid=6161)
+        manager._sessions.reset = AsyncMock(return_value=True)
+        with (
+            patch("kiro_crew.subagent.Stats"),
+            patch("kiro_crew.subagent.sel"),
+            patch("kiro_crew.platform_compat.get_process_start_id", return_value=None),
+            patch("kiro_crew.platform_compat.pid_exists", return_value=False),
+        ):
+            await _stop_through(manager, info, stopper)
+
+        assert info.done and "kill failed" not in (info.error or "")
+        assert not info.process_stop_unconfirmed
+        assert manager._conversation_busy(session_key) is None
+
+    @pytest.mark.asyncio
+    async def test_a_reap_cancelled_before_its_kill_decided_refuses_the_continuation(
+        self,
+    ) -> None:
+        """A shutdown cancels the reap inside its hanging reset: the kill never decided."""
+        manager, info, session_key = _overdue_run("shutfail1", pid=6262)
+        entered = _hanging_reset(manager)
+        with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+            reap = asyncio.create_task(manager._force_reap(info.id, info, 7200.0))
+            await await_until(entered, what="the reap parked in its reset")
+            reap.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await await_until(reap, what="the cancelled reap")
+            await await_until(
+                asyncio.gather(*manager._report_tasks, return_exceptions=True),
+                what="the report tasks finishing",
+            )
+
+        assert info.done and "the stop was cancelled before its kill decided" in info.error
+        assert info.process_stop_unconfirmed
+        assert manager._conversation_busy(session_key) is info
+        _assert_continuation_refused(manager, info)
