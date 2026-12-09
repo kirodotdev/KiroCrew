@@ -447,6 +447,28 @@ function signInTargetFor(
 }
 
 /**
+ * The sign-in a row can start once the owner confirms the server, or undefined.
+ *
+ * For a remote server the owner record does not name (`ownerSignIn: false`, which
+ * the gateway stamps on every row with a url): one a Kiro Power installed, or a
+ * hand edit of `mcp.json` added. Sign in shows the owner its url first, and the
+ * gateway records it only for that url (`mcpOwnerSignIn`), so the record still
+ * means "the owner chose this server". Never for a Connections provider, a row
+ * whose card owns the sign-in, or a row with headers of its own.
+ */
+function confirmSignInTargetFor(
+  s: McpServer,
+  managedProvider: unknown,
+  connectionsUi: boolean,
+): McpSignInTarget | undefined {
+  if (!connectionsUi || managedProvider || s.connectionNeedsCrewSignIn === true || s.connectionNeedsApp === true) return undefined
+  // `ownerConfirmable`: the gateway would record it (the main spec starts it at
+  // this url, its name is signable). Without it Continue could only fail.
+  if (s.ownerConfirmable !== true || !s.url || Object.keys(s.headers ?? {}).length > 0) return undefined
+  return { server: s.name }
+}
+
+/**
  * Whether this row's sign-in cannot work on the KAS harness at all. Crew sends a
  * server's own `oauth` block to the engine, except a block that names a client
  * secret or keeps nothing Crew sends (`oauthWithheld`, from
@@ -1027,6 +1049,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             const vendorPending = s.clientId ? undefined : vendorPendingProviderForServer(s)?.name
             const signInUnsupported = kasCannotSignIn(s, managedProvider, onKas, vendorPending)
             const signInTarget = signInUnsupported ? undefined : signInTargetFor(s, managedProvider, connectionsUi)
+            // Only where no other sign-in applies; the owner confirms the url first.
+            const confirmTarget = signInUnsupported || signInTarget ? undefined : confirmSignInTargetFor(s, managedProvider, connectionsUi)
             // A configured card whose Crew sign-in is off: its setup line stands in
             // for the sign-in controls only, never for the probe error or the tools.
             const crewSignInProvider = s.connectionNeedsCrewSignIn === true ? providerOwningRow(s) : undefined
@@ -1454,8 +1478,17 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                        repaints the row. */
                     signInUnsupported ? (
                       <KasSignInUnsupported vendor={vendorPending} />
-                    ) : signInTarget ? (
-                      <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
+                    ) : signInTarget || confirmTarget ? (
+                      /* One element for both, so the list refetch that follows the
+                         owner's confirmation (the row turns `ownerSignIn`) keeps the
+                         same control mounted mid-sign-in. */
+                      <McpRowSignIn
+                        target={(signInTarget ?? confirmTarget)!}
+                        serverName={s.name}
+                        confirmUrl={signInTarget ? undefined : s.url}
+                        kasChatNote={s.kasChatSignIn}
+                        harnessNote={s.harnessSignInUnused}
+                      />
 
                     ) : signInNotice ? (
                       signInNotice

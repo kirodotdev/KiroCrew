@@ -483,6 +483,9 @@ export interface McpServer {
    *  table may offer the in-place sign-in on it. Absent or false for a server
    *  an agent, a session or a hand edit added. */
   ownerSignIn?: boolean
+  /** The owner may confirm this unrecorded remote server for the in-place sign-in
+   *  (`POST /api/mcp/owner-sign-in` would record it). */
+  ownerConfirmable?: boolean
   /** This row is a Connections provider's server whose client the user may hold
    *  themselves (Slack), and no OAuth Apps record exists for it yet. The card
    *  leaves the row alone and the row keeps its own chat sign-in guidance. */
