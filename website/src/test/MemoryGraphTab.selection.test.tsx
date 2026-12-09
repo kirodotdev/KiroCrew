@@ -261,6 +261,28 @@ describe('the box selection: one clear, one writer', () => {
     expect(screen.queryByText(/99 selected/)).toBeNull()
   })
 
+  it('Escape mid-drag with nothing selected drops the box and turns the switch off, so the next drag pans', async () => {
+    renderTab()
+    await drawn()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const toggle = screen.getByRole('button', { name: 'Select an area' })
+    // The box layer arms after the switch's: Escape must still reach the switch first.
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 20, clientY: 20 })
+    pointer('pointermove', window, { clientX: 460, clientY: 310 })
+    expect(screen.getByTestId('memory-graph-box')).toBeTruthy()
+    act(() => { fireEvent.keyDown(document.body, { key: 'Escape' }) })
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    pointer('pointerup', window, { clientX: 460, clientY: 310 })
+    expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+    // Selection mode is over: a fresh drag draws no box.
+    pointer('pointerdown', canvas, { button: 0, clientX: 30, clientY: 30 })
+    pointer('pointermove', window, { clientX: 300, clientY: 200 })
+    expect(screen.queryByTestId('memory-graph-box')).toBeNull()
+    pointer('pointerup', window, { clientX: 300, clientY: 200 })
+    expect(api.memoryGraphSelect).not.toHaveBeenCalled()
+  })
+
   it('Escape that turns the switch off mid-drag drops the box, so its lift keeps the selection', async () => {
     vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 7 } as never)
     renderTab()

@@ -224,8 +224,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const recountRef = useRef(recountBox)
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
-  useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
-  // Turning the switch off drops a box still being drawn, so its lift cannot replace the selection.
+  // Escape on a box being drawn also ends selection mode, whichever of the two layers
+  // below was armed last, so the next drag pans.
+  useEscapeLayer(picked !== null || box !== null || selectPending, () => { if (box) setTouchSelect(false); clearSelection() })
+  // Escape turns the switch off and drops a box still being drawn, so its lift cannot replace the selection.
   useEscapeLayer(touchSelect, () => { cancelGesture.current?.(); setTouchSelect(false) })
   // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
   useEffect(() => {

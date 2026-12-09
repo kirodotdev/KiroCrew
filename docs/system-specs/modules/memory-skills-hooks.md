@@ -2350,7 +2350,7 @@ the switch; no reply does (a count, a recount, a search's lit set, a new picture
 A count the picture did not show leaves it on with the selection standing, and
 the person presses it to pan; a box the count finds empty after the lift took
 something leaves it off. A box over empty canvas leaves it on, so the finger can draw again.
-Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection. While it is
+Pressing it again or Escape also turns it off; Escape also drops a box still being drawn, so its lift does not replace the selection, and it turns the switch off whichever Escape layer answers, so the next drag pans. While it is
 on the button is filled and the canvas border takes the accent colour, both with
 no transition on a touch screen, so the switch reads off in the frame the finger
 lifts; it adds no text. On a touch screen the four buttons are one row of two groups
