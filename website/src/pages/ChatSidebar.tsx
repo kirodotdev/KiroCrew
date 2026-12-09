@@ -709,10 +709,12 @@ function ChatSidebarBody({
   }, [searchLaneActive, searchQuery])
   // What a search-lane row shows: its snippet and its folder (./chat-sidebar/searchHits).
   const searchSnippets = slotSearch?.snippets
+  const searchMarks = slotSearch?.marks
   const searchView = useMemo(() => (searchLaneActive
     ? makeSidebarSearchView(slotFilter, searchSnippets, slotFolders,
-      new Map(orderFoldersWithPaths(folders, folderSortMode).map(o => [o.folder.id, typeof o.path === 'string' ? o.path : folderNameText(o.folder)])))
-    : null), [searchLaneActive, slotFilter, searchSnippets, slotFolders, folders, folderSortMode])
+      new Map(orderFoldersWithPaths(folders, folderSortMode).map(o => [o.folder.id, typeof o.path === 'string' ? o.path : folderNameText(o.folder)])),
+      searchMarks)
+    : null), [searchLaneActive, slotFilter, searchSnippets, searchMarks, slotFolders, folders, folderSortMode])
 
   useHoverPinLiveness({ hoverPinRef, releaseHoverPin, filteredSlots: laneSlots, boardLaneActive, flatLaneActive, conductorLaneActive, orderedColumns })
 
