@@ -15,6 +15,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.chat_attachments import iter_local_refs, local_destination
 from kiro_crew.cron import CronJob
 from kiro_crew.cron_service.fields import build_job
 from kiro_crew.cron_service.store import _job_from_record, job_record
@@ -153,6 +154,14 @@ def _png(i: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + bytes([i]) * 64
 
 
+def _picture_path(content: str) -> Path:
+    """The one local picture *content* shows, parsed as the markdown reader parses it."""
+    (ref,) = iter_local_refs(content)
+    path = local_destination(ref.dest)
+    assert path is not None
+    return path
+
+
 async def _history_rows(state: Any) -> list[dict[str, Any]]:
     """The Older Sessions pane's rows: closed chats a person started or can resume."""
     app = _make_app(state)
@@ -254,7 +263,7 @@ class TestHiddenRowsInHistory:
         lines = [json.dumps({"_type": "metadata", "created_at": "2026-11-01T00:00:00", **meta})]
         for i, chart in enumerate(charts):
             lines.append(json.dumps({"role": "user", "content": "report", "ts": _ts(2 * i)}))
-            row = {"role": "assistant", "content": f"run {i}\n\n![chart]({chart.as_posix()})"}
+            row = {"role": "assistant", "content": f"run {i}\n\n![chart](<{chart.as_posix()}>)"}
             lines.append(json.dumps({**row, "ts": _ts(2 * i + 1)}))
         (tmp_path / f"{_safe_key(KEY)}.jsonl").write_text("\n".join(lines) + "\n", "utf-8")
 
@@ -265,15 +274,17 @@ class TestHiddenRowsInHistory:
         copy_key = log.get_metadata(row["key"])["linked_session_key"]
         copy_dir = tmp_path / f"{_safe_key(copy_key)}.attachments"
         # The job keeps its own rows, naming its own folder.
-        assert sum(job_dir.as_posix() in m["content"] for m in log.read_messages(KEY)) == pictures
+        assert [
+            _picture_path(m["content"]) for m in log.read_messages(KEY) if "![" in m["content"]
+        ] == charts
         log.delete_session(KEY)
         assert not any(chart.exists() for chart in charts)
 
         shown = [m["content"] for m in log.read_messages(copy_key) if "![" in m["content"]]
         assert len(shown) == pictures
         for i, content in enumerate(shown):
-            assert content.startswith(f"run {i}\n\n![chart](") and copy_dir.as_posix() in content
-            stored = Path(content.split("](", 1)[1].rstrip(")"))
+            assert content.startswith(f"run {i}\n\n![chart](")
+            stored = _picture_path(content)
             assert stored.parent == copy_dir and stored.read_bytes() == _png(i)
 
     @pytest.mark.asyncio
@@ -287,7 +298,7 @@ class TestHiddenRowsInHistory:
         chart.write_bytes(_png(7))
         meta = {"title": "Cron: queue report", "closed": True, "closed_id": "c1"}
         meta |= {"person_close_id": "c1"}
-        variant = {"content": f"retry\n\n![chart]({chart.as_posix()})"}
+        variant = {"content": f"retry\n\n![chart](<{chart.as_posix()}>)"}
         rows = [
             {"role": "user", "content": "report", "ts": _ts(0)},
             {"role": "assistant", "content": "run", "variants": [variant], "ts": _ts(1)},
@@ -308,7 +319,7 @@ class TestHiddenRowsInHistory:
         (reply,) = [m for m in log.read_messages(copy_key) if m.get("variants")]
         (content,) = [v["content"] for v in reply["variants"]]
         assert content.startswith("retry\n\n![chart](")
-        stored = Path(content.split("](", 1)[1].rstrip(")"))
+        stored = _picture_path(content)
         assert stored.parent == copy_dir and stored.read_bytes() == _png(7)
 
 
