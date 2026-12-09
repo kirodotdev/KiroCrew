@@ -351,7 +351,7 @@ To avoid traffic spikes from thousands of users' jobs all firing at the same ins
 | One-shot (`at`) | None |
 | Reminder (`notify_only`) | None: it runs no agent, so it rings at its time |
 
-While a job waits out this delay, the Schedule page shows it as **Waiting**, with the time it starts by, not as Running: the run is held for the job and nothing has run yet. Its history gets a row when the run ends. Cancel stops the run before it starts.
+While a job waits out this delay, the Schedule page shows it as **Waiting**, with the time it starts by, not as Running: the run is held for the job and nothing has run yet. Its history gets a row when the run ends. Cancel stops the run before it starts. So does pausing or deleting the job: when the wait ends the run looks the job up again and runs nothing. A paused job's history gets a `cancelled` row that says so; a deleted job's gets none.
 
 ### Opting out: strict schedule
 
