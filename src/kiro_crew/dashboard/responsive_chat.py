@@ -470,20 +470,30 @@ def _recovery_rows(slot: Any) -> list[dict[str, str]]:
             (i for i, row in enumerate(rows) if (row.get("meta") or {}).get("mid") == mid),
             start,
         )
-    result = []
-    remaining = RECOVERY_CHARS
-    for row in rows[start:]:
-        if row.get("role") not in ("user", "assistant", "subagent", "inject", "nudge", "tool"):
-            continue
-        if row["role"] == "tool":
-            entry = _tool_reference(row, remaining)
-        else:
-            entry = {"role": row["role"], "content": str(row.get("content") or "")[:remaining]}
-        result.append(entry)
-        remaining -= sum(len(value) for value in entry.values())
-        if remaining <= 0 or len(result) >= 32:
+    kept = [
+        row
+        for row in rows[start:]
+        if row.get("role") in ("user", "assistant", "subagent", "inject", "nudge", "tool")
+    ]
+    if not kept:
+        return []
+    # Opener first, then the rest of the bound filled from the newest row back.
+    opener_entry = _reference_entry(kept[0], RECOVERY_CHARS)
+    remaining = RECOVERY_CHARS - sum(len(value) for value in opener_entry.values())
+    newest_first: list[dict[str, str]] = []
+    for row in reversed(kept[1:]):
+        if remaining <= 0 or len(newest_first) >= 31:
             break
-    return result
+        entry = _reference_entry(row, remaining)
+        newest_first.append(entry)
+        remaining -= sum(len(value) for value in entry.values())
+    return [opener_entry, *reversed(newest_first)]
+
+
+def _reference_entry(row: dict, remaining: int) -> dict[str, str]:
+    if row["role"] == "tool":
+        return _tool_reference(row, remaining)
+    return {"role": row["role"], "content": str(row.get("content") or "")[:remaining]}
 
 
 TOOL_INPUT_CHARS = 600
