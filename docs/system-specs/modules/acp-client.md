@@ -6897,7 +6897,9 @@ runs. `kirocrew doctor` reports the route when selected (`_report_kas_bundle`:
 installed version against the release pin, the `install.json` path and its two
 entry points, the exact spawn argv, the vault as the only owner with Crew's own
 sign-in remedy) and asks nothing of kiro-cli there; `kirocrew kas status` is the
-same facts alone. With no engine installed, doctor first asks
+same facts alone, and its `bundle route:` line reports the route the next spawn
+takes (`kas_bundle.kas_route()`, with doctor's `describe()` reason), never the
+stored `agent.kas_bundle` setting, which reads off on an automatic switch. With no engine installed, doctor first asks
 `agent_sdk.kas_bundle.require_loadable_host`, and on a host that cannot run the
 engine prints that cause as a ❌ `bundle:` row and an issue, without the first-chat
 download, `kirocrew kas install` or `auto-approve:` lines. The one predicate every kiro-cli-facing diagnostic shares is
