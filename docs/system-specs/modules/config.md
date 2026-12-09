@@ -3592,7 +3592,14 @@ the start report's slot: the one critical `system.agent` bell note keyed
 `config-syntax-error`, here saying the settings it has loaded stay and the
 saved edit is not applied. The fingerprint is recorded after a torn read, so the
 report runs once per distinct save; the same error saved again rings nothing new,
-a different one replaces the note, and a read adopted whole removes it. Every
+a different one replaces the note, and a read adopted whole removes it. One
+exception: a dashboard save that the gateway refuses because the file does not
+parse (`config_unreadable`) calls `config_syntax_note.ring_for_refused_save`
+after the config lock is released, since the refusal's notice links this note.
+When the bell has no note in the slot (dismissed, or pruned), it rings it again,
+in the live watcher's words when a watcher runs, else the start report's; a
+stored note, whatever it says, is left alone. It never raises: the refusal
+answers the same either way. Every
 read adopted whole reports, and the report settles the note from the files on disk,
 not from the copy the loader served: where the sandbox holds a hand edit for review
 the endorsed copy parses while the saved file does not, so the note stays (or rings

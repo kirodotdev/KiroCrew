@@ -200,7 +200,7 @@ describe('ChatPanel — dashboard config through the overlay', () => {
       JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }),
     ))
     await waitFor(() => expect(quickSendToggle()).not.toBeChecked())
-    expect(await screen.findByText(/config\.json can't be read, so nothing was saved\./)).toBeInTheDocument()
+    expect(await screen.findByText(/Failed to save\. config\.json can't be read\./)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')
     expect(screen.queryByText(/Failed to save dashboard config/)).not.toBeInTheDocument()
