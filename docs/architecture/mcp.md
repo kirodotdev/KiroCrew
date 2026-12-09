@@ -1438,7 +1438,10 @@ spellings the removal would pop. kiro-cli never reads the stamp
 (`session_mcp._NATIVE_INERT_KEYS`), so it does not withhold an app server's
 per-session identity element. `_app_owned_mcp_servers` reads the agent spec through the hardened
 `_read_agent_spec` reader (operation `mcp_app_owned_servers`), so a spec it refuses
-owns nothing. `_app_owned_server_refusal` answers
+(absent, oversize, a sensitive symlink) owns nothing. A spec another process holds
+past the read retry (Windows) is not read that way: the reader records it in the
+`held` list the refusal passes, and every removal answers `503 mcp_config_busy`
+before any write, whichever server it names, until the hold ends. `_app_owned_server_refusal` answers
 `409 mcp_server_app_owned`, naming the app in `app`, for an `/api/mcp/apply` change
 with `uninstall`, `POST /api/mcp/remove`, `DELETE /api/mcp/servers/{name}` and
 `POST /api/capability/mcp/uninstall`, before any write. Switching the server off is

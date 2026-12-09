@@ -44,6 +44,7 @@ from kiro_crew.user_json import loads_mcp_config
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from contextlib import AbstractAsyncContextManager
+    from pathlib import Path
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
@@ -159,7 +160,7 @@ async def _builtin_server_refusal(name: str) -> web.Response | None:
     )
 
 
-def _app_owned_mcp_servers() -> dict[str, str]:
+def _app_owned_mcp_servers(held: list[Path] | None = None) -> dict[str, str]:
     """Mounted aliases in the agent spec mapped to their owning enabled app.
 
     The rule is :func:`_app_owned_mcp_server_apps`: an entry carrying the
@@ -171,7 +172,9 @@ def _app_owned_mcp_servers() -> dict[str, str]:
     reader (``_read_agent_spec``: sensitive-symlink screen, size cap, SEL denial
     event), never by raw bytes. Never raises: an unreadable or refused spec,
     registry or manifest claims nothing, so every route answers as it does without
-    this rule.
+    this rule. A spec another process held past the read retry (Windows) also claims
+    nothing here, and is appended to *held* when the caller passes a list, so a
+    refusal can tell "owns nothing" apart from "could not be read just now".
     """
     from kiro_crew.agent_discovery import _read_agent_spec
 
@@ -179,6 +182,7 @@ def _app_owned_mcp_servers() -> dict[str, str]:
         kiro_agents_dir_path() / AGENT_FILENAME,
         operation="mcp_app_owned_servers",
         source="dashboard",
+        held=held,
     )
     if cfg is None:
         return {}
@@ -197,8 +201,18 @@ async def _app_owned_server_refusal(name: str) -> web.Response | None:
     back and the row is listed again after the restart. Callers ask only for the
     remove direction; switching the server off is still accepted, because the store's
     ``disabled: true`` is what the rebuild honours. Removing the app removes its server.
+
+    A spec held by another process past the read retry is not read as owning nothing:
+    the removal is refused with ``503 mcp_config_busy`` before any write, whichever
+    server it names, and the client retries once the hold ends.
     """
-    owned = await asyncio.to_thread(_app_owned_mcp_servers)
+    held: list[Path] = []
+    owned = await asyncio.to_thread(_app_owned_mcp_servers, held=held)
+    if held:
+        logger.warning("mcp remove of %r: the agent spec stayed held after retries", name[:64])
+        return web.json_response(
+            {"error": "MCP config is busy; retry", "code": "mcp_config_busy"}, status=503
+        )
     # The removal canonicalizes a raw slash key to its alias and pops both
     # spellings, so the refusal asks about both names it would touch.
     app = owned.get(name) or owned.get(mcp_server_alias(name))
@@ -228,7 +242,8 @@ async def _app_owned_apply_refusal(changes: Iterable[Any]) -> web.Response | Non
 
     Taken for the whole request before the apply's Phase 1, like
     :func:`_builtin_apply_refusal`. Only an ``uninstall`` change counts: the Kiro
-    Crew switch and the tool overrides of an app's server keep working.
+    Crew switch and the tool overrides of an app's server keep working. A held spec
+    answers the busy 503 of :func:`_app_owned_server_refusal` for the whole batch.
     """
     for change in changes:
         if not isinstance(change, dict) or not change.get("uninstall"):
