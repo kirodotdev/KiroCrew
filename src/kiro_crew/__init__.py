@@ -16,7 +16,7 @@ import asyncio  # noqa: E402
 import logging  # noqa: E402
 import re  # noqa: E402
 
-__version__ = "0.16.0"
+__version__ = "0.17.0"
 
 # A distribution that repackages one core release as several builds of its own
 # (an enterprise bundle vending ``0.6.0.10``, ``0.6.0.11``, ... of the same
