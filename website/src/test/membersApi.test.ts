@@ -41,21 +41,41 @@ describe('api.members', () => {
     expect(recentErrors()).toHaveLength(0)
   })
 
-  it('treats the Crew API 401 for a lapsed session as sign-in-again and tries the silent refresh', async () => {
+  const crewApi401 = (message: string) =>
+    new Response(JSON.stringify({
+      error: { type: 'authentication_error', code: 'invalid_token', message, param: null, request_id: 'req_1' },
+    }), {
+      status: 401,
+      headers: {
+        'content-type': 'application/json',
+        'X-Auth-Required': 'true',
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      },
+    })
+
+  it('falls back to /api/members when the Owner route refuses a Bearer a proxy added', async () => {
+    const roster = { members: [{ slug: 'code-reviewer' }] }
     fetchMock.mockImplementation(async (url: string) =>
-      url === '/api/auth/refresh'
-        ? failing(401, {})
-        : new Response(JSON.stringify({
-            error: { type: 'authentication_error', code: 'invalid_token', message: 'Token required', param: null, request_id: 'req_1' },
-          }), {
-            status: 401,
-            headers: {
-              'content-type': 'application/json',
-              'X-Auth-Required': 'true',
-              'WWW-Authenticate': 'Bearer error="invalid_token"',
-            },
-          }),
+      url === '/v1/crew/owner/bots'
+        ? crewApi401('invalid signature')
+        : new Response(JSON.stringify(roster), { status: 200, headers: { 'content-type': 'application/json' } }),
     )
+    await expect(api.members()).resolves.toEqual(roster)
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['/v1/crew/owner/bots', '/api/members'])
+    expect(recentErrors()).toHaveLength(0)
+  })
+
+  it('treats a lapsed session as sign-in-again and tries the silent refresh', async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/auth/refresh') return failing(401, {})
+      if (url === '/api/members') {
+        return new Response(JSON.stringify({ error: 'Token required' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json', 'X-Auth-Required': 'true' },
+        })
+      }
+      return crewApi401('Token required')
+    })
     const err = await api.members().catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).authRequired).toBe(true)

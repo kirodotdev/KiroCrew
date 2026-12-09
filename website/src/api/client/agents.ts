@@ -11,7 +11,7 @@ import type { ChatSlot, PublicPrincipal } from '../../types'
 import { activeLocale } from '../../i18n/format'
 import { agentPath, needsProxySafePath } from '../agentPath'
 import { toApiError } from '../apiError'
-import { isOwnerOnlyRefusal } from '../crewApiError'
+import { isCrewApiCredentialRefusal, isOwnerOnlyRefusal } from '../crewApiError'
 import type { ClientTransport } from './transport'
 
 /** The profile card's Export toggles (rfc-crewmate-share.md §5.3). */
@@ -521,9 +521,14 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
     // A relay teammate is not the owner, so the Owner route refuses them `owner_only`;
     // `/api/members` still serves them the narrowed roster, so that refusal falls back
     // to it. A non-owner dashboard user gets `owner_only` from both, as before.
+    // A 401 falls back too: the Owner route judged a Bearer header a proxy added, and
+    // `/api/members` judges the session cookie alone. A lapsed cookie still gets the
+    // sign-in-again answer there, so recovery is unchanged.
     members: () =>
       fetch('/v1/crew/owner/bots')
-        .then(async (r) => ((await isOwnerOnlyRefusal(r)) ? fetch('/api/members') : r))
+        .then(async (r) =>
+          isCrewApiCredentialRefusal(r) || (await isOwnerOnlyRefusal(r)) ? fetch('/api/members') : r,
+        )
         .then(jMembers) as Promise<{ members: MemberRosterRow[] }>,
     // Idempotent get-or-create of a member's pinned DM thread. Member slots are
     // born ONLY through this route (the generic slot-create endpoint refuses
