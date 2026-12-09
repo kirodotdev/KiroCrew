@@ -759,6 +759,10 @@ class WebexDispatcher:
         # agent one turn later rather than never.
         if inbound.file_urls:
             mode = "queue"
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if not self._is_owner(inbound.person_email):
+            mode = "queue"
         if mode != "queue":
             provider = self.sessions.get_provider(session_key)
             steer = getattr(provider, "steer", None)

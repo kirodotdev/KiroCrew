@@ -53,12 +53,8 @@ def _prime_channel_roster(channel: str, **owner: Any) -> None:
     live.watch().prime(dataclasses.replace(base, **{channel: section}))
 
 
-def _drive_shared_channel(
-    channel: str, monkeypatch: pytest.MonkeyPatch, *, sender: str, grant: bool
-) -> _Provider:
-    monkeypatch.setattr("kiro_crew.teams.approvals.APPROVAL_TIMEOUT_SECS", 0.01)
-    monkeypatch.setattr("kiro_crew.messaging.approval.APPROVAL_TIMEOUT_S", 0.01)
-    provider = _Provider()
+def _build_shared_channel(channel: str, provider: Any, sender: str) -> tuple[Any, Any, Any, str]:
+    """The dispatcher, one inbound from *sender*, its module and its renderer name."""
     cfg = _cfg(channel)
     section = getattr(cfg, channel)
     section.allowed_emails = [OWNER, PEER]
@@ -103,6 +99,16 @@ def _drive_shared_channel(
         )
         renderer_attr = "TeamsRenderer"
     d.client = _Client()
+    return d, inbound, mod, renderer_attr
+
+
+def _drive_shared_channel(
+    channel: str, monkeypatch: pytest.MonkeyPatch, *, sender: str, grant: bool
+) -> _Provider:
+    monkeypatch.setattr("kiro_crew.teams.approvals.APPROVAL_TIMEOUT_SECS", 0.01)
+    monkeypatch.setattr("kiro_crew.messaging.approval.APPROVAL_TIMEOUT_S", 0.01)
+    provider = _Provider()
+    d, inbound, mod, renderer_attr = _build_shared_channel(channel, provider, sender)
     monkeypatch.setattr(mod, renderer_attr, lambda *a, **kw: _Renderer())
     if grant:
         safety_override().activate("test")
@@ -184,3 +190,66 @@ def test_telegram_owner_still_rides_the_grant(grant: str) -> None:
     provider = _drive_telegram(sender=7, grant=grant)
     assert provider.approved == ["rq1"]
     assert provider.rejected == []
+
+
+class _SteerableProvider(_Provider):
+    supports_steer = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.steered: list[str] = []
+
+    def has_active_turn(self) -> bool:
+        return True
+
+    async def steer(self, text: str) -> bool:
+        self.steered.append(text)
+        return True
+
+
+class _BusySessions(_Sessions):
+    queued: list[str] = []
+
+    def is_busy(self, key: str) -> bool:
+        return True
+
+    def enqueue(self, key: str, ts: str, text: str, **kw: Any) -> bool:
+        self.queued.append(text)
+        return True
+
+
+def _busy_message(channel: str, sender: str) -> _SteerableProvider:
+    provider = _SteerableProvider()
+    d, inbound, _mod, _attr = _build_shared_channel(channel, provider, sender)
+    d.sessions = _BusySessions(provider)
+    d.sessions.queued = []
+    # The running turn belongs to the room the message arrives in.
+    held = d._turn_rooms if channel == "webex" else d._turn_conversations
+    place = inbound.room_id if channel == "webex" else inbound.conversation_id
+    held.hold("sk", lambda: True, place, provider)
+    asyncio.run(d._handle_busy(inbound, "sk", "do the thing", None))
+    provider.queued = list(d.sessions.queued)  # type: ignore[attr-defined]
+    return provider
+
+
+@pytest.mark.parametrize("channel", ["teams", "webex"])
+def test_a_non_owner_message_is_not_steered_into_a_running_turn(channel: str) -> None:
+    """The running turn may hold the owner's grant, so a peer's text queues instead."""
+    provider = _busy_message(channel, PEER)
+    assert provider.steered == []
+    assert provider.queued == ["do the thing"]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("channel", ["teams", "webex"])
+def test_the_owner_message_is_still_steered(channel: str) -> None:
+    assert _busy_message(channel, OWNER).steered == ["do the thing"]
+
+
+@pytest.mark.parametrize(("sender", "steered"), [(7, ["hello"]), (8, [])])
+def test_telegram_steers_only_the_owners_mid_turn_message(sender: int, steered: list[str]) -> None:
+    d, _cli, sess = _dispatcher({7, 8})
+    d._live_cfg().telegram.owner_user_id = 7
+    sess._busy = True
+    asyncio.run(d.handle_message(_dm("hello", uid=str(sender))))
+    assert sess._gp.steered == steered
+    assert bool(sess.queued) is (not steered)
