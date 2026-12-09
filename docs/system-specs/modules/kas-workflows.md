@@ -276,7 +276,8 @@ The router answers a claimed step request in this order:
    both. Each hook runs once: the Hooks page's hooks fire from their own list, and
    a chat agent's hook whose event, command and matcher the step agent's set
    already holds is left out, so the user's files and a hook both agent files name
-   run once. A chat
+   run once. A turned-on folder's own `.kiro/hooks` files are part of each agent's
+   spec hooks, as on the chat's own turn, and run once too. A chat
    agent whose spec cannot be read refuses the step, as it refuses the chat's own
    calls. A step whose plan names the chat's agent by the id Kiro Agent registered
    it under (`<id>-crewmate` for a reserved id) meets that agent's hooks this way. The step's agent is the one the run's plan names
@@ -375,6 +376,7 @@ overrode) and one `mate_held_rules.held_for` call, all in
 | `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
 | The tool-name check (`chat_utils._validate_tool_name`) | on the gate's path before a person is asked, on every approving rung and on a person's allow | the same function in the input screen (`policy.step_input_denial`), at admission and before the mode sweep's or a person's allow |
 | The PreToolUse hooks | the chat agent's spec hooks, the Hooks page's hooks and the user's `~/.kiro/hooks` files, once | the step agent's spec hooks and, when the step runs another agent, the chat agent's in the same fire; the Hooks page's hooks, the user's files and a hook both agent files name once (step 6) |
+| A turned-on folder's own `.kiro/hooks` files | in the same fire once the folder is turned on; one that cannot be read refuses the call, naming the file | the same files from the chat's checkout, in each agent's spec hooks, once (step 6); one that cannot be read refuses the step, whose reason names the agent spec, not the file |
 
 The gate judges first with the chat's agent and app, exactly as its turn passes
 them, so a step gets the verdict its chat's own call gets. If that allows and a
