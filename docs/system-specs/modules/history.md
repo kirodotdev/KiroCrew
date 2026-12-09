@@ -1679,7 +1679,9 @@ learn-cron-dashboard):
   `agent_kind` (`member` or `template`) restores through its codec row on every
   read the table serves. Outside the table,
   `channel_slots.surface_channel_session` and the cron binders still read a few
-  fields of the line by hand. The open-tab restore marks a tab `channel_origin`
+  fields of the line by hand; the channel surfacing takes the tab's pin, colour and
+  mute through the codec's readers (`tab_marks.seed_tab_marks`).
+  The open-tab restore marks a tab `channel_origin`
   from the line's flag or its own link, and the History resume from a link or the
   flag the fresh re-read holds; neither marks a tab whose own link is a `cron:`
   key (`restore_inputs.is_cron_link`). That is a job's tab, never a channel's,
