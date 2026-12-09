@@ -266,7 +266,7 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # so only a lone completion carries this note.
     announce_notes = no_tools_note
     _downgrade = "" if _flush_only or single_outcome != OUTCOME_OK else info.served_model_downgrade
-    if _downgrade:
+    if isinstance(_downgrade, str) and _downgrade:
         # The requested id comes from the caller: redact before it is broadcast.
         _downgrade, _ = redact_for_display(_downgrade, redact_via_context)
         _downgrade_note = f"Warning: Agent `{info.id}` ran on {_downgrade}."
@@ -435,8 +435,10 @@ def _subagent_wave_digest(
         # the display redaction before they enter text broadcast to the
         # dashboard and channels.
         _downgrade = info.served_model_downgrade
-        if _downgrade:
+        if isinstance(_downgrade, str) and _downgrade:
             _downgrade, _ = redact_for_display(_downgrade, redact_via_context)
+        else:
+            _downgrade = ""
         _res_model = info.resolved_model or ""
         if _res_model:
             _res_model, _ = redact_for_display(_res_model, redact_via_context)
