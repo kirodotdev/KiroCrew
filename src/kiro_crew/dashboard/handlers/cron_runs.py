@@ -40,7 +40,6 @@ from kiro_crew.dashboard.handlers._shared import (
     _owner_denial_response,
     require_owner_dashboard_request,
 )
-from kiro_crew.dashboard.handlers._shared_member_scope import _audit_member_scope_decision
 from kiro_crew.dashboard.handlers.cron_shared import (
     _CRON_BUSY_BODY,
     _CRON_BUSY_STATUS,
@@ -57,6 +56,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 from ._shared import (
     RouteGuard,
+    _audit_member_scope_decision,
     dashboard_owner_surface_guard,
     guard_owner_surface_routes,
     internal_memory_scope,

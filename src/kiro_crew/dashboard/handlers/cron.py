@@ -252,6 +252,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         RouteGuard,
+        _audit_member_scope_decision,
         _blocks_reads_session,
         _get_active_workspace,
         _get_lessons,
