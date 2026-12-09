@@ -6,8 +6,7 @@ into an indexed accessibility tree, then act on an element by index (press,
 type, set a value, scroll, perform a named action) or — for UI that exposes no
 addressable element — on a screen point (click, drag). macOS and Windows both drive the
 full tool set, differing in how input is delivered rather than in what is
-supported (see [The Windows driver](#the-windows-driver)); Linux reports a typed
-refusal.
+supported (see [The Windows driver](#the-windows-driver)); Linux runs the open-source driver by default and Kiro Crew's own X11 driver when the owner chooses it (see [The native Linux driver](#the-native-linux-driver)).
 
 Two things this module is NOT, stated up front because both are load-bearing
 product decisions rather than implementation gaps:
@@ -235,9 +234,9 @@ call, because there is no per-surface ceiling left for it to select.
 
 That is enforced in the SHIM as well as the gateway, and it has to be: neither
 accepted source exists for a GUI-launched kiro-cli on **macOS** or **Windows**, the
-two platforms with a native driver (`select_default_backend` builds `MacOSBackend` and
-`WindowsBackend`; Linux runs the upstream backend unless `driver: native` picks the
-`linux_driver.py` refusal). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
+two platforms with a default native driver (`select_default_backend` builds `MacOSBackend`
+and `WindowsBackend`), nor on **Linux** under `driver: native`, which builds the X11
+`LinuxBackend` in `linux_driver.py` (Linux otherwise runs the upstream backend). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
 already knows which session it is spawning for — the ACP spawn path
 (`acp/client.py`) and the script-cron launcher (`cron_script.py`, which spawns one
 process per job under `cron:<job id>`) — and `KIROCREW_HOST_PID` only from the Linux
@@ -356,8 +355,7 @@ also takes the keyword `budget`, the `SnapshotRequest` the cached snapshot was
 walked at (`None` when the caller has none, and the driver picks its own; see
 [Index lifecycle](#index-lifecycle-and-its-honest-limit)). `UnsupportedBackend` is a concrete shared base whose every method
 returns the same typed refusal, so a new unsupported platform is ~10 lines and
-cannot accidentally implement half a driver (`linux_driver.py`'s `LinuxBackend`, the
-`driver: native` refusal on Linux).
+cannot accidentally implement half a driver (the fallback `select_default_backend` returns for an unknown OS or a driver that failed to import).
 
 **The seam carries data only.** Every argument and every result of a
 `ComputerUseBackend` member is a scalar, a tuple, or a frozen dataclass from
@@ -1442,9 +1440,10 @@ front, or keyboard focus. The rule is the same for every driver.
   model-named `global` click or drag, the window that gesture brought to the front
   with its keyboard focus, and keyboard focus after an element-addressed
   `type_text` or `press_key` that took it. On Windows those always take it, since
-  `SendInput` has no per-process route. On macOS they take it only when the target
-  app is frontmost: `AXFocused` in a background app moves that app's own focus and
-  not the operator's.
+  `SendInput` has no per-process route, and so does the native Linux driver's
+  XTEST route, since X11 sends keys only to the focused window. On macOS they take
+  it only when the target app is frontmost: `AXFocused` in a background app moves
+  that app's own focus and not the operator's.
 
 Nothing gives disclosed state back. Putting the pointer back would close the hover UI
 that `global` exists to reach before the refresh walk can show it. Giving focus back
@@ -1469,7 +1468,10 @@ cannot synthesize (one holding `fn`), or macOS text holding a character that can
 be typed. The Windows refusal for an element that accepted `SetFocus` but does not
 hold the focus afterwards reports `None`: the provider may have handed the focus to a
 child or a dialog of the app, and Windows keyboard focus is the operator's. A refusal
-before the request, or one whose `SetFocus` failed, reports `False`.
+before the request, or one whose `SetFocus` failed, reports `False`. The native Linux
+driver reports `None` for every refusal after it asked the X server for focus and
+before it saw the focus hold, and `True` after; its click on a text field, which asks
+AT-SPI for the focus, reports the same.
 
 A pointer gesture refused before it is sent moved nothing and gets no
 pointer note. One the system accepted only part of gets it when the driver can count
@@ -1488,6 +1490,12 @@ the system-wide tap. `macos_ffi._post_moving` raises it as a `PartialPointerGest
 with `pointer_moved` set and the release's own message. Every other macOS refusal
 comes before the warp (an event it could not build) and moved nothing. Pinned by
 `test_computer_use_macos_release.py::test_a_global_gesture_whose_release_cannot_be_posted_says_the_pointer_moved`.
+The native Linux `global` click and drag set `moved_pointer` on a refusal that comes
+after their first XTEST motion was sent, such as a release the server never showed
+or a lost connection: `x11_input.xtest_click` and `xtest_drag` call their `moved`
+hook right after that motion, and `linux_driver._Moves` reports it on the result. A
+refusal before it, such as a grab another client holds, moved nothing. Pinned by
+`test_computer_use_x11_release_settle.py::test_a_refused_global_gesture_after_its_motion_says_the_pointer_moved`.
 The downloaded driver delivers in the background only and refuses `global`, so it
 never earns either note.
 
@@ -2396,7 +2404,7 @@ values.**
 |---|---|
 | macOS | Supported. ApplicationServices AX + CoreGraphics + ImageIO via ctypes. The upstream driver is not offered on macOS yet: `driver: upstream` there selects an `UnsupportedBackend` (`backend.MACOS_UPSTREAM_REASON`) and setup reports `unsupported`; `auto` and `native` are the native driver. |
 | Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns and move neither the pointer nor focus; the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
-| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `LinuxBackend(UnsupportedBackend)` remains only for `driver: native`. |
+| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `driver: native` selects Kiro Crew's own X11 driver (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)); Wayland and Xwayland refuse it with `unsupported_session`. |
 
 Every unimplemented path **refuses rather than raises**, mirroring how
 `dashboard/handlers/terminal.py` handles the Windows PTY, and names what is
@@ -2479,7 +2487,7 @@ behind the same seam. No upstream code ships in the wheel.
   sandboxed process cannot replace the driver, rewrite its record or edit setup
   progress.
 - **Selection** (`backend.select_default_backend`): the keystone's `driver` key
-  (`auto` / `native` / `upstream`). Linux `auto` is upstream; Windows `auto` and
+  (`auto` / `native` / `upstream`). Linux `auto` is upstream; Linux `native` is the built-in X11 driver; Windows `auto` and
   `native` are the native driver, and only `upstream` (set in the owner-only
   `computer_use.json`) selects the open-source driver there; macOS `auto` and
   `native` are the native driver, and macOS `upstream` is refused with a plain
@@ -2498,8 +2506,10 @@ element, and name-only launch queries (`floors.check_launch_query`, in
 `service.launch_app` before any backend is called). The self-window title
 preference (`floors.representative_window`) is the one rule the drivers apply,
 because only a driver knows whether its input goes to a process or to one window:
-the macOS driver and this one call it for each process they list, and the Windows
-driver lists every window and keeps a denied title per window handle.
+the macOS driver, the native Linux driver and this one call it for each process they
+list (the two built-in ones read the dashboard's name once per listing and pass it as
+`bot_name`), and the Windows driver lists every window and keeps a denied title per
+window handle.
 
 ### The Windows driver
 
@@ -2710,7 +2720,10 @@ incidental. Each was measured on Windows 11:
   and a spec's modifiers must be normalized too, or a table testing
   `"ctrl" in spec.modifiers` silently drops the modifier from `control+c` and sends
   a bare `c`. An implied shift (`$`, `A`) is folded into `modifiers`, so
-  `parse_spec("A") == parse_spec("shift+a")`. What `win` MEANS stays a per-platform
+  `parse_spec("A") == parse_spec("shift+a")`. The folded key of a glyph is its US
+  base key, the keystroke only on a US layout, so a driver that reads the live
+  layout takes the glyph from `keymap.shifted_glyph` (the native Linux driver
+  does). What `win` MEANS stays a per-platform
   decision — it is canonical rather than folded onto `cmd`, since macOS's shared
   `FLAG_COMMAND` is that platform's answer and not a cross-platform fact.
 - **Frames are window-local or absent, never unlabelled.** `_local_frame` returns
@@ -2963,13 +2976,266 @@ the title tier the already-running check never fires (the model opens a second c
 the post-launch poll burns its whole timeout reporting "no window appeared" for a window
 that is on screen.
 
+### The native Linux driver
+
+`linux_driver.LinuxBackend` is Kiro Crew's own Linux driver: X11 for windows, input
+and capture, AT-SPI for controls, in plain Python over `struct` and sockets (no
+ctypes, no libX11, no libdbus; the one library it uses is Pillow, for the JPEG).
+
+- **Selection.** Only `driver: native` in the keystone selects it; `auto` keeps
+  the open-source driver on Linux and `policy.resolve_click_method` is unchanged.
+  A `linux_driver` that will not import degrades to an `UnsupportedBackend` with
+  `DRIVER_IMPORT_REASON`, as on macOS and Windows.
+- **Sessions** (`linux_session`). The checks run cheapest first and the
+  environment checks never connect: `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland`,
+  then `DISPLAY` (missing or malformed, a TCP form, a socket path form), then a
+  running `Xwayland` of this user that names the display, then the connection,
+  the `XWAYLAND` extension, the `Xwayland` scan again, and the owner proof. Wayland,
+  Xwayland, a network display, a path display, an unprovable owner and a missing
+  AT-SPI bus are `unsupported_session`; a missing, malformed or unreachable display,
+  a refused cookie and a timeout are `no_desktop_session`. The `Xwayland` scan
+  reads each process's kernel name first and its command line only when that
+  name is `Xwayland` or unreadable, since a command-line read waits on the
+  process's memory lock. It stops at the connect deadline or after
+  `MAX_PROC_SCAN` entries, and a scan that stopped proves nothing, so the display
+  is `unsupported_session` (`R_PROC_SCAN`). The two codes equal
+  `setup.PROBLEM_UNSUPPORTED_SESSION` and `setup.PROBLEM_NO_DESKTOP_SESSION`, and a
+  pin test holds them equal.
+- **Connections.** One X connection per dispatch, opened by the call and closed
+  before it returns; no X state outlives it. The socket is the abstract
+  `\0/tmp/.X11-unix/X<n>` name, then the path, as libxcb tries them; the cookie is
+  the one libxcb would pick from the session's authority file, and it is never
+  logged or put in an error. Any local user can bind an abstract name the X server
+  has not, so the abstract socket is kept only when `SO_PEERCRED`
+  (`platform_compat.unix_socket_peer_uid`) says its listener runs as this uid or
+  root; any other listener, or one whose uid cannot be read, is closed before a
+  byte is sent, so the cookie never reaches it, and the path is tried; when nothing
+  listens there either, the refusal says the abstract socket belongs to another user
+  (`x11_wire.X11ForeignSocket`, `linux_session.R_FOREIGN_SOCKET`). The path is
+  not checked: the root-owned sticky `/tmp/.X11-unix` keeps a running display's
+  socket from being replaced, and a server another account runs stays reachable
+  there. `dbus_client.connect` reads the same uid and refuses a bus socket of
+  another user before its SASL line, failing that address rather than trying its
+  next entry. Each request is bounded by 2 s inside a 30 s dispatch deadline, and a
+  timed-out or dropped connection is closed with nothing re-sent. The AT-SPI
+  connection is one shared client behind one lock (a call waits at most 25 s for
+  it, then refuses, and a driver close that cannot wait leaves the call holding it
+  to close it as it ends); `org.a11y.Status.IsEnabled` is only read, and a dropped
+  bus fails the call and is reopened by the next one. Under it, no auto-start, no
+  `Properties.GetAll`, no re-send and a reply bounded before it is built are
+  [The D-Bus client](#the-d-bus-client)'s guarantees.
+- **Owner proof** (`x11_windows`). X-Resource 1.2 must report this process's own
+  pid for its own connection before any other pid is trusted. A window is listed
+  only when X-Resource names exactly one pid for its client, never for resource
+  base 0, the pid exists in `/proc`, `WM_CLIENT_MACHINE` (when set) is this host,
+  and `_NET_WM_PID` (when set) equals that pid or its innermost `NSpid`. A window
+  that fails any of these is left out, never guessed.
+- **Tree and index.** `snapshot` finds the AT-SPI frame of the X window: the
+  frames of the window's pid, then a unique title, then the frame whose rectangle
+  and the window's overlap by at least half of their union
+  (`atspi_tree.MIN_FRAME_MATCH`), measured against both the X window and its drawn
+  bounds. A GTK 4 frame carries no screen position, so it is matched on size.
+  Two frames that match equally refuse with `ERR_FRAME_AMBIGUOUS`; neither the
+  active one nor the first is guessed, so a dialog never gets its main window's
+  tree. It then walks the frame (`atspi_tree.AtspiClient.walk`) and shapes it with
+  `snapshot_linux.build_snapshot`: wrappers with nothing of their own are dropped,
+  indices are dense, frames are window-local. The walk's refs are kept per thread
+  (`WalkRefs`, at most 32 windows, 30 s); every action re-reads its element live
+  and refuses when the role number or the name changed, or the element is gone.
+  Each node keeps only what the app cannot inflate: a `GetState` reply longer than
+  the two words of an `AtspiStateSet` (`atspi_tree.STATE_WORDS`) is unreadable, as
+  a failed read is, and of the interface names only those the driver tests for
+  (`atspi_tree.KNOWN_INTERFACES`) are kept.
+- **GTK 4 geometry.** GTK 4 answers a screen-relative `GetExtents` with (0, 0)
+  from 4.10 and with its window coordinates before, so a GTK 4 walk
+  (`atspi_tree.extents_are_window_relative`) reads `COORD_WINDOW`. Those measure
+  from the window widget's origin, and the frame's own extents `(fx, fy)` are the
+  X window's corner there, negated: the frame sits at the shadow's `(left, top)`
+  from `_GTK_FRAME_EXTENTS` (`x11_windows.gtk_frame_extents`, zero when absent)
+  and a descendant at `x - 2*fx + left`. The frame's size must be the X window's
+  less the shadow, within 2 px (`snapshot_linux.FRAME_SIZE_SLACK_PX`), or every
+  frame of that snapshot is withheld rather than guessed.
+- **Launching.** `launch_app` resolves only through the root-owned `.desktop`
+  catalog and passes the launched app the desktop allowlist of
+  `driver_runtime.env.desktop_env` (display, session bus, locale, accessibility
+  switches and `GSK_RENDERER`, without which a GTK 4 app on a server with no
+  OpenGL aborts before it maps), with `PATH` set to the system path. The launched
+  window is matched on its executable name AND a program file only root can have
+  written (`linux_driver.exe_is_trusted`, through `/proc/<pid>/exe`). The name is
+  the one the entry calls the program by or, for an entry that starts its program
+  directly, the vetted file's own name (`linux_apps.executed_name`): an
+  alternatives link such as gvim runs as vim.gtk3, and `/proc` reports that. A copy of
+  another program saved under the launch name is neither taken for the launched
+  app nor reported as "already running". After the window appears, the launch
+  waits up to 5 s (`LAUNCH_TREE_WAIT_SECS`) for its accessibility frame, because
+  a GTK 4 app maps its window before it publishes its tree; the result is the
+  same either way.
+- **The secure rule** (`atspi_tree.secure_verdict`). Role `PASSWORD_TEXT` is
+  `password text`. `unproven text` is an unreadable role, or a text-bearing node
+  (a text-input role, an editable combo box or spin button, or an editable role
+  the table does not know) that nothing proves is not a password field. GTK 3 or
+  older, Chromium and Gecko prove it, because their password widgets report
+  `PASSWORD_TEXT`, and so does a copy or cut action on the node. A secure node
+  shows only its kind, is never written, and withholds the window's screenshot.
+  A click on a secure node, with either button, is refused before anything is
+  sent, so it is never focused and its context menu (which offers Paste) never
+  opens.
+- **The addressed window.** A call acts on the X window its `AppRef` names, with
+  the same xid and the same pid. When that window is gone the call refuses; it
+  never moves to another window of the app.
+- **Input.** An element click presses through the AT-SPI action ladder (a right
+  click opens the context menu or refuses, a middle click refuses). A text field
+  takes keyboard focus instead, which can also raise its window, and the result
+  says so. A point click or drag is a posted `SendEvent` to the app's own window,
+  or to a menu or popup its client put over it (an override-redirect window),
+  inside its bounds, and the result says the pointer did not move and the click is
+  unconfirmed. A point outside the X coordinate range (signed 16 bits), or not a
+  finite number, refuses (`_ERR_POINT_RANGE`). A drag has no accessibility action,
+  so `click_method: "accessibility"` refuses it by name. Only `global`
+  (`moves_pointer`) moves the real pointer through XTEST, and only onto a point
+  the X server's own hit test (`TranslateCoordinates`, which honours input shapes
+  and InputOnly windows) gives to the window, its own child or such a popup,
+  inside its drawn bounds and on the root window: the server clamps a motion past
+  the screen's edge, so a point there would be pressed on whatever sits at the
+  edge, and `x11_windows.owns_point` refuses it. After the aiming motion the
+  pointer must read back at that exact point on the same X screen (`QueryPointer`,
+  which also catches a point in a gap between monitors the server keeps the
+  pointer out of), else no button goes down (`x11_input.ERR_POINTER_NOT_THERE`).
+  Then the motion is sent again with the first press right behind it, with no read
+  between them, so a move during that read back is undone before the press. Another
+  program that moves the pointer between the motion and the press can still move
+  where the press lands, and the result cannot see it. Another normal window of the same client is listed and
+  judged by the policy on its own, so `global` refuses a point on it and a posted
+  event goes to the named window instead (`x11_windows._own_popup`); with no
+  reparenting window manager it is a child of the root just as a popup is. In the
+  drawn bounds, `_GTK_FRAME_EXTENTS` takes the shadow band GTK draws round a
+  window off its X window (`x11_windows.drawn_bounds`). Typing inserts through `EditableText`
+  with a read-back (a partial insert is reported, never retyped, and never falls
+  back to XTEST). As a key press would, it replaces a selection: `DeleteText` removes
+  the first selection and the text goes in at its start, else at the caret
+  (`atspi_actions.insert_text`); a selection that cannot be read types nothing. Once
+  the selection is removed the field has changed, so every outcome short of the
+  whole text (refused, unanswered, a dropped bus, uncounted, none, short or
+  miscounted) says how many selected characters were removed and tells the model
+  to read the field with `computer_get_state` before retrying
+  (`ERR_SELECTION_REMOVED`, `short_insert_refusal`). It is a plain refusal, with no
+  refreshed tree, and the removed text is not put back. With nothing selected, only
+  an insert that shows no change says the field did not change (`ERR_NOT_TYPED`);
+  a short or miscounted one is `ERR_PARTIAL` or `ERR_COUNT_MISMATCH`. A control without it, and every key press, takes X and AT-SPI
+  focus first and refuses Caps Lock (typing only), a held modifier, a hidden or
+  unmapped window, or a window holding a viewable window another client embedded
+  in it (`x11_windows.has_foreign_child`; the server sends a key to the window
+  under the pointer when it is inside the focus window), all before focus is
+  asked. Once the focus holds, right before the keys, the held-modifier check,
+  the grab probe below, the X focus read-back (`x11_input.require_focus`) and the
+  embedded-window check run again, because the app answers `GrabFocus` as late as
+  the call's deadline and the element's AT-SPI focus can take up to
+  `atspi_actions.FOCUS_SETTLE_SECS` more to show. Every AT-SPI focus grab, a click
+  on a text field's included, keeps the element's selection
+  (`atspi_actions.grab_focus`): a GTK entry selects all its text on each `GrabFocus`
+  while `gtk-entry-select-on-focus` is on, its default, even when its window does not
+  take focus, so where the element has Text its caret and selection are read before
+  the grab and again when the wait for FOCUSED ends, whether or not it showed. A
+  selection the grab made or changed, or whose caret end it moved, is put back with
+  one `SetSelection` (caret end last) or `SetCaretOffset` and read again, and marks
+  that still differ or cannot be read refuse before any key or text
+  (`ERR_FOCUS_SELECTED_TEXT`, `ERR_FOCUS_MARKS_UNREAD`), with the focus note. A
+  caret that moved with nothing selected is left where it is: it replaces no text,
+  and it is what a terminal's cursor does as output arrives, which VTE will not let
+  `SetCaretOffset` move. An element that vanished or turned secure is not written.
+  XTEST input goes to whichever client holds a grab, whatever the focus says, so the
+  keys, a `global` click and a `global` drag first take and at once release a grab
+  on the root (`x11_input.require_keyboard_free`, `require_pointer_free`). A grab
+  another client holds, which is a password prompt, a screen locker or an open menu,
+  refuses with nothing sent. After the last release the core state must show
+  every button and modifier the call pressed as up again, or the call reports
+  which may still be held (`x11_input.ERR_NOT_RELEASED`). A window manager that
+  focuses on click grabs the button synchronously and freezes the pointer until
+  it replays the press, so the release behind it lands a moment later (on
+  Openbox the next read, about 20 ms): the state is read again on the driver's
+  clock for up to `x11_input.RELEASE_SETTLE_SECS` before anything is reported.
+  The driver reports the focus take and never words it (`DriverResult.took_focus`,
+  see [Pointer and focus after an action](#pointer-and-focus-after-an-action-every-driver)):
+  once focus has been asked for, every later refusal or error of that call reports
+  `None`, including the refusal for a focus the window did not keep
+  (`x11_input.ERR_WINDOW_FOCUS`), and once the focus is seen to hold it reports
+  `True`, on a success too (`linux_driver._Moves`). A click on a text field
+  reports it the same way, and its result says only that the field's window may
+  have come to the front. A `global` click or drag reports `moved_pointer` on a
+  refusal once its first XTEST motion is out, and no result words a pointer move
+  itself. Each verb runs in the shared `backend.run_guarded`;
+  `linux_driver._named` first raises an X11 or D-Bus failure as the refusal
+  `failure_text` words, which never repeats the exception's message and is not
+  logged, since a D-Bus error can carry an app's reply. Any other exception reaches
+  the shared guard as it was, which logs it with its traceback and tells the model
+  only the verb and the exception's type. `set_value`, `scroll` and
+  `perform_action` run over AT-SPI. A `scroll` whose `pages` is outside 0.1 to 20,
+  or not a finite number, refuses before anything is read (`_ERR_SCROLL_PAGES`):
+  a NaN passes the schema's range check, and on a scroll bar it works out to the
+  bar's start whichever way the scroll goes. A refused background route never
+  falls back to one that moves the pointer or focus.
+- **Keys** (`x11_input.send_chord`, `type_chars`). Every key and typed character
+  is looked up in the server's own keyboard map, levels 1 and 2 of the active
+  group, and the map is never changed. A named key is the keysym of its name
+  (`x11_input.KEYSYMS`), so `slash` on a German layout is Shift+7. A shifted glyph
+  (one of `keymap.SHIFTED_CHARS`, or an uppercase letter) is pressed as the live
+  layout types it: `parse_spec` folds `@` into Shift and the US `2`, which types
+  `"` on a UK layout, and `I` into Shift and `i`, which types a dotted capital on
+  a Turkish one, so `press_key` passes the glyph its key token names
+  (`keymap.shifted_glyph`), the lookup reads the glyph's own keysym, and Shift is
+  held only when the map puts the glyph on level 2 (`@` is Shift and the
+  apostrophe key on a UK layout, `#` its own key). A glyph neither level holds,
+  such as the AltGr `@` of a German layout, refuses with nothing sent
+  (`x11_input.ERR_UNMAPPED_GLYPH`), never as Shift and the US key. A written
+  `shift+2` names the `2` key and stays Shift+2 on every layout, as `shift+i`
+  stays Shift and the `i` key.
+- **Capture** (`x11_capture`). In order: a hidden or unmapped window is
+  `minimized`, a window any other toplevel overlaps is `obscured` (GetImage would
+  return that window's pixels). That includes the app's own dialogs and menus: a
+  dialog can show what the main window must not, so the screenshot waits until
+  it closes. A window holding a viewable window another client embedded in it
+  is `obscured` too, because GetImage returns that client's pixels; the walk
+  stops at 512 windows (`x11_windows.MAX_SUBTREE_WINDOWS`) and then counts as
+  holding one. The listing is as old as the walk that ran after it, so every
+  check reads the window's geometry at capture time (`x11_windows.client_bounds`):
+  a window gone since, or of another size than the tree was read at, is
+  `capture_failed`. Both checks run again once the pixels are back, so a window
+  that mapped in between drops them, and a window that moved while GetImage ran
+  is `capture_failed`; one that mapped and went away again while GetImage ran is
+  a residual. An oversized or off-screen one is `capture_failed`, a single-colour
+  frame is `blank_frame`; otherwise the pixels are encoded with Pillow.
+- **Residuals.** GTK 4 and Qt text fields fail closed as `unproven text`. Posted
+  clicks are unconfirmed, and GTK 3, GTK 4 and Qt 5 and 6, which read XI2 events,
+  may ignore them. Keypad keys depend on Num Lock. GTK 4 floors each ancestor's
+  bounds, so a nested control's frame can sit a few pixels off, and the shadow
+  term of the GTK 4 geometry is derived from GTK's source, not measured: no proof
+  host ran a compositor, and `test_computer_use_gtk4_extents.py` checks that
+  arithmetic against the same derivation, so it proves consistency, not GTK. A
+  scaled desktop (`GDK_SCALE`, `QT_SCALE_FACTOR` above 1) is not handled:
+  AT-SPI reports logical pixels where X reports device pixels, so frames are off
+  by the scale and a GTK 4 snapshot withholds them; no proof host ran one. Two
+  GTK 4 frames of one size are told apart by title only, and otherwise refuse as
+  ambiguous. A Flatpak app reaches the accessibility bus through
+  `xdg-dbus-proxy`, so its bus pid is the proxy's and its tree is never paired
+  with its window (`_ERR_FLATPAK_NO_FRAME`); its coordinate clicks still work.
+  The launch catalog reads only system Flatpak installs, and `flatpak run`
+  prefers a user install of the same id, whose program is the user's own file,
+  so that launch is not confirmed. With `fs.protected_hardlinks=0`, which is not
+  the kernel default, a user can hard-link a root-owned program under a launch
+  name and `exe_is_trusted` accepts it. The grab probe sends the focused window a `FocusOut` and `FocusIn` of mode
+  `NotifyGrab`, and a grab taken between the second probe and the input still
+  gets the input. An app's own open menu holds the grab, so keys refuse while it is open
+  (pick the item by `element_index`), and its screenshot is withheld.
+  WebKitGTK publishes its tree only to a client that registered for events.
+  Chromium and Electron publish nothing until desktop accessibility is on. An
+  app's tree is not read while another call holds the AT-SPI lock.
+
 ### The D-Bus client
 
 `dbus_wire` is a D-Bus codec and `dbus_client` a blocking client over a unix-domain
 socket, both plain Python over `struct` and sockets (no ctypes, no libdbus). They
-are the bus layer the native Linux driver's AT-SPI reads are built on, and nothing
-calls them until that driver lands: `driver: native` on Linux is still
-`LinuxBackend`'s typed refusal. What they guarantee to that caller:
+are the bus layer the [native Linux driver](#the-native-linux-driver)'s AT-SPI
+reads are built on. What they guarantee to that caller:
 
 - **Nothing starts or is reached that the operator did not set up.** An address
   yields only its `unix:path=` and `unix:abstract=` entries; `autolaunch`, `tcp`
@@ -3065,7 +3331,12 @@ never "The driver is not answering") and, on Windows, a **Use the built-in
 driver** button; macOS `driver: upstream`
 (`unsupported_platform`) shows the same button. The `use_builtin_driver` action
 sets the keystone's `driver` back to `auto` (the built-in driver there) and
-uninstalls nothing; on Linux, where no built-in driver exists, it does nothing.
+uninstalls nothing; on Linux, where `auto` is the open-source driver, it does nothing.
+Native Linux walks `ready` alone, like the other built-in drivers (its `verify`
+step is `not_applicable`, see below), and its session comes from
+`linux_session.setup_session_info`: Wayland and Xwayland read `unsupported`
+(`unsupported_session`), a missing `DISPLAY` reads `temporarily_unavailable`
+(`no_desktop_session`).
 
 The setup document carries no grant readings at all: the native macOS driver's
 walk is `ready` alone (see below), and nothing in the setup read calls
@@ -3577,7 +3848,7 @@ computer use.
 | File | Purpose |
 |---|---|
 | `computer_use/types.py` | Every constant + frozen dataclass; dependency-free and platform-free |
-| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
+| `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, drift message |
@@ -3597,7 +3868,15 @@ computer use.
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode, with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
-| `computer_use/linux_driver.py` | Typed refusal for `driver: native` on Linux |
+| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native` |
+| `computer_use/linux_session.py` | Which Linux sessions the native driver works on, the typed refusal for each other one, and the setup session info |
+| `computer_use/x11_wire.py` | The X11 protocol client: DISPLAY parsing, the cookie, the local socket, the handshake and the bounded requests the driver sends |
+| `computer_use/x11_windows.py` | The X11 window list with the X-Resource owner proof, stacking, point ownership and the obscured check |
+| `computer_use/x11_capture.py` | Window screenshots over GetImage, the omitted reasons, and the Pillow JPEG encode |
+| `computer_use/x11_input.py` | XTEST pointer and keyboard input, posted pointer events, the keymap, held-modifier checks and verified focus |
+| `computer_use/atspi_tree.py` | The AT-SPI client: finding the bus and the frame, the bounded walk, live node reads and the secure rule |
+| `computer_use/atspi_actions.py` | Element actions over AT-SPI: the live re-check, action ladders, focus, text insertion, values and scrolling |
+| `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and one X window into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
 | `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend, and the self-window rule the drivers apply per process |
