@@ -26,6 +26,7 @@ both are bound. New deny-gate logic and new security audit events belong here.
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
 import uuid
 from contextvars import ContextVar
@@ -689,7 +690,46 @@ def _self_protection_floor_hit(
     return None
 
 
+#: The refusal key for a command holding a character the floors cannot encode to read.
+_UNCHECKABLE_REFUSAL = "a character the safety check cannot read"
+_UNCHECKABLE_NOTE = (
+    "The command text holds a lone surrogate (half of a UTF-16 pair, or a byte that was"
+    " not valid UTF-8), which the check cannot encode to read, so the call is refused."
+    " Build that character inside the program instead, for example with chr(0xD800)."
+)
+
+
+def _refusing_uncheckable_characters(judge):  # type: ignore[no-untyped-def]
+    """Turn a floor's UTF-8 encode failure on a surrogate into a deliberate refusal.
+
+    A floor that hands the command to Python's tokenizer or parser raises
+    ``UnicodeEncodeError`` on a surrogate. The verdict stays the refusal it always
+    was; it now names its cause, says how to write the command instead, and writes
+    the deny audit. Never waived: the command could not be read at all.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        try:
+            return judge(tool_name, *args, **kwargs)
+        except UnicodeEncodeError as error:
+            if error.reason != "surrogates not allowed":
+                raise
+            _emit_deny_event(tool_name, _UNCHECKABLE_REFUSAL, tool_name)
+            return _submodule("denied_rules")._deny_reason(
+                _UNCHECKABLE_REFUSAL,
+                kwargs.get("reason_notes"),
+                note_override=_UNCHECKABLE_NOTE,
+                diagnostic=_submodule("diagnostics").refusal_diagnostic(
+                    "uncheckable-character", "deny-gate", tool_name
+                ),
+            )
+
+    return run
+
+
 @sharing_views
+@_refusing_uncheckable_characters
 def is_denied(
     tool_name: str,
     extra_patterns: list[str] | None = None,

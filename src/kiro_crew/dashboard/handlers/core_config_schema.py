@@ -735,6 +735,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "browser.live.quality": {"type": "enum", "values": list(LIVE_QUALITIES)},
     "browser.live.max_fps": {"type": "enum", "values": list(LIVE_MAX_FPS_CHOICES)},
     "browser.live.mask_passwords": {"type": "bool"},
+    # On (the default), Kiro's Chromium grants every page the `local-network`
+    # permission at its next start; loopback is never granted. Its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": {"type": "bool"},
     # Sign-in for Kiro's Chromium (the edition's browser-credential provider). The
     # switch decides whether the provider's cookies go into Kiro's own Chromium;
     # the domains narrow which of the provider's domains may be used. Only the
@@ -784,10 +788,6 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "session_environments.boxd_profiles": {
         "type": "normalized",
         "normalize": _session_environments.validate_boxd_profiles,
-    },
-    "session_environments.kiro_cloud_profiles": {
-        "type": "normalized",
-        "normalize": _session_environments.validate_kiro_cloud_profiles,
     },
     "session_environments.default_profile": {
         "type": "normalized",

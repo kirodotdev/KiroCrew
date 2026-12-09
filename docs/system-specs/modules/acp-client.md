@@ -43,6 +43,7 @@ error chains and tracebacks still name the path callers import it from.
 | `acp/runtime_process_tree.py` | descendant enumeration, child identity capture, the escaped-child sweep and RSS-tree measurement |
 | `acp/runtime_start.py` | cold-start admission, `SessionStartGate` / `StartPermit`, `StartCollector` and the session-start timeouts |
 | `acp/launch.py` | the launch tail both drivers hand their plan to (`launch`): pod bundle swap, scratch window, sandbox wrap with the host's credential mask, cgroup scope, the child's environment and the suspended spawn; plus what several per-process hosts share before it -- the Node-adapter and self-served binary ladders, the resolution-cache generation fence, the enforced-host preflight and the read-back child plumbing |
+| `acp/launch_child_stop.py` | a shared scratch directory refused around a spawn: dropping it before the spawn (`_drop_a_refused_shared_scratch`), stopping a child that mounted it during the spawn (`_stop_child`, `_stop_a_child_that_mounted_a_refused_tree`) and moving a respawn's work directory out of it (`_leave_a_refused_scratch_cwd`); `launch.py` is a mirror facade over it (`_facade_mirror`), so a patch of these names on `kiro_crew.acp.launch` reaches this module |
 | `acp/harness/{antigravity,claude,opencode,mimocode,goose,pi,deepseek,copilot,strands}.py` | one `ProcessAdapter` per host the client starts one process per session for (`process_adapter_for`): its binary resolution and caches, argv and labels, credential mask, gate sealing and routing read-back, and its additions to the child's environment. The client keeps the instance for the life of the process (`_process_adapter`, dropped by `_reset_state`), reads what its read-back found through `_harness_read_back` (a `HarnessReadBack`, empty when no adapter is kept), and asks it for the host's own `session/new` / `session/load` entries through `session_mcp_servers` (`_adapter_session_mcp_servers`) |
 | `acp/harness/kas_spec_projection.py` | the spec a KAS session is handed (`resolve_projected_spec`, `mate_worker_projection`), the skill scope that spec gives it (`_skill_scope`) and the broker stubs it withdraws (`withdrawn_worker_stubs`, `muted_stubs`); `acp/harness/kas.py` binds each by import, and callers import them from there |
 
@@ -261,7 +262,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_frame_accounting.py` | what the reader drops or truncates, counted instead of logged per frame: the backend subagent roster and its overflow episodes, whether a roster child's frames reach a session (`routes_roster_children_to`) and how many frames naming a session reached none (`unrouted_child_frames`), and the unroutable-frame drop summaries |
 | `acp/runtime_reader_loop.py` | the single stdout reader: routing every frame by id and sessionId, the host's notification aliases, oversize-frame recovery, and the error an awaited request fails with |
 | `acp/frame_payload_sharing.py` | `RepeatedPayloads`: before a frame is queued for a session, the tool, prompt and resource lists of a `_kiro/mcp/status` entry and the `configOptions` of a `config_option_update` are pointed at an equal list the runtime already holds |
-| `acp/runtime_remote_workspace.py` | a remote session's workspace: built-in file and shell tools giving way to its server, the cloud sandbox (`set_cloud_sandbox`) and the cloud resume hold (`hold_cloud_resume`) |
+| `acp/runtime_remote_workspace.py` | a remote session's workspace: built-in file and shell tools giving way to its server |
 | `acp/runtime_class.py` | the class statement: the constructor, the properties, the class constants, the field declarations, the binding block and the `_MEMBER_OWNERS` set it passes to `own_methods`; `acp/runtime.py` re-exports the class, which keeps that module as its `__module__` |
 
 `acp/_dispatch.py`, the dispatch parser both transports share, is a mirror facade over
@@ -310,42 +311,18 @@ reader, interactive rule, tool-call field or cleanup gate to the owner whose row
 | `acp/liveness_tool_state.py` | the in-flight tool call: `ToolCallState`, the `InFlightToolTracker` hand-off rule and `wait_tool_verdict` |
 | `acp/liveness_cleanup.py` | tool-stall signal authority: `_ShellCleanupMixin` (the oracle's base), the exclusive-tenancy probe, the harness lineage proof `_CleanupLineage` and `stalled_shell_tree`; it reads process identities as `platform_compat.get_process_start_id`, so a test patches that one seam |
 
-## Kiro Cloud Sessions reconnect lifecycle
+## Detach-only teardown
 
-The cloud harness alone opts into detach-only teardown (`TeardownPolicy.local_only`).
-`terminate_session` still unregisters in `finally`; a handle's end deletes only when
-it is non-persistent (`delete_cloud_session=True`). A session no caller holds a
-handle for is deleted, too, because nothing records its id: a `session/new` whose
-local setup refuses before `_finish_create_session` returns, a late `session/new`
-answer no one adopts, and the entitlement probe's own session
-(`AcpRuntime._unclaimed_new_sessions`). A failed local setup after loading a
-cloud session never deletes the session it reopened. A start whose new sandbox
-cannot be recorded on the chat's choice row deletes that sandbox before the start
-fails: it holds no conversation yet and nothing else points at it. A fallback that
-replaces a session it could not reopen deletes nothing (it may still hold the
-user's work), and the choice row then names the new session. A session Kiro Crew
-no longer points at, and an ordinary chat's session after the chat is deleted, are
-listed and deleted where Kiro's docs place them: Kiro Web (app.kiro.dev) and the
-IDE's cloud-session menu (**Delete Session**). Local and ordinary KAS teardown
-keep their wire verbs and delivery unchanged.
-
-`load_session` is the unchanged request/setup body on every host. The provider's
-cloud start path, and only it, takes a resume hold around its reopen
-(`AcpRuntime.hold_cloud_resume`, which refuses on a runtime `set_cloud_sandbox` did not
-configure) and settles it with the handle once the reopen finished. The reader asks
+`TeardownPolicy.local_only` is a harness seam no served host sets: a host that
+did would have `terminate_session` unregister without sending its delete verb,
+except for a session no caller holds a handle for (a `session/new` whose local
+setup refuses before `_finish_create_session` returns, a late `session/new`
+answer no one adopts, the entitlement probe's own session:
+`AcpRuntime._unclaimed_new_sessions`). The reader asks
 `holds_replayed_permission`, and an unroutable permission's answer comes from
-`unroutable_permission`; every served host answers both as if they did not exist, so
-the runtime tests no harness identity (harness-parity H13). The cloud
-harness's hold owns the exact resumed id's registration future until ALL setup
-completes. The reader retains replayed permission requests through bounded
-answer tasks while that future is pending, leaving history frames on the drop path.
-The cloud hold resolves to the real handle only after init draining; its first-turn
-stale drain preserves those specific request ids for the normal permission parser,
-and keeps preserving them until the drain ends, so a stranded request queued behind
-a replay (whose reject hands the replay back to the queue) cannot turn the replay
-into a stranded reject.
-An unsuccessful or 60-second-expired registration uses the existing audited reject
-answer. No other session id or harness receives this exception.
+`unroutable_permission`; every served host answers both as if they did not
+exist, so the runtime tests no harness identity (harness-parity H13). Kiro Cloud
+Sessions, the one host that used them, was removed (providers.md).
 
 ## Native skill startup views
 
@@ -3124,8 +3101,8 @@ session, in the chat's MCP panel and for every other reader.
   lists as not settled. It is claimed only once the HOST has
   reported something (a status snapshot, or any server's start), never from
   what Kiro Crew records itself (a server it pruned, a mount-check finding): a
-  host that never reports its servers, such as a cloud sandbox or a harness
-  with no status frames, would otherwise have every server read as starting
+  host that never reports its servers, such as a harness with no status
+  frames, would otherwise have every server read as starting
   for ever. A status frame is the host's whole list,
   so what the host calls disabled or pending is replaced by each snapshot, never
   added to. The sources are each bounded, so they are joined whole and a name
@@ -4327,7 +4304,21 @@ dashboard app and its middlewares. Both gateway entrypoints, `start_dashboard` a
 the headless `start_api_server`, bind it after their own port through
 `dashboard/registry_loopback_boot.py` (`start_if_declared`), which imports
 the site only where the mode is declared, and stop it with the app
-(`register_shutdown`).
+(`register_shutdown`). The site binds through the dashboard facade's `server._bind_once`
+(`SO_REUSEADDR` on POSIX, `SO_EXCLUSIVEADDRUSE` on Windows). A failed bind is
+logged at error with the holder's pid (`_holders`) and recorded as
+`kas_registry_loopback.listener_refusal()`, which `kas_withheld_notice._own_registry_part`
+names in the start notice; `marks_pointers` stays false. On Windows a bind
+refused with no live holder (closed connections still pinning the exclusive
+port) is retried by `_rebind` every `_REBIND_EVERY_SECS` within the dashboard's
+`_TIME_WAIT_BUDGET_SECS`. `_attest` caches one
+peer lookup per transport (`_ATTESTED`, re-checked against `recorded_engines()`
+on every request), runs at most `_ATTEST_CONCURRENCY` lookups at once (a
+connection past the cap waits for a slot) and gives the slot wait and the lookup
+`_ATTEST_TIMEOUT_SECS` each; a slot is freed when the lookup's executor work
+ends, not when the request gives up on it. `register` reads the start id itself when none is
+given and records nothing without one; `_is_process` answers False when either
+start id is unknown.
 
 Those elements have to be at the session level to be marked and recorded, and under
 registry mode they would not be: the agent spec's Crew servers then carry the registry
@@ -6942,7 +6933,13 @@ in a packaged build (`acp/kas_build_default.kas_bundle_preferred_by_build`: a
 sign-in is usable, or the engine already ran on the host, and the route is open
 to the switch (no `KIROCREW_KIRO_BIN`, no stored Kiro CLI pick, no first-switch
 or sharing-preview failure cooling down), reason `build_default`
-(`kas_route.build_default_selects_bundle`). kiro-cli's sign-in is never copied:
+(`kas_route.build_default_selects_bundle`). On a host the engine already ran on
+with no usable Kiro Crew sign-in, the route names the reason rules 3 and 4 give
+instead when they also choose the bundle (`no_kiro_cli`, `kiro_cli_signed_out`;
+`kas_route.build_default_reason`), the one that host's first spawn named, so a
+sign-in reply, `kirocrew doctor` and `kirocrew kas status` keep one reason after
+the engine first runs; the harness's `spawn_route_reason` stays `build_default`,
+which picks the fallback on a failed start. kiro-cli's sign-in is never copied:
 a host signed in only to kiro-cli keeps the relay, and Settings offers the
 owner that sign-in (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
 `sign_in_moves_to_engine`, read by the Kiro account tab and the KAS row; the
@@ -7068,6 +7065,9 @@ records the truth again. `kirocrew doctor`'s engine row reads the floor's own
 verdicts for a stored Kiro CLI pick; otherwise it reads the verdict for the binary
 its help row read, starting the engine only when none is recorded. Either way it
 prints the refusal as the engine gap.
+For a stored Kiro CLI pick, the rows that matter only to KAS sessions (spec
+permissions, tool names) print only where the floor moves the pick onto KAS: both
+verdicts pass and KAS is selectable here.
 The decision is per spawn, so a later kiro-cli install or sign-in moves the next
 process back. It is never silent: `kas_route.note_spawn_route` logs each change
 of route (WARNING when automatic) and keeps the last spawn's route in a process

@@ -640,6 +640,29 @@ async def test_a_failed_injection_notice_lands_on_the_loaded_tab_and_queues_its_
 
 
 @pytest.mark.asyncio
+async def test_a_failed_digest_notice_owes_its_held_members_to_the_drain(done: _Done) -> None:
+    from kiro_crew.subagent import SubagentDelivery
+
+    tab = MagicMock(name="tab", window_pending=False, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=tab)
+    held = [SubagentDelivery("h1", 1.0, 0.0), SubagentDelivery("h2", 2.0, 0.0)]
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed",
+        make_info(),
+        {"error": "boom", "failure_msg": "report", "held_deliveries": held},
+    )
+
+    (content, deliveries), _kw = tab.note_pending_subagent_delivery.call_args
+    assert content == "report" and [d.agent_id for d in deliveries] == ["a1", "h1", "h2"]
+    assert "held in the same wave digest: `h1`, `h2`" in tab.append.call_args.args[1]
+    # Delivery records are the ledger's, not the UI frame's.
+    assert done.frames("subagent_injection_failed") == [
+        {"id": "a1", "slot": "evt:dashboard:main", "error": "boom", "failure_msg": "report"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_injection_card_cuts_its_task_between_words(done: _Done) -> None:
     # At 100 characters a plain cut leaves ``.../pull/4316``: another, real link.
     pr = "https://github.com/kirodotdev/KiroCrew/pull/43162"

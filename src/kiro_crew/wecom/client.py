@@ -827,7 +827,10 @@ class WeComClient:
                 reason = "server closed connection immediately (check bot ID / secret)"
 
             attempt += 1
-            delay = min(1.0 * (2 ** (attempt - 1)), 30.0)
+            # The exponent is capped before the power is taken: past 1,024 failures
+            # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+            # would end this loop.
+            delay = min(1.0 * (2 ** min(attempt - 1, 16)), 30.0)
             # Keep the settings badge truthful: surface the failure reason
             # (deduped — only the transition and the first reason report).
             self._notify_status(False, f"{reason}"[:120])

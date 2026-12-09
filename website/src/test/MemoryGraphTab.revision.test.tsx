@@ -128,6 +128,7 @@ vi.mock('../pages/overview/memoryGraph/liveMarks', async importOriginal => {
 })
 
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { captureMockDefaults } from './mockDefaults'
 import { __resetPictureStoreForTests } from '../pages/overview/memoryGraph/pictureStore'
 
@@ -1203,6 +1204,66 @@ describe('a forget drops every graph answer started before it and asks again (on
     await waitFor(() => expect(viewReads()).toBeGreaterThan(before), LAZY_INIT)
     await waitFor(() => expect(screen.queryByTestId('memory-graph-read-error')).toBeNull(), LAZY_INIT)
   })
+  it('closes a failed detail read, and the next failure shows it again', async () => {
+    let fail = true
+    store(() => fail ? Promise.reject(new Error('titles refused')) : Promise.resolve({ status: 'ready', layout: 'L1', nodes: NODES, cursor: null }))
+    renderTab()
+    await drawn()
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    // Retry stays in the notice until it is closed.
+    expect(within(notice).getByRole('button', { name: /Retry/ })).toBeTruthy()
+    fireEvent.click(within(notice).getByRole('button', { name: /Dismiss/ }))
+    expect(screen.queryByTestId('memory-graph-read-error')).toBeNull()
+    fail = true
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    fireEvent.keyDown(canvas, { key: '+' })
+    expect(await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)).toBeTruthy()
+  })
+})
+
+describe('a failure over a usable graph can be closed; one that is all an area shows cannot', () => {
+  const close = (notice: HTMLElement) => fireEvent.click(within(notice).getByRole('button', { name: /Dismiss/ }))
+
+  it('gives a failed first read no close control: it is all the card shows, beside its Retry', async () => {
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('down'))
+    renderTab()
+    const notice = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    expect(within(notice).queryByRole('button', { name: /Dismiss/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /Retry/ })).toBeTruthy()
+  })
+
+  it('closes a failed read over a drawn picture, and the picture stays', async () => {
+    renderTab()
+    await drawn()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    close(await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT))
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
+    expect(screen.getByTestId('memory-graph-canvas')).toBeTruthy()
+  })
+
+  it('closes a failed read over an empty store, and a later failed read shows again', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(0), totals: {} } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
+    renderTab()
+    const refresh = await screen.findByTestId('memory-graph-refresh', {}, LAZY_INIT)
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(refresh)
+    close(await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT))
+    expect(screen.queryByTestId('memory-graph-load-error')).toBeNull()
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    expect((await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)).textContent).toContain('refresh refused')
+  })
+
+  it('gives the canvas that cannot start no close control: a blank frame is under it', async () => {
+    cosmos.failNext = true
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    renderTab()
+    const notice = await screen.findByTestId('memory-graph-canvas-error', {}, LAZY_INIT)
+    expect(within(notice).queryByRole('button', { name: /Dismiss/ })).toBeNull()
+    // Search and the filters stay.
+    expect(screen.getByRole('searchbox')).toBeTruthy()
+  })
 })
 
 describe('a memory forgotten anywhere leaves the drawn graph at the next gone check', () => {
@@ -1240,5 +1301,165 @@ describe('a memory forgotten anywhere leaves the drawn graph at the next gone ch
     act(() => { shown('visible') })
     await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull(), LAZY_INIT)
     await waitFor(() => expect(g.positions.length).toBe(4), LAZY_INIT)
+  })
+})
+
+describe('the notices over a drawn graph stand in one column over its top edge', () => {
+  const column = () => screen.getByTestId('memory-graph-notices')
+  /** The graph area's place in the card: the controls row, then the area holding the canvas. */
+  const canvasPlace = () => {
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    return { next: screen.getByTestId('memory-graph-controls').nextElementSibling, area: canvas.parentElement, height: canvas.style.height }
+  }
+  /** In the column, taken out of the flow, on the card's solid ground (a notice's tint would let the graph show through). */
+  const liesOver = (notice: HTMLElement) => {
+    expect(notice.parentElement!.parentElement).toBe(column())
+    expect(notice.parentElement!.classList.contains('bg-card')).toBe(true)
+    expect(column().classList.contains('absolute')).toBe(true)
+  }
+  /** The bottom margin the column's largest height leaves, in px. */
+  const keptFree = () => Number(/^calc\(100% - (\d+)px\)$/.exec(column().style.maxHeight)![1]) - 12
+  const dragBox = () => {
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+      Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
+      act(() => { target.dispatchEvent(event) })
+    }
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
+  }
+
+  it('lays a failed read over the picture and a failed box count over the graph, one under the other, and the canvas stays put', async () => {
+    renderTab()
+    await drawn()
+    const place = canvasPlace()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    const load = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    vi.mocked(api.memoryGraphSelect).mockRejectedValue(new Error('select down'))
+    dragBox()
+    const read = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    liesOver(load); liesOver(read)
+    // One failed-read notice, the one the empty-store card shows too.
+    expect(screen.getAllByTestId('memory-graph-load-error')).toHaveLength(1)
+    expect(load.parentElement).not.toBe(read.parentElement)
+    expect(column().classList.contains('flex-col')).toBe(true)
+    expect(canvasPlace()).toEqual(place)
+  })
+
+  it('lays the meaning-unavailable notice over the graph with its own control', async () => {
+    vi.mocked(api.memoryGraphSearch).mockRejectedValue(new ApiError(409, 'model not ready', JSON.stringify({ code: 'meaning_unavailable', error: 'model not ready' })))
+    renderTab()
+    await drawn()
+    const place = canvasPlace()
+    fireEvent.click(screen.getByRole('radio', { name: i18nT('memoryPage.mode_meaning') }))
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'needle' } })
+    const notice = await screen.findByTestId('memory-graph-meaning-unavailable', {}, { timeout: 3000 })
+    liesOver(notice)
+    expect(within(notice).getByRole('button', { name: i18nT('memoryPage.search_words_instead') })).toBeTruthy()
+    expect(canvasPlace()).toEqual(place)
+  })
+
+  it('fits the graph area: it scrolls inside itself, ends above the zoom controls, and leaves the canvas the pointer', async () => {
+    renderTab()
+    await drawn()
+    // jsdom lays nothing out: these are the rules a browser applies.
+    expect(column().classList.contains('overflow-y-auto')).toBe(true)
+    expect(column().classList.contains('pointer-events-none')).toBe(true)
+    expect(column().parentElement).toBe(screen.getByTestId('memory-graph-canvas').parentElement)
+    expect(screen.getByTestId('memory-graph-canvas').contains(column())).toBe(false)
+    // The controls' column is 160 px tall at the canvas's bottom.
+    expect(keptFree()).toBeGreaterThanOrEqual(160 + 8)
+  })
+
+  it('keeps clear of the detail panel open on the right', async () => {
+    renderTab()
+    const g = await drawn()
+    expect(column().style.right).toBe('12px')
+    act(() => g.config.onPointClick!(1))
+    await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)
+    expect(column().style.right).toBe(`${360 + 24}px`)
+    expect(screen.getByTestId('memory-graph-detail').style.top).toBe('')
+  })
+
+  it('starts the panel under the column, full width, when the canvas has no room for both, so no notice covers the panel', async () => {
+    // A narrow desktop pane: the canvas measures 500 px, under the 676 px the panel and a usable column need.
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500)
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    const tall = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100)
+    onTestFinished(() => { width.mockRestore(); height.mockRestore(); tall.mockRestore() })
+    renderTab()
+    const g = await drawn()
+    act(() => g.config.onPointClick!(1))
+    const panel = await screen.findByTestId('memory-graph-detail', {}, LAZY_INIT)
+    expect(column().style.right).toBe('12px')
+    // The column is 100 px tall: the panel starts 8 px under it, so its title and close stay clear.
+    await waitFor(() => expect(panel.style.top).toBe(`${12 + 100 + 8}px`))
+    // At most half the area goes to the column; the panel keeps the rest.
+    expect(column().style.maxHeight).toBe(`calc(100% - ${12 + 200}px)`)
+    fireEvent.click(within(panel).getByRole('button', { name: /Close/ }))
+    await waitFor(() => expect(screen.queryByTestId('memory-graph-detail')).toBeNull())
+  })
+
+  it('lays the canvas that cannot start over the area, with no close control and the full height', async () => {
+    cosmos.failNext = true
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    renderTab()
+    const notice = await screen.findByTestId('memory-graph-canvas-error', {}, LAZY_INIT)
+    liesOver(notice)
+    expect(within(notice).queryByRole('button', { name: /Dismiss/ })).toBeNull()
+    expect(keptFree()).toBe(12)
+  })
+})
+
+describe('a failure notice says what to do, by what is on screen', () => {
+  const title = (notice: HTMLElement) => notice.textContent ?? ''
+  const t = (key: string) => i18nT(`pages.overview.memoryGraphTab.${key}`)
+
+  it('over a drawn picture, a failed Refresh says to press Retry to bring the graph up to date', async () => {
+    renderTab()
+    await drawn()
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(screen.getByTestId('memory-graph-refresh'))
+    const notice = await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT)
+    expect(title(notice)).toContain(t('refresh_failed'))
+    expect(title(notice)).not.toContain(t('load_failed'))
+  })
+
+  it('over the drawn graph, a failed box count says to press Retry to load what is missing', async () => {
+    vi.mocked(api.memoryGraphSelect).mockRejectedValue(new Error('select down'))
+    renderTab()
+    await drawn()
+    armBox()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    const pointer = (type: string, target: EventTarget, init: Record<string, unknown>) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+      Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
+      act(() => { target.dispatchEvent(event) })
+    }
+    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
+    const notice = await screen.findByTestId('memory-graph-read-error', {}, LAZY_INIT)
+    expect(title(notice)).toContain(t('read_failed'))
+    expect(title(notice)).not.toContain(t('load_failed'))
+  })
+
+  it('with nothing drawn, a failed first read still says the graph did not load', async () => {
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('down'))
+    renderTab()
+    expect(title(await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT))).toContain(t('load_failed'))
+  })
+
+  it('over an empty store, a failed Refresh still says the graph did not load', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(0), totals: {} } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [], cursor: null } as never)
+    renderTab()
+    const refresh = await screen.findByTestId('memory-graph-refresh', {}, LAZY_INIT)
+    vi.mocked(api.memoryGraphOverview).mockRejectedValue(new Error('refresh refused'))
+    fireEvent.click(refresh)
+    expect(title(await screen.findByTestId('memory-graph-load-error', {}, LAZY_INIT))).toContain(t('load_failed'))
   })
 })

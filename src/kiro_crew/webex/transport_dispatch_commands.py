@@ -26,6 +26,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.history import transcript_stem
+from kiro_crew.llm_helpers import provider_model_pin_refused
 from kiro_crew.messaging.commands import YOLO_OWNER_ONLY
 from kiro_crew.messaging.link import build_dm_session_key
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
@@ -172,12 +173,22 @@ async def _apply_model(
             f"conversation keeps its current model; the switch applies to your "
             f"next one (`/new`)."
         )
+    couldnt_switch = (
+        f"⚠️ Couldn't switch this conversation to **{label}** — it applies to "
+        f"your next conversation (`/new`)."
+    )
     try:
         provider = self.sessions.get_provider(session_key)
         set_model = getattr(getattr(provider, "client", None), "set_model", None)
         if set_model is None:
             return next_new
         await set_model(model_id)
+        # The shared-runtime handle refuses a pick without raising: it keeps
+        # serving its old model and records the id, resetting the record at
+        # the start of every call, so a value is THIS pick's verdict.
+        if provider is not None and provider_model_pin_refused(provider):
+            logger.warning("Webex /model: live set_model refused for %s", session_key)
+            return couldnt_switch
     except Exception as exc:
         logger.warning(
             "Webex /model: live set_model failed for %s: %s",

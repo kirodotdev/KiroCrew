@@ -442,6 +442,44 @@ pages from closed chats are not reopened; cookies and logins are kept. The
 user's own Chrome or Edge is never touched. `browser.choice` (`auto|user_chrome|kiro_chromium|headless`)
 overrides the order by hand.
 
+**Private-network addresses (`browser.local_network_access`, on by default).**
+Chromium's Local Network Access check asks a page in the public address space for
+the `local-network` permission before it fetches a private address (10.x,
+172.16/12, 192.168.x) and for `loopback-network` before it fetches 127.0.0.1 or
+localhost. Headless Chromium has no prompt, so both read as denied and a public
+page whose API resolves to a private address fails every call. With the setting
+on, `browser_harness/local_network.py` sends `Browser.setPermission`
+`{name: "local-network"}` = `granted` with no origin (every origin) once at each
+start of Kiro's Chromium, before the credentials and the daemon, and once into
+each per-chat browser context `seed_context` fills, before its credentials.
+`loopback-network` is never granted, so a page still cannot reach the gateway or
+another loopback service; the `--disable-features=LocalNetworkAccessChecks`
+switch is not used because it opens loopback too. Clouds serve instance metadata
+and container credentials on link-local addresses (169.254.169.254, ECS
+169.254.170.2, Tencent 169.254.0.23, ...) and on a few others (`host_vet`'s
+metadata list: fd00:ec2::254, 100.100.100.200, fd20:ce::254; plus EKS
+fd00:ec2::23). Chromium classes all of them as local network, so the grant alone
+would open them to every page and with them the host's role credentials. Every
+launch of Kiro's Chromium therefore passes `--ip-address-space-overrides`
+classing all of 169.254.0.0/16 and each of those addresses as
+loopback, on any port (`local_network.METADATA_RANGES`, built from `host_vet`'s
+list so the two cannot drift), setting on or off. Chromium matches an entry only
+against the connection's own address family and ignores an unbracketed IPv6
+entry, so every IPv4 range is also listed in its IPv4-mapped (`::ffff:0:0/96`)
+and NAT64 (`64:ff9b::/96`) forms, and every IPv6 entry is written `[addr]/len`. IPv6 link-local (fe80::/10)
+stays open, as `host_vet` keeps it: no cloud serves metadata there and LAN devices
+answer mDNS names with it. A refused address needs `loopback-network`, which is
+never granted. The class is taken from the
+address the connection goes to, so a hostname that resolves there is refused too.
+The person's own Chrome or Edge gets no grant. The setting is read when the grant is sent, so a change applies at
+the next browser start, and to each per-chat context created after it; a config that cannot be read grants nothing (the
+supervisor's reader marks a file that is present but did not read whole, so a saved
+off is never replaced by the default), and a browser that refuses the grant keeps
+its own default and starts as before. Each grant writes one SEL row
+(`browser_harness.local_network_granted`, the context and `scope=all_origins`). With
+the setting off, a windowed Kiro's Chromium shows Chromium's own prompt. Its switch
+is Settings > Security > Browser.
+
 Under `auto`, each start first checks that the person's Chrome or Edge accepts
 debugging connections (a live `DevToolsActivePort`). When it does not (remote
 debugging is off), the start moves on instead of failing: on Windows a refused
@@ -2264,6 +2302,7 @@ anchors by label, so a `key:browser.choice` link lands on the Which browser
 picker only. Every string is in the i18n catalog (`pages.settings.browserPanel.*`).
 
 The config section is `browser`: `choice`, `isolation`, `report_changes`,
+`local_network_access`,
 `live.enabled`, `live.quality`, `live.max_fps`, `live.mask_passwords`,
 `credentials.enabled`, `credentials.domains`, `recording.enabled`,
 `recording.max_session_mb`, `recording.max_total_mb`, and `run.max_ops` /
@@ -2381,6 +2420,7 @@ modifies it, and the row is silent when the directory is absent.
 | A page picks which host the agent's browser signs in | **Accepted residual (owner decisions 2026-12-02, 2026-12-03 and 2026-12-04).** The browser reaches the sign-in hosts and holds the edition's own sign-in session there (seeded by its bulk `cookies()` and re-pulled when its source changes), so a page in the agent's browser may use that session as any browser's page can, as on 0.13. No request is refused on account of sign-in: a bounce the background signer does not sign goes on to the sign-in host. No domain list narrows a per-origin sign: a page the agent opened may move the tab, or call an API host, so that host is signed for itself, and the provider gets the sign-in URL the page or the redirect named as it is. A sign-in whose result is a one-time value in the URL lands the tab on it (on the origin's host, one the op asked for, or the page the tab showed before it moved, through the caller's URL gate), so that value is in the tab's address and history. Kept: each cookie the signer writes is host-only for that origin, no cookie value or landing URL is written to the audit log, and the switch, the caller's URL gate and the governance ceiling are read before and after the provider answers |
 | A provider sends the tab somewhere the agent did not ask for | only after an agent `navigate` landed on a page of the provider's own (both domain lists, `https`, Kiro's Chromium, the opt-in on); the URL it returns must be `https`, in both domain lists and pass the committed-URL gate, and its landing is gated again; one try per op; the agent, the live card and the SEL see hosts and outcome codes, never the URL's path or query. A sign-in provider's `landing` is the other case: it is opened only on the origin's host, a host the op asked for, or the page the tab showed before it moved, with no domain-list condition, through the caller's URL gate, and the agent sees it as the tab's committed URL, its one-time value included (owner decisions `docs/decisions/2026-12-03-a-page-built-sign-in-url-may-start-its-own-origins-sign-in.md`, kept by `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`); the `sign_in` block and the SEL row name only its host. **Accepted residual:** the single-use URL is visible in the tab's own address and history (Credentials, residual iv) |
 | A provider reads a file the agent planted | `credential_files.read_source_file`: `O_NOFOLLOW`, `fstat` on the open descriptor, owner uid, no group/other bits, size cap |
+| A page in Kiro's Chromium reaches private-network addresses | **Accepted trade-off (a maintainer's decision, 2026-12-08).** With `browser.local_network_access` on (the default), every page, any origin, may send requests to private-network addresses this host reaches, with the browser's cookies for those hosts, as a desktop Chrome does once its prompt is allowed. That includes a public name that re-resolves to a private address (DNS rebinding), whose page is then same-origin with the private service and reads its responses, and a service on this host that listens beyond loopback (on 0.0.0.0, or a LAN, container-bridge or tailnet address), reached as a private address. `loopback-network` is never granted, so 127.0.0.1 and localhost (the gateway) stay blocked, and every IPv4 link-local address plus `host_vet`'s other metadata addresses (`local_network.METADATA_RANGES`, any port) are classed as loopback at launch, so they stay blocked too (a maintainer's decision, 2026-12-08); the person's own Chrome or Edge is unchanged; the setting off sends no grant (Settings > Security > Browser) |
 | Local addresses | `navigate` keeps the public-only gate plus `dashboard.browser_local_origins`, applied by one shared predicate (`browser_harness/url_gate.py`): in the shim to the URL asked for, and in the gateway to the URL asked for and the URL the navigation (or `back`) committed on, so a public page that redirects to loopback, private or link-local is refused (`redirect_refused`) and the tab moved to `about:blank`. The gateway adds the origins it trusts as itself (`allowed_origins`), so the dashboard is refused under a tunnel, tailnet or `dashboard.url` name too (`url_blocked` before the request). **Accepted residuals:** a public page that redirects to a loopback, private or link-local address has already sent that request when the landing is refused, because no hop is judged before it is sent (the request-stage navigation guard was removed under the owner's decision `docs/decisions/2026-12-04-the-agent-browser-sign-in-guard-assists-and-never-refuses.md`, so sites that work on 0.13 are not refused mid-redirect); DNS rebinding (a public name resolving to a private address) is not seen by either check; names are not resolved. An address that reaches the gateway but is not one of its trusted origins passes |
 | Governance | `capabilities.browse` is checked on every call and a denial never falls back; the gateway asks it again, fail-closed, at every browser route, the engine start and every helper, so a direct POST or a policy pushed mid-session cannot keep a browser running |
 | Page content | treated as untrusted input; a URL, instruction or form target read off a page never decides the next navigation |

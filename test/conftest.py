@@ -331,7 +331,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _fresh_harness_floor_warnings,
     _fresh_orphan_scan_skip_warning,
     _fresh_reexec_environment,
-    _fresh_released_sessions_warning,
     _fresh_unhashable_agents_dir_warnings,
     _history_cleanup_throttle_closed,
     _inline_taskq_pump,
@@ -401,6 +400,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
     _reset_live_requested_auto_clients,
+    _reset_mcp_reinject_load_timed_out,
     _reset_seed_provenance,
     _reset_user_rate_limit_pause,
     _stop_frame_recorder_a_test_left,
@@ -525,6 +525,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _no_mcp_auto_share,
     _project_mcp_walk_stays_in_basetemp,
     _reset_handed_mcp_path_dirs,
+    _reset_light_wait_resumed,
     _reset_live_broker_manager,
     _reset_managed_server_tool_spellings,
     _reset_mcp_folder_scope_folders,
@@ -540,6 +541,7 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
@@ -570,6 +572,11 @@ from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound fo
 )
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,
+)
+from conftest_resets_scratch import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_unpersisted_scratch_refusals,
+    _fresh_released_sessions_warning,
+    _fresh_update_ownership,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_chat_search_cache_stores,
@@ -720,36 +727,6 @@ def __getattr__(name: str):
 #: ``collect_ignore`` above deliberately stays here: it names paths relative to its own
 #: conftest's directory and every entry is a file under ``test/``, so it is correct
 #: where it is.
-
-
-@per_test_guard
-def _fresh_update_ownership(_floor_monkeypatch):
-    """Give every test its own update-ownership registry, and fail one that leaks a step.
-
-    ``update_ownership`` keeps process-wide state that production paths a test
-    drives fill; a leftover entry would make a later test in the same worker see
-    a gap owner that belongs to an earlier one. The registry is REBOUND, not
-    cleared: ``step()`` removes its entry from the list it joined, so a step an
-    earlier test left open unwinds against its own list, and the inherited state
-    is put back at teardown. A step still open when this test ends is a task it
-    never finished, which would own the gap in whatever test runs next, so that
-    fails the test that left it.
-    """
-    from kiro_crew import update_ownership
-
-    registry: list = []
-    _floor_monkeypatch.setattr(update_ownership, "_live", registry)
-    _floor_monkeypatch.setattr(update_ownership, "_deferred_restart_until", None)
-    _floor_monkeypatch.setattr(update_ownership, "_restart_refusal", None)
-    _floor_monkeypatch.setattr(update_ownership, "_refusal_probe_clears", True)
-    from kiro_crew import update_restart_ready
-
-    # The "restart to use it" note is process-wide too: one test's staged update
-    # must not light the next test's status frame.
-    _floor_monkeypatch.setattr(update_restart_ready, "_current", None)
-    yield
-    open_steps = [entry.step.label for entry in registry]
-    assert not open_steps, f"the test left update steps open: {open_steps}"
 
 
 @per_test_guard

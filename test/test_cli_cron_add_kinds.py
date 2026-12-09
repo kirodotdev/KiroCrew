@@ -442,7 +442,7 @@ class TestRefusals:
             ),
             (
                 {"every": 300, "shell_command": "ls", "timeout": 3000},
-                "--timeout 3000 plus cleanup exceeds the 1800s wake budget",
+                "timeout_secs (wake budget) must cover the command/script subprocess timeout",
             ),
             (
                 {"every": 300, "channel": "not a channel"},

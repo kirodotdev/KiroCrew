@@ -1195,7 +1195,11 @@ its own once the cache refreshes with a list that carries it.
   (`chat_handlers._try_live_model_switch`) reads `provider_model_pin_refused` after
   the call and raises `AcpModelUnavailable` itself, so the handler answers 400 and
   the slot keeps its old model instead of reporting a switch the session never
-  made. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
+  made. The Webex `/model` pick (`webex/transport_dispatch_commands._apply_model`)
+  reads `provider_model_pin_refused` after the call the same way and answers a
+  refusal with its failed-switch reply ("Couldn't switch this conversation … it
+  applies to your next conversation"), keeping the stored preference for the next
+  session. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
   The same raise reaches `session_control.apply_deferred_model_switch` when a pick
   taken mid-turn lands at the turn boundary; with no request left to answer it arms
   the deferred reset instead, and the cold start's withheld-pin handling is what
@@ -1206,6 +1210,13 @@ its own once the cache refreshes with a list that carries it.
   and the session keeps its model, the same contract as the config-option branch,
   so the dashboard pick answers 4xx instead of resetting. No reply within the wait
   is read as accepted and the model is recorded.
+  The Telegram `/model` press (`telegram/dispatch/pickers._apply_model`) and the
+  Discord `!model` pick, button or typed name
+  (`discord/transport_dispatch_model_picker._apply_model`), read
+  `provider_model_pin_refused` after the same call and answer a refusal "Couldn't
+  switch this conversation to X — it applies to your next conversation" (`/new` or
+  `!new`; a resumed Telegram session: "the resumed session was not changed"), never
+  "Now using X".
   A startup pin that a kiro session withholds because the account does not serve
   it (`AcpClient._apply_startup_model` on the dedicated runtime,
   `apply_configured_model` on the shared one) is recorded in `model_pin_refused` the same
@@ -1221,6 +1232,12 @@ its own once the cache refreshes with a list that carries it.
 - The predicate is only meaningful where the advertised ids share a namespace with the
   id being tested, and callers gate on that. Comparing ids across two harnesses'
   namespaces calls every legitimate model unusable (harness-parity invariant `H12`).
+- **A chat's own pick stored in another spelling of a list row** reads as that row in
+  the model chips: the selection-capabilities read names the row as `pin_row`
+  (`slot_effort._pin_row_field`) when the pick applies to the harness
+  (`model_scope.pin_applies`) and `resolve_pin_spelling` finds it in the live session's
+  list, else in the harness's last advertised list. `displayPinnedModel` reads the pick
+  as that row while its own list has it; nothing else about the chip changes.
 
 Member create and update validation pass the DM slot's backend to the shared
 model-pin check. When the configured default harness (`agent.acp_backend`) and

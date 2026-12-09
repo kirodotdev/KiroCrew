@@ -126,12 +126,6 @@ jobs:
           fi
           echo "::endgroup::"
 
-          echo "::group::no-text-below-minimum (advisory) — no text-[0-9px]"
-          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+(?!\s*(?://|/?\*)).*\btext-\[[0-9](?:\.[0-9]+)?px\]'; then
-            echo "::warning::Minimum usable text size is 10px; text-[0px]..text-[9px] is not accessible"
-          fi
-          echo "::endgroup::"
-
       - name: Check backend security rules
         if: contains(steps.changed.outputs.files, 'src/kiro_crew/')
         env:

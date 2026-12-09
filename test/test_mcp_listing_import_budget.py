@@ -231,8 +231,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``config.integration_sections``, which the config facade imports with the other
 #: sections; the module count rose by that one file and nothing new loads. The other
 #: servers had room.
+#: Raised by 1 for ``mcp-core`` (527 to 528): the ssh floor's nested readings take their
+#: words as written from the new owner ``security.argv_floor_ssh_written``
+#: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
+#: the rest of its owners; the module count rose by that one file and nothing new loads. The
+#: other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 527,
+    "mcp-core": 528,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

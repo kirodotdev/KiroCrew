@@ -1122,7 +1122,7 @@ def _tree_newest_mtime(root: Path, fallback: float) -> float:
                 # lstat: symlinks never descend, nor do Windows junctions.
                 if stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info):
                     stack.append(Path(entry.path))
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a Windows path over 32,767 characters
         return fallback
     return newest
 
@@ -1291,7 +1291,7 @@ def _strip_regenerable(tree: Path) -> None:
             if _is_git_directory(current):
                 continue
             names = [entry.name for entry in os.scandir(current)]
-        except OSError:
+        except (OSError, ValueError):  # ValueError: a Windows path over 32,767 characters
             logger.debug("agent-scratch: could not list %s", current, exc_info=True)
             continue
         top_level = current == tree
@@ -1301,17 +1301,20 @@ def _strip_regenerable(tree: Path) -> None:
             path = current / name  # name-composed: cannot escape the tree
             try:
                 info = os.lstat(path)
-            except OSError:
+            except (OSError, ValueError):
                 continue
             # A link (a junction too) holds no bytes of its own: kept, never followed.
             if not stat.S_ISDIR(info.st_mode) or platform_compat.lstat_is_name_surrogate(info):
                 continue
-            if not _regenerable(path, top_level=top_level):
-                stack.append(path)
-            elif platform_compat.rmtree_force(
-                path, failures=failed, expect=(info.st_dev, info.st_ino)
-            ):
-                stripped += 1
+            try:
+                if not _regenerable(path, top_level=top_level):
+                    stack.append(path)
+                elif platform_compat.rmtree_force(
+                    path, failures=failed, expect=(info.st_dev, info.st_ino)
+                ):
+                    stripped += 1
+            except ValueError:  # a path below this entry is too long for Windows
+                failed.append(str(path))
     if failed:
         # One line per tree per sweep: a stuck tree can hold thousands of entries.
         logger.warning(
@@ -1356,10 +1359,7 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
         return False
     if not _is_plain_dir(holding) or os.path.lexists(target):
         logger.warning(
-            "agent-scratch: keeping %s in place: %s and %s cannot receive it",
-            child,
-            why,
-            target,
+            "agent-scratch: keeping %s in place: %s and %s cannot receive it", child, why, target
         )
         return False
     try:
@@ -1376,7 +1376,9 @@ def _quarantine(child: Path, now: float, why: str) -> bool:
     expires = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(now + QUARANTINE_TTL_SECONDS))
     logger.info(
         "agent-scratch: moved %s to %s instead of deleting it, because %s; it is "
-        "deleted after %s, so move it out of the quarantine before then to keep it",
+        "deleted after %s, so move it out of the quarantine before then to keep it; "
+        "for each linked git worktree in it, or of a repository in it, run "
+        "`git -C <repository> worktree repair <worktree>` with their current paths",
         child.name,
         target,
         why,

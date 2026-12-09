@@ -101,7 +101,7 @@ describe('defaults', () => {
   })
 
   it('covers exactly the known panel command ids', () => {
-    expect([...PANEL_TOGGLE_IDS].sort()).toEqual(['left-sidebar', 'session-panel', 'side-panel', 'side-terminal', 'stop-turn', 'terminal', 'terminal-clear', 'terminal-close', 'terminal-new', 'terminal-next', 'terminal-prev'])
+    expect([...PANEL_TOGGLE_IDS].sort()).toEqual(['left-sidebar', 'recent-day', 'recent-off', 'recent-week', 'session-panel', 'side-panel', 'side-terminal', 'stop-turn', 'terminal', 'terminal-clear', 'terminal-close', 'terminal-new', 'terminal-next', 'terminal-prev'])
   })
 
   /* Clear terminal is answered by the focused terminal's own handler, never at

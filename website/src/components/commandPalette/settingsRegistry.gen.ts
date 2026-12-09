@@ -4067,6 +4067,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "How long auto-approve stays on"
   },
   {
+    "id": "security.let-the-agent-s-browser-reach-your-local-network",
+    "labelKey": "pages.settings.securityPanel.browserSection.local_network_label",
+    "tab": "security",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "section": "browser"
+    },
+    "configKey": "browser.local_network_access",
+    "label": "Let the agent’s browser reach your local network",
+    "description": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading."
+  },
+  {
     "id": "security.live-security-posture",
     "labelKey": "pages.settings.securityPanel.live_security_posture",
     "tab": "security",

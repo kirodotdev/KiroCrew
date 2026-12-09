@@ -120,6 +120,8 @@ def build_tool_gate(
     of reading kiro-cli's generic "User denied tool execution" -- the same
     attribute-on-a-callable shape ``ApprovalDecider.last_deny_cause`` uses. A
     plain callable without the attribute is a deny with no reason, as before.
+    ``last_deny_rule`` is that verdict's ``ToolHookResult.tier``, the gate rule
+    that refused, which the driver's audit row records as ``rule_id``.
 
     ``unattended`` marks the turn as one nobody is watching (a monitor wake):
     each consultation runs under ``hooks.unattended_turn``, so a governance
@@ -141,6 +143,8 @@ def build_tool_gate(
         denied = result.action == TOOL_DENY
         reason = str(getattr(result, "reason", "") or "") if denied else ""
         _tool_gate.last_deny_reason = reason  # type: ignore[attr-defined]
+        rule = str(getattr(result, "tier", "") or "") if denied else ""
+        _tool_gate.last_deny_rule = rule  # type: ignore[attr-defined]
         if denied:
             return "deny"
         if result.action == TOOL_AUTO_APPROVE:
@@ -148,6 +152,7 @@ def build_tool_gate(
         return ""
 
     _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
+    _tool_gate.last_deny_rule = ""  # type: ignore[attr-defined]
     return _tool_gate
 
 
@@ -423,10 +428,17 @@ async def _refuse_unless_toolless(
 
 
 def _without_deny_reason(gate: Callable[[Any], str]) -> Callable[[Any], str]:
-    """*gate* as a plain callable, so the driver finds no ``last_deny_reason`` on it."""
+    """*gate* as a plain callable, so the driver finds no ``last_deny_reason`` on it.
+
+    It keeps *gate*'s ``last_deny_rule``: the rule name goes only to the driver's
+    refusal row, never to the model.
+    """
 
     def _plain_gate(event: Any) -> str:
-        return gate(event)
+        verdict = gate(event)
+        rule = getattr(gate, "last_deny_rule", "")
+        _plain_gate.last_deny_rule = rule  # type: ignore[attr-defined]
+        return verdict
 
     return _plain_gate
 

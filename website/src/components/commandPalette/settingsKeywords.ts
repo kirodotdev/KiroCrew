@@ -432,6 +432,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'security.denied-commands': ['deny', 'denylist', 'blocklist', 'blocked commands', 'command rules', 'command blocked'],
   'security.governance-policy': ['policy', 'admin policy', 'security policy', 'governance'],
   'security.how-long-auto-approve-stays-on': ['yolo', 'yolo mode', 'auto-approve', 'auto approve', 'skip permissions', 'dangerously skip permissions', 'permissions', 'ttl', 'duration', 'expiry', 'until shutdown'],
+  'security.let-the-agent-s-browser-reach-your-local-network': ['local network access', 'private network', 'private ip', 'intranet api', 'failed to fetch', 'local_network_access'],
   'security.live-security-posture': ['security status', 'posture', 'security check', 'security overview'],
   'security.redact-credentials': ['redaction', 'hide secrets', 'mask tokens', 'redacted links', 'turn off redaction', 'censor passwords'],
   'security.stop-the-agent-from-editing-its-own-permission-rules': ['kiro-cli', 'permissions.yaml', 'permission rules', 'protect_kiro_permission_rules', 'changing its own permission rules'],

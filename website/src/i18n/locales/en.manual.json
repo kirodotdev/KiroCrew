@@ -1616,6 +1616,7 @@
       "failed_retry": "Failed — retry",
       "invalid_cwd_message": "The terminal working directory “{{cwd}}” is unavailable. Restore it and reconnect, or use the terminal’s starting directory.",
       "at_limit_message": "This terminal wasn't opened: the server is at its terminal limit. Close another terminal, then reconnect.",
+      "unavailable_in_relayed_pane": "The terminal isn't available while this crew is opened from another address. To use it, open the dashboard on the computer this crew runs on.",
       "wrong_machine_message": "This terminal wasn't opened: its chat runs in a remote workspace, not on this machine. Close this tab and open a new terminal.",
       "reconnect": "Reconnect",
       "reconnecting": "Reconnecting…",
@@ -1976,8 +1977,18 @@
       "connection_error": "Connection error",
       "disconnected": "Disconnected",
       "pane_failed_to_load": "Pane failed to load",
-      "pane_needs_loopback_origin": "This pane needs a local dashboard address",
-      "pane_needs_loopback_origin_how": "Remote crew panes embed only when the dashboard is open on localhost. Open the dashboard there to use this pane.",
+      "pane_needs_loopback_origin": "Allow opening remote crews from this address",
+      "pane_relay_enable_what": "You can chat with them; their terminal and settings stay closed.",
+      "pane_relay_enable_step_run": "On the computer where you started {{productName}}, open a terminal and run the command below. It lets remote crews open here, on this address.",
+      "pane_relay_enable_step_reload": "Reload this page.",
+      "relay_pane_remote_version": "The remote crew runs a different version of {{productName}}. Update {{productName}} on both computers to the same version, then select Retry.",
+      "relay_pane_expired": "The connection to this crew expired",
+      "relay_pane_expired_how": "A connection ends one hour after it opens. Reconnecting reloads this crew's screen, and text you have not sent comes back.",
+      "relay_pane_expired_hide": "Hide details",
+      "relay_pane_expired_show": "Show details",
+      "relay_pane_reconnect": "Reconnect",
+      "relay_pane_retry": "Retry",
+      "relay_pane_unavailable": "Couldn't open this crew's chat from this address.",
       "pane_port_unreachable": "This browser cannot reach port {{port}}. Most likely the browser and the gateway are different machines: forward that port too ({{command}}), or open the dashboard on the gateway host. If they are the same machine, the crew's dashboard may be restarting; retry."
     },
     "instanceTabBar": {
@@ -2490,7 +2501,9 @@
       "expand": "Expand",
       "expand_app": "Expand app",
       "full_screen": "Full screen",
-      "open_app_full_screen": "Open app full screen"
+      "open_app_full_screen": "Open app full screen",
+      "relay_load_failed": "This app couldn't load here, because this crew is opened from another address.",
+      "relay_load_retry": "Retry"
     },
     "mcpBrowserModal": {
       "retry": "Retry",
@@ -4812,6 +4825,9 @@
       "previous_terminal": "Previous terminal",
       "next_terminal": "Next terminal",
       "stop_reply": "Stop the reply",
+      "recent_filter_day": "Recent filter: last day",
+      "recent_filter_week": "Recent filter: last 7 days",
+      "recent_filter_off": "Recent filter: off",
       "clear_terminal": "Clear terminal",
       "toggle_dictation_mute": "Mute or unmute dictation"
     },
@@ -5980,7 +5996,8 @@
         "refresh": "Refresh",
         "retry": "Retry",
         "title": "Files",
-        "tree_error": "Couldn't load the file tree"
+        "tree_error": "Couldn't load the file tree",
+        "tree_timed_out": "Loading the file tree timed out. A git repository or a smaller folder loads faster"
       },
       "subagentRunCard": {
         "agent_finished_one": "{{count}} agent finished",
@@ -6810,6 +6827,7 @@
       "filter_hide_named": "Hide sessions matching {{filter}}",
       "filter_unhide_named": "Stop hiding {{filter}} sessions",
       "hiding_named_filter": "Hiding {{filter}}",
+      "filter_paused_while_searching": "Paused while searching",
       "sort_newest": "Newest",
       "sort_oldest": "Oldest",
       "sort_created_newest": "Created (Newest)",
@@ -6979,7 +6997,13 @@
       "show_linked_items_failed_one": "Show {{count}} linked item, a check failed",
       "show_linked_items_failed_other": "Show {{count}} linked items, a check failed",
       "recently_closed": "Recently closed",
-      "no_recently_closed": "No recently closed sessions"
+      "no_recently_closed": "No recently closed sessions",
+      "search_in_folder": "Search in this folder",
+      "search_scope_chip": "In: {{folder}}",
+      "clear_search_scope": "Search all folders instead of {{folder}}",
+      "search_in_folder_placeholder": "Search in {{folder}}…",
+      "no_sessions_in_folder_match": "No sessions in {{folder}} match",
+      "search_scan_cut_short_folder": "Searched the {{searched}} most recent of {{total}} sessions in {{folder}}; older sessions there were not searched."
     },
     "connectionsPage": {
       "action_failed": "Action failed: {{error}}",
@@ -8024,6 +8048,11 @@
         "signed_in_help": "Kiro CLI holds a sign-in for {{provider}}. The probe runs without that token, so {{productName}} cannot confirm the sign-in is still valid.",
         "probe_failing": "Quarantined",
         "probe_failing_help": "{{failures}} probes in a row failed, so {{productName}} stopped probing this server. A restart does not undo this. Chat sessions can still use it. Fix the cause first.",
+        "last_failed": "Last failed {{when}}",
+        "last_error_hint_command_not_found": "Install the command or fix its name or PATH, then test it again.",
+        "last_error_hint_auth_rejected": "The server refused the credentials. Check the key or token it uses, then test it again.",
+        "last_error_hint_env_missing": "The server needs an environment variable it does not have. Add it to this server's env, then test it again.",
+        "last_error_hint_timeout": "The server did not answer in time. Check that it starts on this computer, then test it again.",
         "agent_dropped_not_found": "The program '{{command}}' wasn't found on this computer, so your agent can't use this server's tools.",
         "agent_dropped_fix": "Install it, or set the full path to the program as this server's command in {{page}}. Then restart the gateway (Settings → About → Restart gateway).",
         "own_entry_unused": "Your own server under this name in {{file}} ('{{command}}') isn't used: {{productName}} comes with a server of the same name, and your agent gets that one.",
@@ -8072,6 +8101,8 @@
       "memoryGraphTab": {
         "updated_ago": "Updated {{ago}}",
         "canvas_unavailable": "This browser can't draw the graph. Search and the Memories tab still work.",
+        "refresh_failed": "Press Retry to bring the graph up to date.",
+        "read_failed": "Press Retry to load what is missing.",
         "fit_view": "Fit to view",
         "select_area": "Select an area",
         "select_drag_hint": "Drag to select an area",
@@ -10194,6 +10225,15 @@
           "read_failed": "Could not read the safety switches.",
           "write_failed": "Could not save the change, so the switch is unchanged."
         },
+        "browserSection": {
+          "section_title": "Browser",
+          "local_network_label": "Let the agent’s browser reach your local network",
+          "local_network_desc": "Turn this off if the agent browses sites you don’t trust. Internal sites that load data from your network will then stop loading.",
+          "local_network_off": "Applies the next time the agent’s browser starts.",
+          "local_network_hint": "When on, any page the agent opens can reach devices and services on your network, including services on this computer that listen on a network address, with the browser’s cookies for them. Services that listen only on this computer’s loopback (such as {{productName}} itself) and cloud metadata services stay blocked. Your own Chrome or Edge is not changed.",
+          "read_failed": "Could not read the browser setting.",
+          "write_failed": "Could not save the browser setting."
+        },
         "credential_redaction_section": "Credential redaction",
         "credential_redaction_toggle": "Redact credentials",
         "credential_redaction_toggle_help": "Hides keys, tokens and passwords in chat, messaging channels, the agent's prompt, files and logs.",
@@ -12189,7 +12229,6 @@
       "choicesUnreadable": "Couldn't load your profiles. Open the menu again to retry.",
       "unknownProfile": "That profile is no longer set up in Settings.",
       "environmentLocked": "A chat's environment is fixed once its first message is sent.",
-      "privateChat": "Kiro Cloud Sessions aren't available in incognito or temporary chats.",
       "appliesNext": "Fixed once you send the first message. To run somewhere else, start a new chat.",
       "stage": {
         "checking": "Checking profile",
@@ -12225,8 +12264,6 @@
       "conflict": "The file changed in the workspace, so it was not saved. Your edits are still here: copy them if you want to keep them, then load the new version.",
       "rootChanged": "This profile's working folder changed since you opened this file, so it was not saved. Your edits are still here: copy them if you want to keep them.",
       "openTerminal": "Open a terminal in this workspace",
-      "cloudSandbox": "This chat runs in a Kiro Cloud Sessions sandbox, so its files and Git can't be shown here.",
-      "cloudSandboxRefused": "Couldn't open this chat's files: it runs in a Kiro Cloud Sessions sandbox, which only its own agent can reach.",
       "copyEdits": "Copy my edits",
       "discardEdits": "Discard my edits",
       "discardWhich": "Your unsaved edits to {{path}} will be lost.",
@@ -12380,24 +12417,7 @@
     "verifyHintBoxd": "Checks that the boxd CLI on this machine is installed and signed in, and which git hosts this machine is signed in to. No boxd machine is created or woken.",
     "managementHintSprites": "Each chat gets its own sprite, which keeps its files and hibernates when idle. If you archive the chat, the sprite and its files are removed 7 days later.",
     "managementHintBoxd": "Each chat gets its own boxd machine, which keeps its files and hibernates when idle. If you archive the chat, the machine hibernates, and 7 days later the machine and its files are removed.",
-    "managementHintKiroCloud": "Each chat gets its own Kiro Cloud Sessions sandbox, listed in Kiro Web (app.kiro.dev) rather than here. Archiving or deleting the chat leaves its sandbox there.",
     "computeSurvivesStopMicroVm": "Not sure? Leave it on unless this template's files are lost when a workspace stops.",
-    "kiroCloud": {
-      "replayed": "Couldn't reopen the cloud session, so a new cloud session started with this conversation carried over. Files and changes from the earlier session aren't in it. The earlier session wasn't deleted and is still listed in Kiro Web (app.kiro.dev).",
-      "replaced": "This chat now runs on a new Kiro Cloud Sessions sandbox. Files and changes from the earlier sandbox aren't in it. The earlier sandbox wasn't deleted and is still listed in Kiro Web (app.kiro.dev).",
-      "title": "Kiro Cloud Sessions",
-      "profilesHint": "Profiles that run the whole session in a Kiro Cloud Sessions sandbox: the agent, its files and its commands. Choose one for a session from the environment menu beside the message box.",
-      "notVerified": "These profiles aren't checked ahead of time. If a cloud chat can't start, the chat explains why.",
-      "setup1": "In Settings → {{tab}}, choose the {{backend}} backend and sign in to Kiro with an account that has Kiro Cloud Sessions.",
-      "setup2": "List the repositories the sandbox should open, as owner/name. An empty list opens an empty workspace.",
-      "repositories": "Repositories",
-      "repositoriesHint": "Repositories on the source provider (such as GitHub) connected to your Kiro account, comma-separated as owner/name (e.g. acme/web), at most {{max}}. Leave it empty for an empty workspace.",
-      "emptyWorkspace": "Empty workspace",
-      "profiles": "Kiro Cloud Sessions profiles",
-      "limits": "The cloud agent runs commands without asking you first, and can't use the tools and connections you set up in {{productName}}.",
-      "add": "Add Kiro Cloud Sessions profile",
-      "remove": "Remove Kiro Cloud Sessions profile"
-    },
     "checkCoderLogin": "To sign in, run <code>coder login</code> in a terminal on this machine."
   },
   "crewEditorNext": {

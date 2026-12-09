@@ -1139,6 +1139,12 @@ class TerminalCoordinator(ManagerComponent):
                     "recording and reporting it before the cancellation goes through",
                     agent_id,
                 )
+            if kill_failed is not None:
+                # Marked whichever record branch below runs, the delivered one
+                # included: a continuation reads it (``process_stop_unconfirmed``)
+                # and must not start the conversation beside a process this kill
+                # may have left running.
+                info._kill_unconfirmed = True
 
             task = self._manager._tasks.pop(agent_id, None)
             if task and not task.done():
@@ -1655,7 +1661,29 @@ class TerminalCoordinator(ManagerComponent):
             # Build failure message the LLM will see on next turn
             task_preview = clip_preview(_redact(info.task or ""), 100)
             result_hint = ""
-            if info.result_path:
+            if info.memory_mode != "persistent":
+                # An incognito or temporary run writes no result.txt, so a path
+                # would lead nowhere: its answer travels in the notice, bounded by
+                # the completion keep it was already cut to. Finished means what
+                # ``_compose_subagent_completion`` reads as finished, including a
+                # whole answer a stop got to first (``_answer_finished``). A
+                # partial answer is the only copy of that output, so it travels
+                # too, named incomplete.
+                from kiro_crew.context_management import kept_answer
+
+                if info.result and info.partial:
+                    result_hint = (
+                        "\nThis run keeps no result file; its partial answer, "
+                        "which is incomplete:\n"
+                        + kept_answer(_redact(info.result), truncated=info.result_truncated)
+                    )
+                elif info.result and (
+                    info.outcome == "completed" or info._answer_finished or info._ending_claimed
+                ):
+                    result_hint = "\nThis run keeps no result file; its answer:\n" + kept_answer(
+                        _redact(info.result), truncated=info.result_truncated
+                    )
+            elif info.result_path:
                 try:
                     size = os.path.getsize(info.result_path)
                     size_str = f"{size:,} bytes"
@@ -1678,6 +1706,19 @@ class TerminalCoordinator(ManagerComponent):
             notes = completion_notes(info, completed=info.outcome == "completed")
             if notes:
                 failure_msg = f"{failure_msg}\n\n{notes}"
+            # A wave digest that failed to deliver carried its held members'
+            # results too, so each one is named here by the line the digest
+            # held for it: its result path, or the kept answer of a run with no
+            # result file. The line was captured with the hold, so a record that
+            # left ``_agents`` since loses nothing. The drain of this notice is
+            # their delivery.
+            held = list(info._digest_settle_deliveries)
+            for delivery in held:
+                failure_msg += (
+                    f"\n\nAgent `{delivery.agent_id}` was held in the same wave digest, "
+                    "so its result was not delivered either."
+                    + (f"\n{_redact(delivery.notice_line)}" if delivery.notice_line else "")
+                )
 
             # Queue for LLM context drain on next _run_chat
             if self._manager._on_event:
@@ -1689,6 +1730,7 @@ class TerminalCoordinator(ManagerComponent):
                             "error": reason,
                             "slot": slot_name,
                             "failure_msg": failure_msg,
+                            "held_deliveries": held,
                         },
                     )
                 )

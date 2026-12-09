@@ -3679,6 +3679,9 @@
       "align_right": "Align right",
       "bold": "Bold",
       "strikethrough": "Strikethrough",
+      "italic": "Italic",
+      "underline": "Underline",
+      "with_shortcut": "{{label}} ({{keys}})",
       "size_custom": "{{size}} px",
       "size_huge": "Huge",
       "size_large": "Large",
@@ -3690,6 +3693,8 @@
       "text_size": "Text size",
       "text_size_custom": "Custom text size",
       "edge_white": "White (default)",
+      "shadow": "Shadow",
+      "shadow_mixed": "Shadow (some shapes): click to turn on for all",
       "empty_title": "A blank canvas",
       "eyedropper": "Eyedropper",
       "eyedropper_label": "Pick a colour from the screen",
@@ -4069,7 +4074,8 @@
       "refresh_store": "Refresh the store",
       "refreshing_store": "Refreshing the store…",
       "store_catalog_unreachable": "Could not reach the official app catalog, so the store is showing its offline list. Check that the gateway can reach the internet, then refresh again.",
-      "restart_gateway_link": "Open System settings to restart {{productName}}"
+      "restart_gateway_link": "Open System settings to restart {{productName}}",
+      "recommended": "Recommended"
     },
     "artifactDeployPage": {
       "0_00_mo": "~$0.00/mo",
@@ -5350,6 +5356,9 @@
       "remote_sessions_not_shown_in_board_view_other": "{{count}} remote sessions are not shown in board view — board columns manage local sessions only.",
       "search_scan_cut_short": "Searched the {{searched}} most recent of {{total}} sessions; older sessions were not searched.",
       "search_scan_cut_short_local": "Searched the {{searched}} most recent of {{total}} sessions on this machine; older sessions here were not searched.",
+      "search_meaning_indexing": "Meaning search is still indexing some sessions.",
+      "search_related": "Related",
+      "search_related_hint": "Found by meaning: this conversation need not contain your words.",
       "sessions_from_instance_unavailable": "Sessions from {{names}} are unavailable right now.",
       "checking_remote_instances": "Checking remote crews…",
       "machine_group_local": "Local",

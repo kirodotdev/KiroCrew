@@ -272,10 +272,7 @@ an unreadable sharing mode counts as shared, because the host's memories are
 one person's and a shared Crew answers every admitted person's turns from the
 same store). Every other local KAS session states `disabled` for itself, and
 while the setting is off that is every local KAS session. Other
-harnesses carry no native memory setting. Kiro Cloud Sessions are excluded: their relay does not forward this
-policy, so the toggle grants nothing and rotates no cloud SID, and the Kiro
-Cloud harness (`acp/harness/kas_cloud.py`) removes the memory setting from its
-own requests, so the runtime validates no acknowledgement for them. A remote
+harnesses carry no native memory setting. A remote
 workspace whose KAS engine still runs locally is distinct and remains eligible.
 Crew global memory, consolidation and Bot/V2 store selection are unchanged.
 
@@ -2545,8 +2542,8 @@ Topic names come from the layout file as it is; the pass that removes a forgotte
 row clears the name of a topic it was in only when the name came from forgotten
 rows alone (see below). Until that pass, a topic that still
 holds a row the store forgot goes unnamed in every overview, a poll's too
-(`memory_graph_forgotten.forgotten_topics`, one read of the store with the layout
-file attached), since its name may be made of that memory's words. Which rows the
+(`memory_graph_forgotten.forgotten_in`, the forgotten rows with their topics),
+since its name may be made of that memory's words. Which rows the
 store forgot since the last pass is read from its revision and event logs after
 the marks that pass recorded in the layout's meta (`forget_marks`: each log's last
 id and that row's time, `memory_graph_forgotten.store_marks`). When a marked row
@@ -2984,7 +2981,24 @@ swapped in whole, in one step: the drawn marks hold until the view is read from
 it and each moves from where it was drawn to its new place over 900 ms
 (`MORPH_MS`, `morphStart`; at once under reduced motion). A failed background
 read (the unseen one, Refresh or Retry) keeps the drawn picture and says so above it
-until a read lands, through Retry too; the unseen read that failed shows no bar. The tiles of the drawn picture are read from it in
+until a read lands, through Retry too, or until the person closes it; the unseen read that failed shows no bar.
+A failure on the Graph tab has a close control (`ErrorNotice`'s `onDismiss`) only when something the person
+can use is under it: the failed view, title, link or box read (`memory-graph-read-error`, with Retry), the
+failed read over a drawn picture (Refresh stays in the header), the failed read over an empty store ("No
+memory data" and Refresh stay), and search by meaning not ready. A failure that is all an area shows is that
+area's state and has none: the failed first read (its Retry stays beside it) and the canvas that could not
+start. A closed notice stays gone for that failure; the next failure shows again whatever its text, and so
+does whatever a read leaves when it ends (`useClosable`). Over a drawn graph every notice stands in one
+column over the canvas's top edge (`memoryGraph/GraphNotices.tsx`, `memory-graph-notices`), so none moves or
+resizes the canvas: the lit and box counts first, then a copy's status, then the failures, each on the card's own ground. The column takes no pointer events around
+what it holds, keeps clear of an open detail panel on the right; on a canvas under 676 px (12 + `NOTICES_MIN_PX` 280 +
+`PANEL_PX` 360 + 24) it takes the full width and at most half the height, and the panel starts under it
+(`MemoryGraphDetail`'s `top`), so no notice covers the panel's title, close, Edit or Forget. It ends above the zoom controls (and the
+select line while it shows); taller than that, it scrolls inside itself. With no graph drawn (the first
+read, an empty store) a notice stays in the card's flow. A failure's title says what to do by what is
+on screen: over a drawn picture a failed read says to press Retry to bring the graph up to date
+(`refresh_failed`), any other failed read over the drawn graph says to press Retry to load what is missing
+(`read_failed`), and with nothing drawn the title says the graph did not load (`load_failed`). The tiles of the drawn picture are read from it in
 memory, so no tile read of its own fails. A swap keeps the titles and
 links read for views only when its revision is unchanged and nobody asked for
 it; it never moves the camera (a search read again updates what is lit), and a
@@ -10779,6 +10793,17 @@ spec read behind the member start and the Capabilities pane.
 `is_sensitive_canonical_path`. Its caller is the dashboard's branch-label read
 (`dashboard/file_api/project_dirs._read_git_meta_prefix`, a repository's `.git` pointer file and
 `HEAD`, read on a worker), so a resolver stall cooldown cannot drop a healthy repository's label.
+
+`stat_identity(..., canonical_gate=True)` and `safe_read_file_bytes_with_identity(...,
+canonical_gate=True)` take it too, with one limit: `is_sensitive_canonical_path`'s verdict on the
+`realpath` their `validate_file_path` computes stands only when that `realpath` is its own strict
+`realpath` and not a spelling the gate expands (`~`, `$VAR`, `%VAR%`). Any other path is judged
+again by the bounded gate: a strict resolution that did not complete leaves a result that can still
+hold a link, an expansion names another path, and these two have no opened-descriptor check.
+The identity allowlist and the `O_NOFOLLOW` open are unchanged.
+Their caller is the dashboard's chat-document save
+(`dashboard/handlers/artifacts_parts/session_documents._materialize_and_pin`, run on the artifact
+store's worker), so a resolver stall cooldown cannot refuse a healthy document from the chat.
 
 When one of the tests `safe_read_file_bytes_nolink` runs on the opened file refuses it, it logs
 which at DEBUG on `kiro_crew.hooks`: `validated read refused: reason=<word> nlink=<link count>`,
