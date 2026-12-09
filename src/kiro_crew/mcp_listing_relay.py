@@ -374,6 +374,9 @@ class _Outcome:
         self.fallback = ""
         self.fetch_ms = 0.0
         self.reported = False
+        #: Whether this process was booted by ``mcp_light_wait`` (see
+        #: :func:`resume_after_light_wait`): it never waits lightly again.
+        self.resumed = False
 
 
 _OUTCOME = _Outcome()
@@ -389,6 +392,7 @@ def relay_before_boot(
     itself, later, as it always has. At most one attempt per process; a second call
     returns the first one's result, so an entry that retries its imports may call again.
     """
+    _resume_if_light_waited()
     if _OUTCOME.made:
         return _OUTCOME.frames
     # Every import the answers need, before anything is read: a missing module then
@@ -533,6 +537,160 @@ def wait_for_a_request(frames: RelayedFrames) -> bool:
             with contextlib.suppress(queue.Full):
                 frames.pump.put_nowait(exc)
     return True
+
+
+def _launch_entry() -> bool:
+    """Whether this process was started as ``python -m kiro_crew`` or the ``kirocrew``
+    console script: the two launches whose first import is this package's ``__init__``,
+    where a re-run of the same command line waits light."""
+    main = sys.modules.get("__main__")
+    if getattr(getattr(main, "__spec__", None), "name", None) == "kiro_crew.__main__":
+        return True
+    bootstrap = sys.modules.get("kiro_crew._bootstrap")
+    return bootstrap is not None and getattr(main, "main", None) is bootstrap.main
+
+
+def _stdio_handed_over() -> bool:
+    """Whether stdin and stdout are fds 0 and 1 and stdin's buffer holds no byte.
+
+    A byte in that buffer was read off the pipe already and an ``exec`` would lose it.
+    The peek runs with the descriptor non-blocking, so an empty pipe costs one refused
+    read rather than a wait.
+    """
+    try:
+        raw: Any = sys.stdin.buffer
+        if raw.fileno() != 0 or sys.stdout.fileno() != 1:
+            return False
+        was_blocking = os.get_blocking(0)
+    except (AttributeError, OSError, ValueError):
+        return False
+    try:
+        os.set_blocking(0, False)
+        try:
+            held = raw.peek(1)
+        except BlockingIOError:
+            held = b""
+        except (OSError, ValueError):
+            return False
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            os.set_blocking(0, was_blocking)
+    return not held
+
+
+def wait_lightly(command: str, frames: RelayedFrames) -> None:
+    """Wait for the client's first request as a fresh interpreter that holds nothing.
+
+    Once the list is relayed, this process ``exec``s its own command line again
+    (``sys.orig_argv``) with ``mcp_light_wait.ENV`` naming what it has done: the same
+    pid, pipes and command line, about 11 MB where this one holds about 28 MB. The
+    package's ``__init__`` waits there before it imports anything, then the start-up
+    runs as it was started and :func:`relay_before_boot` resumes from the state
+    (:func:`resume_after_light_wait`). Returns only where it does not ``exec`` (nothing
+    changed then): off Linux; in the process it resumed into; for a request already
+    read; for a launch or stdio it cannot start again as they are.
+
+    shortcut: Linux only, the one platform the exec was measured and tested on (no PR
+    lane runs macOS; Windows reads stdin through a pump thread). Open it to macOS once
+    ``test_mcp_light_wait.py`` and the whole-chat rig have run there.
+    """
+    from kiro_crew import (
+        inherited_signal_ignores,
+        mcp_light_wait,
+        mcp_shared_wire,
+        platform_compat,
+        sandbox_launch_mark,
+    )
+    from kiro_crew.platform import tree_liveness
+
+    framing = mcp_shared_wire._framing
+    launch = list(getattr(sys, "orig_argv", ()))
+    if (
+        not platform_compat.IS_LINUX
+        or getattr(sys, "frozen", False)
+        or not sys.executable
+        or not launch
+        or _OUTCOME.resumed
+        or frames.pending
+        or frames.pump is not None
+        or framing is None
+        or not _launch_entry()
+        or not _stdio_handed_over()
+    ):
+        return
+    lock = tree_liveness.held_lock_fd()
+    try:
+        state = json.dumps(
+            {
+                "pid": os.getpid(),
+                "command": command,
+                "framing": framing,
+                "init": frames.init_params,
+                "fetch_ms": _OUTCOME.fetch_ms,
+                "sandbox": sandbox_launch_mark.launched_in_sandbox(),
+                "lock": -1 if lock is None else lock,
+            }
+        )
+    except (TypeError, ValueError):
+        return
+    env = {**os.environ, mcp_light_wait.ENV: state}
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            stream.flush()
+    try:
+        if lock is not None:
+            os.set_inheritable(lock, True)  # the hold lasts through the exec
+        # An inherited SIGTERM ignore must reach the re-run, as every in-place restart keeps it.
+        with inherited_signal_ignores.kept_across_exec():
+            # This process's own interpreter and command line, run again; no shell parses
+            # them and no peer chose them.
+            # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+            os.execve(sys.executable, launch, env)
+    except OSError:
+        logger.debug("%s: light wait not started", command, exc_info=True)
+        if lock is not None:
+            with contextlib.suppress(OSError):
+                os.set_inheritable(lock, False)
+
+
+def _resume_if_light_waited() -> None:
+    """Resume from the light wait, in the process it booted, once (see :func:`wait_lightly`)."""
+    if _OUTCOME.made:
+        return
+    # Loaded only in a process that waited light (by the package's __init__): no import.
+    resumed = getattr(sys.modules.get("kiro_crew.mcp_light_wait"), "resumed", None)
+    if resumed is not None:
+        state, carried = resumed
+        resume_after_light_wait(state, carried)
+
+
+def resume_after_light_wait(state: dict[str, Any], carried: list[Any]) -> None:
+    """Set this process, which the light wait is booting, where :func:`wait_lightly` left.
+
+    The relayed answers are out and the client's first request is waiting in stdin:
+    the entry finds this module's one relay attempt made (with *carried*, the
+    notifications read meanwhile, waiting for the loop), the framing the client chose,
+    the tree hold the first process took, and the sandbox mark it read.
+    """
+    from kiro_crew import mcp_shared_wire, sandbox_launch_mark
+    from kiro_crew.platform import tree_liveness
+
+    lock = state.get("lock")
+    if isinstance(lock, int) and lock >= 0:
+        with contextlib.suppress(OSError):
+            tree_liveness.adopt_held_lock(lock)
+    if state.get("sandbox"):
+        sandbox_launch_mark.note({sandbox_launch_mark.SANDBOX_MARKER: "1"})
+    mcp_shared_wire._framing = state["framing"]
+    frames = RelayedFrames()
+    frames.init_params = state["init"]
+    frames.listed = True
+    frames.pending.extend(carried)
+    _OUTCOME.made = True
+    _OUTCOME.frames = frames
+    _OUTCOME.command = state["command"]
+    _OUTCOME.fetch_ms = float(state.get("fetch_ms") or 0.0)
+    _OUTCOME.resumed = True
 
 
 def report_outcome() -> None:
