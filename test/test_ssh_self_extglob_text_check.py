@@ -192,6 +192,10 @@ _BRACKET_RANGES = (
     "shopt -s extglob\ns[s${x:-;}@(q|z)]h -p 22 %s id" % _L,
     "shopt -s extglob\ns[s$(</dev/null)@(q|z)]h -p 22 %s id" % _L,
     "shopt -s extglob\nrsyn[c$(:;)@(q|z)] -a /etc/hostname %s:/tmp/x" % _L,
+    # A ) inside a class in a group is a class member, not the group's end.
+    "shopt -s extglob\nss@(h|[|)a@([q]) %s id" % _L,
+    "shopt -s extglob\n@(ssh|[q]q[|)z+(a[-s]) %s id" % _L,
+    "shopt -s extglob\nsft+([|)a@([!q]&|;|p) %s id" % _L,
 )
 
 

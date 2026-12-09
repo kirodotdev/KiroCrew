@@ -166,9 +166,12 @@ class _View:
 
     def clean(self, start: int, end: int) -> bool:
         """Whether the span *start*..*end* (an opener to its ``)``) held no quote or
-        backslash, and the opener was not escaped: only then is that ``)`` the group's end. A
-        stripped ``\\)`` or quoted ``)`` would end the group early."""
+        backslash or ``[`` that starts no plain class, and the opener was not escaped: only
+        then is that ``)`` the group's end. A stripped ``\\)`` or quoted ``)`` would end the
+        group early, and a ``)`` inside a class (``@(h|[|)a)``) is a class member."""
         a, b = self.index[start], self.index[end]
+        if self.bad_between(start, end):
+            return False
         return self.quotes[b + 1] == self.quotes[a] and (a == 0 or self.form[a - 1] != "\\")
 
     def nested(self, start: int, end: int) -> bool:
