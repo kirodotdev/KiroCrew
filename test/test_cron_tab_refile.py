@@ -317,6 +317,27 @@ class TestRemintKeepsTheStoredMuteAndThreshold:
         state.sessions.set_autocompact_pct.assert_not_called()
 
 
+class TestRemintKeepsTheStoredProject:
+    @pytest.mark.asyncio
+    async def test_run_start_keeps_the_picked_project_directory(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        log = state.conversation_log
+        project = str(tmp_path / "repo")
+        await asyncio.to_thread(
+            log.update_metadata, "cron:job42", {"project": project, "project_picked": True}
+        )
+        await ensure_cron_slot(state, _job())
+        slot = state.get_slot("cron-job42")
+        assert slot is not None and (slot.project, slot._project_picked) == (project, True)
+        await asyncio.to_thread(_save_run, state, "run two")
+        meta = log.get_metadata("cron:job42")
+        assert (meta.get("project"), meta.get("project_picked")) == (project, True)
+
+
 class TestToChat:
     @pytest.mark.asyncio
     async def test_to_chat_hands_the_stored_folder_to_the_injection(
