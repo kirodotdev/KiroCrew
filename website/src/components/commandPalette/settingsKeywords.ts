@@ -396,6 +396,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'notifications.notify-me-even-when-kiro-crew-is-closed': ['push notifications', 'notifications when closed', 'background notifications'],
   'notifications.notify-when-a-background-chat-finishes': ['chat done notification', 'tell me when a chat finishes', 'background chat alert'],
   'notifications.only-notify-for-longer-turns': ['skip quick turn alerts', 'notify only for long turns', 'fewer notifications'],
+  'notifications.silence-chats-opened-by-bots-and-scheduled-jobs': ['silence bot workers', 'mute worker sounds', 'no sound from agent-opened chats', 'stop worker notifications'],
   'notifications.play-sound-on-new-notifications': ['alert', 'audio', 'mute', 'silent', 'notification sound', 'ding', 'turn off notification sound', 'beep'],
   'notifications.play-sounds-only-during-set-hours': ['quiet hours', 'night mode for sounds', 'sound schedule'],
   'notifications.show-a-banner-while-this-window-is-open': ['in-app banner', 'toast', 'popup notification'],

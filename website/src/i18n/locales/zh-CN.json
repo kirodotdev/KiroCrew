@@ -17126,6 +17126,8 @@
         "notify_min_turn_description": "完成时间短于此值的轮次不再通知，避免简短的回复打扰你。因向你提问而停下或失败的轮次仍会通知。",
         "notify_min_turn_every": "每一轮",
         "notify_min_turn_longer_than": "超过{{duration}}",
+        "quiet_worker_chats": "静音由 Bot 和定时任务打开的聊天",
+        "quiet_worker_chats_description": "由 Bot 和定时任务打开的聊天在此浏览器中不再播放声音，也不显示桌面通知。它们仍会出现在铃铛和应用内横幅中。来自这类聊天的提问、失败的轮次或工具审批仍会提醒你。推送通知不受影响。",
         "transport_unavailable": "不可用",
         "unread_only_when_done_or_waiting": "仅在需要你处理时将会话标记为未读",
         "unread_only_when_done_or_waiting_description": "后台会话只在代理完成或等待你回复时标记为未读，而不是每条新消息都标记。",

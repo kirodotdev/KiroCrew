@@ -18018,6 +18018,8 @@
         "notify_min_turn_description": "Ignora o aviso de um turno que termina em menos tempo que este, para que respostas rápidas não incomodem. Um turno que para para te fazer uma pergunta ou que falha continua avisando.",
         "notify_min_turn_every": "Todos os turnos",
         "notify_min_turn_longer_than": "Mais de {{duration}}",
+        "quiet_worker_chats": "Silenciar conversas abertas por Bots e tarefas agendadas",
+        "quiet_worker_chats_description": "As conversas que Bots e tarefas agendadas abrem não tocam som nem mostram notificação na área de trabalho neste navegador. Elas continuam aparecendo no sino e no banner do app. Uma pergunta, um turno com falha ou uma aprovação de ferramenta dessas conversas continua te avisando. As notificações push não mudam.",
         "transport_unavailable": "indisponível",
         "unread_only_when_done_or_waiting": "Marcar sessões como não lidas só quando precisarem de você",
         "unread_only_when_done_or_waiting_description": "Uma sessão em segundo plano é marcada como não lida quando o agente termina ou espera sua resposta, e não a cada nova mensagem.",
