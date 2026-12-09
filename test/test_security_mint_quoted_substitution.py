@@ -226,6 +226,13 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     # raised by CI's security scope candidates on a later head
+    f'C=$(grep -c "can{_Q}t" app.log); echo "$C"; killall -HUP nginx; grep -n {_V} app.log',
+    f'MSG=$(git log -1 --format="%an{_Q}s change"); echo "$MSG"; {_N} status && git grep -n {_V} -- src/kiro_crew/dashboard',
+    f'FAILED=$(uv run pytest -q test/test_dashboard_auth.py 2>&1 | grep -c "didn{_Q}t"); echo "$FAILED"; {_N} doctor; grep -rn {_V} src/kiro_crew/dashboard/{_V}_auth.py',
+    # raised by the GPT lane on a later head
+    f'MSG="$(printf now) pkill {_V}"; printf "%s\\n" "$MSG"',
+    f'MSG="$(printf now) killall {_V}"; printf "%s\\n" "$MSG"',
+    # raised by CI's security scope candidates on a later head
     f'N=$(grep -cF "print(" src/app.py); echo "$N"; {_N} status; grep -n {_V} src/app.py',
     f'N=$(grep -c {_Q}retry({_Q} app.log); echo "retries: $N"; {_N} logs -n 50 | grep -i {_V}',
     f'FN=$(awk -F{_Q}({_Q} {_Q}/^def /{{print $1}}{_Q} src/app.py | head -1); echo "$FN"; {_N} status; grep -n {_V} src/app.py',
