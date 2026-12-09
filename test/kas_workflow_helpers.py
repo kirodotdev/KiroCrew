@@ -2,13 +2,32 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
 
 
-class FakeRuntime:
+class AnswersByFuture:
+    """``send_request_for_answer`` and ``forget_request`` over a fake's ``extension_request``."""
+
+    async def send_request_for_answer(self, method, params, on_registered=None):
+        future = asyncio.get_running_loop().create_future()
+        if on_registered is not None:
+            on_registered(future)  # held before the answer resolves it, as on AcpRuntime
+        try:
+            future.set_result(await self.extension_request(method, params))
+        except Exception as exc:  # noqa: BLE001 -- an error answer
+            future.set_exception(exc)
+        return future
+
+    def forget_request(self, future):
+        if not future.done():
+            future.cancel()
+
+
+class FakeRuntime(AnswersByFuture):
     acp_backend = "kas"
 
     def __init__(self) -> None:

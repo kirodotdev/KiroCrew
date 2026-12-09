@@ -134,6 +134,7 @@ def _register(
     A request read again while its first reading is still open (a ``session/load``
     replay) shares that claim, so the two readings answer once between them.
     """
+    _settle_redrives(self)
     key = _key(runtime, request_id)
     existing = self._claims.get(key) if key is not None else None
     if existing is not None:
@@ -217,6 +218,20 @@ def _end_stops(self: KasWorkflowRouter, stops: dict[str, int]) -> None:
     for session_id, value in stops.items():
         if self._stopped.get(session_id) == value:
             self._stopped.pop(session_id, None)
+
+
+def _settle_redrives(self: KasWorkflowRouter) -> None:
+    """End the Stops of each re-drive whose successful answer has been read. Synchronous.
+
+    The reader resolves an answer's future before it reads the next frame, and every
+    request's registration runs this first, so a request read after a re-drive's
+    answer is the resumed turn's own, while one read before it stays withdrawn. An
+    error answer, a timeout or a cancel ends nothing.
+    """
+    for future in [f for f in self._redrives if f.done()]:
+        stops = self._redrives.pop(future)
+        if not future.cancelled() and future.exception() is None:
+            _end_stops(self, stops)
 
 
 async def _send(

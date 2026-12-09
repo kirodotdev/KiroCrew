@@ -6,7 +6,7 @@ import asyncio
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import framed_identity
+from kas_workflow_helpers import AnswersByFuture, framed_identity
 
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.kas_workflows.chat_sessions import ChatSessions
@@ -35,7 +35,7 @@ def _tmp_path_is_a_recent_project(_floor_monkeypatch, tmp_path):
 PERM = "session/request_permission"
 
 
-class FakeRuntime:
+class FakeRuntime(AnswersByFuture):
     acp_backend = "kas"
 
     def __init__(self) -> None:

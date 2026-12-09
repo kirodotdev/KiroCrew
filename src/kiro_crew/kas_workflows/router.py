@@ -241,6 +241,8 @@ class KasWorkflowRouter:
         #: (``router_answers``): one answer each, none but cancelled after Stop.
         self._claims: dict[tuple[int, int | str], _r_answers.AnswerClaim] = {}
         self._stopped = _r_answers.new_stopped()
+        #: Each re-drive's answer future -> the Stops that answer ends (``router_controls``).
+        self._redrives: dict[asyncio.Future[dict[str, Any]], dict[str, int]] = {}
         self._name_grant = name_grant
         self._read_only = read_only
         self._audit = audit

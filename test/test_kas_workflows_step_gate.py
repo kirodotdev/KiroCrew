@@ -1269,12 +1269,12 @@ class _LockedRuntime(FakeRuntime):
             self.wire.append(method)
 
 
-async def _locked_router(mode: str):
+async def _locked_router(mode: str, rt: _LockedRuntime | None = None):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
     router.note_chat_session("chat-1", None, mode=lambda: (mode, mode), identity=lambda: ("", ""))
-    rt = _LockedRuntime()
+    rt = rt or _LockedRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
     return router, rt, sink, audits
@@ -1499,6 +1499,78 @@ async def test_a_redrive_ends_the_stop_it_was_sent_over(redrive, monkeypatch):
     await stop_step(router, "s0")
     await call(router)
     assert "s0" not in router._stopped
+
+
+class _AnswerThenAsk(_LockedRuntime):
+    """Kiro Agent's reader for *method*: the frames ahead of its answer, the answer, then
+    the frames behind it, all read before the caller that sent it resumes."""
+
+    def __init__(self, method: str, refused: bool = False) -> None:
+        super().__init__()
+        self.method, self.refused = method, refused
+        self.ahead: list[Any] = []
+        self.behind: list[Any] = []
+
+    async def send_request_for_answer(self, method, params, on_registered=None):
+        import asyncio
+
+        self.calls.append((method, params))
+        future = asyncio.get_running_loop().create_future()
+        if on_registered is not None:
+            on_registered(future)
+        mine = method == self.method
+        for frame in self.ahead if mine else []:
+            frame()
+        if mine and self.refused:
+            future.set_exception(RuntimeError("refused"))
+        else:
+            future.set_result({})
+        for frame in self.behind if mine else []:
+            frame()
+        return future
+
+    async def extension_request(self, method, params, *, timeout=30.0):
+        return await (await self.send_request_for_answer(method, params))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redrive", sorted(_REDRIVES))
+async def test_the_request_read_right_after_a_redrives_answer_is_held_for_the_person(
+    redrive, monkeypatch
+):
+    method, call = _REDRIVES[redrive]
+    router, rt, sink, _audits = await _locked_router("normal", _AnswerThenAsk(method))
+    monkeypatch.setattr(router.mirror, "status", lambda _w: wire.STATUS_FAILED)
+    monkeypatch.setattr(router.mirror, "step_awaits_reply", lambda _w, _s: True)
+    sink.on_step_request(20, "s0", PERM, _shell())  # open at the Stop
+    await async_wait_until(lambda: len(router._pending) == 1)
+    await stop_step(router, "s0")
+    rt.ahead.append(lambda: sink.on_step_request(21, "s0", PERM, _shell()))  # the stopped turn's
+    rt.behind.append(lambda: sink.on_step_request(22, "s0", PERM, _shell()))  # the resumed turn's
+    await call(router)
+    await async_wait_until(lambda: not router._tasks)
+    assert [a.claim.request_id for a in router._pending.values()] == [22]
+    assert _answers_to(rt, 20) == _answers_to(rt, 21) == ["cancelled"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["newer-stop", "refused"])
+async def test_only_a_redrives_successful_answer_ends_only_the_stop_it_was_sent_over(case):
+    from kiro_crew.kas_workflows.router import KasWorkflowError
+
+    rt = _AnswerThenAsk(wire.METHOD_RESUME, refused=case == "refused")
+    router, _rt, sink, _audits = await _locked_router("normal", rt)
+    await stop_step(router, "s0")
+    if case == "newer-stop":
+        rt.ahead.append(lambda: router._mark_stopped("s0"))  # pressed again while it waits
+    rt.behind.append(lambda: sink.on_step_request(22, "s0", PERM, _shell()))
+    try:
+        await router.control("w0", "resume")
+    except KasWorkflowError:
+        assert case == "refused"
+    await async_wait_until(lambda: not router._tasks)
+    assert "s0" in router._stopped
+    assert _answers_to(rt, 22) == ["cancelled"]
 
 
 def _held_audit(audits: list[dict[str, Any]], outcome: str):
