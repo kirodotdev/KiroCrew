@@ -4303,7 +4303,21 @@ dashboard app and its middlewares. Both gateway entrypoints, `start_dashboard` a
 the headless `start_api_server`, bind it after their own port through
 `dashboard/registry_loopback_boot.py` (`start_if_declared`), which imports
 the site only where the mode is declared, and stop it with the app
-(`register_shutdown`).
+(`register_shutdown`). The site binds through the dashboard facade's `server._bind_once`
+(`SO_REUSEADDR` on POSIX, `SO_EXCLUSIVEADDRUSE` on Windows). A failed bind is
+logged at error with the holder's pid (`_holders`) and recorded as
+`kas_registry_loopback.listener_refusal()`, which `kas_withheld_notice._own_registry_part`
+names in the start notice; `marks_pointers` stays false. On Windows a bind
+refused with no live holder (closed connections still pinning the exclusive
+port) is retried by `_rebind` every `_REBIND_EVERY_SECS` within the dashboard's
+`_TIME_WAIT_BUDGET_SECS`. `_attest` caches one
+peer lookup per transport (`_ATTESTED`, re-checked against `recorded_engines()`
+on every request), runs at most `_ATTEST_CONCURRENCY` lookups at once (a
+connection past the cap waits for a slot) and gives the slot wait and the lookup
+`_ATTEST_TIMEOUT_SECS` each; a slot is freed when the lookup's executor work
+ends, not when the request gives up on it. `register` reads the start id itself when none is
+given and records nothing without one; `_is_process` answers False when either
+start id is unknown.
 
 Those elements have to be at the session level to be marked and recorded, and under
 registry mode they would not be: the agent spec's Crew servers then carry the registry
