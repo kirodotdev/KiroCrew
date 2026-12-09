@@ -182,6 +182,12 @@
       "subagents_still_running_or_queued": "実行中またはキュー待ち：{{list}}。",
       "subagents_could_not_be_checked": "一部のサブエージェントを確認できませんでした。",
       "file_pending_review": "この設定ファイルは {{productName}} の外で変更されたため、保存しませんでした。先に 設定 → セキュリティ で変更を確認し（反映 または 破棄）、もう一度お試しください。",
+      "config_unreadable": "config.json を読み込めないため、何も保存しませんでした。",
+      "config_unreadable_answers": "config.json を読み込めないため、回答を保存しませんでした。「続行」を押して再試行するか、「すべてをスキップ」を押して保存せずに続行してください。",
+      "config_unreadable_setup": "config.json を読み込めないため、セットアップを完了にできませんでした。",
+      "config_unreadable_outside_app": "config.json を読み込めないため、何も保存しませんでした。ファイルを修正してから、もう一度お試しください。",
+      "file_pending_review_outside_app": "この設定ファイルは {{productName}} の外で変更されたため、何も保存しませんでした。",
+      "file_pending_review_outside_app_exit": "この設定ファイルは {{productName}} の外で変更されたため、何も保存しませんでした。「{{control}}」を押し、設定 → セキュリティ で変更を確認してから、もう一度お試しください。",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "ターミナルで kirocrew token を実行し、下にサインイン URL を貼り付けて Enter を押してください。",
       "session_expired": "セッションの有効期限が切れました。",
@@ -2222,7 +2228,6 @@
       "choose_sources": "ソースを選択",
       "continue": "続行",
       "could_not_save_onboarding_state": "オンボーディング状態を保存できませんでした。",
-      "config_unreadable_onboarding_state": "{{productName}} が config.json（既定では ~/.kiro/crew）を読み取れないため、セットアップを完了にできません。インポートした項目には影響ありません。いったんセットアップを閉じて、エージェントにファイルの修復を依頼してください。",
       "close_setup_for_now": "いったんセットアップを閉じる",
       "close_setup_for_now_hint": "インポートした項目は保持されます。次回もう一度セットアップが開きます。",
       "credentials_remain_with_their_source_rules_hooks": "認証情報はソースに留まります。会話履歴、フック、エージェント定義、ソースのペルソナ識別情報はインポートされません。書かれたルールと指示は優先度の高いメモリとしてインポートされます。",
@@ -3458,7 +3463,8 @@
     },
     "errorNotice": {
       "dismiss": "閉じる",
-      "review_pending_change": "変更を確認"
+      "review_pending_change": "変更を確認",
+      "open_config_note": "通知 でこのお知らせを開く"
     },
     "excalidrawBlock": {
       "render_failed": "図を描画できませんでした — ソースを表示しています"
@@ -4893,7 +4899,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "モード、カラーテーマ、半透明パネルを選びます — いつでも変更できます。",
       "color_theme": "カラーテーマ",
       "continue": "続行",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "回答を保存できませんでした。「次へ」を押して再試行するか、「スキップ」を再度押して保存せずに続行してください。",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "回答を保存できませんでした。「続行」を押して再試行するか、「すべてをスキップ」を押して保存せずに続行してください。",
       "customize_kirocrew": "{{productName}} をカスタマイズ",
       "customize_step": "カスタマイズ · {{n}}/{{total}}",
       "describe_your_role": "あなたの役割を説明してください",
@@ -13900,6 +13906,7 @@
       "cron": "Cron",
       "heartbeat": "ハートビート",
       "hooks": "フック",
+      "note_key_missing": "そのお知らせは現在 通知 にありません。",
       "notifications": "通知",
       "select_a_notification": "通知を選択",
       "total": "合計",

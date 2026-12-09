@@ -192,6 +192,12 @@
       "subagents_still_running_or_queued": "এখনও চলছে বা সারিতে আছে: {{list}}।",
       "subagents_could_not_be_checked": "কিছু সাব-এজেন্ট যাচাই করা যায়নি।",
       "file_pending_review": "এই সেটিংস ফাইলটি {{productName}}-এর বাইরে বদলানো হয়েছে, তাই এই সেভটি হয়নি। আগে সেটিংস → নিরাপত্তা-তে পরিবর্তনটি দেখে নাও (প্রয়োগ করো বা বাদ দাও), তারপর আবার চেষ্টা করো।",
+      "config_unreadable": "config.json পড়া যাচ্ছে না, তাই কিছুই সেভ হয়নি।",
+      "config_unreadable_answers": "config.json পড়া যাচ্ছে না, তাই তোমার উত্তর সেভ হয়নি। আবার চেষ্টা করতে চালিয়ে যান চাপো, অথবা সেভ না করেই চালিয়ে যেতে সব বাদ দিন চাপো।",
+      "config_unreadable_setup": "config.json পড়া যাচ্ছে না, তাই সেটআপ সম্পূর্ণ হিসেবে চিহ্নিত করা যায়নি।",
+      "config_unreadable_outside_app": "config.json পড়া যাচ্ছে না, তাই কিছুই সেভ হয়নি। ফাইলটি ঠিক করো, তারপর আবার চেষ্টা করো।",
+      "file_pending_review_outside_app": "এই সেটিংস ফাইলটি {{productName}}-এর বাইরে বদলানো হয়েছে, তাই কিছুই সেভ হয়নি।",
+      "file_pending_review_outside_app_exit": "এই সেটিংস ফাইলটি {{productName}}-এর বাইরে বদলানো হয়েছে, তাই কিছুই সেভ হয়নি। {{control}} চাপো, সেটিংস → নিরাপত্তা-তে পরিবর্তনটি দেখে নাও, তারপর আবার চেষ্টা করো।",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "টার্মিনালে kirocrew token চালাও, তারপর নিচে সাইন-ইন URL পেস্ট করো এবং Enter চাপো।",
       "session_expired": "সেশনের মেয়াদ শেষ হয়ে গেছে।",
@@ -2312,7 +2318,6 @@
       "choose_sources": "সোর্স বেছে নাও",
       "continue": "চালিয়ে যান",
       "could_not_save_onboarding_state": "অনবোর্ডিং অবস্থা সেভ করা যায়নি।",
-      "config_unreadable_onboarding_state": "{{productName}} তার config.json (ডিফল্টভাবে ~/.kiro/crew-এ) পড়তে পারছে না, তাই সেটআপ সম্পূর্ণ হিসেবে চিহ্নিত করা যাচ্ছে না। তোমার ইমপোর্ট করা আইটেমগুলো প্রভাবিত হয়নি। আপাতত সেটআপ বন্ধ করো, আর এজেন্টকে ফাইলটি ঠিক করতে বলো।",
       "close_setup_for_now": "আপাতত সেটআপ বন্ধ করো",
       "close_setup_for_now_hint": "তোমার ইমপোর্ট করা আইটেমগুলো থেকে যাবে। পরের বার সেটআপ আবার খুলবে।",
       "credentials_remain_with_their_source_rules_hooks": "ক্রেডেনশিয়াল তাদের সোর্সেই থেকে যায়। কথোপকথনের ইতিহাস, হুক, এজেন্ট ডেফিনিশন এবং সোর্সের পারসোনা পরিচয় ইমপোর্ট করা হয় না। আপনার লেখা নিয়ম ও নির্দেশনা উচ্চ-প্রাধান্যের মেমরি হিসেবে ইমপোর্ট করা হয়।",
@@ -3529,7 +3534,8 @@
     },
     "errorNotice": {
       "dismiss": "খারিজ করুন",
-      "review_pending_change": "পরিবর্তনটি দেখো"
+      "review_pending_change": "পরিবর্তনটি দেখো",
+      "open_config_note": "নোটিফিকেশন-এ নোটটি খোলো"
     },
     "excalidrawBlock": {
       "render_failed": "ডায়াগ্রাম রেন্ডার করা যায়নি — সোর্স দেখানো হচ্ছে"
@@ -4982,7 +4988,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "একটি মোড, একটি রঙের থিম আর স্বচ্ছ প্যানেল বেছে নাও — যেকোনো সময় বদলানো যায়।",
       "color_theme": "রঙের থিম",
       "continue": "চালিয়ে যান",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "আপনার উত্তর সংরক্ষণ করা যায়নি — আবার চেষ্টা করতে পরবর্তী চাপুন, বা সংরক্ষণ ছাড়াই\n            চালিয়ে যেতে আবার বাদ দিন চাপুন।",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "তোমার উত্তর সংরক্ষণ করা যায়নি — আবার চেষ্টা করতে চালিয়ে যান চাপো, বা সংরক্ষণ ছাড়াই চালিয়ে যেতে সব বাদ দিন চাপো।",
       "customize_kirocrew": "{{productName}} কাস্টমাইজ করুন",
       "customize_step": "কাস্টমাইজ · {{total}}-এর মধ্যে {{n}}",
       "describe_your_role": "আপনার ভূমিকা লিখুন",
@@ -14268,6 +14274,7 @@
       "cron": "Cron",
       "heartbeat": "Heartbeat",
       "hooks": "Hooks",
+      "note_key_missing": "নোটটি এখন নোটিফিকেশন-এ নেই।",
       "notifications": "নোটিফিকেশন",
       "select_a_notification": "একটি নোটিফিকেশন নির্বাচন করুন",
       "total": "Total",

@@ -202,6 +202,12 @@
       "subagents_still_running_or_queued": "Ancora in esecuzione o in coda: {{list}}.",
       "subagents_could_not_be_checked": "Non è stato possibile controllare alcuni sub-agenti.",
       "file_pending_review": "Questo file di impostazioni è stato modificato fuori da {{productName}}, quindi il salvataggio non è stato fatto. Controlla prima la modifica in Impostazioni → Sicurezza (Applica o Scarta), poi riprova.",
+      "config_unreadable": "Impossibile leggere config.json, quindi non è stato salvato nulla.",
+      "config_unreadable_answers": "Impossibile leggere config.json, quindi le tue risposte non sono state salvate. Premi Continua per riprovare, oppure Salta tutto per continuare senza salvare.",
+      "config_unreadable_setup": "Impossibile leggere config.json, quindi la configurazione non è stata segnata come completata.",
+      "config_unreadable_outside_app": "Impossibile leggere config.json, quindi non è stato salvato nulla. Correggi il file, poi riprova.",
+      "file_pending_review_outside_app": "Questo file di impostazioni è stato modificato fuori da {{productName}}, quindi non è stato salvato nulla.",
+      "file_pending_review_outside_app_exit": "Questo file di impostazioni è stato modificato fuori da {{productName}}, quindi non è stato salvato nulla. Premi {{control}}, controlla la modifica in Impostazioni → Sicurezza, poi riprova.",
       "reauth_command": "kirocrew token",
       "run_kirocrew_token_then_paste_sign_in_url": "Esegui kirocrew token in un terminale, incolla qui sotto l'URL di accesso e premi Invio.",
       "session_expired": "Sessione scaduta.",
@@ -2358,7 +2364,6 @@
       "choose_sources": "Scegli le origini",
       "continue": "Continua",
       "could_not_save_onboarding_state": "Impossibile salvare lo stato dell'introduzione.",
-      "config_unreadable_onboarding_state": "{{productName}} non riesce a leggere il proprio config.json (in ~/.kiro/crew per impostazione predefinita), quindi non può segnare la configurazione come completata. Gli elementi importati non sono stati toccati. Chiudi la configurazione per ora e chiedi all'agente di riparare il file.",
       "close_setup_for_now": "Chiudi la configurazione per ora",
       "close_setup_for_now_hint": "Gli elementi importati restano. La configurazione si riaprirà la prossima volta.",
       "credentials_remain_with_their_source_rules_hooks": "Le credenziali restano presso la loro origine. Cronologia delle conversazioni, hook, definizioni degli agenti e l'identità della persona di un'origine non vengono importati. Le tue regole e istruzioni scritte vengono importate come memoria ad alta priorità.",
@@ -3600,7 +3605,8 @@
     },
     "errorNotice": {
       "dismiss": "Ignora",
-      "review_pending_change": "Controlla la modifica"
+      "review_pending_change": "Controlla la modifica",
+      "open_config_note": "Apri la nota in Notifiche"
     },
     "excalidrawBlock": {
       "render_failed": "Impossibile visualizzare il diagramma — sorgente mostrata"
@@ -5071,7 +5077,7 @@
       "choose_a_color_theme_and_mode_you_can_change_it": "Scegli una modalità, un tema colori e i pannelli traslucidi — puoi cambiarli in qualsiasi momento.",
       "color_theme": "Tema colori",
       "continue": "Continua",
-      "couldn_t_save_your_answers_press_next_to_retry_o": "Non è stato possibile salvare le tue risposte — premi Avanti per riprovare, oppure Salta di nuovo per\n            continuare senza salvare.",
+      "couldn_t_save_your_answers_press_next_to_retry_o": "Non è stato possibile salvare le tue risposte — premi Continua per riprovare, oppure Salta tutto per continuare senza salvare.",
       "customize_kirocrew": "Personalizza {{productName}}",
       "customize_step": "Personalizza · {{n}} di {{total}}",
       "describe_your_role": "Descrivi il tuo ruolo",
@@ -14636,6 +14642,7 @@
       "cron": "Cron",
       "heartbeat": "Heartbeat",
       "hooks": "Hook",
+      "note_key_missing": "Quella nota ora non è in Notifiche.",
       "notifications": "Notifiche",
       "select_a_notification": "Seleziona una notifica",
       "total": "Totale",

@@ -25,6 +25,7 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { saveFailureText } from '../api/apiError'
 import KasLoginGate from './KasLoginGate'
 import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
 import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
@@ -840,9 +841,11 @@ function OtherCodingAgents({
   // notice names the button that retries it — "Use {{name}}" or "Use Kiro CLI
   // instead" — the way the recheck notice names Check again: a bare "Try
   // again" pointed at a control this screen does not have.
+  // A refusal with a way forward (config.json unreadable, a change waiting for
+  // review) names it and links the place; the Use button stays the retry.
   const switchErrorFor = (backend: string): string | null =>
     switchMut.isError && switchMut.variables === backend
-      ? (markerWriteError
+      ? saveFailureText(switchMut.error, markerWriteError
         ?? (backend === KIRO_BACKEND
           ? i18nT('components.kiroPrerequisiteGate.could_not_switch_to_kiro')
           : i18nT('components.kiroPrerequisiteGate.could_not_save_agent_choice', { name })))
