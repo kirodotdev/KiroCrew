@@ -19,7 +19,9 @@ superseded-by: []
 Revision 1 (#43081, guard rewritten in #43099) made a recall that relevance
 earned slow a V1 experience's fade; the maintainer approved that design on
 2026-11-26. Revision 2 changes what counts: **retrieval counts for nothing.**
-Only an agent's own verdict, given after it used the memory, moves ranking.
+An agent's own verdict, given after it used the memory, is the only use
+signal that moves ranking; on V1 an edit also restarts the fade, as in
+revision 1.
 The verdict is "helped" or "wrong or out of date". Code was read at
 `9f02d2b313`.
 
@@ -32,7 +34,8 @@ The verdict is "helped" or "wrong or out of date". Code was read at
 | 3 | Recall adds a verdict lift to a row's score, at most 2% of that scoring site's range up or down, on V1 and V2. Helped lifts; wrong drops, and lifts the row it names as the replacement | changed ranking |
 | 4 | A row whose latest verdict is `wrong` carries a short note in the recall reply, naming the replacement | changed recall text |
 | 5 | On V1, helped verdicts (not recalls) slow an experience's fade, with revision 1's formula | changed ranking |
-| 6 | Nothing changes for a memory that has no verdict | migration |
+| 6 | On V1, an edit restarts the experience's fade from the edit day, with or without a verdict (revision 1's edit rule, kept) | changed ranking |
+| 7 | A memory with no verdict scores as today, except a V1 experience edited since it was written (row 6) | migration |
 
 ## 1. Problem
 
@@ -176,15 +179,24 @@ never adds twice. With `importance` and the tag `rate` as today:
 - `b = 0.7 + 0.3 × importance`, `S₀ = 1 / rate` days (a rate of 0: never fades).
 - `today = recall_score(cosine, importance, rate, days since written)`
   `= cosine × b × exp(-days since written / S₀)`, the production score.
-- `n` = helped verdicts on the current version, undecayed;
+- `n` = `helped_n` from the table (section 5): helped verdicts on the current
+  version, counted before any fade; 0 with no table row.
   `S = min(S₀ × (1 + G)ⁿ, S_MAX)`, `G = 0.5`, `S_MAX = 4 × S₀`.
-- `t₀` = the latest of written, last helped, last edit.
+- `t₀` = the latest of written, `last_helped_at` from the table, and the last
+  edit (`memory_record_meta.updated_at` at revision > 1).
 - `strength = cosine × b × exp(-days since t₀ / S)`.
 - `score = min(strength, today + MARGIN_site) - MARGIN_site × max(0, -f)`.
 
-With no verdict, `n = 0` and `t₀` = written (or the last edit), so the score is
-today's. A V1 score fades toward 0, so a fixed 0.02 weighs more on old rows;
-phase 3 measures that and tunes `MARGIN_site` for V1.
+**V1 edit reset.** An edit restarts the fade from the edit day, whether or not
+the memory has a verdict: with no verdict, `n = 0` and `t₀` = the edit day, so
+an edited experience scores up to `MARGIN_site` above today's score. This is
+revision 1's edit rule, kept as its own change (summary row 6). It applies to
+edits made before ship too (section 14). A V1 experience with no verdict and no
+edit since it was written has `n = 0` and `t₀` = written, so it scores exactly
+as today.
+
+A V1 score fades toward 0, so a fixed 0.02 weighs more on old rows; phase 3
+measures that and tunes `MARGIN_site` for V1.
 
 **Out-of-date note.** A row whose latest verdict on its current version is
 `wrong` gets one line under it in every recall reply:
@@ -196,7 +208,8 @@ value, but an agent reading both rows can. Two rows that each point at the
 other (A wrong, current B; later B wrong, current A) each show the note; the
 next verdict on either settles it.
 
-**Cold start.** A row with no verdict scores exactly as today, so a new memory
+**Cold start.** A row with no verdict scores as today (on V1, unless it was
+edited: the edit reset above), so a new memory
 competes on relevance alone. The lift only settles near-ties, so it never keeps
 a new row down that is more relevant by more than `MARGIN_site`.
 
@@ -206,26 +219,43 @@ measures in section 9, never config keys.
 ## 5. The table
 
 `memory_verdicts(ident TEXT PRIMARY KEY, rev TEXT, helped REAL, wrong REAL,
-at TEXT, last_verdict TEXT, last_day TEXT, replaced_by TEXT)`, in the store's
-own database (V1 and V2), created on first write as `memory_usage` is
-(`memory_usage.record`).
+at TEXT, helped_n INTEGER, last_helped_at TEXT, prev_helped_at TEXT,
+last_verdict TEXT, last_day TEXT, replaced_by TEXT)`, in the store's own database (V1 and V2),
+created on first write as `memory_usage` is (`memory_usage.record`).
 
-- `helped` and `wrong` hold the decayed sums as of `at`. `last_verdict` and
-  `last_day` hold the latest verdict and its UTC day, for the note and the cap.
-  `replaced_by` is the pointer named with the latest `wrong`.
+| Column | Holds | Read by |
+|---|---|---|
+| `rev` | the memory's last-edit stamp when the row was written | every reader: a row whose `rev` is not current reads as no verdict |
+| `helped`, `wrong`, `at` | the decayed sums as of `at` | `f` on V1 and V2 (section 4) |
+| `helped_n` | helped verdicts on the current version, counted before any fade (a `replaced_by` pointer counts one) | V1 stability `n` (section 4); records API |
+| `last_helped_at` | time of the latest helped verdict on the current version | V1 `t₀` (section 4); records API |
+| `prev_helped_at` | the `last_helped_at` before the latest helped | the same-day `helped`→`wrong` change only |
+| `last_verdict`, `last_day` | the latest verdict and its UTC day | the note (section 4), the daily cap (section 3); records API |
+| `replaced_by` | the pointer named with the latest `wrong` | the note's `current:`; records API |
+
+- A later `wrong` changes `last_verdict` but never `helped_n` or
+  `last_helped_at`, so V1 keeps the helped count and day it needs.
+- The one exception is a `wrong` that replaces the same day's `helped`
+  (section 3): it takes that `helped` back. `helped_n` drops by one and
+  `last_helped_at` returns to `prev_helped_at`, the column that each helped
+  write fills with the `last_helped_at` it replaces. One level is enough,
+  because a row takes at most one verdict a day.
 - A write runs in one `BEGIN IMMEDIATE` transaction, so two processes cannot
   lose each other's update: read the row; if `rev` is not the memory's current
   last-edit stamp, start from zero; apply the daily cap; decay both sums to now
   in Python (`× 0.5^(days / HALF_LIFE)`, days clamped at 0 so a clock jump
-  never grows them); add the verdict; write. A `replaced_by` adds one `helped`
-  to the named row in the same transaction.
+  never grows them); add the verdict to its sum; for a `helped`, also add one
+  to `helped_n` and move `last_helped_at` to `prev_helped_at` before setting it
+  to now; write. A `replaced_by` writes one `helped` to the named row, the same
+  way, in the same transaction.
 - A read decays the sums the same way.
 - The write happens in the tool's request, not buffered: verdicts are rare
   (section 6) and a lost verdict cannot be recomputed.
 - A deleted memory's verdict row is left in place and ignored: recall never
   ranks a deleted row, and the note drops a `current:` that is gone. No delete
   path changes (as with `memory_usage` today).
-- It is derived: dropping it returns every row to today's score.
+- It is derived: dropping it returns every row to its no-verdict score (today's,
+  or on V1 the edit reset's).
 - `memory_usage` stays as it is: a retrieval reading for the records API. The
   two tables never mix, so no retrieval can turn into a verdict.
 
@@ -329,7 +359,7 @@ Three measures, in order:
 ## 10. What a person sees
 
 Nothing new on the Memory page. The records API carries `helped`, `wrong`,
-`last_verdict` and `replaced_by` beside the existing `last_used` and `uses`
+`helped_n`, `last_helped_at`, `last_verdict`, `last_day` and `replaced_by` beside the existing `last_used` and `uses`
 (`member_memory_records._last_used`), for a later page change if a person
 would use it by hand.
 
@@ -340,9 +370,9 @@ before it is on main. No stacked PRs.
 
 | Phase | Change | Exit criteria |
 |---|---|---|
-| P1 | `memory_rate` tool, the `memory_verdicts` table with the daily cap and the version reset, the hint (with the half split), the records API fields. No ranking change | Tests: a rating writes one row; a second the same day writes nothing, from another session too; `helped` then `wrong` the same day changes to `wrong`; an edit resets the row; a made-up id and a private session write nothing; two processes rating at once keep both; recall scores are unchanged with any table content. Measures 1 and 2 of section 9 collected for 7 days |
+| P1 | `memory_rate` tool, the `memory_verdicts` table with the daily cap and the version reset, the hint (with the half split), the records API fields. No ranking change | Tests: a rating writes one row; a second the same day writes nothing, from another session too; `helped` then `wrong` the same day changes to `wrong`, drops `helped_n` by one and restores `last_helped_at` from `prev_helped_at`; a later-day `wrong` leaves `helped_n` and `last_helped_at` as they were; a `replaced_by` adds one to the named row's `helped_n`; an edit resets the row; a made-up id and a private session write nothing; two processes rating at once keep both; recall scores are unchanged with any table content. Measures 1 and 2 of section 9 collected for 7 days |
 | P2 | V2: the lift at both scoring sites, and the note | With an empty table every recall-ranking test passes unchanged. The lift stays under `MARGIN_site` for any table content. Measure 3 and the rank-concentration check pass |
-| P3 | V1: the stability, the `wrong` drop and the note, as section 4 states them | As P2, on V1's scoring sites |
+| P3 | V1: the edit reset, the stability read from `helped_n` and `last_helped_at`, the `wrong` drop and the note, as section 4 states them | With an empty table, every V1 recall-ranking test on rows never edited passes unchanged. New tests: an edited row with no verdict starts its fade at the edit and scores at most `MARGIN_site` above today; `n` and `t₀` come from `helped_n` and `last_helped_at` and survive a later `wrong`. The lift and drop stay under `MARGIN_site`. Measure 3 and the rank-concentration check pass on V1 |
 
 ## 12. Not a goal
 
@@ -368,5 +398,8 @@ The maintainer settled these on 2026-12-09:
 
 ## 14. Open questions
 
-1. Count edits made before ship as a fresh start for V1 (revision 1's
-   question)? Recommend yes, as revision 1 wrote it.
+1. Should the V1 edit reset count edits made before ship (revision 1's
+   question)? Recommend yes, as revision 1 wrote it: at ship, every V1
+   experience edited before ship gets its fresh start, by at most
+   `MARGIN_site`. With no, only edits after ship restart the fade, and every V1
+   score is exactly today's at ship.
