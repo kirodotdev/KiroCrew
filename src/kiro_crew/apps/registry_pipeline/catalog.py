@@ -44,7 +44,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _entry_git_url,
     _git_target_is_unsupported,
     _git_url_host,
-    _normalize_git_target,
+    _grant_repository,
     _public_registry_name,
     _same_git_target,
     _same_git_url_text,
@@ -576,7 +576,7 @@ def _apply_trust_fields(
         trust_repository = (
             ""
             if _git_target_is_unsupported(trust_candidate)
-            else _normalize_git_target(trust_candidate)
+            else _grant_repository(trust_candidate)
         )
         if trust_repository:
             entry["trustRepository"] = trust_repository
@@ -1584,7 +1584,7 @@ def resolve_installed_trust_repository(
     source_url = source_url if isinstance(source_url, str) else ""
     if _git_target_is_unsupported(source_url):
         return False, ""
-    repository = _normalize_git_target(source_url)
+    repository = _grant_repository(source_url)
     if repository:
         return True, repository
 
@@ -1602,7 +1602,7 @@ def resolve_installed_trust_repository(
     entry_url = _entry_git_url(entry)
     if _git_target_is_unsupported(entry_url):
         return False, ""
-    repository = _normalize_git_target(entry_url)
+    repository = _grant_repository(entry_url)
     return bool(repository), repository
 
 
