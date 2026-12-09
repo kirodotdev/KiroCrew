@@ -1040,7 +1040,9 @@ the gate's: `spawn_run(backend=...)` > this pick > the Bot's own harness pin
 `spawn_run` from such a session with no `backend` of its own, and not selecting
 another Bot with `crew`, takes the pick as its own `backend` at admission, so a
 queued run replayed after a restart and a `spawn_continue` keep it. The pick is
-set only at creation; there is no verb that changes it later.
+set only at creation; there is no verb that changes it later. A fork inherits
+it: `_shape_fork_child` copies the parent's pick onto the child and publishes
+it, and `_withdraw_fork_child` takes it out of the table when the fork fails.
 
 The choice is behind the `session_harness` feature preview
 (`dashboard.feature_previews.session_harness`, default off,
@@ -1049,8 +1051,8 @@ from `session_create` and `work_dispatch`, both tools refuse a non-empty one
 before any write (`work_dispatch` before it creates the item), and the HTTP
 route refuses a body carrying one with `session_harness_preview_off` (403)
 before any other check, so nothing is created. Only creation is gated: a slot
-already carrying a pick keeps running on it and hands it to its spawns, and
-`spawn_run(backend=...)` and a Bot's own harness pin work either way.
+already carrying a pick keeps running on it and hands it to its spawns and
+forks, and `spawn_run(backend=...)` and a Bot's own harness pin work either way.
 
 `session_create` and `work_dispatch` also take an optional `skills`: up to 32
 skill keys whose triggers may fire in the new worker
@@ -1108,7 +1110,8 @@ pending-rewrite flush being the fork's own save; then the rotated-archive rebuil
 through the child's mint, message copy, save and the deleted-source rollback. The
 session-control verb calls the same two, so what an agent's fork copies and what
 it inherits — agent, model, memory store and mode bound at birth, project,
-folder, tags, sidebar color, `forked_from` — is by construction what a person's
+folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`) —
+is by construction what a person's
 fork copies and inherits, except the sidebar pin (last table row) and the folder of a
 conductor mode caller's child, which is cleared (§ `session_create`'s conductor mode
 filing rule). The human route's behaviour is unchanged by the split; the core
