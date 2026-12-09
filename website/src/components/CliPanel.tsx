@@ -35,6 +35,11 @@ const termCache = new Map<string, { term: Terminal; fit: FitAddon; search: Searc
 const osc52ResultListeners = new Map<string, (ok: boolean) => void>()
 /** How long the "Copied from terminal" notice stays up. */
 const OSC52_COPIED_NOTICE_MS = 3000
+/** The contrast xterm keeps between a cell's text and its background (WCAG AA).
+ *  ANSI white is the light end of the palette, which on a light theme IS the
+ *  background, and shells such as PowerShell's PSReadLine paint ordinary
+ *  arguments in it: without a floor that text renders invisible. */
+const TERMINAL_MIN_CONTRAST_RATIO = 4.5
 
 /** The terminal's whole active buffer as text, for Copy all output: a wrapped
  *  row rejoins its line, and the blank rows under the last output are dropped. */
@@ -227,6 +232,7 @@ function getOrCreateTerm(id: string): { term: Terminal; fit: FitAddon; search: S
       fontSize: font.fontSize,
       fontFamily: resolveTerminalFontFamily(font.fontFamily),
       theme: getTermTheme(),
+      minimumContrastRatio: TERMINAL_MIN_CONTRAST_RATIO,
       // Required for the search addon's match-highlight decorations (#10176):
       // xterm 5.5's registerDecoration throws without it.
       allowProposedApi: true,

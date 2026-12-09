@@ -32,6 +32,7 @@ const xt = vi.hoisted(() => {
     fontSize?: number
     fontFamily?: string
     theme?: Record<string, string>
+    minimumContrastRatio?: number
   }
   class FakeTerminal {
     static instances: FakeTerminal[] = []
@@ -426,6 +427,13 @@ describe('CliPanel mount', () => {
       selectionBackground: '#313244',
       ...ansiPaletteFromVars(() => ''),
     })
+  })
+
+  it('keeps ANSI text legible on a light theme with a minimum contrast ratio', () => {
+    // On a light theme ANSI white is the background itself, and PSReadLine
+    // paints ordinary arguments in it; the floor makes xterm darken that text.
+    const { term } = mount()
+    expect(term.options.minimumContrastRatio).toBe(4.5)
   })
 
   it('opens a clicked terminal link by its own URL, never through a blank window', () => {
