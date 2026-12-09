@@ -38,10 +38,12 @@ import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
 import { fuzzyMatch } from '../../utils/fuzzyMatch'
 import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, previewFlagsLocked, readPreviewFlag } from '../../utils/previewFlags'
+import { i18next } from '../../i18n'
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
 import { SETTINGS_KEYWORDS } from './settingsKeywords'
+import { SETTINGS_SEARCH_TERMS } from './settingsSearchTerms'
 import { settingsTabLabel } from './settingsTabLabel'
 import { settingHelpText, type SettingEntry } from './settingsTypes'
 
@@ -350,13 +352,18 @@ export function scoreSettingEntry(
 ): SettingEntryScore | null {
   const localizedLabel = localizedSettingLabel(entry)
   const kws = SETTINGS_KEYWORDS[entry.id]
+  // Non-English newcomer words for the active language. Read at query time (not
+  // memoized with a provider) so a language switch cannot leave the previous
+  // locale's vocabulary in the corpus; English intentionally adds nothing.
+  const localeKws = SETTINGS_SEARCH_TERMS[entry.id]?.[i18next.language]
+  const synonymKws = localeKws ? [...(kws ?? []), ...localeKws] : kws
 
   const localizedLabelMatch = fuzzyMatch(query, localizedLabel)
   const labelScore = Math.max(
     localizedLabel !== entry.label ? fuzzyMatch(query, entry.label)?.score ?? 0 : 0,
     localizedLabelMatch?.score ?? 0,
   )
-  const synonym = keywordRankScore(query, kws)
+  const synonym = keywordRankScore(query, synonymKws)
   const indices = localizedLabelMatch?.indices ?? []
   if (labelScore > 0 && labelScore >= synonym.score) {
     return { score: labelScore, indices, localizedLabel, tier: 'label' }
@@ -375,7 +382,7 @@ export function scoreSettingEntry(
   // explains itself with, wherever they render.
   const help = settingHelpText(entry)
   if (help) parts.push(help)
-  if (kws) parts.push(...kws)
+  if (synonymKws) parts.push(...synonymKws)
   if (opts.includeTab !== false) {
     parts.push(entry.tab)
     parts.push(settingsTabLabel(entry.tab))
@@ -390,6 +397,6 @@ export function scoreSettingEntry(
   if (corpus <= 0) return null
   return {
     score: Math.max(1, Math.round(corpus * 0.6)), indices, localizedLabel, tier: 'corpus',
-    matchedKeyword: kws?.includes(corpusPart) ? corpusPart : undefined,
+    matchedKeyword: synonymKws?.includes(corpusPart) ? corpusPart : undefined,
   }
 }

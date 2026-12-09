@@ -5980,19 +5980,24 @@ requirements exactly as a page child does, and `parentPlacement` picks among
 several. A page location never hangs under shell chrome, nor shell chrome under
 a page.
 
-Pages, tabs and settings get search terms from `SEARCH_TERMS` in
-`descriptors.ts`, keyed by the generated id (`page.schedule`, `settings.tab.secrets`,
-`setting:display.mode`). Add a term when a newcomer's wording shares no phrase
-with the label, and a locale only where its wording differs from English. The
-generator refuses an unknown id, a registered id in `SEARCH_TERMS` (its terms
-belong in the descriptor), an unknown locale, an empty list, a blank, repeated
-or over-60-character term, more than 16 terms per locale, and a term that only
-repeats a label already searched in that locale.
+Pages and tabs get search terms from `SEARCH_TERMS` in `descriptors.ts`,
+keyed by the generated id (`page.schedule`, `settings.tab.secrets`). Add a term
+when a newcomer's wording shares no phrase with the label, and a locale only
+where its wording differs from English. The generator refuses an unknown id, a
+registered id in `SEARCH_TERMS` (its terms belong in the descriptor), an
+unknown locale, an empty list, a blank, repeated or over-60-character term,
+more than 16 terms per locale, and a term that only repeats a label already
+searched in that locale.
 
 A setting's English words are the command palette's, in
 `website/src/components/commandPalette/settingsKeywords.ts`: one list for both
-searches, and `SEARCH_TERMS` refuses English for a `setting:` id (its other
-locales stay there). Every setting needs an entry (`settingsKeywords.test.ts`).
+searches. Its non-English words are in the light data-only
+`settingsSearchTerms.ts` beside it, keyed by the bare setting id; the settings
+scorer reads the active locale there, while `descriptors.ts` re-keys the same
+rows as `setting:<id>` in `SEARCH_TERMS` for this index. That single data home
+keeps the heavy descriptor import chain out of the settings scorer and keeps
+`SEARCH_TERMS` refusing English for a `setting:` id. Every setting needs an
+English entry (`settingsKeywords.test.ts`).
 The generator keeps a palette word as a find_ui term only when it has two or
 more words, does not repeat this setting's label or an earlier spelling of the
 same words, is not another location's English label or curated term, and is

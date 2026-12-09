@@ -1566,8 +1566,16 @@ export default [
   // settingsKeywords.test.ts). Scoped to this one file for the same reason as the
   // modules above: a shape rule cannot express "search synonyms, but only here",
   // and any real copy later added elsewhere still belongs in the catalog.
+  //
+  // settingsSearchTerms.ts is the same job in the viewer's own language: the
+  // zh-CN and ja words a person types for a setting, matched against the query in
+  // THAT locale and never rendered. Moving them into a catalog would make a
+  // translator rewrite the word a user types, which breaks the match.
   {
-    files: ['src/components/commandPalette/settingsKeywords.ts'],
+    files: [
+      'src/components/commandPalette/settingsKeywords.ts',
+      'src/components/commandPalette/settingsSearchTerms.ts',
+    ],
     rules: {
       'i18next/no-literal-string': 'off',
     },
