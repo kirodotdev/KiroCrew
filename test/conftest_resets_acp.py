@@ -151,9 +151,10 @@ def _forget_acp_plain_caches():
     proof of a published view or a name map, keyed by a backend, a directory or a view name
     that tests reuse under a fresh home, so a value one test filled would be answered to the
     next test on the same xdist worker. Left out on purpose: the frame writer thread and its
-    stand-down latch (the module's own ``_reset_for_tests`` stops and clears them together),
-    the resolution generation that fences resolutions still in flight, and the futures a
-    running close awaits.
+    stand-down latch (:func:`_stop_frame_recorder_a_test_left` runs the module's own
+    ``_reset_for_tests``, which stops and clears them together), the resolution generation
+    that fences resolutions still in flight, and the futures a running close awaits
+    (:func:`_drop_abandoned_load_barriers_of_closed_loops`).
     Cleared without each module's lock, since a test may hold a replacement lock that refuses
     entry when this guard tears down. Read from ``sys.modules`` so a test that never imports a
     module pays nothing.
@@ -368,6 +369,69 @@ def _reset_user_rate_limit_pause():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _stop_frame_recorder_a_test_left():
+    """Start and end each test with no frame writer, no stand-down latched and no skip noted.
+
+    ``acp._frame_record`` keeps its writer thread (``_writer``), a stand-down reason the
+    notifier has not logged yet (``_pending_stand_down``) and the skip-warning pacing
+    (``_skipped_frames``, ``_skip_last_error``, ``_skip_warned_at``) for the process. A
+    ``_skip_warned_at`` one test left would hold back the next test's skip warning for 60 s,
+    and a pending stand-down would be logged into it. The module's own ``_reset_for_tests``
+    stops the writer and clears all of them together; it is called only when something is
+    set, so a test that never records frames pays nothing. A writer thread that will not
+    stop raises here, at the test that left it.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp._frame_record")
+        if module is None:
+            return
+        if (
+            module._writer is not None
+            or module._stood_down
+            or module._pending_stand_down is not None
+            or module._skipped_frames
+            or module._skip_last_error is not None
+            or module._skip_warned_at is not None
+        ):
+            module._reset_for_tests()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _drop_abandoned_load_barriers_of_closed_loops():
+    """End each test with no abandoned-load barrier bound to an event loop that has closed.
+
+    ``acp.runtime_session_load._PENDING_ABANDONED_CLOSES`` holds, by ``(id(runtime),
+    session id)``, a future a later load of the same id awaits. Its close normally removes
+    it. One whose loop closed first can never resolve, and a later test whose runtime gets
+    the same ``id()`` (a freed object's address is reused) and loads a session of the same
+    fixture id would wait on it forever. Only those are dropped: a barrier on a live loop
+    still fences a close in flight.
+    """
+
+    def drop():
+        module = sys.modules.get("kiro_crew.acp.runtime_session_load")
+        if module is None:
+            return
+        barriers = module._PENDING_ABANDONED_CLOSES
+        for key, barrier in list(barriers.items()):
+            if barrier.get_loop().is_closed():
+                barriers.pop(key, None)
+
+    drop()
+    try:
+        yield
+    finally:
+        drop()
 
 
 @per_test_guard
