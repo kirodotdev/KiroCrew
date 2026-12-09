@@ -11,6 +11,7 @@ import { dispatchMcNotification, APPROVAL_KIND, TURN_DONE_KIND, shouldChimeOnTur
 import { shouldNotifyOnChatComplete } from '../chatCompleteNotify'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
 import { dndActive, NOTIFICATION_DND_KEY, type NotificationDnd } from '../useNotificationDnd'
+import { quietsWorkerChat } from '../quietWorkerChats'
 import { takeTurnErrored } from '../turnError'
 import { isMemberThreadSlot, takeMemberThreadSpoke } from '../unreadOnAttention'
 import { postNativeNotification } from '../../lib/nativeNotify'
@@ -114,6 +115,10 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
         // way, under the same gate. Read outside the conductor mode flag, as
         // `mateRootOf` is everywhere: a Bot's sessions are not a Crew Mode crew.
         const mateWorkerQuiet = !!mateRootOf(soundSlot) && !completionNeedsInput && !turnErrored
+        // With "Silence chats opened by Bots and scheduled jobs"
+        // on, every chat another session opened is quiet the same way, under
+        // the same gate.
+        const workerChatQuiet = quietsWorkerChat(soundState.dashboard.slots, data.slot) && !completionNeedsInput && !turnErrored
         completionNeedsAttention = shouldChimeOnTurnDone({
           slot: data.slot,
           automationStarted: data.automation_started,
@@ -121,7 +126,7 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
           reconnecting: reconnectingRef.current,
           continuing,
           needsInput: completionNeedsInput,
-        }) && !muteSuppresses && !dndSuppresses && !crewWorkerQuiet && !mateWorkerQuiet
+        }) && !muteSuppresses && !dndSuppresses && !crewWorkerQuiet && !mateWorkerQuiet && !workerChatQuiet
         // A live question card already requested audio. Keep its named
         // desktop toast eligible, but do not request a second chime. A turn
         // that stopped for the user (a question with no card here, or a

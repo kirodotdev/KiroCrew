@@ -139,6 +139,8 @@ import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { useGraphPicture } from '../pages/overview/memoryGraph/useGraphPicture'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 import { i18nT } from '../i18n/t'
+/** A mouse draws a box only with the select switch on: press it unless it is on already. */
+const armBox = () => { const b = screen.getByRole('button', { name: 'Select an area' }); if (b.getAttribute('aria-pressed') !== 'true') fireEvent.click(b) }
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -686,7 +688,7 @@ describe('the fixes of the first CI round', () => {
   }
   const dragBox = () => {
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
   }
@@ -880,7 +882,7 @@ describe('a forget drops every graph answer started before it and asks again (on
       Object.assign(event, { pointerId: 1, pointerType: 'mouse' })
       act(() => { target.dispatchEvent(event) })
     }
-    pointer('pointerdown', canvas, { button: 0, clientX: 330, clientY: 160 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 330, clientY: 160 })
     pointer('pointermove', window, { clientX: 470, clientY: 260 })
     pointer('pointerup', window, { clientX: 470, clientY: 260 })
     await waitFor(() => expect(api.memoryGraphSelect).toHaveBeenCalled(), LAZY_INIT)
@@ -991,7 +993,7 @@ describe('a forget drops every graph answer started before it and asks again (on
       act(() => { target.dispatchEvent(event) })
     }
     // Over the middle of the canvas, where the store's one disc is drawn: a box asks by disc.
-    pointer('pointerdown', canvas, { button: 0, clientX: 330, clientY: 160 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 330, clientY: 160 })
     pointer('pointermove', window, { clientX: 470, clientY: 260 })
     pointer('pointerup', window, { clientX: 470, clientY: 260 })
   }

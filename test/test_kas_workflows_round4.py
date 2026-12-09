@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import framed_identity, name_chat_session
+from kas_workflow_helpers import AnswersByFuture, framed_identity, name_chat_session
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.mirror import RunMirror
@@ -489,7 +489,7 @@ def test_event_line_words_outcomes_and_notes() -> None:
 # ── Router fakes ──
 
 
-class FakeRuntime:
+class FakeRuntime(AnswersByFuture):
     acp_backend = "kas"
 
     def __init__(self, methods: list[str] | None = None) -> None:

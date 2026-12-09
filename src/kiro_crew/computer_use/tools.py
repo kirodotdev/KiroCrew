@@ -734,7 +734,9 @@ def _run(
         # ``role='AXTextField'`` with ``subrole='AXSecureTextField'`` and a
         # READABLE value, so ``ElementRec.secure`` is the only reliable signal)
         # plus the sensitive-text scan.
-        refusal = policy.check_input_target(target, rec, text, cfg)
+        refusal = policy.check_input_target(
+            target, rec, text, cfg, session_key=session_key, agent=agent, app_context=app
+        )
         if refusal:
             # Through ``_refusal``: the secure-target sentence names the app and the
             # element's subrole, and the sensitive-text sentence quotes the deny
