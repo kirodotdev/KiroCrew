@@ -58,13 +58,6 @@ ISSUE_SCHEMA = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _fresh_tool_cache() -> Iterator[None]:
-    connection_mcp.forget_tools()
-    yield
-    connection_mcp.forget_tools()
-
-
 # --- what a declaration may be -------------------------------------------------------
 
 
@@ -237,6 +230,8 @@ class FakeMcp:
         #: Bearers answered 401.
         self.refuse: set[str] = set()
         self.page_size = 0
+        #: When set, a session DELETE waits for it.
+        self.delete_gate: asyncio.Event | None = None
 
     def methods(self) -> list[str]:
         return [s["method"] for s in self.seen]
@@ -255,6 +250,8 @@ class FakeMcp:
         if request.headers.get("Authorization", "").removeprefix("Bearer ") in self.refuse:
             return web.json_response({"error": "invalid_token"}, status=401)
         if request.method == "DELETE":
+            if self.delete_gate is not None:
+                await self.delete_gate.wait()
             return web.Response(status=204)
         if "id" not in msg:
             return web.Response(status=202)
@@ -309,6 +306,9 @@ async def vendor(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeMcp]:
     try:
         yield fake
     finally:
+        if fake.delete_gate is not None:
+            fake.delete_gate.set()
+        await connection_mcp.drain_closes()
         await server.close()
 
 
@@ -339,14 +339,18 @@ def approved(monkeypatch: pytest.MonkeyPatch, tokens: FakeTokens) -> None:
     monkeypatch.setattr(connection_calls, "governance_denial", lambda *_a: None)
 
 
-def _call(tool: str = "getJiraIssue", arguments: Any = None, app: str = APP) -> Any:
-    return connection_calls.call_connection_tool(
-        app,
-        SLUG,
-        tool,
-        {"issueIdOrKey": "PROJ-1"} if arguments is None else arguments,
-        caller="hook",
-    )
+async def _call(tool: str = "getJiraIssue", arguments: Any = None, app: str = APP) -> Any:
+    """One call, then every background session DELETE it started, so ``seen`` is settled."""
+    try:
+        return await connection_calls.call_connection_tool(
+            app,
+            SLUG,
+            tool,
+            {"issueIdOrKey": "PROJ-1"} if arguments is None else arguments,
+            caller="hook",
+        )
+    finally:
+        await connection_mcp.drain_closes()
 
 
 # --- the call path ---------------------------------------------------------------------
@@ -374,6 +378,46 @@ async def test_an_approved_tool_returns_its_result_through_one_mcp_session(
         assert seen["headers"]["MCP-Protocol-Version"] == "2025-06-18"
     call = vendor.seen[3]["body"]
     assert call["params"] == {"name": "getJiraIssue", "arguments": {"issueIdOrKey": "PROJ-1"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_slow_session_delete_never_delays_or_replaces_the_result(
+    vendor: FakeMcp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vendor.delete_gate = asyncio.Event()
+    # The DELETE never ends until the fixture opens the gate, so the call's own bound
+    # would fire if the call waited for it.
+    monkeypatch.setattr(connection_calls, "TIMEOUT_S", 5.0)  # flake-ok: the DELETE is held
+    out = await connection_calls.call_connection_tool(
+        APP, SLUG, "getJiraIssue", {"issueIdOrKey": "PROJ-1"}, caller="hook"
+    )
+    assert out == vendor.result
+    assert len(connection_mcp._closing) == 1
+    vendor.delete_gate.set()
+    await connection_mcp.drain_closes()
+    assert vendor.methods()[-1] == "DELETE" and connection_mcp._closing == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_the_schema_check_runs_off_the_event_loop(
+    vendor: FakeMcp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    threads: list[int] = []
+    real = connection_calls.validate_arguments
+
+    def recording(arguments: dict[str, Any], schema: Any) -> None:
+        threads.append(threading.get_ident())
+        real(arguments, schema)
+
+    monkeypatch.setattr(connection_calls, "validate_arguments", recording)
+    await _call()
+    await _call()
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
 
 
 @pytest.mark.asyncio

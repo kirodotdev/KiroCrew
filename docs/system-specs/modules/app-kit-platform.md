@@ -16881,10 +16881,13 @@ is followed. One Streamable HTTP session per call: `initialize` (MCP 2025-06-18,
 down on a `-32602` through `mcp_discovery_probe_state.downgrade_protocol_version`),
 `notifications/initialized`, `tools/list` (through `nextCursor`, at most 10 pages), then
 `tools/call`, relaying `Mcp-Session-Id` and `MCP-Protocol-Version`, and a best-effort
-`DELETE` of the session. Each slug's tool list is cached for 5 minutes; with a cached
+`DELETE` of the session, run in the background once the answer is decided (its own HTTP
+session and 5-second bound, held in `connection_mcp._closing`), so a slow `DELETE` can never
+delay a result or turn it into a timeout. Each slug's tool list is cached for 5 minutes; with a cached
 schema the arguments are checked before anything is sent, and a tool missing from the
 cache is looked up again. The arguments are checked against the tool's `inputSchema` with
-`validation.validate_mcp_tool_arguments` before the `tools/call` (400
+`validation.validate_mcp_tool_arguments`, off the event loop (a `pattern` check runs in a
+bounded subprocess), before the `tools/call` (400
 `connection_invalid_arguments`); a tool the server does not list is 404
 `connection_tool_missing`. Tool annotations are vendor-supplied and never an authorization
 input. A reply is JSON or an event stream, read only up to the JSON-RPC response with the
@@ -16929,7 +16932,8 @@ Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
 `website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailContent.tsx`, `website/src/pages/AppDetailGrantBoxes.tsx`.
 Tests: `test/test_app_connection_calls.py`,
-`website/src/test/TrustAppModalConnectionCalls.test.tsx`.
+`website/src/test/TrustAppModalConnectionCalls.test.tsx`; the per-test reset of the tool-list
+cache, the in-flight counts and the close tasks is `test/conftest_resets_connection_calls.py`.
 
 ## Windows stale-backend cleanup capacity
 

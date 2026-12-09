@@ -12,7 +12,8 @@ stepping down on a ``-32602``, as every Kiro Crew client does), one call is:
 3. the caller's ``validate`` checks the arguments against that schema. A cached
    schema is checked before anything is sent;
 4. ``tools/call``, whose JSON-RPC answer is returned as the ``CallToolResult``;
-5. ``DELETE`` of the session, best effort.
+5. ``DELETE`` of the session, best effort, in the background once the answer is
+   decided, so it can never delay or replace that answer.
 
 A reply is JSON or an event stream; a stream is read only up to the JSON-RPC
 response with the request's ``id``. Every reply is at most :data:`MAX_RESPONSE_BYTES`,
@@ -363,21 +364,43 @@ class _Session:
             cursor = nxt
         return tools
 
-    async def close(self) -> None:
-        """End the session, best effort: a failure here changes no answer."""
+    def close_later(self) -> None:
+        """End the session in the background, best effort, outside the call's deadline.
+
+        The answer is already decided when this runs: a slow or failed ``DELETE``
+        must never turn a tool's result, which may have changed the person's data,
+        into a timeout. The task gets its own HTTP session and
+        :data:`CLOSE_TIMEOUT_S`, and is held in :data:`_closing` until it ends.
+        """
         if "Mcp-Session-Id" not in self._headers:
             return
-        try:
-            async with self._http.delete(
-                self._url,
-                headers=self._headers,
-                allow_redirects=False,
-                proxy=resolve_proxy(self._url),
-                timeout=aiohttp.ClientTimeout(total=CLOSE_TIMEOUT_S),
+        task = asyncio.get_running_loop().create_task(
+            _delete_session(self._url, dict(self._headers))
+        )
+        _closing.add(task)
+        task.add_done_callback(_closing.discard)
+
+
+#: Session ``DELETE`` tasks still running, so none is collected before it ends.
+_closing: set[asyncio.Task[None]] = set()
+
+
+async def _delete_session(url: str, headers: dict[str, str]) -> None:
+    try:
+        timeout = aiohttp.ClientTimeout(total=CLOSE_TIMEOUT_S)
+        async with aiohttp.ClientSession(timeout=timeout) as http:
+            async with http.delete(
+                url, headers=headers, allow_redirects=False, proxy=resolve_proxy(url)
             ):
                 pass
-        except Exception:  # noqa: BLE001 - the answer is already decided
-            logger.debug("connection call: the session DELETE failed", exc_info=False)
+    except Exception:  # noqa: BLE001 - the answer is already decided
+        logger.debug("connection call: the session DELETE failed", exc_info=False)
+
+
+async def drain_closes() -> None:
+    """Wait for every background session ``DELETE`` to end (tests, shutdown)."""
+    while _closing:
+        await asyncio.gather(*list(_closing), return_exceptions=True)
 
 
 async def _exchange(
@@ -397,7 +420,8 @@ async def _exchange(
             raise ConnectionCallError(
                 404, "connection_tool_missing", f"The Connection offers no tool {tool!r}."
             )
-        validate(arguments, tools[tool])
+        # Off the loop: a ``pattern`` check runs in a bounded subprocess.
+        await asyncio.to_thread(validate, arguments, tools[tool])
     result = await session.request("tools/call", {"name": tool, "arguments": arguments})
     return result
 
@@ -421,7 +445,7 @@ async def call_tool(
     counter = _Counter()
     hit, schema = cached_schema(slug, tool)
     if hit:
-        validate(arguments, schema)
+        await asyncio.to_thread(validate, arguments, schema)
     sent: list[str] = []
     timeout = aiohttp.ClientTimeout(total=timeout_s, connect=min(10.0, timeout_s))
     try:
@@ -435,7 +459,7 @@ async def call_tool(
                 except _Refused:
                     continue
                 finally:
-                    await session.close()
+                    session.close_later()
     except ConnectionCallError:
         raise
     except asyncio.TimeoutError:
@@ -479,6 +503,7 @@ __all__ = [
     "Validate",
     "cached_schema",
     "call_tool",
+    "drain_closes",
     "forget_tools",
     "remember_tools",
     "shorten",
