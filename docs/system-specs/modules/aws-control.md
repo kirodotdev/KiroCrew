@@ -584,7 +584,8 @@ separately-derived set.
 
 `costs.fetch_month_costs` calls Cost Explorer for the requested linked account
 and groups results by service. `routes._handle_costs` serves a fresh local cache
-without a new consent check; a stale cache is returned with its stale state when
+(fetched less than 24 hours ago and in the current UTC month, `costs.is_fresh`,
+since the bill is month-to-date) without a new consent check; a stale cache is returned with its stale state when
 Cost Explorer consent is absent or a refresh fails. This keeps the Bill view
 available without misrepresenting a cached value as fresh.
 
