@@ -38,13 +38,18 @@ posture tables are core's audit of the app's code.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-aws-control` with `minAppSdkLevel` 2, the level of the
-`ctx.lifecycle` enabled switch every route checks first, so a host whose record is
+`KiroCrewCaptain/kirocrew-app-aws-control` with `minAppSdkLevel` 51, so a host whose record is
 builtin-owned swaps it in place onto that tree at a restart, keeping `data/` (the drive, the library and the
 backup state), `.app_secret`, the approved grants and `enabled`; the rail keeps
-`/aws-control` and the `Cloud` glyph. The repository's `app.json` declares the same
-`permissions` as the wheel copy (its own namespace, `storage`, `network`, `jobs`, `awsCli`
-and `hostData`), so E9 holds nothing back. `hostData` lists `awsProfiles.read`,
+`/aws-control` and the `Cloud` glyph. The level is the pinned tree's `ctx.aws_cli.harden_bucket`:
+where the gateway offers it, Create drive has the gateway harden the new bucket, and on an
+older gateway the tree keeps the host path, but a pin is held to the highest seam its tree
+names, so a host below level 51 keeps the wheel copy. Both copies declare
+`minKiroCrewVersion` 0.15.0, the first release that carries level 51, so the store does not
+offer the repository's release to a 0.13 or 0.14 host either. Every route still checks the
+`ctx.lifecycle` enabled switch (level 2) first. The repository's `app.json` declares the same
+`permissions` as the wheel copy (its own namespace, the `=/api/aws/consent` exact entry,
+`storage`, `network`, `jobs`, `awsCli` and `hostData`), so E9 holds nothing back. `hostData` lists `awsProfiles.read`,
 `awsProfiles.edit`, `artifacts.read`, `export.snapshot`, `export.sessions` and
 `export.conversations`: the accounts pane's deploy profile registry, read and edited only
 inside the registry's own lock, the Library pane's read-only artifact listing and read, and

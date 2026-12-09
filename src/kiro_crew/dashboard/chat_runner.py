@@ -175,7 +175,9 @@ from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _keep_claimed_session,
+    _resolve_slot_bindings,
     _runs_on_a_session_environment,
+    _slot_binding,
     _slot_claim,
     _slot_session_start,
     schedule_eager_spawn,
@@ -194,7 +196,10 @@ from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  #
 from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_identity_reader,
     _kas_step_mode_reader,
+    _kas_turn_channel_reader,
 )
+from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
+from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,
     _on_mcp_server_init_failure,
@@ -333,6 +338,7 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_admission import (
     _channels_judging_turn,
     _refuse_channel_turn,
@@ -1107,6 +1113,8 @@ async def _run_chat(
     _queued_entries: "tuple[dict, ...]" = (),
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
+    # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
+    _app_wrote = bool(_grant_of(slot))
     turn = _ChatTurn(
         state=state,
         slot=slot,
@@ -1116,7 +1124,7 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
-        _text_injected=_text_injected,
+        _text_injected=_text_injected or _app_wrote,
         _typed_beside_mention=_typed_beside_mention,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
@@ -1125,7 +1133,7 @@ async def _run_chat(
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,
-        _directive_user_origin=_directive_user_origin,
+        _directive_user_origin=_directive_user_origin and not _app_wrote,
         _turn_provenance_restored=_turn_provenance_restored,
         _turn_start_background=_turn_start_background,
         _directive_self_wake=_directive_self_wake,
@@ -1133,17 +1141,19 @@ async def _run_chat(
         _directive_loop_gen=_directive_loop_gen,
         _recovered_wake=_recovered_wake,
         _skill_trigger_text=_skill_trigger_text,
-        _directive_channel_origin=_directive_channel_origin,
+        _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
-        _directive_owner_origin=_directive_owner_origin,
-        _commands_off=_commands_off,
-        _expansions_off=_expansions_off,
+        _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        # Nor is its first word a dashboard command, nor do its mentions name the
+        # owner's prompts or skills.
+        _commands_off=_commands_off or _app_wrote,
+        _expansions_off=_expansions_off or _app_wrote,
         _recovery_echo_owed=_recovery_echo_owed,
-        _card_origin=_card_origin or bool(_grant_of(slot)),
+        _card_origin=_card_origin or _app_wrote,
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _slack_voice=_slack_voice,
-        _turn_actor=_turn_actor,
+        _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
         _sound_automation=_sound_automation,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
@@ -1152,7 +1162,7 @@ async def _run_chat(
         _current_message=_current_message,
         _agent_started=_agent_started,
         _queued_entries=_queued_entries,
-        _message_is_typed=_message_is_typed,
+        _message_is_typed=_message_is_typed and not _app_wrote,
     )
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.

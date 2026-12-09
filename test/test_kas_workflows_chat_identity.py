@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from chat_runner_coverage_helpers import _complete, _drive, _runner_state, _set_stream, _slot
-from kas_workflow_helpers import FakeRuntime, make_router
+from kas_workflow_helpers import FakeRuntime, chat_resolves_as, make_router
 from test_kas_workflows_parity_routes import _Chat, _kas_session, _launch
 from test_kas_workflows_step_gate import PERM, _shell
 
@@ -88,10 +88,11 @@ async def test_a_step_is_judged_under_the_agent_and_app_its_chat_has_after_its_t
 
 @pytest.mark.asyncio
 async def test_a_launched_runs_step_is_judged_under_the_agent_and_app_its_chat_has_then(
-    tmp_path, judged
+    tmp_path, judged, monkeypatch
 ):
     # Given: an open chat on crew-dev, in no app, on a live Kiro Agent session
     rt, sessions = _kas_session("w1")
+    chat_resolves_as(monkeypatch, "crew-dev")
     chat = _Chat(str(tmp_path), agent="crew-dev")
 
     # When: a run is launched in it, the chat then moves to another agent and an app,

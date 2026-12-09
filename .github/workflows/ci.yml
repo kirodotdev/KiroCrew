@@ -253,6 +253,8 @@ jobs:
               - 'website/electron/bundle-location.js'
               # Loaded by the update lanes and gateway-stop.js to resolve the data home.
               - 'website/electron/home-dir.js'
+              # Loaded by the feed lane: shell-quotes the manual install command.
+              - 'website/electron/sandbox-profile.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -3506,6 +3508,7 @@ jobs:
             test/test_stand_in_stage_real_sandbox.py \
             test/test_sandbox_readonly_layer_real_sandbox.py \
             test/test_session_masks_real_sandbox.py \
+            test/test_sandbox_pod_host_secret_mask.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \

@@ -115,8 +115,9 @@ def turn_lessons_block(
     builds, and the real record is never touched.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
-    cfg = ctx.KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
     mode = cfg.memory.inject_lessons_per_turn
     if mode == "off":
         return ""
@@ -970,6 +971,7 @@ def compaction_lessons_block(
     session_key: str | None = None,
     reserved: int = 0,
     exclude_keys: frozenset[str] = frozenset(),
+    hard_cap: int | None = None,
 ) -> str:
     """The session-start lessons block again, for the first turn after a compaction.
 
@@ -984,7 +986,8 @@ def compaction_lessons_block(
     turn. *reserved* is the characters already placed ahead of it in the protected
     context (the session's pinned memory), so the two together stay under it.
     *exclude_keys* are the lessons that pinned memory sent whole: they are left out
-    here, so their share of the budgets goes to the next lessons.
+    here, so their share of the budgets goes to the next lessons. *hard_cap*, when
+    given, is the room :func:`refit_lessons` left the block, and replaces that one.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1030,7 +1033,9 @@ def compaction_lessons_block(
             query_text=query_text,
             exclude_keys=exclude_keys,
         )
-        return renderer(max(1, caps.protected_context - len(essentials) - reserved))
+        if hard_cap is None:
+            hard_cap = caps.protected_context - len(essentials) - reserved
+        return renderer(max(1, hard_cap))
     # Both libraries: the stores use the compat module (pysqlite3 where installed),
     # and a store on the stdlib one raises its own Error class, which the compat
     # module's does not catch (see sqlite_wal._OPERATIONAL_ERRORS).

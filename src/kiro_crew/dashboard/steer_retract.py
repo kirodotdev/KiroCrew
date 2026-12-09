@@ -49,6 +49,7 @@ from kiro_crew.dashboard import responsive_chat
 from kiro_crew.dashboard.chat_delivery import (
     CHAT_BANNER_META_KEY,
     STEER_RETRACTABLE_META,
+    STEER_STATE_REQUEUED,
     STEER_STATE_RETRACTED,
     STEER_STATE_WRITTEN,
     attachment_meta,
@@ -60,7 +61,10 @@ from kiro_crew.dashboard.chat_delivery import (
     quote_meta,
     steer_origin_kwargs,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    REQUEUED_STEER_ROW_MID_META,
+    TEXT_INJECTED_META_KEY,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -493,6 +497,35 @@ def _mark_retracted(state: "DashboardState", slot: "_ChatSlot", record: SteerRet
         },
         content="",
     )
+
+
+def settle_cancelled_requeue(
+    state: "DashboardState", slot: "_ChatSlot", entry: dict[str, Any] | None
+) -> None:
+    """Settle the row of a requeued steer whose queue card was cancelled.
+
+    The turn's teardown marks the steer's row ``requeued`` ("runs as its own
+    message") and names it on the entry (``REQUEUED_STEER_ROW_MID_META``); only the
+    drain retires that row otherwise. The cancel hands the text back to the
+    composer, so the row is settled as an Edit leaves one (:func:`_mark_retracted`).
+    A row in any other state (consumed, settled, superseded) is left alone.
+    """
+    if not isinstance(entry, dict):
+        return
+    meta = entry.get("meta")
+    mid = meta.get(REQUEUED_STEER_ROW_MID_META) if isinstance(meta, dict) else None
+    if not (isinstance(mid, str) and mid):
+        return
+    row = _row(slot, mid)
+    row_meta = row.get("meta") if row is not None else None
+    if not (
+        isinstance(row_meta, dict)
+        and row_meta.get("steer") is True
+        and row_meta.get("steerState") == STEER_STATE_REQUEUED
+    ):
+        return
+    record = SteerRetract(message=str(entry.get("content") or ""), mid=mid, action=RETRACT_EDIT)
+    _mark_retracted(state, slot, record)
 
 
 def _withdraw_offer(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) -> None:

@@ -112,7 +112,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/memory/graph/overview"): RouteAccess("memory.graph.overview.refresh", UNSTABLE),
     ("GET", "/api/memory/graph/nodes"): RouteAccess("memory.graph.nodes.refresh", UNSTABLE),
     ("GET", "/api/memory/graph/search"): RouteAccess("memory.graph.search.refresh", UNSTABLE),
-    ("GET", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
+    ("POST", "/api/memory/graph/select"): RouteAccess("memory.graph.select.refresh", UNSTABLE),
+    # Owner-only (require_owner_dashboard_request in handlers/memory_edit.py): the
+    # record list of GET /api/memory/records, its parameters in a JSON body, for a
+    # graph box select whose disc boxes outgrow a URL. Reads, writes nothing.
+    ("POST", "/api/memory/records"): RouteAccess("memory.records.list", UNSTABLE),
     # Owner dashboard only (handlers/memory_copy_jobs.py): a bot memory's copy jobs and
     # the copies one memory sent, read; start one, and undo its unchanged copies.
     # The gateway's scheduler copies and undoes to the end; no route does.
@@ -183,6 +187,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/api/chat/slots/{slot}/history/counts"): RouteAccess(
         "chat.history_counts.read", UNSTABLE
+    ),
+    ("GET", "/api/chat/slots/{slot}/history/prompts"): RouteAccess(
+        "chat.history_prompts.read", UNSTABLE
     ),
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
@@ -356,13 +363,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Any dashboard caller (handlers/updates_check.py): the machine owner's click runs
     # the manual check; every other caller is answered as GET is.
     ("POST", "/api/update/check"): RouteAccess("updates.check", UNSTABLE),
+    # Owner gate (handlers/updates_apply.py api_gateway_restart_census); reads what a
+    # restart now would cut, restarts nothing. The name is the owner gate's own.
+    ("GET", "/api/restart"): RouteAccess("update.restart_census.read", UNSTABLE),
     # Owner dashboard only (handlers/telemetry_onboarding_step.py): counts one
     # finished first-run step; reads two closed names and stores nothing.
     ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
         "telemetry.onboarding_step.record", UNSTABLE
     ),
-    # Owner gate, then the machine owner alone (crew_api_responses).
-    # Contract test: test_crew_api_responses.py.
+    # Owner gate, then the machine owner; or a verified app credential with a Bot of
+    # its grant (crew_api_responses, crew_api_grant_turn).
+    # Contract tests: test_crew_api_responses.py, test_crew_api_grant_turn.py.
     ("POST", "/v1/responses"): RouteAccess("crew_api.responses.create", PREVIEW),
     # The same two checks (crew_api_response_reads): a turn is read back by its owner.
     # Contract test: test_crew_api_response_reads.py.
@@ -514,4 +525,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
+    # like the channel list; the write takes the channel settings gate (owner or
+    # teammate, never another dashboard session).
+    ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
+    ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
 }

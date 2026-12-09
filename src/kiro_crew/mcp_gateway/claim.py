@@ -159,7 +159,12 @@ def build_claim_frame(
         backend = acp_backend if isinstance(acp_backend, str) else ""
         if runtime_confined(backend, sandbox_mode):
             frame["confined"] = True
-    return frame
+    # Last, over every field: a sender that is not the daemon's owner (a local
+    # ``kirocrew chat``) is accepted only with this proof (``control_proof``).
+    # Imported here, not at module top, to keep it off the MCP tool-listing path.
+    from kiro_crew.mcp_gateway import control_proof
+
+    return control_proof.sign(frame)
 
 
 async def _send_claim_inner(

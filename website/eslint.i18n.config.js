@@ -63,6 +63,13 @@ export default [
       // the module may contain ONLY paint data, so the filename IS the
       // boundary and its consumer (FolderGlyph.tsx) stays fully covered.
       'src/components/folderColorPaint.ts',
+      // The memory graph's topic-name glow: one CSS `text-shadow` template of
+      // lengths, `rgba()` and `var(--bg-elevated)`, never read as words. Same
+      // named-boundary idiom as `folderColorPaint.ts` above. Stated as a
+      // false-negative class: copy added here would not be reported. Verified
+      // copy-free -- no imports, no render path; its consumer `graphColors.ts`
+      // stays fully covered.
+      'src/utils/graphLabelGlowPaint.ts',
       // The MCP App (SEP-1865) host theme token map: every string is a CSS custom
       // property name (`--bg`), a protocol variable key (`--color-text-primary`), a
       // CSS value (`400`, `9999px`) or the `color-mix()` wash template that derives

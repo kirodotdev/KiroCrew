@@ -224,7 +224,7 @@ class _State:
     def is_yolo_active(self):
         return self.yolo
 
-    def yolo_reaches(self, slot):
+    def yolo_reaches(self, slot, *, channel_origin=False):
         return self.reaches
 
 
@@ -242,7 +242,7 @@ class _State:
 def test_step_mode_reader_uses_the_chats_own_precedence(state, slot, expected):
     from kiro_crew.dashboard.chat_runner import _kas_step_mode_reader
 
-    assert _kas_step_mode_reader(state, slot)() == expected
+    assert _kas_step_mode_reader(state, slot)(False) == expected
 
 
 def test_step_mode_reader_reads_live_not_at_capture():
@@ -250,9 +250,9 @@ def test_step_mode_reader_reads_live_not_at_capture():
 
     slot = _Slot()
     read = _kas_step_mode_reader(_State(), slot)
-    assert read()[0] == "normal"
+    assert read(False)[0] == "normal"
     slot._trust = True
-    assert read()[0] == "trust"
+    assert read(False)[0] == "trust"
 
 
 # ── who waits for a person: a plan handoff only ──

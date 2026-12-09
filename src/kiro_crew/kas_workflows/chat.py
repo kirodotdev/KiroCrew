@@ -62,6 +62,22 @@ def dashboard_wired() -> bool:
     return router_mod.turn_starter_installed()
 
 
+#: The gateway start's task that installs the router's turn starter, while it may
+#: still run (:func:`note_dashboard_wiring`); None in a process that has none.
+_DASHBOARD_WIRING: asyncio.Future[Any] | None = None
+
+
+def note_dashboard_wiring(install: asyncio.Future[Any] | None) -> None:
+    """Record *install*, the gateway start's task that installs the router's turn starter.
+
+    :func:`wants_workflows` waits for it, so a chat whose session starts while the
+    task runs reads :func:`dashboard_wired` after the install, as one that starts
+    later does.
+    """
+    global _DASHBOARD_WIRING
+    _DASHBOARD_WIRING = install
+
+
 def is_plan_handoff(harness_tool_id: str) -> bool:
     """Whether a chat permission request is KAS's workflow plan handoff.
 
@@ -105,10 +121,14 @@ async def wants_workflows(session_key: str) -> bool:
     Also records the answer for :func:`has_kas_workflows`, so Crew's own
     workflow tool knows which chats' models hold KAS's instead. Async because
     the config fallback reads disk: the caller is on the event loop, inside a
-    session start.
+    session start. A session that starts while the gateway installs the router's
+    turn starter waits for that install first (:func:`note_dashboard_wiring`).
     """
     if not is_chat_session_key(session_key):
         return False
+    wiring = _DASHBOARD_WIRING
+    if wiring is not None and not wiring.done():
+        await asyncio.wait({wiring})
     enabled = await asyncio.to_thread(chat_workflows_enabled)
     chat_id = _chat_id(session_key)
     if enabled:
@@ -351,6 +371,7 @@ __all__ = [
     "chat_workflows_enabled",
     "dashboard_wired",
     "has_kas_workflows",
+    "note_dashboard_wiring",
     "note_workflow_session",
     "was_workflow_session",
     "is_chat_session_key",

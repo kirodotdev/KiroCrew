@@ -22,6 +22,7 @@ import { ApiError } from '../apiError'
 import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRead'
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
+import type { PromptHistoryItem } from '../../components/composerPromptHistory'
 
 /** `GET /api/chat/slots/{slot}/pinned-memory`: one memory the chat pins now. */
 export interface ChatPinnedMemoryEntry {
@@ -76,6 +77,8 @@ export interface ChatHistoryHit {
    *  names an app or a teammate the way the transcript does. */
   meta?: Record<string, unknown>
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
   /** Attached files that are not pictures. */
   file_count?: number
   link_count?: number
@@ -128,6 +131,12 @@ export interface ChatHistoryAroundResponse {
   has_earlier: boolean
   /** Opaque name of the row layout `start` and `end` address; another value means the rows moved. */
   row_layout: string
+}
+
+/** `history/prompts`: the chat's last sent prompts, oldest first, each with the
+ *  id `promptHistoryFromMessages` gives its row, whether or not that row is loaded. */
+export interface ChatHistoryPromptsResponse {
+  prompts: PromptHistoryItem[]
 }
 
 /** Shared Crew first-submit-wins fields of one send (see `api/sendRace.ts`). */
@@ -296,6 +305,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatHistoryAround: (slot: string, start: number, end: number, signal?: AbortSignal, mid?: string) =>
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/history/around?start=' + start + '&end=' + end + (mid ? '&mid=' + encodeURIComponent(mid) : ''), signal ? { signal } : undefined)
         .then(j) as Promise<ChatHistoryAroundResponse>,
+    /** The chat's last `limit` sent prompts (the server's default when omitted). */
+    chatHistoryPrompts: (slot: string, limit?: number, signal?: AbortSignal) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/history/prompts' + (limit !== undefined ? '?limit=' + limit : ''), signal ? { signal } : undefined)
+        .then(j) as Promise<ChatHistoryPromptsResponse>,
   }
 
   const slotList = {

@@ -89,7 +89,10 @@ async def _router(mode: str, **kwargs: Any):
     name_chat_session(router)
     current = [mode]
     router.note_chat_session(
-        "chat-1", None, mode=lambda: (current[0], current[0]), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: (current[0], current[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
@@ -152,7 +155,7 @@ async def test_no_allow_path_answers_a_step_the_tool_gate_stops(monkeypatch, kin
         rules.on = True
         if site == "mode-sweep":
             mode[0] = "trust"
-            await router.recheck_pending()
+            await router.recheck_pending({"chat-1"})
         else:
             try:
                 await router.answer(router.approvals()[0]["key"], "yes")
@@ -167,7 +170,7 @@ async def test_no_allow_path_answers_a_step_the_tool_gate_stops(monkeypatch, kin
         await async_wait_until(lambda: rt.responses)
         assert _sent(rt) == [expected]
         assert router.approvals() == []
-    assert "chat-1" in rules.seen_keys, "judged under the owning chat's key"
+    assert "dashboard:chat-1" in rules.seen_keys, "judged under the owning chat's session key"
 
 
 @pytest.mark.parametrize("site", ("trust", "trust_reads"))
@@ -206,7 +209,7 @@ async def test_the_sweep_runs_every_admission_screen_again(screen):
     await async_wait_until(lambda: router.approvals())
     refuse[0] = True  # the operator added a rule while it waited
     mode[0] = "trust"
-    assert await router.recheck_pending() == 0
+    assert await router.recheck_pending({"chat-1"}) == 0
     assert _sent(rt) == ["no"] and router.approvals() == []
 
 
@@ -527,7 +530,7 @@ async def test_the_sweep_does_not_fire_the_pretooluse_hooks_again(monkeypatch):
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals())
     mode[0] = "trust"
-    assert await router.recheck_pending() == 1
+    assert await router.recheck_pending({"chat-1"}) == 1
     assert len(fired) == 1, "fired once, at admission"
 
 
@@ -544,24 +547,43 @@ def test_a_steps_note_names_its_agent_redacted():
 
 
 @pytest.mark.parametrize("globs", (["fs_write"], ["write_file"], ["Write File"], ["execute_bash"]))
-def test_the_step_gate_reads_what_a_chat_turn_reads(globs):
-    # The step's event and a chat turn's event for the same KAS call get the same
-    # gate inputs and the same verdict, whatever the rule.
-    from test_tool_call_classification_kas import _kas_builtin_flow
+@pytest.mark.asyncio
+async def test_the_step_gate_reads_what_a_chat_turn_reads(globs, tmp_path):
+    # Given: a chat whose agent file limits its shell and its writes, its own session
+    # having recorded them, and the chat turn's event for a KAS write that session built
+    from test_kas_workflows_step_spec_limits import chat_event, chat_provider, chat_session
 
     from kiro_crew.hooks import HookManager, HooksConfig, hook_gate_kwargs
-    from kiro_crew.kas_workflows.step_identity import StepToolCalls
+    from kiro_crew.kas_workflows.policy import StepGate
 
-    chat = _kas_builtin_flow(
-        "write_file",
-        title="Write File",
-        kind="edit",
-        raw_input={"path": "notes/out.txt", "text": "x"},
+    limits = {
+        "shell": {"denyByDefault": True, "allowedCommands": ["git status"]},
+        "fs_write": {"fallbackAction": "deny", "allowedPaths": ["out"]},
+    }
+    handle = chat_session(tmp_path, limits)
+    chat = chat_event(handle, _EDIT_FRAME, _EDIT_REQ)
+    handed: list[Any] = []
+
+    async def _gate(event, _session_key, **_kw):
+        handed.append(event)
+        return StepGate()
+
+    router = make_router(gate=_gate, identity=None, audit=lambda **_kw: None)
+    name_chat_session(router)
+    router.note_chat_session(
+        "chat-1",
+        chat_provider(handle, tmp_path),
+        mode=lambda _: ("normal", "normal"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
-    calls = StepToolCalls()
-    calls.observe("s0", _EDIT_FRAME)
-    step, why = calls.event_for(_EDIT_REQ)
-    assert why is None
+    rt = FakeRuntime()  # held: the router keeps the step's runtime by a weak reference
+    sink = router.sink_for(rt)
+    sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
+    # When: a step of the chat's run asks for the same write
+    await _ask_framed(sink, 1, _EDIT_FRAME, _EDIT_REQ)
+    await async_wait_until(lambda: handed)
+    # Then: the gate is handed the chat turn's inputs and gives the same verdict, whatever the rule
+    [step] = handed
     assert hook_gate_kwargs(step) == hook_gate_kwargs(chat)
     gate = HookManager(HooksConfig(auto_deny_tools=list(globs)))
     assert (
@@ -761,7 +783,7 @@ async def test_the_sweep_leaves_a_step_a_person_is_answering():
     answering = asyncio.ensure_future(router.answer(router.approvals()[0]["key"], "no"))
     await async_wait_until(lambda: "rejected" in audits)
     mode[0] = "trust"
-    assert await router.recheck_pending() == 0, "the sweep leaves it to the person"
+    assert await router.recheck_pending({"chat-1"}) == 0, "the sweep leaves it to the person"
     gate.set()
     await answering
     assert _sent(rt) == ["no"], "the person's reject stands"
@@ -827,7 +849,7 @@ async def test_a_sweep_already_judging_a_step_leaves_it_to_a_persons_reject():
     key = router.approvals()[0]["key"]
     blocking[0] = True
     mode[0] = "trust"
-    sweep = asyncio.ensure_future(router.recheck_pending())
+    sweep = asyncio.ensure_future(router.recheck_pending({"chat-1"}))
     await async_wait_until(in_sweep.is_set)
     # The person rejects while the sweep is mid-judgement; the reject is still
     # being logged when the sweep resumes.
@@ -991,7 +1013,7 @@ async def test_the_sweep_never_restores_a_card_its_session_withdrew():
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals())
     mode[0] = "trust"
-    sweep = asyncio.ensure_future(router.recheck_pending())
+    sweep = asyncio.ensure_future(router.recheck_pending({"chat-1"}))
     await async_wait_until(logging.is_set)
     await stop_step(router, "s0")  # the step's turn was stopped meanwhile
     release.set()
@@ -1033,7 +1055,7 @@ async def test_every_audit_of_a_step_redacts_its_title_and_node_before_their_cap
     if site == "mode-sweep":
         await async_wait_until(lambda: router.approvals())
         mode[0] = "trust"
-        await router.recheck_pending()
+        await router.recheck_pending({"chat-1"})
     if site == "person-answer":
         await async_wait_until(lambda: router.approvals())
         await router.answer(router.approvals()[0]["key"], "yes")
@@ -1222,7 +1244,7 @@ async def test_a_stop_during_the_sweeps_audit_answers_once():
     mode[0] = "trust"
     import asyncio
 
-    sweep = asyncio.ensure_future(router.recheck_pending())
+    sweep = asyncio.ensure_future(router.recheck_pending({"chat-1"}))
     await async_wait_until(logging.is_set)
     await stop_step(router, "s0")
     release.set()
@@ -1273,7 +1295,9 @@ async def _locked_router(mode: str):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
-    router.note_chat_session("chat-1", None, mode=lambda: (mode, mode), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-1", None, mode=lambda _: (mode, mode), identity=lambda: ("", "", "dashboard:chat-1")
+    )
     rt = _LockedRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
@@ -1470,7 +1494,10 @@ async def test_a_redrive_finishing_after_a_newer_stop_keeps_that_stop(redrive, m
     router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
     router.note_chat_session(
-        "chat-1", None, mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: ("trust", "trust"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = _HeldRuntime(method)
     sink = router.sink_for(rt)
@@ -1595,7 +1622,10 @@ async def test_a_redrive_sent_while_the_stop_is_written_ends_that_stop(redrive, 
     router = make_router(audit=lambda **_kw: None)
     name_chat_session(router)
     router.note_chat_session(
-        "chat-1", None, mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: ("trust", "trust"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = _SlowCancelRuntime()
     sink = router.sink_for(rt)

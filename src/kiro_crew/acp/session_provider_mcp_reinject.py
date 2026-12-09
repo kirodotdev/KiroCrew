@@ -32,7 +32,7 @@ state on the instance, and a patch of the method on the class or on an instance
 reaches every caller. The runtime side -- the record-keeping teardown scope and
 the eviction -- is ``acp/runtime_session_registry.py``.
 
-Instance fields written: ``_handle``, ``_mcp_reinject_pending``.
+Instance fields written: ``_handle``, ``_mcp_reinject_pending``, ``_mcp_reinject_applying``.
 
 Instance fields read: ``_channel_id``, ``_handle``, ``_runtime``, ``_session_key``,
 ``kas_memory_mode``.
@@ -130,7 +130,7 @@ async def _keep_resident_session(
     )
 
 
-async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
+async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     """Re-send this session's projection if a config change is pending.
 
     Called under the shared-turn claim, before the prompt. No-op when nothing is
@@ -302,6 +302,10 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
         *getattr(old, "kas_launch_snapshots", []),
         *getattr(new_handle, "kas_launch_snapshots", []),
     ]
+    # The same session: what the engine held before the reload it still holds.
+    new_handle.holds_engine_state = bool(
+        getattr(old, "holds_engine_state", True) or getattr(new_handle, "holds_engine_state", True)
+    )
     self._handle = new_handle
     self._rewatch_agent_turns()
     self._install_mcp_consent_hook()
@@ -329,3 +333,21 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 prior_model,
                 exc_info=True,
             )
+
+
+async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
+    """:func:`_apply_pending_mcp_reinjection`, with ``_mcp_reinject_applying`` held
+    True from the consumed mark until it returns or raises.
+
+    The mark is consumed before the load's first await, but the slot keeps the old
+    session's MCP report until the swap hands it over, so for that whole load the
+    mark alone would say the old report is current. ``AcpProvider.mcp_reinject_pending``
+    reads both, so a reader of a worker's report waits for the reloaded one.
+    """
+    if not getattr(self, "_mcp_reinject_pending", False):
+        return
+    self._mcp_reinject_applying = True
+    try:
+        await _apply_pending_mcp_reinjection(self)
+    finally:
+        self._mcp_reinject_applying = False

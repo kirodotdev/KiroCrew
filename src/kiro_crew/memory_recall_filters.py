@@ -47,6 +47,11 @@ _NAMES = ("kind", "since", "until", "as_of")
 _AS_OF: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
     "recall_as_of", default=None
 )
+#: The share one recall attempt has open: its store and the ineligible-id sets that store
+#: has read so far. ``None`` outside a share.
+_ELIGIBILITY_SHARE: contextvars.ContextVar[tuple[Any, dict] | None] = contextvars.ContextVar(
+    "recall_eligibility_share", default=None
+)
 
 
 def parse_instant(value: Any, name: str) -> datetime:
@@ -151,6 +156,32 @@ def as_of_scope(filters: RecallFilters | None) -> Iterator[None]:
         yield
     finally:
         _AS_OF.reset(token)
+
+
+@contextlib.contextmanager
+def eligibility_share(store: VectorMemoryStore) -> Iterator[None]:
+    """Let one recall attempt on *store* read each set of ineligible ids once.
+
+    Inside the share, ``store._eligible_rows`` called twice with the same identities (the
+    lesson block and the lesson total of one recall) asks the database once and hands the
+    second call the first call's answer. Every call opens a fresh share, also inside an
+    open one, and the outer share returns when the inner one ends, so a recall started from
+    inside another reads for itself. Eligibility depends on the clock and on a recall's
+    ``as_of``, so a share ends with its attempt.
+    """
+    token = _ELIGIBILITY_SHARE.set((store, {}))
+    try:
+        yield
+    finally:
+        _ELIGIBILITY_SHARE.reset(token)
+
+
+def shared_eligibility(store: VectorMemoryStore) -> dict | None:
+    """The answers the open share holds for *store*, keyed by the as-of instant and the
+    identities asked about. ``None`` outside a share and for any other store, where every
+    read goes to the database."""
+    share = _ELIGIBILITY_SHARE.get()
+    return share[1] if share is not None and share[0] is store else None
 
 
 def _written_at(store: VectorMemoryStore, kind: str, row: dict) -> datetime | None:

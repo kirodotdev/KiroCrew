@@ -86,7 +86,7 @@ Bot with the Heartbeat on keeps the mark while it is idle between wakes.
 The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
 is the first switch under [Proactive](#proactive) on the Bot's
 **Schedules** tab.
-**Settings → Display → Theme → Bot status mark** swaps the moving dot for a
+**Settings → Display → Appearance → Bot status mark** swaps the moving dot for a
 **Colored dot**: one still dot on the face's corner whose color says what the Bot
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
@@ -117,7 +117,10 @@ Links on the page do not open from the saved file: the page runs with the same
 limits it has in the tab, where links open through the dashboard, and a saved
 file has no dashboard. The Artifacts list is not offered here, though an artifact
 a link opens shows as its own panel tab; Terminal, Browser and
-the other views open from the panel's **+** menu.
+the other views open from the panel's **+** menu. The Preview tab shows the
+live browser of the Bot's workers too: it opens on the session browsing now,
+and a Sessions row whose worker is browsing offers **Live** to show that
+browser there.
 
 The identity pill in the thread header opens the Bot's **Profile** card,
 with four tabs: **Profile**, **Schedules**, **Sessions** (the ones it is driving)
@@ -491,6 +494,12 @@ restart. The copy's row counts what was copied, what was already there and
 what the other Bot kept as its own. **Undo** removes only the copies that are
 still unchanged. A copy stops if the other Bot's memory is restored from a
 backup or the Bot is deleted.
+
+A chat can also offer a set of its memories to another Bot on a card (the
+`memory.send` kind of `propose_change`, up to 100 rows). Every row starts
+ticked; untick what should stay, then press **Send** to run the same copy. A row
+edited after the card showed it is not copied. When the copy ends, the other
+Bot is told once, with counts only. **Undo** is the copy's own.
 
 ## Three things called "crew"
 

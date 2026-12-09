@@ -13,7 +13,7 @@ the only auth owner this route has.
 
 What is on disk, under ``<data home>/engines/kas/``::
 
-    0.66.127-node22.23.4/
+    0.66.157-node22.23.4/
       install.json                what was installed, and where its two entry points are
       bundle/node_modules/@kiro/agent/dist/server/acp-server.js
       node/node-v22.23.4-linux-x64/bin/node
@@ -40,7 +40,7 @@ The manifest's own sha256 is pinned beside the version, which makes the
 manifest the trust root for everything else. Its shape::
 
     {
-      "version": "0.66.127-node22.23.4",
+      "version": "0.66.157-node22.23.4",
       "package": "@kiro/agent",
       "platforms": {
         "linux-x64": {"file": "kas-linux-x64.tar.xz", "sha256": "...", "size": 21280012},
@@ -357,9 +357,9 @@ def _artifact(section: Any, *, what: str) -> ArtifactRef:
     file = section.get("file")
     sha256 = section.get("sha256")
     size = section.get("size")
-    if not isinstance(file, str) or not _FILE_NAME_RE.match(file):
+    if not isinstance(file, str) or not _FILE_NAME_RE.fullmatch(file):
         raise KasBundleError(f"manifest {what}: 'file' must be a bare object name, got {file!r}")
-    if not isinstance(sha256, str) or not _SHA256_RE.match(sha256.lower()):
+    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256.lower()):
         raise KasBundleError(f"manifest {what}: 'sha256' must be 64 hex digits")
     if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
         raise KasBundleError(f"manifest {what}: 'size' must be a positive byte count")
@@ -371,7 +371,7 @@ def _artifact_map(section: Any, *, what: str) -> dict[str, ArtifactRef]:
         raise KasBundleError(f"manifest {what}: expected a non-empty object")
     out: dict[str, ArtifactRef] = {}
     for key, value in section.items():
-        if not isinstance(key, str) or not _FILE_NAME_RE.match(key):
+        if not isinstance(key, str) or not _FILE_NAME_RE.fullmatch(key):
             raise KasBundleError(f"manifest {what}: bad platform key {key!r}")
         out[key] = _artifact(value, what=f"{what}[{key}]")
     return out
@@ -382,7 +382,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(data, Mapping):
         raise KasBundleError("manifest: expected a JSON object at the top level")
     version = data.get("version")
-    if not isinstance(version, str) or not _VERSION_RE.match(version):
+    if not isinstance(version, str) or not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"manifest: bad 'version' {version!r}")
     package = data.get("package", "@kiro/agent")
     if not isinstance(package, str) or not package or ".." in package or package.startswith("/"):
@@ -399,7 +399,7 @@ def parse_manifest(data: Any) -> KasBundleManifest:
     if not isinstance(node, Mapping):
         raise KasBundleError("manifest: 'node' must be an object with 'version' and 'builds'")
     node_version = node.get("version")
-    if not isinstance(node_version, str) or not _VERSION_RE.match(node_version):
+    if not isinstance(node_version, str) or not _VERSION_RE.fullmatch(node_version):
         raise KasBundleError(f"manifest: bad node 'version' {node_version!r}")
     node_builds = _artifact_map(node.get("builds"), what="node.builds")
     return KasBundleManifest(
@@ -422,7 +422,7 @@ def manifest_url_for(base_url: str, version: str) -> str:
     """``<base>/kas/<version>/manifest.json``. Every caller names a version: the
     harness runs the release's pin, so there is no "current" pointer to follow."""
     base = base_url.rstrip("/")
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         raise KasBundleError(f"bad version {version!r}")
     return f"{base}/kas/{version}/{KAS_BUNDLE_MANIFEST_NAME}"
 
@@ -928,7 +928,7 @@ def installed_versions(*, root: Path | None = None) -> list[str]:
         names = [p.name for p in root.iterdir() if p.is_dir()]
     except FileNotFoundError:
         return []
-    return sorted(n for n in names if _VERSION_RE.match(n) and not n.startswith("."))
+    return sorted(n for n in names if _VERSION_RE.fullmatch(n) and not n.startswith("."))
 
 
 def remove_version(version: str, *, root: Path | None = None) -> None:
@@ -1215,7 +1215,7 @@ def installed_bundle(
     spawn path can ask without a try/except.
     """
     version = version or pinned_version()
-    if not _VERSION_RE.match(version):
+    if not _VERSION_RE.fullmatch(version):
         logger.warning("KAS engine version %r is not a version name; ignoring it", version)
         return None
     if root is not None:

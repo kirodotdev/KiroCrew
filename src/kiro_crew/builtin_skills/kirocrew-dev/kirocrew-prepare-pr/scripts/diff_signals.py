@@ -573,9 +573,12 @@ def branch_title(base):
     No ``%`` here, and ``HEAD:`` rather than ``HEAD^{tree}`` for the tree: ``_tool_argv``
     refuses a cmd.exe metacharacter in any argument when git is a batch launcher. A
     failed read is an environment error to each check, never a pass.
+    ``--no-show-signature``: under ``log.showSignature`` a signed commit's
+    verification lines come first, where the subject is read.
     """
     rng = remote_ref(base) + "..HEAD"
-    rc, out, stderr = run(["git", "log", "--reverse", "--no-decorate", "--pretty=oneline", rng])
+    argv = ["git", "log", "--no-show-signature", "--reverse", "--no-decorate", "--pretty=oneline"]
+    rc, out, stderr = run([*argv, rng])
     if rc != 0:
         err("ERROR: cannot read the branch's first commit subject: " + stderr.strip())
         return None

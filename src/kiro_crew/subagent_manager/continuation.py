@@ -25,6 +25,23 @@ def _run_silent(original, recorded) -> bool:
     return isinstance(recorded, dict) and recorded.get("silent") is True
 
 
+def _run_require(original, recorded) -> tuple[str, ...]:
+    """The harness guarantees the run requires, live else recorded; ``()`` for none.
+
+    The live record wins whole, as for ``backend``. A recorded value that is not a
+    list of strings is kept as written, so the cold-start check refuses it
+    (``unknown_requirement``) rather than continuing the run unchecked.
+    """
+    if original is not None:
+        return tuple(getattr(original, "require", ()) or ())
+    raw = recorded.get("require") if isinstance(recorded, dict) else None
+    if raw is None:
+        return ()
+    if isinstance(raw, list):
+        return tuple(r if isinstance(r, str) else repr(r) for r in raw)
+    return (repr(raw),)
+
+
 def _not_running(agent_id: str) -> str:
     """The refusal of a steer or follow-up on a finished run, naming the call that works.
 
@@ -624,6 +641,34 @@ class ContinuationCoordinator(ManagerComponent):
                     "on the parent's process — retry shortly"
                 ),
             )
+        # A continuation the gate deferred is accepted work held only by the task
+        # store, which ``_conversation_busy`` cannot see; it holds the conversation
+        # the same way, so it is read here, off the loop. The caller's
+        # ``_claim_continuation`` spans this read and the accept below, so no other
+        # continuation of *conv_id* is accepted between them. A store that cannot
+        # be read refuses as the release does.
+        from kiro_crew.subagent_manager.admission import QueuedReadUnavailable
+
+        busy_error = ""
+        try:
+            queued = await self._manager._admission.taskq_conversation_pending_id_async(busy_key)
+        except QueuedReadUnavailable:
+            busy_error = "conversation_busy: the task queue is unreadable; retry shortly"
+        else:
+            if queued:
+                busy_error = (
+                    f"conversation_busy: run {queued} is in flight on this "
+                    "conversation — use spawn_steer to inject into it, or wait "
+                    "for its completion event"
+                )
+        if busy_error:
+            return SubagentInfo(
+                id=self._manager._mint_agent_id(),
+                task=_redact(task),
+                done=True,
+                parent_session_key=parent_session_key,
+                error=busy_error,
+            )
         settings_id = _settings_from or conv_id
         original = self._manager._agents.get(settings_id)
         execution = original.execution_context if original is not None else None
@@ -922,6 +967,10 @@ class ContinuationCoordinator(ManagerComponent):
         backend = original.backend if original is not None else recorded_row.get("backend")
         if not isinstance(backend, str):
             backend = None
+        # A required run's guarantees go with its conversation: the cold start
+        # re-checks that harness against them (``required_harness``) and never
+        # moves the conversation. A row with no field is not required.
+        run_require = _run_require(original, recorded_row)
         # Another turn of the same run sits at the same place in its tree.
         # Admission keeps the deeper of this and what the parent proves now,
         # so a run whose parent's record is gone cannot restart the count.
@@ -961,6 +1010,7 @@ class ContinuationCoordinator(ManagerComponent):
             conversation_key=conv_key,
             delegation=dict(delegation or {}),
             backend=backend,
+            **({"require": run_require} if run_require else {}),
             silent=run_silent,
             include_memory=inc_memory,
             include_lessons=inc_lessons,
@@ -1326,6 +1376,13 @@ class ContinuationCoordinator(ManagerComponent):
             # Leave the queue intact: cancel_all()'s shutdown sweep owns the
             # announce-and-drop for pending messages.
             return
+        # Where the run ran, as every other continuation caller passes it: an empty
+        # cwd resolves to the pool project. Read off the loop (state.json, a probe).
+        from asyncio import to_thread
+
+        cwd = await to_thread(self._manager.recorded_cwd, info.id)
+        if self._manager._shutting_down:
+            return
         task = "\n\n---\n\n".join(messages)
         # A continuation run executes on its root conversation, so the follow-up is a
         # continuation of the root: dispatched by the root id, it shares the root's busy
@@ -1364,6 +1421,9 @@ class ContinuationCoordinator(ManagerComponent):
                     task,
                     parent_session_key=info.parent_session_key,
                     agent=info.agent,
+                    cwd=cwd,
+                    # The run's own turn budget, as a restart resume and a retry pass it.
+                    max_turns=info.max_turns,
                     # The turn that asked for this follow-up, pinned when it was
                     # queued. This dispatch runs after the continued run finished, so
                     # the asking ordinal is not readable here. Several queued messages
@@ -1597,7 +1657,36 @@ class ContinuationCoordinator(ManagerComponent):
         caller (an aiohttp client disconnect, reaper shutdown) neither stops nor
         un-holds it: the release already committed on the loop, it finishes, and
         the worker's own done-callback releases the hold.
+
+        A continuation the gate deferred is accepted work held only by the task
+        store (no ``_agents`` record, no ``_queue`` entry), which
+        ``_conversation_busy`` cannot see; it holds the conversation the same way,
+        so it is read here, off the loop, before the on-loop half commits. A store
+        that cannot be read refuses too: the release cannot be undone. The same
+        hold covers that read, so a continuation arriving while it awaits is told
+        ``conversation_busy`` instead of being promoted and then released; it is
+        dropped right before the on-loop half, which then sees only other holders.
         """
+        from kiro_crew.subagent_manager.admission import QueuedReadUnavailable
+
+        writers = self._manager._abandoned_state_writers
+        probe_hold: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        writers.setdefault(conv_id, set()).add(probe_hold)
+        try:
+            queued = await self._manager._admission.taskq_conversation_pending_id_async(
+                f"subagent:{conv_id}"
+            )
+        except QueuedReadUnavailable:
+            return False, "conversation_busy: the task queue is unreadable; retry shortly"
+        finally:
+            probe_hold.set_result(None)
+            held = writers.get(conv_id)
+            if held is not None:
+                held.discard(probe_hold)
+                if not held:
+                    del writers[conv_id]
+        if queued:
+            return False, f"conversation_busy: run {queued} is in flight"
         prefix = self._release_prefix(conv_id)
         if prefix[0] is False:
             return prefix
@@ -1648,6 +1737,12 @@ class ContinuationCoordinator(ManagerComponent):
                 self._manager._conversations.pop(conv_key, None)
                 continue
             _ok, detail = await self._manager.release_conversation_async(conv_id)
+            if detail.startswith("conversation_busy"):
+                # A concurrent release may have dropped the key while this one
+                # awaited; refresh only a conversation that is still registered.
+                if conv_key in self._manager._conversations:
+                    self._manager._conversations[conv_key] = now
+                continue
             logger.info(
                 "Conversation %s expired after %ds idle: %s",
                 conv_id,

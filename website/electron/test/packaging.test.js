@@ -740,7 +740,11 @@ describe("first-download installer design contract", () => {
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server/
+      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+    );
+    assert.match(
+      buildWorkflow,
+      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
   });
 

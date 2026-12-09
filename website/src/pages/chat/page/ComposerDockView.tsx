@@ -879,6 +879,9 @@ export default function ComposerDockView({
               onContinue={handleContinue}
               continuing={continuing}
               onStop={stopTurn}
+              // The stop-reply chord is the main chat's (a popout's included),
+              // never a chat embedded in another page.
+              stopShortcut={!embedded || !forkUnavailable}
               isQueued={slotStopping}
               stopState={currentSlot?.stop_state}
               compacting={!!currentSlot?.compacting}

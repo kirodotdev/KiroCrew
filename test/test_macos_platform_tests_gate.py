@@ -40,6 +40,8 @@ import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from macos_lane_helpers import verdict_script as _verdict_script
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -447,6 +449,7 @@ class TestTheOnDemandLaneCannotBecomeAGate:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
 
         git("init", "-q")
@@ -528,6 +531,24 @@ class TestTheOnDemandLaneCannotBecomeAGate:
             "test/test_theme_install.py",
         ):
             assert path in darwin, f"{path} must select the native macOS suite"
+
+    def test_ci_shell_scripts_select_the_lane_and_queue_past_the_ceiling(self) -> None:
+        """Tests run `.github/scripts/*.sh` on the host userland, so BSD tools see them.
+
+        The Dec 7 nightly broke on BSD `tr` in ``added-text-lines.sh``, which was on
+        neither list, and its PR's macOS run was skipped by the pool ceiling. Every
+        ``darwin_uncapped`` entry must also be on ``darwin``: the verdict step lifts
+        the ceiling on an uncapped hit without re-checking that `paths` is the reason.
+        """
+        steps = _load("macos-on-demand.yml")["jobs"]["decide"]["steps"]
+        filters = yaml.safe_load(
+            next(step["with"]["filters"] for step in steps if step.get("id") == "filter")
+        )
+        assert ".github/scripts/*.sh" in filters["darwin"]
+        assert ".github/scripts/*.sh" in filters["darwin_uncapped"]
+        assert set(filters["darwin_uncapped"]) <= set(filters["darwin"])
+        verdict = _verdict_step()
+        assert verdict["env"]["UNCAPPED_HIT"] == "${{ steps.filter.outputs.darwin_uncapped }}"
 
 
 class TestTheDecideJobsReadScope:

@@ -14,7 +14,8 @@ b. at most one point per home, per feature, per local day, across restarts and
    across two processes on one home; ``use=first`` once ever per feature;
 c. a home that existed before this counter is never read as new;
 d. every point carries only the closed fields with closed values;
-e. nothing for this counter reaches the build's Kiro destination;
+e. the build's Kiro destination receives the points the machine recorded,
+   with the four closed fields and the destination's own two labels only;
 f. 1,000 calls for one feature in one day queue one operation.
 """
 
@@ -715,7 +716,7 @@ def test_a_hand_edited_state_file_is_read_back_closed(home):
     assert st["feature_days"] == {"chat": {"first": "2027-01-01", "dates": ["2027-01-02"]}}
 
 
-# ── e. nothing leaves the machine ─────────────────────────────────────────────
+# ── e. what the Kiro destination receives ─────────────────────────────────────
 
 
 class _LoopbackServer(http.server.HTTPServer):
@@ -802,20 +803,34 @@ def _recorded(home: Path) -> "list[dict]":
     return found
 
 
-def _sent_names(server) -> "set[str]":
+def _sent_metrics(server) -> "list":
     from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2
 
-    names: "set[str]" = set()
+    found: list = []
     for body in server.received:
         request = metrics_service_pb2.ExportMetricsServiceRequest()
         request.ParseFromString(body)
         for rm in request.resource_metrics:
             for sm in rm.scope_metrics:
-                names.update(metric.name for metric in sm.metrics)
-    return names
+                found.extend((sm.scope.name, metric) for metric in sm.metrics)
+    return found
 
 
-def test_recorded_on_the_machine_and_nothing_sent_to_the_kiro_destination(home, receiver):
+def _sent_names(server) -> "set[str]":
+    return {metric.name for _, metric in _sent_metrics(server)}
+
+
+def _sent_points(server) -> "list[dict]":
+    """Every feature-day point the receiver decoded, attributes as plain strings."""
+    return [
+        {kv.key: kv.value.string_value for kv in point.attributes}
+        for _, metric in _sent_metrics(server)
+        if metric.name == feature_days.FEATURE_USED
+        for point in metric.sum.data_points
+    ]
+
+
+def test_recorded_on_the_machine_and_sent_to_the_kiro_destination(home, receiver):
     with _gateway_run(home):
         _a_working_day()
 
@@ -828,14 +843,38 @@ def test_recorded_on_the_machine_and_nothing_sent_to_the_kiro_destination(home, 
     }
     for point in recorded:
         assert set(point) == {"feature", "use", "age", "days_28"}
-    sent = _sent_names(receiver)
-    # The destination did export this run (the first message is a product metric) ...
-    assert fu.ONBOARDING_STEP in sent
-    # ... and never this counter.
-    assert feature_days.FEATURE_USED not in sent
+    assert fu.ONBOARDING_STEP in _sent_names(receiver)
+    sent = _sent_points(receiver)
+    # What the machine recorded, point for point, under the kiro_crew scope ...
+    assert sorted((p["feature"], p["use"]) for p in sent) == sorted(
+        (p["feature"], p["use"]) for p in recorded
+    )
+    assert {
+        scope for scope, m in _sent_metrics(receiver) if m.name == feature_days.FEATURE_USED
+    } == {pm._SCOPE}
+    # ... with the four closed fields, plus only the labels the destination adds.
+    for point in sent:
+        assert {"feature", "use", "age", "days_28", kiro_export.CLIENT_TYPE_KEY} <= set(point)
+        assert set(point) <= {
+            "feature",
+            "use",
+            "age",
+            "days_28",
+            kiro_export.CLIENT_TYPE_KEY,
+            kiro_export.MACHINE_ID_KEY,
+        }
 
 
-@pytest.mark.parametrize("switch", ["written_false", "KIROCREW_TELEMETRY=0", "DO_NOT_TRACK=1"])
+@pytest.mark.parametrize(
+    "switch",
+    [
+        "written_false",
+        "KIROCREW_TELEMETRY=0",
+        "DO_NOT_TRACK=1",
+        "DO_NOT_TRACK=true",
+        "KIROCREW_TELEMETRY_DISABLED=1",
+    ],
+)
 def test_usage_data_off_by_any_switch_records_sends_and_stores_nothing(
     home, receiver, monkeypatch, switch
 ):
@@ -849,7 +888,7 @@ def test_usage_data_off_by_any_switch_records_sends_and_stores_nothing(
         _a_working_day()
 
     assert _recorded(home) == []
-    assert feature_days.FEATURE_USED not in _sent_names(receiver)
+    assert receiver.received == []
     assert _state(home) == _NEW_STATE
 
 

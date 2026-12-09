@@ -357,14 +357,32 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         remember = getattr(state.sessions, "remember_agent_spawn_context", None)
         if callable(remember):
             remember(session_key, spawn_injected)
-    elif _sends_prompt and turn._needs_reinjection and _crew_fires_agent_spawn(client):
+        if turn._kas_observe and not turn.resumed:
+            # An observe turn sends no prompt, so the session's next prompt sends the
+            # kept output: a fresh session's on this mark, a resumed one's on the
+            # re-injection its claim set (_turn_admit).
+            state.sessions.mark_agent_spawn_context_owed(session_key)
+    elif (
+        _sends_prompt
+        and _crew_fires_agent_spawn(client)
+        and (
+            turn._needs_reinjection
+            or (
+                not is_slash
+                and not turn._kas_observe
+                and state.sessions.agent_spawn_context_owed_pending(session_key) is True
+            )
+        )
+    ):
         # kiro-cli runs the spec's hooks itself and sends the agentSpawn output
         # with every request. Where Crew fires the hook instead, the output lives
         # only in the history, which a compaction summarized away. Send the kept
-        # output once more, on this first turn after it, unrun.
+        # output once more, on this first turn after it, unrun; and on the first
+        # prompt after a first claim that ran the hooks and sent nothing.
         read_kept = getattr(state.sessions, "agent_spawn_context", None)
         kept = read_kept(session_key) if callable(read_kept) else ()
         spawn_injected = list(kept) if isinstance(kept, tuple) else []
+        turn._agent_spawn_context_resent = True
     else:
         spawn_injected = []
 
@@ -467,11 +485,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # state resets only when the cycle lands or terminates), and a
     # post-token CONTINUE replay is a runner-authored continuation of an
     # interrupted turn — restoring there would swap the model mid-answer.
+    # The first prompt after a model-access swap is that swap's own replay
+    # (the user's message, or an owed completion requeued as a completion),
+    # and its walk index is 0 because that swap is no chain walk: restoring
+    # there would re-send it to the model that just refused the account.
+    _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
+    if _sends_prompt:
+        slot._model_access_swap_unserved = False
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
+        and not _model_access_unserved
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 

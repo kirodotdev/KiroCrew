@@ -30,7 +30,7 @@ from mcp_launch_approval_helpers import (  # noqa: F401 - fixture registered by 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import sandbox_leaves, sandbox_precreate
 from kiro_crew.config import write_provenance
-from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.change_cards import STATUS_APPLIED, CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.dashboard.handlers import mcp_custom, mcp_project_file, request_server_page
@@ -1712,3 +1712,33 @@ def test_a_typed_mcp_add_raises_the_same_card_and_apply_writes_both_files(env, t
     assert _stored(env)["weather"] == ENTRY
     kiro_file = tmp_path / "kiro.mcp.json"
     assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == ENTRY
+
+
+@pytest.mark.parametrize(
+    "how, steps",
+    [
+        ("change", ["PUT", "POST"]),
+        ("add_shared", ["POST", "GET", "POST", "POST"]),
+        ("add_shared_gateway_off", ["POST", "POST", "GET", "POST", "POST"]),
+    ],
+)
+def test_every_step_is_recorded_so_the_card_ends_applied(env, tmp_path, how, steps):
+    # A step on a route the card hook does not see would still write, but leave
+    # the card pending or applying forever.
+    if how == "change":
+        _write_store(env, {"weather": {"command": "npx", "args": ["old"]}})
+    env["sharing"]["sharing_on"] = how != "add_shared_gateway_off"
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        if how == "change":
+            card = (await _ask(c, {"action": "change", "server": "weather", "entry": ENTRY}))[1]
+        else:
+            card = (await _ask_shared(c, ADD))[1]
+        return card, await _apply(c, card)
+
+    card, statuses = _run(store, env, go)
+    assert [s["method"] for s in card["plan"]["apply"]] == steps
+    assert all(s == 200 for s in statuses), statuses
+    rec = store.get(card["id"])
+    assert rec["status"] == STATUS_APPLIED, rec["status"]

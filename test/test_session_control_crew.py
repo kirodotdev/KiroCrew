@@ -493,6 +493,145 @@ def test_a_crew_create_refuses_local_only_fields(env):
     assert env.peer.calls == []
 
 
+_REQUEST_ID = "0123456789abcdef0123456789abcdef"
+
+
+def test_a_crew_create_resent_after_its_reply_was_lost_opens_one_crew_session(env):
+    """The tool resends a create whose reply was lost under the same id; the hub
+    answers the resend from the first reply and keeps the id to itself."""
+    env.peer.reply("POST", "api/chat/slots", 200, {"key": "chat-77"})
+    keyed = {"crew": "lab", "request_id": _REQUEST_ID, "request_attempt": 0}
+    first = _call(env, "create", **keyed)
+    resent = _call(env, "create", **{**keyed, "request_attempt": 1})
+    assert first[0] == 200, first
+    assert (first[1]["replay"], resent[1]["replay"]) == ("first", "replayed")
+    (opened,) = [c for c in env.peer.calls if c["path"] == "api/chat/slots"]
+    assert "request_id" not in opened["body"] and "request_attempt" not in opened["body"]
+
+
+def test_a_crew_send_resent_after_its_reply_was_lost_delivers_once(env):
+    target = _create(env)
+    env.peer.calls.clear()
+    keyed = {"crew": "lab", "target": target, "message": "go", "request_id": _REQUEST_ID}
+    first = _call(env, "send", **keyed)
+    resent = _call(env, "send", **keyed)
+    assert first[0] == 200, first
+    assert resent[1]["replay"] == "replayed"
+    assert [c["path"] for c in env.peer.calls if c["method"] == "POST"] == ["api/chat"]
+
+
+def test_a_crew_replay_passes_the_crew_callers_gate_again(env):
+    """A caller the crew= gate now refuses gets no kept reply, and nothing reruns."""
+    target = _create(env)
+    env.peer.calls.clear()
+    keyed = {"crew": "lab", "target": target, "message": "go", "request_id": _REQUEST_ID}
+    assert _call(env, "send", **keyed)[0] == 200
+    env.caller.agent = "some-other-agent"
+    status, body = _call(env, "send", **keyed)
+    assert (status, body["code"]) == (403, "conductor_mode_only")
+    assert "replay" not in body
+    assert [c["path"] for c in env.peer.calls if c["method"] == "POST"] == ["api/chat"]
+
+
+@pytest.mark.parametrize(
+    ("switch", "code"),
+    [
+        ((crew, "remote_dispatch_enabled"), REMOTE_DISPATCH_DISABLED),
+        ((sc, "session_control_enabled"), "session_control_disabled"),
+    ],
+    ids=["remote_dispatch", "session_control"],
+)
+def test_a_crew_resend_after_a_switch_is_turned_off_is_refused(env, monkeypatch, switch, code):
+    """The resend is refused as a new request would be, not answered from the kept reply."""
+    target = _create(env)
+    env.peer.calls.clear()
+    keyed = {"crew": "lab", "target": target, "message": "go", "request_id": _REQUEST_ID}
+    assert _call(env, "send", **keyed)[0] == 200
+    monkeypatch.setattr(*switch, lambda: False)
+    status, body = _call(env, "send", **keyed)
+    assert (status, body["code"]) == (403, code)
+    assert "replay" not in body
+    assert [c["path"] for c in env.peer.calls if c["method"] == "POST"] == ["api/chat"]
+
+
+def test_a_placed_create_resent_after_its_reply_was_lost_places_once(env, monkeypatch):
+    """A create the hub places (``work_item``, no ``crew``) is answered from its first reply."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    placed: list[dict[str, Any]] = []
+
+    async def _place(state, mgr, caller, body, *, board):
+        placed.append(body)
+        return {"target": "chat-77", "crew": INSTANCE}, "lab"
+
+    monkeypatch.setattr(remote_placement, "place", _place)
+    keyed = {"work_item": "it_0000abcd", "request_id": _REQUEST_ID, "request_attempt": 0}
+    first = _call(env, "create", **keyed)
+    resent = _call(env, "create", **{**keyed, "request_attempt": 1})
+    assert first[0] == 200 and first[1]["placed"] is True, first
+    assert (first[1]["replay"], resent[1]["replay"]) == ("first", "replayed")
+    assert len(placed) == 1
+
+
+def test_a_placed_create_resent_after_remote_dispatch_is_turned_off_is_refused(env, monkeypatch):
+    """The resend passes the crew path's gate the first request took, whatever the
+    switch now says, so it gets the switch's refusal and not the kept placement."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    async def _place(state, mgr, caller, body, *, board):
+        return {"target": "chat-77", "crew": INSTANCE}, "lab"
+
+    monkeypatch.setattr(remote_placement, "place", _place)
+    keyed = {"work_item": "it_0000abcd", "request_id": _REQUEST_ID}
+    assert _call(env, "create", **keyed)[1]["placed"] is True
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", lambda: False)
+    status, body = _call(env, "create", **keyed)
+    assert (status, body["code"]) == (403, REMOTE_DISPATCH_DISABLED)
+    assert "replay" not in body
+
+
+def test_a_keyed_create_reads_the_dispatch_switch_once(env, monkeypatch):
+    """A switch flipped mid-request cannot place a create recorded as local."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    async def _boom(*a, **k):
+        raise AssertionError("a create recorded as local reached placement")
+
+    reads: list[bool] = []
+
+    def _switch_flips_on_after_the_first_read() -> bool:
+        reads.append(True)
+        return len(reads) > 1
+
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", _switch_flips_on_after_the_first_read)
+    monkeypatch.setattr(remote_placement, "place", _boom)
+    plain = _busy(_slot(env.state, "chat-p"))
+    keyed = {"work_item": "it_0000abcd", "dry_run": True, "request_id": _REQUEST_ID}
+    status, body = _call(env, "create", key=_key(plain), **keyed)
+    assert (status, body.get("dry_run"), body.get("replay")) == (200, True, "first"), body
+
+
+def test_a_local_work_item_create_resent_after_remote_dispatch_is_turned_on_stays_local(
+    env, monkeypatch
+):
+    """A create that ran on this hub is replayed under the local gate, never placed."""
+    from kiro_crew.dashboard.handlers import remote_placement
+
+    async def _boom(*a, **k):
+        raise AssertionError("a resend of a local create reached placement")
+
+    monkeypatch.setattr(remote_placement, "place", _boom)
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", lambda: False)
+    plain = _busy(_slot(env.state, "chat-p"))
+    keyed = {"work_item": "it_0000abcd", "dry_run": True, "request_id": _REQUEST_ID}
+    first = _call(env, "create", key=_key(plain), **keyed)
+    monkeypatch.setattr(crew, "remote_dispatch_enabled", lambda: True)
+    resent = _call(env, "create", key=_key(plain), **keyed)
+    assert first[0] == 200 and first[1]["dry_run"] is True, first
+    assert (resent[0], resent[1]["replay"]) == (200, "replayed"), resent
+    assert env.peer.calls == []
+
+
 def test_a_template_kind_reaches_the_peer_create(env):
     """D6: the peer resolves a same-named crew member first unless the create says
     ``template``, so the kind rides the create; without it nothing changes."""

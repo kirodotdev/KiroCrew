@@ -29,7 +29,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactStillPublishedError,
     ArtifactValidationError,
 )
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.config.loader import config_dir
 
 if TYPE_CHECKING:
@@ -96,6 +96,9 @@ class ArtifactFolderStore:
         #: cannot alias ids. In memory only: in-flight tasks die with the process.
         #: Entries go on a confirmed delete. Mirrors ``_CHAT_FOLDER_ICON_EPOCHS``.
         self._icon_epochs: dict[str, int] = {}
+        #: The folder file exists but could not be read at start, so ``_folders`` is
+        #: not what the file holds. Cleared by the first write that reads it.
+        self._unreadable = False
         self._load()
 
     def _bump_icon_epoch_locked(self, folder_id: str) -> None:
@@ -122,6 +125,7 @@ class ArtifactFolderStore:
         user-visible mutation that later generations must lose to.
         """
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 return None  # deleted mid-generation; drop the icon
@@ -135,23 +139,54 @@ class ArtifactFolderStore:
 
     # ── persistence ───────────────────────────────────────────────────────
 
+    def _read_disk(self) -> _List[dict[str, Any]]:
+        """The folder records on disk; ``[]`` when the file is absent or not a list.
+
+        Raises ``OSError`` when the file exists but cannot be read, and ``ValueError``
+        when its content is not UTF-8 JSON.
+        """
+        try:
+            raw = json.loads(read_bytes_with_retry(self._path).decode("utf-8"))
+        except FileNotFoundError:
+            return []
+        if not isinstance(raw, list):
+            return []
+        # Drop entries lacking an id (legacy/corrupt) so downstream
+        # walks never KeyError on a missing "id", and entries whose
+        # id is a list or object, which no dict can key on.
+        return [
+            f
+            for f in raw
+            if isinstance(f, dict) and f.get("id") and not isinstance(f.get("id"), (list, dict))
+        ]
+
     def _load(self) -> None:
         try:
-            if self._path.exists():
-                raw = json.loads(self._path.read_text(encoding="utf-8"))
-                if isinstance(raw, list):
-                    # Drop entries lacking an id (legacy/corrupt) so downstream
-                    # walks never KeyError on a missing "id", and entries whose
-                    # id is a list or object, which no dict can key on.
-                    self._folders = [
-                        f
-                        for f in raw
-                        if isinstance(f, dict)
-                        and f.get("id")
-                        and not isinstance(f.get("id"), (list, dict))
-                    ]
+            self._folders = self._read_disk()
+        except OSError:
+            # A file that is there but cannot be read is not an empty tree: the
+            # next write reads it again before it changes anything.
+            self._unreadable = True
+            logger.warning("Failed to load artifact folders", exc_info=True)
         except Exception:  # noqa: BLE001 — a corrupt file must not crash boot
             logger.warning("Failed to load artifact folders", exc_info=True)
+
+    def _read_again_locked(self) -> None:
+        """After a read fault at start, take the file's folders in before a write.
+
+        Called with ``self._lock`` held, first in every method that can write, so the
+        write works on the tree the file holds. Raises ``OSError`` while the file
+        still cannot be read, which leaves memory and file as they were. Content that
+        reads but is damaged counts as no folders, as at start.
+        """
+        if not self._unreadable:
+            return
+        try:
+            folders = self._read_disk()
+        except ValueError:
+            folders = []
+        self._folders = folders
+        self._unreadable = False
 
     def _save(self) -> None:
         """Atomic JSON write (tmp + rename), mirroring state persistence."""
@@ -291,6 +326,7 @@ class ArtifactFolderStore:
         name = self.clean_name(name)
         color = self.clean_color(color)
         with self._lock:
+            self._read_again_locked()
             parent_id = str(parent_id or "")
             by_id = self._by_id()
             if parent_id and parent_id not in by_id:
@@ -336,6 +372,7 @@ class ArtifactFolderStore:
         """
         name = self.clean_name(name)
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 raise ArtifactNotFoundError(f"folder not found: {folder_id}")
@@ -349,6 +386,7 @@ class ArtifactFolderStore:
     def reparent(self, folder_id: str, new_parent: str = "") -> dict[str, Any]:
         """Move a folder under ``new_parent`` (``""`` = root). Cycle-guarded."""
         with self._lock:
+            self._read_again_locked()
             by_id = self._by_id()
             folder = by_id.get(folder_id)
             if folder is None:
@@ -380,6 +418,7 @@ class ArtifactFolderStore:
 
     def set_icon(self, folder_id: str, icon: str) -> dict[str, Any]:
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 raise ArtifactNotFoundError(f"folder not found: {folder_id}")
@@ -403,6 +442,7 @@ class ArtifactFolderStore:
         """Set (or clear, with ``""``) the folder's display color."""
         color = self.clean_color(color)
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 raise ArtifactNotFoundError(f"folder not found: {folder_id}")
@@ -421,6 +461,7 @@ class ArtifactFolderStore:
         restores the tree, so an error never leaves a half-applied ordering.
         """
         with self._lock:
+            self._read_again_locked()
             snapshot = self._snapshot()
             by_id = self._by_id()
             updates: _List[tuple[str, int]] = []
@@ -458,6 +499,8 @@ class ArtifactFolderStore:
         if not ref or ref.lower() == "root":
             return ""
         with self._lock:
+            if create_missing:
+                self._read_again_locked()
             by_id = self._by_id()
             if ref in by_id:
                 return ref
@@ -601,6 +644,7 @@ class ArtifactFolderStore:
         # affected id set. Phase 2 (outside the lock): touch the artifact
         # store, which has its own independent lock.
         with self._lock:
+            self._read_again_locked()
             by_id = self._by_id()
             folder = by_id.get(folder_id)
             if folder is None:

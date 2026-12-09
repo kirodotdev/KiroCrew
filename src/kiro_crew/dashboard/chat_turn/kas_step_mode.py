@@ -1,4 +1,4 @@
-"""How a Kiro Workflows step reads its parent chat's approval mode, agent and app."""
+"""How a Kiro Workflows step reads its parent chat's approval mode, agent, app and session key."""
 
 from __future__ import annotations
 
@@ -7,25 +7,31 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from kiro_crew.dashboard.chat_runner import effective_session_key
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _auto_approve_reason,
         _slot_is_trusted,
     )
 
 
-def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[], tuple[str, str]]:
+def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, str]]:
     """How a KAS workflow step reads its parent chat's approval mode, when it asks.
 
     The same flags this chat's own tool calls consult, in the same precedence
     (:func:`_auto_approve_reason`), with the same channel scoping of the CLI
     launch grant (``yolo_reaches``): the process-wide override where it reaches
     this chat, or this chat's trust (session or scoped), is ``trust``;
-    ``_trust_reads`` alone is ``trust_reads``; anything else is ``normal``. Read
-    at request time, not captured, so the picker's change reaches the next step.
+    ``_trust_reads`` alone is ``trust_reads``; anything else is ``normal``. The
+    router passes whether channel content started the step's run, which it keeps
+    from the run's first sighting (:func:`_kas_turn_channel_reader`), as the
+    chat's turn passes its own ``_directive_channel_origin``. Read at request
+    time, not captured, so the picker's change reaches the next step.
     """
 
-    def read() -> tuple[str, str]:
-        yolo = bool(state.is_yolo_active() and state.yolo_reaches(slot))
+    def read(from_channel: bool) -> tuple[str, str]:
+        yolo = bool(
+            state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=from_channel)
+        )
         if yolo or _slot_is_trusted(slot):
             return "trust", _auto_approve_reason(slot, yolo)
         if getattr(slot, "_trust_reads", False):
@@ -35,16 +41,40 @@ def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[], tuple[str, str]
     return read
 
 
-def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str]]:
-    """How a KAS workflow step reads its parent chat's ``(agent, app)``, when it asks.
+def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
+    """Whether channel content reached the chat's running turn, read when a run is first seen.
 
-    The pair this chat's own tool calls hand the tool gate (``tool_approval``'s
-    ``on_tool_call``): ``slot.agent`` and ``slot._app``, each ``""`` when unset.
-    Read at request time, not captured, so a chat moved to another agent or app
-    after its turn has its next step judged where it is then.
+    The router keeps the answer with each run its chat's model starts, for the
+    run's whole life, and hands it to :func:`_kas_step_mode_reader`. True while a
+    channel message opened the running turn or was steered into it, or the turn
+    reads the end of a run channel content started (the flags ``yolo_reaches``
+    reads during a turn), and when no turn runs: a run first seen then cannot be
+    put on a dashboard turn.
     """
 
-    def read() -> tuple[str, str]:
-        return slot.agent or "", slot._app or ""
+    def read() -> bool:
+        if getattr(slot, "turn_running", False) is not True:
+            return True
+        return any(
+            getattr(slot, name, False) is True
+            for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
+        )
+
+    return read
+
+
+def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
+    """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
+
+    What this chat's own tool calls hand the tool gate (``tool_approval``'s
+    ``on_tool_call``), its held rules and its PreToolUse hooks: ``slot.agent`` and
+    ``slot._app``, each ``""`` when unset, and the key its turns run on
+    (``effective_session_key``: ``dashboard:<slot>``, or a linked channel's own key).
+    Read at request time, not captured, so a chat moved to another agent, app or
+    channel after its turn has its next step judged where it is then.
+    """
+
+    def read() -> tuple[str, str, str]:
+        return slot.agent or "", slot._app or "", effective_session_key(slot)
 
     return read

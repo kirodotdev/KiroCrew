@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         add_handle,
         asyncio,
         child_process_helpers,
+        completion_notes,
         ending_fence,
         failure_name,
         format_subagent_usage,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
         os,
         process_handle_of,
         process_survived_async,
+        read_worktree_note,
         refresh_live_process_tree,
         sel,
         spawn_in_flight,
@@ -454,6 +456,9 @@ class TerminalCoordinator(ManagerComponent):
         ``bind_component_globals``' rebind set, like every other coordinator
         body that touches ``subagent`` module globals.)
         """
+        # A report a Stop or a reap publishes does not wait for the run's own
+        # ``finally``, where an isolated run's worktree line is read.
+        await read_worktree_note(info)
         await self._manager._fire_event(
             "subagent_done",
             info,
@@ -1202,6 +1207,9 @@ class TerminalCoordinator(ManagerComponent):
                         # default without moving this run's deadline.
                         info.error = f"Reaped after {int(elapsed)}s (exceeded {info.timeout_secs or self._manager._default_timeout}s deadline) [{_timeout_context(info, include_elapsed=False, turn_limit=self._manager._effective_turn_limit(info))}]"
                     info._deadline_ending = True
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 if kill_failed is not None:
                     # The caller's error text names what the fallback could not
                     # do, next to the reap that asked for it; ``outcome`` still
@@ -1653,6 +1661,11 @@ class TerminalCoordinator(ManagerComponent):
                 f"Usage: {format_subagent_usage(info.credits, info.elapsed)}\n"
                 f"{_injection_notice_outcome(info)}{result_hint}"
             )
+            # The lines the completion event would have ended with: ``result.txt``,
+            # which the notice points at, holds none of them.
+            notes = completion_notes(info, completed=info.outcome == "completed")
+            if notes:
+                failure_msg = f"{failure_msg}\n\n{notes}"
 
             # Queue for LLM context drain on next _run_chat
             if self._manager._on_event:

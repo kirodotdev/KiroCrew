@@ -73,7 +73,7 @@ export default function TelegramDestinationSelect({ value, onChange, labelled = 
   return (
     <div className="flex flex-col gap-1">
       <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.telegram_destination')}</span>
-      <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.telegram_destination_hint')}</span>
+      <span className="text-[11px] text-muted">{i18nT('components.jobForm.telegram_destination_hint')}</span>
       {select}
       {notice}
     </div>
