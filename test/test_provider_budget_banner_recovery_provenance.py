@@ -370,3 +370,63 @@ class TestProviderBudgetBannerRecoveryProvenance(BannerRecoveryHelpers):
             "prior answer",
             "Applying the regenerated answer.",
         ]
+
+    @pytest.mark.asyncio
+    async def test_binding_mismatch_before_output_keeps_provider_budget_provenance(
+        self, tmp_path, monkeypatch
+    ):
+        """A pre-output thinking-binding mismatch during a provider-budget
+        recovery keeps the recovery's provenance on the rebuilt-conversation
+        replay.
+
+        Red before the fix: ``_on_acp_binding_mismatch`` queued its replay with
+        no provenance, so a repeated banner-only reply on the rebuilt
+        conversation was persisted as the assistant answer instead of a
+        notice/give-up. Green after: it forwards
+        ``turn._current_recovery_provenance`` like its sibling pre-output
+        handlers, so the replay stays provider-owned.
+        """
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+        from kiro_crew.dashboard.chat_utils import (
+            RecoveryProvenance,
+            has_recovery_provenance,
+        )
+
+        async def _stream(_message):
+            from kiro_crew.acp.client import _raise_acp_error
+
+            _raise_acp_error(
+                {
+                    "code": -32603,
+                    "message": "Prompt failed",
+                    "data": (
+                        "Invalid `signature` in `thinking` block. "
+                        "The block is bound to a different conversation."
+                    ),
+                }
+            )
+            yield  # pragma: no cover
+
+        state = self._state(tmp_path, monkeypatch)
+        client = self._client(_stream)
+        self._wire(state, client)
+        slot = state.get_or_create_slot("binding-provenance")
+        slot._titled = True
+        slot._posttoken_retry_used = True
+        # Keep the rebuilt-conversation replay observable in the queue.
+        monkeypatch.setattr(chat_runner, "_start_next_queued_turn", AsyncMock(return_value=False))
+
+        await _run_chat(
+            state,
+            slot,
+            _POSTTOKEN_RECOVER_MSG,
+            _synthetic_payload=True,
+            _current_message=self._provider_recovery_row(),
+        )
+
+        # The replay the rebuild queues carries the provider-budget owner, so a
+        # repeated banner-only reply settles as a notice/give-up, not the answer.
+        assert len(slot._queue) == 1
+        assert has_recovery_provenance(slot._queue[0], RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT)

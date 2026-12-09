@@ -3744,7 +3744,7 @@ or line-separated, and ordinary assistant text that merely resembles the banner,
 stay the answer: the strip is leading-only and exact. What it strips is never
 removed from the chat.
 
-The stripped banner is demoted to a collapsed notice row
+The stripped banner is demoted to a muted notice row
 (`_append_provider_budget_notice`: a `notice`-role row with
 `meta.kind = provider_budget_artifact`). It shows the banner text as received,
 stays in the transcript after a reload, is never counted as the turn's answer,
@@ -3796,7 +3796,7 @@ conversation. An applied terminal directive (`nothing_to_do`) outranks that: a
 banner arriving after it is activity after the sanctioned quiet end, so the
 banner stays out of the transcript but no stop reason, continuation or notice
 follows, and the quiet end stands as a landed turn. A banner-only segment persists no assistant
-answer row (only the collapsed notice row above), so the turn's file chips
+answer row (only the muted notice row above), so the turn's file chips
 never land on an earlier turn's answer; a regeneration whose prior answers are
 still pending persists its selector row so those answers survive. Otherwise an
 empty assistant frame clears the streamed banner before the segment boundary can

@@ -356,3 +356,105 @@ class TestProviderBudgetBannerCapacityGate(BannerRecoveryHelpers):
             # "Resumed work." was shown, so the turn landed: no give-up notice
             # claims the answer is missing.
             assert spent == []
+
+    @pytest.mark.asyncio
+    async def test_authority_overflow_keeps_a_banner_when_a_capacity_steer_is_dropped(
+        self, tmp_path, monkeypatch
+    ):
+        """An overflowed authority must not let the size bound demote the answer.
+
+        When the turn's own payload already fills ``_user_authority_text`` to
+        ``TURN_EVIDENCE_MAX_CHARS``, a capacity-request steer the session's own
+        human types is consumed but cannot be joined onto the authority: the
+        bound stops it, so the capacity topic gate never sees the request. Red
+        before the fail-open fix: the banner-shaped answer the person asked for
+        was demoted to a muted notice and a synthetic continuation ran. A bound
+        bounds only what it retains, so an overflow keeps the bytes visible as
+        the answer.
+        """
+        from kiro_crew.acp.types import EVENT_STEER_CONSUMED, STOP_REASON_END_TURN
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_delivery import STEER_STEERED, steer_into_running_turn
+        from kiro_crew.dashboard.chat_turn.turn_settle import (
+            PROVIDER_BUDGET_BANNER_NOTICE_KIND,
+        )
+        from kiro_crew.dashboard.chat_utils import (
+            TURN_EVIDENCE_MAX_CHARS,
+            mentions_provider_budget,
+        )
+        from kiro_crew.providers.base import (
+            EVENT_COMPLETE,
+            EVENT_TEXT_CHUNK,
+            EVENT_TOOL_CALL,
+            LLMEvent,
+        )
+
+        exact = "You have 8154 weighted tokens left"
+        steer_text = "How much budget is left?"
+        # The payload fills the authority exactly to its bound, with no capacity
+        # topic word and no digits, so only the dropped steer could have kept the
+        # banner. Any later join -- the steer -- pushes past the bound and is
+        # dropped.
+        big_prompt = "word " * (TURN_EVIDENCE_MAX_CHARS // len("word "))
+        assert len(big_prompt) == TURN_EVIDENCE_MAX_CHARS
+        assert not mentions_provider_budget(big_prompt)
+        assert mentions_provider_budget(steer_text)
+
+        prompts: list[str] = []
+        steer_ready = asyncio.Event()
+        consume = asyncio.Event()
+
+        async def _stream(prompt):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Work started.")
+                yield LLMEvent(
+                    kind=EVENT_TOOL_CALL,
+                    title="read_file",
+                    tool_kind="read",
+                    tool_call_id="tc-overflow",
+                )
+                steer_ready.set()
+                await consume.wait()
+                yield LLMEvent(
+                    kind=EVENT_STEER_CONSUMED,
+                    text=f"<user_message>\n{steer_text}\n</user_message>",
+                )
+                yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=exact)
+                yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+                return
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Work finished.")
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+        state = self._state(tmp_path, monkeypatch)
+        client = self._client(_stream)
+        self._wire(state, client)
+        inner_client = self._steerable(client)
+        slot = state.get_or_create_slot("authority-overflow")
+        slot._titled = True
+
+        task = asyncio.create_task(_run_chat(state, slot, big_prompt))
+        slot.task = task
+        await asyncio.wait_for(steer_ready.wait(), timeout=_LOST_RUN_SECS)
+        outcome = await steer_into_running_turn(state, slot, steer_text, user_origin=True)
+        assert outcome == STEER_STEERED
+        inner_client.steer.assert_awaited_once_with(steer_text)
+
+        consume.set()
+        await asyncio.wait_for(task, timeout=_LOST_RUN_SECS)
+        await self._drain_bg(state)
+
+        # The steer was consumed (its origin record released), so the capacity
+        # request was real -- only the size bound kept it out of the authority.
+        assert slot._steer_user_origin == {}
+        # Kept: the banner-shaped answer stays an assistant row, no synthetic
+        # continuation ran, and no provider-budget notice row was appended.
+        assert self._assistant_texts(slot) == ["Work started.", exact]
+        assert len(prompts) == 1
+        assert slot._posttoken_retry_used is False
+        notices = [
+            m
+            for m in slot.messages
+            if (m.get("meta") or {}).get("kind") == PROVIDER_BUDGET_BANNER_NOTICE_KIND
+        ]
+        assert notices == []

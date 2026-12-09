@@ -495,7 +495,7 @@ class TestProviderBudgetBannerClassifier:
             # The match is plain and uses the count as written, so a result
             # that groups the digits differently from the banner does not read
             # as the same count. Nothing is deleted, so such a regrouped echo
-            # shows as a collapsed notice rather than inline.
+            # shows as a muted notice rather than inline.
             (
                 "You have 8154 weighted tokens left",
                 ["remaining weighted tokens: 8,154"],

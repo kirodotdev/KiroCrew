@@ -374,7 +374,7 @@ class TestProviderBudgetBannerSuppression(BannerRecoveryHelpers):
         await self._drain_bg(state)
 
         assert calls == 1
-        # The repeated banner is demoted to a collapsed notice row, never shown
+        # The repeated banner is demoted to a muted notice row, never shown
         # as the assistant answer.
         assert not any(
             "weighted tokens left" in m.get("content", "")

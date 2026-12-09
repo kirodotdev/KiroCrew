@@ -28,10 +28,6 @@ from kiro_crew.widget_parse import parse_widgets
 #: Every sentence mark, for the character classes below.
 _MARKS = re.escape(LATIN_SENTENCE_ENDS) + SPACED_SENTENCE_ENDS + SPACELESS_SENTENCE_ENDS
 
-# The opening of the "Loaded prompt" chip ``prompt_assembly`` writes for an
-# ``@prompt`` expansion; only the chip, never the body, reaches the transcript.
-_PROMPT_CHIP_PREFIX = "📜 Loaded prompt "
-
 # High-confidence "I will do it right now" endings. Kept deliberately NARROW: a
 # broad natural-language detector risks false positives, duplicate writes, and
 # continuation loops, so this matches only a terminal first-person commitment to
@@ -960,6 +956,7 @@ def classify_provider_budget_banner(
     is_transient_recovery: bool,
     prior_visible_output: bool,
     tool_results: Iterable[str] = (),
+    authority_overflowed: bool = False,
 ) -> tuple[str, bool]:
     """Classify one exact leading banner using artifact-specific provenance.
 
@@ -967,11 +964,16 @@ def classify_provider_budget_banner(
     the text visible run before either strip, so they hold on every turn kind:
     a typed transient retry may legitimately repeat the original answer, a
     mention of tokens, a budget, capacity or a quota in ``user_authority`` keeps
-    the bytes, and the banner's count (the same number, however grouped, in any
-    case, wording or language) in ``user_authority`` itself or in a tool result
-    in ``tool_results`` is evidence the reply echoes, reformats, translates or
-    repeats text the turn can see. A count in neither is the provider's own
-    figure. The caller passes as ``user_authority`` the turn's own payload
+    the bytes, and the banner's count, matched as the banner wrote it (the exact
+    run of digits and any commas, a plain substring match -- not regrouped,
+    recased, reworded or translated), in ``user_authority`` itself or in a tool
+    result in ``tool_results`` is evidence the reply repeats text the turn can
+    see. A count in neither is the provider's own
+    figure. When the size bound drops a consumed steer
+    (``authority_overflowed``), the authority cannot prove those keep signals
+    absent -- the dropped text may carry the capacity request or the count -- so
+    the bytes stay visible, exactly as a named topic keeps them. The
+    caller passes as ``user_authority`` the turn's own payload
     unless it is runner- or app-authored (a payload another session or a
     scheduled job injected is read like typed text), plus each consumed steer
     the session's human typed, never a recovery's own continuation text, and as
@@ -983,7 +985,7 @@ def classify_provider_budget_banner(
     prove authorship: a leading prefix before semantic answer text remains
     byte-for-byte visible, and a banner-only tail is stripped only after the
     turn already delivered visible model output. Nothing stripped is deleted:
-    the caller demotes it to a collapsed notice row
+    the caller demotes it to a muted notice row
     (``turn_settle._append_provider_budget_notice``), so no completeness check
     is needed and a regenerated answer, or an echo whose prompt uses wording
     this classifier has never seen, loses nothing — it shows as a notice when
@@ -994,12 +996,20 @@ def classify_provider_budget_banner(
         return text, False
     if is_transient_recovery or mentions_provider_budget(user_authority):
         return text, False
+    if authority_overflowed:
+        # The size bound on ``user_authority`` dropped a consumed steer, so a
+        # capacity request or the banner's count that steer carried is missing
+        # from it for a reason the text cannot show. A bound bounds only what it
+        # retains: reading a truncated authority as proof the keep signals are
+        # absent would let the bound erase an answer the person asked for. Fail
+        # open and keep the bytes visible, exactly as a named topic does.
+        return text, False
     # The echo evidence is the banner's count, taken as the banner wrote it.
     # The human's own words this turn, or a tool result delivered this turn,
     # that contains that exact run of digits is what a reply in the banner's
     # shape may be echoing or repeating. A different number, or none, is no
     # evidence. Nothing stripped is deleted -- the caller demotes it to a
-    # collapsed notice row -- so a plain match of the count as written is
+    # muted notice row -- so a plain match of the count as written is
     # enough: an echo that regroups or rescripts the digits shows as a notice.
     banner_prefix = text[: len(text) - len(stripped)]
     count = "".join(ch for ch in banner_prefix if ch in _ASCII_DIGITS or ch == ",")
@@ -1022,14 +1032,18 @@ TURN_EVIDENCE_MAX_CHARS = 1_000_000
 def extend_user_authority(authority: str, texts: Iterable[str]) -> tuple[str, bool]:
     """Join *texts* onto *authority* (one per line) while its size bound holds.
 
-    Returns ``(authority, fits)``. ``fits`` is False once a text was left out
-    because the bound was reached.
+    Returns the authority built so far and whether the bound stopped a text from
+    joining. A dropped text is not in the returned authority, so a keep signal it
+    carried -- a capacity request, or the banner's count -- is missing from the
+    authority for a reason the authority itself cannot show. The caller records
+    that overflow on the turn so the banner classifier fails open instead of
+    reading the truncated authority as proof the signal was never there.
     """
     for text in texts:
         if not text:
             continue
         joined = f"{authority}\n{text}"
         if len(joined) > TURN_EVIDENCE_MAX_CHARS:
-            return authority, False
+            return authority, True
         authority = joined
-    return authority, True
+    return authority, False

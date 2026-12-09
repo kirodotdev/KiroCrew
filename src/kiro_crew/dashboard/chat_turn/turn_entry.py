@@ -317,8 +317,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # user-origin flag is not the gate because a queue entry restored across a
     # restart carries no such flag, and a human request replayed from it would
     # lose its answer.
-    _user_authority_text = "" if _synthetic_payload else _incoming_message
-    turn._user_authority_text = _user_authority_text
+    turn._user_authority_text = "" if _synthetic_payload else _incoming_message
+    turn._user_authority_overflowed = False
 
     # An admitted turn does not cancel a return summary: a patrol turn is not
     # the person, and a typed turn already cancelled it through its user row.

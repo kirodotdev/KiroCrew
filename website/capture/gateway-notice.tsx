@@ -122,6 +122,23 @@ const TURN_ROWS: ChatMessage[] = [
   row("error", "⚠️ Archiving this tab failed after its running turn was cancelled. The tab was kept, but that turn did not finish -- re-send to continue.", {"notice": "archive_failed_turn_cancelled"}),
 ]
 
+/** The provider weighted-token banner states #49509 adds: the demoted banner
+ *  (a leaked provider budget banner kept as a muted notice row, never the
+ *  answer) and the give-up notice shown when its automatic continuation is
+ *  spent. Both carry fabricated English copy, nothing stubbed but the data. */
+const BUDGET_ROWS: ChatMessage[] = [
+  row(
+    'notice',
+    'You have 12,000 weighted tokens left in this billing period. Spend them on fewer, higher-value turns to make them last.',
+    { kind: 'provider_budget_artifact' },
+  ),
+  row(
+    'notice',
+    'ℹ The model returned an internal status instead of an answer, and the automatic continuation is unavailable or already spent. Send your request again to get the answer.',
+    { notice: 'provider_budget_artifact_give_up' },
+  ),
+]
+
 const registry = mergeRenderers(createTranscriptRenderers({ slot: 's1', continuable: false, interrupted: false }))
 
 function draw(m: ChatMessage, index: number): ReactNode {
@@ -164,6 +181,12 @@ createRoot(document.getElementById('root')!).render(
     <div data-scene="turn" style={{ width: 640, padding: 8, display: 'grid', gap: 8, marginTop: 24 }}>
       <div className="font-mono text-[11px] text-muted">End-of-turn, queue, agent-switch and admission rows ({lang})</div>
       {TURN_ROWS.map((m, i) => (
+        <div key={i}>{draw(m, i)}</div>
+      ))}
+    </div>
+    <div data-scene="budget" style={{ width: 640, padding: 8, display: 'grid', gap: 8, marginTop: 24 }}>
+      <div className="font-mono text-[11px] text-muted">Provider weighted-token banner: demoted notice + give-up ({lang})</div>
+      {BUDGET_ROWS.map((m, i) => (
         <div key={i}>{draw(m, i)}</div>
       ))}
     </div>

@@ -295,6 +295,7 @@ class _ChatTurn:
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
     _produced_visible_output: "bool"
+    _pending_budget_notice_text: "str | None"
     _provider_budget_banner: "bool"
     _provider_budget_recovery_owned: "bool"
     _provider_has_history: "bool"
@@ -411,6 +412,12 @@ class _ChatTurn:
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
     _turn_usage_persisted: "bool"
     _user_authority_text: "str"
+    # A consumed user steer was dropped from ``_user_authority_text`` by its size
+    # bound, so a capacity request or count it carried is not there to read. The
+    # banner classifier fails open rather than read the truncated authority as
+    # proof the keep signal is absent. Bound at turn open so the settle can read
+    # it on a turn that consumed no steer.
+    _user_authority_overflowed: "bool"
     _user_msg_for_mirror: "str"
     _user_prepend_offset: "int"
     _user_span: "list[int]"

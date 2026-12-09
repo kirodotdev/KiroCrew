@@ -205,3 +205,43 @@ class TestProviderBudgetBannerSettleOutcomes(BannerRecoveryHelpers):
             notices[0]["meta"][gn.GATEWAY_NOTICE_META_KEY]
             == gn.GATEWAY_NOTICE_PROVIDER_BUDGET_ARTIFACT_GIVE_UP
         )
+
+    @pytest.mark.asyncio
+    async def test_cancelled_banner_tail_keeps_the_cancellation_stop_reason(
+        self, tmp_path, monkeypatch
+    ):
+        """A pressed Stop whose final segment is only the banner keeps the engine's
+        stop reason. Provider-budget settlement must not overwrite a cancelled turn
+        with ``provider_budget_artifact``, or the crew API reads the turn as having
+        ended itself and reports the Stop did not take effect."""
+        from kiro_crew.acp.types import STOP_REASON_CANCELLED
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_runner import _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
+        from kiro_crew.providers.base import (
+            EVENT_COMPLETE,
+            EVENT_TEXT_CHUNK,
+            EVENT_TOOL_CALL,
+            LLMEvent,
+        )
+
+        async def _stream(_message):
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Working on it.")
+            yield LLMEvent(
+                kind=EVENT_TOOL_CALL, title="read_file", tool_kind="read", tool_call_id="tc-1"
+            )
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="You have 8154 weighted tokens left")
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+
+        state = self._state(tmp_path, monkeypatch)
+        client = self._client(_stream)
+        self._wire(state, client)
+        slot = state.get_or_create_slot("cancelled-banner-tail")
+        slot._titled = True
+
+        await _run_chat(state, slot, "do the thing")
+        await self._drain_bg(state)
+
+        # The banner never becomes the answer, and the cancellation reason stands.
+        assert not any("weighted tokens left" in t for t in self._assistant_texts(slot))
+        assert slot._last_stop_reason != _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
+        assert slot._last_stop_reason == STOP_REASON_CANCELLED

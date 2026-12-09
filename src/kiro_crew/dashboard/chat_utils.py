@@ -930,7 +930,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NO_ACTION_CLOSER_RE,
         _PROMISE_HAS_FOLLOWING_CONTENT_RE,
         _PROMISE_NOW_RE,
-        _PROMPT_CHIP_PREFIX,
         _PROVIDER_BUDGET_BANNER_HEAD,
         _PROVIDER_BUDGET_BANNER_TAIL,
         _PROVIDER_BUDGET_TOPIC_PHRASES,

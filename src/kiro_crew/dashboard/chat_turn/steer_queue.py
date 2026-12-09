@@ -985,9 +985,14 @@ async def _on_steer_consumed(turn: _ChatTurn, event) -> None:
     # peer's or app's never does. Consumed means what the settle released:
     # registered before, gone after.
     _consumed = [_s for _s in _steers_before_settle if _s not in slot._pending_steers]
-    turn._user_authority_text, _ = extend_user_authority(
+    turn._user_authority_text, _authority_overflowed = extend_user_authority(
         turn._user_authority_text, (_s for _s in _user_steers if _s in _consumed)
     )
+    if _authority_overflowed:
+        # The size bound dropped a consumed user steer, so a capacity request or
+        # the banner's count it carried is not in the authority. Remember it so
+        # the settle's banner classifier fails open instead of demoting an answer.
+        turn._user_authority_overflowed = True
     if _refusal_notices:
         # Same echo, same parser as the user-steer ledger: an
         # empty echo is no evidence, and treating it as delivery

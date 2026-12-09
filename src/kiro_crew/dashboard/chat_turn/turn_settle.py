@@ -1,5 +1,5 @@
 """Settle a chat turn's answer once its stream ends, and demote a leaked
-provider weighted-token banner to a collapsed notice row.
+provider weighted-token banner to a muted notice row.
 
 Split out of ``segment_flush`` so both files stay under the per-file line cap;
 the behaviour is unchanged. An owner module of the ``chat_turn`` package like
@@ -92,7 +92,7 @@ _REFUSAL_FALLBACK_SAME_MODEL_NOTICE = (
 _STOP_REASON_PROVIDER_BUDGET_ARTIFACT = RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT.value
 
 
-#: ``meta.kind`` of the collapsed notice row a leaked provider weighted-token
+#: ``meta.kind`` of the muted notice row a leaked provider weighted-token
 #: banner is demoted to. The row shows the banner text as received; it is never
 #: the turn's answer. A ``notice``-role row, so the speech scans
 #: (``system_notices.is_speech_row``), the linked-channel mirror and the Stop
@@ -104,7 +104,7 @@ PROVIDER_BUDGET_BANNER_NOTICE_KIND = "provider_budget_artifact"
 
 
 def _append_provider_budget_notice(slot: _ChatSlot, banner_text: str) -> None:
-    """Persist the stripped provider-budget banner as a collapsed notice row.
+    """Persist the stripped provider-budget banner as a muted notice row.
 
     *banner_text* is the exact leading banner the strip removed. The row is
     demoted, not deleted: it holds the text as received so nothing the model
@@ -120,6 +120,24 @@ def _append_provider_budget_notice(slot: _ChatSlot, banner_text: str) -> None:
         "msg msg-info",
         meta={"kind": PROVIDER_BUDGET_BANNER_NOTICE_KIND},
     )
+
+
+def _drain_pending_provider_budget_notice(turn: _ChatTurn) -> None:
+    """Append a kept-answer turn's stashed banner notice AFTER its segment flush.
+
+    ``_classify_turn_banner`` stashes the banner text on the turn instead of
+    appending the notice row inline, because ``_flush_segment``'s backward chunk
+    scan stops at the first non-chunk/tool/stop row: a notice appended before
+    the flush strands the segment's banner chunks in the in-memory window, which
+    a slot-detail reload renders as a duplicate ``streaming`` bubble that
+    re-exposes the banner. The banner-only arm flushes before it appends and
+    needs no stash, so only the kept-answer arm sets this; a no-op when unset.
+    """
+    text = turn._pending_budget_notice_text
+    if text is None:
+        return
+    turn._pending_budget_notice_text = None
+    _append_provider_budget_notice(turn.slot, text)
 
 
 def _turn_tool_result_texts(turn: _ChatTurn) -> list[str]:
@@ -154,7 +172,7 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     request in the human's words, the banner's count in those words this turn or
     in a tool result this turn) are ``classify_provider_budget_banner``'s; the
     tool results it reads are :func:`_turn_tool_result_texts`. No completeness
-    check is needed: nothing matched is deleted, only demoted to a collapsed
+    check is needed: nothing matched is deleted, only demoted to a muted
     notice row (:func:`_append_provider_budget_notice`).
 
     A banner-only final segment is finalized away here (its streamed chunks
@@ -168,6 +186,7 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     slot = turn.slot
     turn._provider_budget_banner = False
     turn._recovering_provider_artifact = False
+    turn._pending_budget_notice_text = None
     raw_assistant_text = turn.assistant_text
     if not strip_provider_budget_banner(raw_assistant_text)[1]:
         return 0
@@ -178,6 +197,7 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
         is_transient_recovery=turn._transient_recovery_owned,
         prior_visible_output=turn._turn_flushed_visible_text,
         tool_results=_turn_tool_result_texts(turn),
+        authority_overflowed=turn._user_authority_overflowed,
     )
     if not banner:
         return 0
@@ -186,7 +206,7 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     # the quiet end the model asked for, not a turn that gave no answer: the
     # quiet end stands as a landed turn, so the recovery arm leaves it alone.
     turn._recovering_provider_artifact = bool(not kept and not turn._terminal_directive_applied)
-    # The exact banner the strip removed, demoted to a collapsed notice row (the
+    # The exact banner the strip removed, demoted to a muted notice row (the
     # SAME row in both cases) so nothing the model wrote is dropped.
     banner_notice_text = raw_assistant_text[: len(raw_assistant_text) - len(kept)]
     if kept:
@@ -195,7 +215,13 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
         # the answer's last word from every chunk-built reply.
         turn.assistant_text = _drop_segment_head(slot, raw_assistant_text, kept)
         logger.warning("Suppressed provider budget banner for slot %s", slot.key)
-        _append_provider_budget_notice(slot, banner_notice_text)
+        # Hold the notice until AFTER the kept answer's segment flush. Appending
+        # it here makes _flush_segment's backward chunk scan stop at the notice
+        # row and strand this segment's banner chunks in the window, where a
+        # slot-detail reload renders them as a duplicate streaming bubble that
+        # re-exposes the banner. _turn_settle_answer drains it once the answer
+        # has flushed (_drain_pending_provider_budget_notice).
+        turn._pending_budget_notice_text = banner_notice_text
         return len(raw_assistant_text) - len(kept)
     # Banner-only: everything the redactor withholds is banner.
     turn._wsred.reset()
@@ -222,7 +248,7 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
             "chat_message",
             {"slot": slot.key, "role": "assistant", "content": ""},
         )
-    # The flush dropped the streamed banner chunks; keep the text as a collapsed
+    # The flush dropped the streamed banner chunks; keep the text as a muted
     # notice row so it is not deleted, only demoted off the answer path.
     _append_provider_budget_notice(slot, banner_notice_text)
     return len(raw_assistant_text)
@@ -241,9 +267,17 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
     _stop_reason = turn._stop_reason
     if turn._terminal_directive_applied:
         return
-    slot._last_stop_reason = _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
+    # Only a turn the engine itself ended (`end_turn`) may be republished as a
+    # provider-budget artifact; a cancelled or otherwise-terminal turn keeps the
+    # engine's own stop reason. Overwriting a cancelled turn here would make the
+    # crew API read it as having ended itself, so a pressed Stop reports as not
+    # taking effect, and a landed `end_turn` with a shown answer would settle as
+    # non-`end_turn` and be skipped by chat_summary. An observe turn answers no
+    # prompt, so it can never synthesize a continuation.
+    _ended_itself = _stop_reason == STOP_REASON_END_TURN
     _can_recover_budget_banner = (
-        _stop_reason == STOP_REASON_END_TURN
+        _ended_itself
+        and not turn._kas_observe
         and turn._prompt_depth == 0
         and not turn._refusal_reasons
         and not _should_suppress_requeue(slot)
@@ -253,6 +287,7 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
         and not slot._posttoken_retry_used
     )
     if _can_recover_budget_banner:
+        slot._last_stop_reason = _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
         slot._posttoken_retry_used = True
         _queue_recovery(
             turn,
@@ -285,6 +320,11 @@ def _settle_provider_budget_banner(turn: _ChatTurn) -> None:
         elif _stop_reason != STOP_REASON_CANCELLED and not _should_suppress_requeue(slot):
             from kiro_crew.dashboard import gateway_notice as gn
 
+            # The turn ended itself with only a banner and showed nothing, so it
+            # produced no answer: record the structural stop reason. A non-
+            # `end_turn` terminal (e.g. max_turn_requests) keeps its own reason.
+            if _ended_itself:
+                slot._last_stop_reason = _STOP_REASON_PROVIDER_BUDGET_ARTIFACT
             # One retry is the hard bound. If the recovery itself produces the
             # same artifact, do not loop; make the missing answer explicit.
             slot.append(
@@ -372,6 +412,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn._reply_flushed = True
+        _drain_pending_provider_budget_notice(turn)
 
     if turn._terminal_directive_applied and _activity_after_terminal:
         # Turn-end contract: a terminal directive is the LAST thing in its
@@ -394,6 +435,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn._reply_flushed = True
+        _drain_pending_provider_budget_notice(turn)
         # A refusal terminal means the engine did not answer this turn: a turn
         # its in-turn fallback recovered ends `end_turn` on both engines (KAS
         # reports it so, and a V2 refusal hop drops the refusal it moved off;
