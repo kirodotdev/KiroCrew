@@ -78,8 +78,10 @@ export interface SidebarRowFilters {
    *  clears it instead of leaving the row to be re-hidden mid-flight. */
   tags: { resolved: ReadonlySet<string>; raw: ReadonlySet<string> }
   /** The search box. `folderMatches` is the folders (with their subtrees) whose NAME
-   *  the query matched, or null when none did. */
-  search: { text: string; folderMatches: ReadonlySet<string> | null }
+   *  the query matched, or null when none did. `scope` is the folder subtree the
+   *  search is scoped to ("Search in this folder"), or null: while it is set, a row
+   *  outside it never matches, even with an empty box. */
+  search: { text: string; folderMatches: ReadonlySet<string> | null; scope?: ReadonlySet<string> | null }
   /** The status chips. `paused` is the active ones that keep their chip but narrow
    *  nothing. `hidden` is the chips whose eye button is on: their matches are
    *  dropped, paused or not. */
@@ -658,12 +660,13 @@ function makeDimensions(
       // Text search: title and source links, never key/agent once the backend has
       // ranked (rows it excluded) -- a badge id is a card-visible PROPERTY.
       filtersRow: slot => {
+        // A peer row is never in a local folder, so a folder scope never keeps one.
+        const container = folderOf(slot)
+        if (search.scope && !(container && search.scope.has(container))) return false
         if (!search.text.trim()) return true
         const q = search.text.toLowerCase()
         // The row's own CONTAINER matched by name: the query named the folder, so
-        // everything filed in it is what was asked for. A peer row is never in a
-        // local folder.
-        const container = folderOf(slot)
+        // everything filed in it is what was asked for.
         if (search.folderMatches && container && search.folderMatches.has(container)) return true
         const titleMatch = includesFolded(slot.title || '', search.text)
         // Both id spellings match by PREFIX, so progressive typing works while an
@@ -679,10 +682,10 @@ function makeDimensions(
         return sourceMatch
           || includesFolded((slot.title || '') + slot.key + (slot.agent || ''), search.text)
       },
-      narrows: () => Boolean(search.text.trim()),
+      narrows: () => Boolean(search.text.trim()) || Boolean(search.scope),
       exemptsPinned: false,
       isSearch: true,
-      hides: (slot, excluded) => Boolean(search.text.trim()) && excluded(slot),
+      hides: (slot, excluded) => (Boolean(search.text.trim()) || Boolean(search.scope)) && excluded(slot),
       clear: () => clears.search(),
     },
     {
@@ -956,7 +959,7 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
   const dimensions = reuse(prev?.dimensions, [
     status.active, status.paused, status.hidden, tags.resolved, tags.raw, filters.models.passes, filters.models.active,
     filters.creators.passes, filters.creators.active,
-    search.text, search.folderMatches, searchRanks,
+    search.text, search.folderMatches, search.scope, searchRanks,
     statusMatches.value, isRowStatusHidden.value, folderFilter.hiddenSubtree, folderFilter.pinnedSubtree, slotFolders,
     clears.tags, clears.models, clears.creators, clears.search, clears.status, clears.folder, clears.hides, openKey,
   ], () => makeDimensions(filters, statusMatches.value, isRowStatusHidden.value, searchRanks, folderOf, clears, openKey, pinsFollowStatus))

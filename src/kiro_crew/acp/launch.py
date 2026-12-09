@@ -532,7 +532,7 @@ _self_served_bin_caches: dict[str, tuple[str | None, str]] = {}
 #: generation is still current. Keyed by BACKEND rather than by cache name because a
 #: clear is per harness and pi keeps two caches under one id, so one bump has to fence
 #: both.
-_resolution_generation: dict[str, int] = {}
+_resolution_generation: dict[str, int] = {}  # process-cache-ok: a fence; a clear revives old ones
 
 
 def _resolution_epoch(backend: str) -> int:

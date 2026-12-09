@@ -185,8 +185,20 @@ def _bar(start: float, end: float, t0: float, total: float, fill: str) -> str:
     return " " * first + fill * (last - first) + " " * (_BAR_WIDTH - last)
 
 
+def _one_per_id(spans: list[Span]) -> list[Span]:
+    """*spans* with one span per id: ids are derived, so a run that starts again writes
+    the same id twice. The copy that started first stands for it."""
+    first: dict[str, Span] = {}
+    for s in spans:
+        kept = first.get(s.span_id)
+        if kept is None or (s.start, s.end) < (kept.start, kept.end):
+            first[s.span_id] = s
+    return list(first.values())
+
+
 def render(spans: list[Span]) -> list[str]:
     """The waterfall of one trace's *spans*, one string per row."""
+    spans = _one_per_id(spans)
     by_id = {s.span_id for s in spans}
     kids: dict[str, list[Span]] = {}
     for s in sorted(spans, key=lambda s: (s.start, s.end)):

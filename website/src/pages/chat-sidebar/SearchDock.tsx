@@ -36,6 +36,7 @@ import type { SessionFilterKey } from './types'
 import { SESSION_FILTERS } from './filters'
 import { modelFilterLabel } from './models'
 import { CreatorFilterChip, CreatorFilterSection } from './creatorFilterMenu'
+import { SIDEBAR_SEARCH_INPUT_ID, SIDEBAR_SEARCH_SCOPE_CHIP_ID, sessionSearchPlaceholder } from './searchScope'
 import { DisclosureChevron } from './chrome'
 import { keepRowInMenuView } from '../../lib/menuRowReveal'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -232,9 +233,10 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         // search row (components/SearchFilterBar), also mounted by the Crew
         // Members roster.
       <SearchFilterBar
-        placeholder={i18nT('pages.chatSidebar.search_sessions')}
+        placeholder={sessionSearchPlaceholder(shell.searchScope)}
         clearLabel={i18nT('pages.chatSidebar.clear_search')}
-        value={slotFilter}
+        value={slotFilter} id={SIDEBAR_SEARCH_INPUT_ID}
+        aria-describedby={shell.searchScope.folder ? SIDEBAR_SEARCH_SCOPE_CHIP_ID : undefined}
         onChange={setSlotFilter}
         trailingCount={availableLanes.length > 1 ? 2 : 1}
         trailing={(

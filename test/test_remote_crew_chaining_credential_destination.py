@@ -411,15 +411,17 @@ class TestAPeerRequestRefusesAForwardThatMovedUnderIt:
         lines = source.splitlines()
         resolvers = [n for n, line in enumerate(lines, 1) if resolve in line]
         guarded = [n for n, line in enumerate(lines, 1) if helper in line]
-        # Six resolvers, and every one awaits before spending a credential: the
-        # five carriers, and `_prime_peer_session`, whose header build awaits the
-        # far-end probe ahead of the exchange.
-        assert len(resolvers) == 6, (
+        # Seven resolvers, and every one awaits before spending a credential: the
+        # five chat/proxy carriers, `_prime_peer_session` (whose header build awaits
+        # the far-end probe ahead of the exchange), and `proxy_websocket` (the pane
+        # relay's WebSocket carrier, which resolves the target then awaits
+        # `_peer_headers_for` before dialing the upstream socket).
+        assert len(resolvers) == 7, (
             f"the peer-target resolvers moved ({resolvers}); re-derive which of them "
             f"awaits before spending a credential rather than editing this number"
         )
-        assert len(guarded) == 6, (
-            f"{len(guarded)} of the six peer-target resolvers revalidate the forward "
+        assert len(guarded) == 7, (
+            f"{len(guarded)} of the seven peer-target resolvers revalidate the forward "
             f"they resolved: {guarded}"
         )
 

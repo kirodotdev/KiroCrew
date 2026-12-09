@@ -13,7 +13,9 @@ import { reportSeamCollision } from '../apps/seamCollision'
 import {
   loadPanelToggleOverrides,
   matchPanelToggleEvent,
+  requestRecentFilter,
   requestStopTurn,
+  RECENT_FILTER_SHORTCUT_WINDOWS,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
   PANEL_TOGGLES_SKIPPING_SHELL,
@@ -853,6 +855,10 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     'side-terminal': onToggleSideTerminal,
     // Asked of the open main chat through `requestStopTurn` in the handler below.
     'stop-turn': undefined,
+    // Asked of the session list through `requestRecentFilter` in the handler below.
+    'recent-day': undefined,
+    'recent-week': undefined,
+    'recent-off': undefined,
     // Handled by the focused terminal (TERMINAL_FOCUS_PANEL_TOGGLE_IDS), never here.
     'terminal-clear': undefined,
   }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onToggleSideTerminal])
@@ -1016,6 +1022,14 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // to a crew window, which covers the main chat's Stop.
     if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
         && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+      e.preventDefault()
+      return
+    }
+    // The Recent filter keys are claimed only when a session list answers;
+    // with none mounted they fall through. They yield to a terminal.
+    if (panelToggle && panelToggle in RECENT_FILTER_SHORTCUT_WINDOWS && enabled && !disabled
+        && !e.defaultPrevented && !isTerminalTarget(e.target)
+        && requestRecentFilter(RECENT_FILTER_SHORTCUT_WINDOWS[panelToggle] ?? null)) {
       e.preventDefault()
       return
     }

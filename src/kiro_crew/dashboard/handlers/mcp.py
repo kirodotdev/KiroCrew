@@ -1355,6 +1355,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_mcp_quarantine_clear,
         api_mcp_servers,
     )
+    from kiro_crew.mcp_error_hint import hint_for  # noqa: F401
     from kiro_crew.mcp_gateway import folder_use  # noqa: F401
     from kiro_crew.mcp_gateway.launch_approval_heal import forget_trust  # noqa: F401
 

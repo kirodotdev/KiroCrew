@@ -7,12 +7,6 @@ _llama_lib_path.py::_dropped_inherited
 _process_group_supervisor.py::_libc
 _ssl_compat.py::_TRUSTSTORE_CONTEXT_BUILT
 _ssl_compat.py::_TRUSTSTORE_FAILURE
-acp/_frame_record.py::_pending_stand_down
-acp/_frame_record.py::_skip_last_error
-acp/_frame_record.py::_skip_warned_at
-acp/_frame_record.py::_writer
-acp/launch.py::_resolution_generation
-acp/runtime_session_load.py::_PENDING_ABANDONED_CLOSES
 agent_discovery_parts/spec_snapshot.py::_LIST_AGENTS_CACHE
 agent_discovery_parts/spec_snapshot.py::_PARSED_SPECS_CACHE
 agent_discovery_parts/spec_snapshot.py::_PROJECT_NAMES_CACHE
@@ -132,7 +126,6 @@ artifacts.py::_default_store
 artifacts.py::_root_locks
 atomic_write.py::_READ_DEGRADE_SEEN
 atomic_write.py::_default_mode
-auth/refresh.py::_identity_locks
 autonudge_judge.py::_PR_BODIES
 autonudge_judge.py::_PR_BODIES_DROPPED
 aws_consent.py::_probe_cache

@@ -20,6 +20,7 @@ import { boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { GraphControls } from './memoryGraph/GraphControls'
 import { noticeText } from './memoryGraph/noticeText'
+import { useClosable } from './memoryGraph/useClosable'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
@@ -1645,10 +1646,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     setReloads(n => n + 1)
   }
   const failed = !overview && !!pic.error
+  // A failure over something the person can use can be closed; a closed one stays gone for
+  // that failure, and the next one shows. A failure that is all an area shows (the first read,
+  // the canvas that could not start) is that area's state and has no close control.
+  const [loadShown, closeLoad] = useClosable(pic.error, pic.refreshing)
   const controls = (counts: Record<string, number>, o: { hidden?: boolean; off?: boolean }) => <GraphControls phone={phone} {...o}
     mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
-  const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
+  const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below" onDismiss={closeLoad}
     {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)}
     actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself. On a phone the age and Refresh always
@@ -1687,7 +1692,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
   if (!overview && !rereading) return withDetail(<Card>{title}{!pic.looking && <GraphLoading progress={pic.bar} steps={pic.steps} />}{detailRoom}</Card>)
-  if (!ready && !rereading) return withDetail(<Card>{title}{!!pic.error && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
+  if (!ready && !rereading) return withDetail(<Card>{title}{loadShown != null && loadError}<p className="text-muted text-sm">{i18nT('pages.overview.memoryGraphTab.no_memory_data_to_visualize_add_preferences_proj')}</p>{detailRoom}</Card>)
 
   // While a dropped picture is read again, the controls keep the counts last drawn.
   const shown = rereading ? shownTotals.current! : totals
@@ -1700,11 +1705,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     {controls(counts, rereading ? { off: true } : { hidden: held })}
     {/* A failed read over a drawn picture (timed, Refresh or Retry) says so until a read lands:
         through Retry too, while the bar under Refresh shows that read. */}
-    {!rereading && !!pic.error && loadError}
+    {!rereading && loadShown != null && loadError}
     {meaningUnavailable != null && <ErrorNotice askAgent testId="memory-graph-meaning-unavailable" className="mb-3 w-full" messagePlacement="below"
       title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
       actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}
-    {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
+    {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below" onDismiss={() => setLiveError(null)}
       {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), liveError.error)}
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {copy.status && <div className="mb-3">{copy.status}</div>}
