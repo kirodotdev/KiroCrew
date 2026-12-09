@@ -283,6 +283,7 @@ class _ChatTurn:
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
     _produced_visible_output: "bool"
+    _pending_budget_notice_text: "str | None"
     _provider_budget_banner: "bool"
     _provider_budget_recovery_owned: "bool"
     _provider_has_history: "bool"

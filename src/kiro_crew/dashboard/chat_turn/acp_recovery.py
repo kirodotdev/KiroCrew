@@ -720,6 +720,7 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=payload_for_replay(_is_synthetic),
             extra_meta=_binding_replay_meta,
+            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
         )
         replays_of(slot).arm(
             ReplayFamily.THINKING_BINDING,

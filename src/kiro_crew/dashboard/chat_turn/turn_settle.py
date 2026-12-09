@@ -122,6 +122,24 @@ def _append_provider_budget_notice(slot: _ChatSlot, banner_text: str) -> None:
     )
 
 
+def _drain_pending_provider_budget_notice(turn: _ChatTurn) -> None:
+    """Append a kept-answer turn's stashed banner notice AFTER its segment flush.
+
+    ``_classify_turn_banner`` stashes the banner text on the turn instead of
+    appending the notice row inline, because ``_flush_segment``'s backward chunk
+    scan stops at the first non-chunk/tool/stop row: a notice appended before
+    the flush strands the segment's banner chunks in the in-memory window, which
+    a slot-detail reload renders as a duplicate ``streaming`` bubble that
+    re-exposes the banner. The banner-only arm flushes before it appends and
+    needs no stash, so only the kept-answer arm sets this; a no-op when unset.
+    """
+    text = turn._pending_budget_notice_text
+    if text is None:
+        return
+    turn._pending_budget_notice_text = None
+    _append_provider_budget_notice(turn.slot, text)
+
+
 def _turn_tool_result_texts(turn: _ChatTurn) -> list[str]:
     """The output of every tool row THIS turn delivered.
 
@@ -168,6 +186,7 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
     slot = turn.slot
     turn._provider_budget_banner = False
     turn._recovering_provider_artifact = False
+    turn._pending_budget_notice_text = None
     raw_assistant_text = turn.assistant_text
     if not strip_provider_budget_banner(raw_assistant_text)[1]:
         return 0
@@ -195,7 +214,13 @@ def _classify_turn_banner(turn: _ChatTurn) -> int:
         # the answer's last word from every chunk-built reply.
         turn.assistant_text = _drop_segment_head(slot, raw_assistant_text, kept)
         logger.warning("Suppressed provider budget banner for slot %s", slot.key)
-        _append_provider_budget_notice(slot, banner_notice_text)
+        # Hold the notice until AFTER the kept answer's segment flush. Appending
+        # it here makes _flush_segment's backward chunk scan stop at the notice
+        # row and strand this segment's banner chunks in the window, where a
+        # slot-detail reload renders them as a duplicate streaming bubble that
+        # re-exposes the banner. _turn_settle_answer drains it once the answer
+        # has flushed (_drain_pending_provider_budget_notice).
+        turn._pending_budget_notice_text = banner_notice_text
         return len(raw_assistant_text) - len(kept)
     # Banner-only: everything the redactor withholds is banner.
     turn._wsred.reset()
@@ -372,6 +397,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn._reply_flushed = True
+        _drain_pending_provider_budget_notice(turn)
 
     if turn._terminal_directive_applied and _activity_after_terminal:
         # Turn-end contract: a terminal directive is the LAST thing in its
@@ -394,6 +420,7 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
         _flush_text_stream(turn)
         _flush_segment(state, slot, turn.assistant_text, broadcast=False)
         turn._reply_flushed = True
+        _drain_pending_provider_budget_notice(turn)
         # A refusal terminal means the engine did not answer this turn: a turn
         # its in-turn fallback recovered ends `end_turn` on both engines (KAS
         # reports it so, and a V2 refusal hop drops the refusal it moved off;

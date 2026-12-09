@@ -168,3 +168,64 @@ class TestProviderBudgetBannerNoticeRow(BannerRecoveryHelpers):
             if m.get("content") == banner:
                 assert is_speech_row(m.get("role"), m.get("content"), m.get("meta")) is False
         assert banner not in self._assistant_texts(slot)
+
+    @pytest.mark.asyncio
+    async def test_kept_answer_does_not_strand_the_banner_segment_chunks(
+        self, tmp_path, monkeypatch
+    ):
+        """A provider recovery streaming a banner then a kept answer leaves no
+        chunk rows stranded in the window.
+
+        Red before the kept-answer flush-ordering fix: ``_classify_turn_banner``
+        appended the notice row before ``_turn_settle_answer`` flushed the kept
+        answer, so ``_flush_segment``'s backward chunk scan stopped at that
+        notice and left this segment's ``chunk`` rows in ``slot.messages``; a
+        slot-detail reload rendered them as a duplicate ``streaming`` bubble that
+        re-exposed the banner and repeated the answer. Green after: the notice is
+        appended only after the flush, so the flush finalizes and removes every
+        segment chunk first.
+        """
+        from kiro_crew.acp.types import STOP_REASON_END_TURN
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_runner import _POSTTOKEN_RECOVER_MSG
+        from kiro_crew.dashboard.chat_turn.turn_settle import (
+            PROVIDER_BUDGET_BANNER_NOTICE_KIND,
+        )
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        banner = "You have 8154 weighted tokens left"
+        answer = "Here is the real answer."
+
+        async def _stream(_message):
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=banner)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"\n{answer}")
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
+
+        state = self._state(tmp_path, monkeypatch)
+        client = self._client(_stream)
+        self._wire(state, client)
+        slot = state.get_or_create_slot("kept-no-strand")
+        slot._titled = True
+        slot._posttoken_retry_used = True
+
+        await _run_chat(
+            state,
+            slot,
+            _POSTTOKEN_RECOVER_MSG,
+            _synthetic_payload=True,
+            _current_message=self._provider_recovery_row(),
+        )
+        await self._drain_bg(state)
+
+        # The kept answer is the only assistant reply; the banner is a notice row.
+        assert self._assistant_texts(slot) == [answer]
+        notice_rows = [
+            m
+            for m in slot.messages
+            if m.get("role") == "notice"
+            and (m.get("meta") or {}).get("kind") == PROVIDER_BUDGET_BANNER_NOTICE_KIND
+        ]
+        assert [m.get("content") for m in notice_rows] == [banner]
+        # No segment chunk row survives the flush. A stranded chunk reloads as a
+        # duplicate streaming bubble that re-exposes the banner (the defect).
+        assert [m for m in slot.messages if m.get("role") == "chunk"] == []
