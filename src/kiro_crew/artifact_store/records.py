@@ -236,6 +236,11 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         # home, configured relocate roots).
         source_root=str(raw.get("source_root", "")),
         source_copy_only=bool(raw.get("source_copy_only", False)),
+        source_mirror_pending=(
+            raw["source_mirror_pending"]
+            if isinstance(raw.get("source_mirror_pending"), str)
+            else ""
+        ),
         folder_id=str(raw.get("folder_id") or ""),
         pinned=bool(raw.get("pinned", False)),
         session_key=str(raw.get("session_key", "")),

@@ -334,6 +334,7 @@ class TestResponseShape:
             "source_path",
             "source_root",
             "source_copy_only",
+            "source_mirror_pending",
             "folder_id",
             "pinned",
             "session_key",

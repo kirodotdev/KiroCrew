@@ -346,6 +346,10 @@ class Artifact:
     #: ``source_path`` producers (``/materialize``, ``/relocate``, a direct
     #: ``store.create``) keep the live pointer; only the copy verdict sets it.
     source_copy_only: bool = False
+    #: The file's ``mtime_ns:size`` stamp when a save found ``source_path`` held
+    #: open by another program: reads serve ``current.html`` and the next save
+    #: or read retries the mirror. ``""`` when nothing is pending, and omitted.
+    source_mirror_pending: str = ""
     #: Folder membership; ``""`` means unfiled (library root). An opaque folder id
     #: (see :class:`ArtifactFolderStore`), never a path, so renaming a folder never
     #: rewrites artifact records. Set by :meth:`ArtifactStore.set_folder`, which
@@ -461,6 +465,8 @@ class Artifact:
             d.pop("created_by_grant", None)
         if not d.get("created_by_app"):
             d.pop("created_by_app", None)
+        if not d.get("source_mirror_pending"):
+            d.pop("source_mirror_pending", None)
         if persist:
             # GET-time fields: a stored value goes stale as soon as the live state
             # changes through a path the store did not see (a stale
