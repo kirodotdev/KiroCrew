@@ -460,7 +460,7 @@ Four modes (constants, mirroring the native Slack + dashboard ladder):
 Two injected predicates take precedence over the ladder (both checked per permission request, and both auto-approve immediately — no buttons, no decider wait):
 
 - `auto_approve_tool: (permission_event) -> bool` — hook-driven auto-approve (e.g. `spawn_run` via the context builder's `auto_approve_subagent_spawn` hook). The predicate receives the whole PERMISSION EVENT — never just the title, which is model-authored — and keys on canonical identity only (`hooks.event_is_spawn_run`: `tool_name` == `spawn_run` with the `mcp_identity_trusted` provenance flag, served by `CORE_MCP_SERVER`; no title fallback — an event without canonical identity falls to the ladder below). Reason logged as `hook_auto_approve`.
-- `auto_approve_session: () -> bool` — honors the auto-approve grant without the driver importing any channel module. Reason logged as `session_trust`. **Every shipped channel passes it**, and for a decider-less one it is the ONLY rung. Webex, WeCom, iLink (weixin), iMessage, Discord, Teams and Feishu pass the same `() -> safety_override().is_active()`, the ONE process-global grant the dashboard toggle drives. Telegram passes `safety_override().is_active() or is_session_trusted(session_key)`, because it offers a Trust button and so needs the per-session grant as well; the grant it reads is the SHARED `messaging/session_trust` one, which is the distinction that matters here. Slack is the outlier, passing a narrower channel-local `is_slack_session_trusted`. WhatsApp passes its decider's `trusted`, which reads only the session's own approval policy (`auto`) and not the process-global grant. **A new channel should follow the seven, not Slack or WhatsApp.** A channel-local trusted set is a SECOND grant: its own lifetime, its own audit trail, and its own way to disagree with the dashboard about whether auto-approve is on — and "is YOLO on?" has to have one answer. Omitting the keyword entirely is not a neutral default either: it makes arming YOLO from the dashboard INERT on that channel, so an unattended run still stops on every tool prompt with nobody there to answer, which is how Discord shipped until it was enrolled.
+- `auto_approve_session: () -> bool` — honors the auto-approve grant without the driver importing any channel module. Reason logged as `session_trust`. **Every shipped channel passes it**, and for a decider-less one it is the ONLY rung. Webex, WeCom, iLink (weixin), iMessage, Discord, Teams and Feishu pass the same `() -> safety_override().is_active()`, the ONE process-global grant the dashboard toggle drives. Telegram passes `safety_override().is_active() or is_session_trusted(session_key)`, because it offers a Trust button and so needs the per-session grant as well; the grant it reads is the SHARED `messaging/session_trust` one, which is the distinction that matters here. Slack is the outlier, passing a narrower channel-local `is_slack_session_trusted`. WhatsApp passes its decider's `trusted`, which reads only the session's own approval policy (`auto`) and not the process-global grant. On Telegram, Teams and Webex the predicate, and the `spawn_run` hook predicate, are passed only for a turn whose sender is the channel's owner (`messaging.commands.is_channel_owner`; on the shared pipeline through `ChannelTurn.honor_auto_approve`), so a non-owner's turn has neither rung. That removes only the grants: under `auto` or `trust` the approval mode still approves the non-owner's tools, and under `interactive` the ladder alone decides, which for a non-owner ends in a deny. **A new channel should follow the seven, not Slack or WhatsApp.** A channel-local trusted set is a SECOND grant: its own lifetime, its own audit trail, and its own way to disagree with the dashboard about whether auto-approve is on — and "is YOLO on?" has to have one answer. Omitting the keyword entirely is not a neutral default either: it makes arming YOLO from the dashboard INERT on that channel, so an unattended run still stops on every tool prompt with nobody there to answer, which is how Discord shipped until it was enrolled.
 
 **A held call skips every auto-approve rung.** Before the gate's `"auto_approve"` verdict or either predicate above is honoured, the driver collects the call's held reasons: a held Bot limit (`mate_held_rules.held_for`) and a call only a person may approve (`person_ask.held_phrases`: an organisation's `ask` on a KAS call, which is a web call under the policy record or KAS's consent mark and any other KAS call under KAS's consent mark, or a call of the AWS access tool). A held call is never auto-approved and never approved by the `auto` mode; the approval prompt renders whatever the mode, and `_approve` asks the `decider` under `mate_held_rules.held_call`, so a decider that would answer on its own (YOLO, an `auto_approve_sources` entry, slot trust) asks a person instead. With no decider a held call is denied.
 
@@ -2297,6 +2297,12 @@ Two preconditions gate the steer, and both matter:
   notice, SEL audit, all await points), so it alone cannot distinguish a live
   turn from one that just ended. Steering an already-ended prompt is silently
   swallowed, which would leave the user with an acknowledgement and no answer.
+
+Telegram, Teams and Webex steer only the channel owner's mid-turn message
+(`is_channel_owner`). The running turn can hold the owner's grants, so a message
+folded into it would ride them; any other sender's message takes the queue path
+and runs as that sender's own turn, where the grants do not apply. With no owner
+resolvable (several allow-listed identities and no owner field), nobody steers.
 
 Telegram also steers only into a turn that answers in the message's own chat.
 Under `dm_scope = "unified"` several people's DMs share one key, so the running
@@ -5335,8 +5341,21 @@ channel's owner field names (`telegram.owner_user_id`, `teams.owner_id`,
 (`messaging.commands.is_channel_owner`). Anyone else's `/yolo on|off|renew` is
 refused and audited, the status stays readable, and their Approve, Trust or typed
 approve is read as a Deny. One person with two addresses sets the owner field to
-the address they use, to keep `/yolo` and approvals from chat; with two addresses
-and no owner field, the dashboard toggle still drives the grant. Webex still runs
+the address they use, to keep `/yolo` and approvals from chat. The grants follow
+the same owner: the `/yolo` grant, a trusted session and the `spawn_run` hook
+approve only an owner's tool calls (`ChannelTurn.honor_auto_approve`, and the
+Telegram turn engine's own owner check), so with two addresses and no owner field
+nobody is the owner and those grants approve nothing on that channel. The owner
+check removes only those grants, never the configured approval mode: under
+`auto` or `trust` (`agent.approval_mode` defaults to `auto`) the driver's ladder
+still approves every allow-listed sender's tool calls, owner or not. Under
+`interactive` a non-owner's call meets the ladder alone: Teams and Webex post the
+approval prompt, which only the owner may answer, and deny it when it times out;
+Telegram builds no decider for a non-owner, so it shows no prompt and denies at
+once. With no owner named that is every sender, which is deliberate: each is one
+of several allow-listed people, and a grant that reached them all is the hole
+this rule closes. Set the owner field to use `/yolo` or Trust on such a channel.
+Webex still runs
 its own `/yolo` ladder with this owner check rather than the shared
 `run_yolo_command`. `/kirocrew dashboard` stays open to every authorized sender: the
 link carries the owner's own session only for the owner, and the command refuses
@@ -5860,6 +5879,14 @@ channel side, since the `ChannelTurn` looked correct. The field is optional and
 defaults to `None`, so every channel that offers no in-channel toggle is unchanged
 and the grant is simply not consulted. It is forwarded as the CALLABLE: a grant
 that lapses mid-turn stops auto-approving the rest of that turn.
+`ChannelTurn.honor_auto_approve` (default `True`) gates it per sender: a channel
+that sets it `False` for a sender it admits but does not treat as its owner (Teams
+and Webex, from `_is_owner`) gets neither `auto_approve_session` nor the
+`spawn_run` hook predicate forwarded, so only the approval ladder decides. The
+flag does not touch the approval mode: under `auto` or `trust` the ladder still
+approves the tool, and under `interactive` the tool waits on the decider (a Teams
+or Webex prompt only the owner may answer) and a turn with no decider denies it.
+`tool_gate` still runs either way.
 
 **Table rendering converts a SLICE, never the whole answer.** `_carried` /
 `_sent_abs` are offsets into `text()`, and a table conversion changes the string's
