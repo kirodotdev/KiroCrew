@@ -1180,6 +1180,12 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     elif typed and raw is not None:
         try:
             cased_walk = _shell_payload_walk(_ssh_floor_source_text(raw))
+            if len(cased_walk) != len(payload_frames):
+                # A rebuilt payload may outgrow only the written source, which
+                # still holds $NAME where the lowered source holds its value.
+                cased_walk = _shell_payload_walk(
+                    _ssh_floor_source_text(raw), kept=frozenset(s for s, _ in payload_frames)
+                )
         except Exception:
             pass  # the lowered reading only
     cased_frames = [s for s, _ in cased_walk]

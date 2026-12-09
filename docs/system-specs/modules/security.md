@@ -1715,9 +1715,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     or tar (the top frame, or a payload frame that names a git/tar word or an
     expansion); otherwise each such frame keeps the lowered reading, so an ordinary
     line of that shape (`echo "a;b"; npm start; cat <<EOF` with an `eof` body line)
-    is allowed. A long value in a same-line variable can also make the two walks
-    disagree, on a line that runs neither git nor tar (`cd /tmp; G=<a long path>;
-    mkdir -p $G; ls | xargs -I{} echo {}`). Before it refuses, the floor therefore
+    is allowed. A same-line variable's value can make an `xargs` rebuild longer
+    than only the written source, which still holds `$NAME`; the lowered source
+    already holds the value. If the frame counts disagree, the floor repeats the
+    written walk with the lowered frame sources in `_shell_payload_walk`'s `kept`
+    set. Only a payload that lowers to one of those sources may pass the length
+    test unmet. The finite set and per-reading dedup still bound the walk; callers
+    passing no set, and paired walks, keep their existing behavior. No refusal
+    check is removed. For a disagreement that remains, the floor
     asks `argv_floor_git_tar_local_forms._is_known_local_line` about the whole
     typed line, and does not refuse for the disagreement when EVERY command of it is
     one of a few fixed local file-operation forms: `cd <path>`, `NAME=<path>` on its
@@ -1729,10 +1734,9 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
     reader: a quote, a `:`, a substitution, `&&`, a group, a redirection, an option
     word, any other program, an empty command before a `;`, or a name that changes
     how the shell finds or loads a command (`PATH`, `IFS`) leaves the line
-    unrecognised, and it keeps the refusal. Known limit: an
-    ordinary line with one more program in it is outside the forms, so a long value
-    still gets it refused (a build step that lists files with `git ls-files -z |
-    xargs -0 -I{} cp --parents {} <dir>/`, for one). Payloads that differ only in case (`bash -c 'git log
+    unrecognised, and a remaining disagreement keeps the refusal. A local
+    `git ls-files -z | xargs -0 -I{} cp --parents {} <dir>/` build step beside a
+    long variable now pairs without this exemption. Payloads that differ only in case (`bash -c 'git log
     --format=%H' && bash -c 'git log --format=%h'`) are one lowered frame but two
     written ones; that is not a disagreement, so the floor reads the lowered frame
     once per written spelling and every spelling's option words are read. Identical

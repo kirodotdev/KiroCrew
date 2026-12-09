@@ -168,14 +168,21 @@ def test_the_forms_are_asked_about_the_whole_submitted_line(tail, monkeypatch):
         return recognise(line)
 
     monkeypatch.setattr(_floor, "_is_known_local_line", spy)
+    # Keep the two walks unpaired to exercise the whole-line fallback itself.
+    walk = _floor._shell_payload_walk
+    monkeypatch.setattr(_floor, "_shell_payload_walk", lambda text, **_kw: walk(text))
     line = _FORMS["reported"] % _value(41, "wiring/out/").upper() + tail
     _denied_by(line)
     assert set(asked) <= {line}
     assert asked or tail  # the bare recipe reaches the question
 
 
-def test_the_build_step_outside_the_forms_keeps_its_answer_at_every_length():
-    # Known limit: this line runs git only to list files, yet it is outside the
-    # forms, so a long value gets it refused.
-    assert _denied_by(_BUILD_STEP % _value(20)) is None
-    assert _denied_by(_BUILD_STEP % _value(41).upper()) == _RULE
+def test_the_build_step_outside_the_forms_pairs_at_every_length():
+    from kiro_crew.security.argv_floor_git_tar import _is_git_tar_to_self
+
+    for length in _LENGTHS:
+        command = _BUILD_STEP % _value(length).upper()
+        assert _is_known_local_line(command) is False
+        assert _is_git_tar_to_self(command.lower(), raw_text=command) is False
+        transport = command + "; git clone localhost:x"
+        assert _is_git_tar_to_self(transport.lower(), raw_text=transport) is True
