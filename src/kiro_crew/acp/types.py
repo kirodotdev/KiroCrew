@@ -1151,6 +1151,10 @@ class AcpEvent:
     #: resolves it against its workspace root. ``""`` elsewhere: a
     #: relative target is then not covered.
     spec_write_cwd: str = ""
+    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
+    #: process (``work_scratch_dir``), stamped by the host, never by the agent. ``""``
+    #: when it has none, and the self-kill floor then reads the variable as on main.
+    scratch_binding: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only
     #: once Crew checks its ``deniedCommands`` / write ``deniedPaths``, with those
     #: denies (``AcpSessionHandle.kas_spec_denies``, a

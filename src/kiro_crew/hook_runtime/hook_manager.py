@@ -12,6 +12,7 @@ globals.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 from typing import TYPE_CHECKING, Any
 
@@ -320,7 +321,14 @@ class HookManager:
         )
         # One shared resolver budget for every path this call names; it binds only
         # off the event loop, where the loop's own allowance does not apply.
-        with bounded_judgment():
+        # The session's real ``$KIROCREW_SCRATCH`` for the self-kill floor. With none, the
+        # floor reads the variable's name as text and the module is not loaded.
+        scratch: Any = contextlib.nullcontext()
+        if call.scratch_binding:
+            from kiro_crew.security.self_kill_scratch_var import bound_scratch
+
+            scratch = bound_scratch(call.scratch_binding)
+        with bounded_judgment(), scratch:
             for tier in GATE_TIERS:
                 verdict = tier.judge(facts, tier)
                 if verdict is not None:
@@ -354,6 +362,7 @@ class HookManager:
         spec_shell_allowlist: tuple[str, ...] | None = None,
         spec_write_allowlist: tuple[str, ...] | None = None,
         spec_write_cwd: str = "",
+        scratch_binding: str = "",
         spec_denied_grant: Any = None,
         spec_unjudged_denies: tuple[dict[str, Any] | str, ...] = (),
         spec_shell_readonly: bool = False,
@@ -413,6 +422,7 @@ class HookManager:
                     None if spec_write_allowlist is None else tuple(spec_write_allowlist)
                 ),
                 spec_write_cwd=spec_write_cwd,
+                scratch_binding=scratch_binding,
                 spec_denied_grant=as_spec_denied_grant(spec_denied_grant),
                 spec_unjudged_denies=tuple(spec_unjudged_denies),
                 spec_shell_readonly=spec_shell_readonly is True,
