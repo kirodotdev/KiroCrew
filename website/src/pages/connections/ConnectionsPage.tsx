@@ -316,7 +316,12 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       const fresh = effectiveOAuth(banner, pending)
       const mint = mintByServer[provider.slug]
       const outcome = mintOutcome(mint, pending)
-      if (!(server?.status === 'ok' || fresh?.completed || fresh?.failed || outcome.clearWait)) {
+      // A pre-registered provider's server can answer without credentials (it asks
+      // only at the first tool call), so reachability is no verdict there: a mint
+      // this tab started ends the wait by its own result.
+      const reachable = server?.status === 'ok'
+        && !(isPreregisteredProvider(provider) && pending.token)
+      if (!(reachable || fresh?.completed || fresh?.failed || outcome.clearWait)) {
         continue
       }
       cleared.push(provider.slug)
@@ -387,6 +392,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
           let error: string
           let detail: string | undefined
           let help: Feedback['help']
+          let crewSignIn: Feedback['crewSignIn']
           // A refused sign-in an org admin's policy can cause links the provider's
           // admin checklist, when the registry names one.
           const adminGuide = docSectionHref(guide)
@@ -434,6 +440,17 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
             case 'mint_sign_in_rejected':
               error = t('pages.connectionsPage.mint_failure_sign_in_rejected')
               break
+            case 'mint_no_sign_in_request':
+              // The server reported ready without asking for a sign-in, so a retry
+              // ends the same way. A card that MCP sign-in by Kiro Crew would serve
+              // once turned on shows the line naming that switch instead.
+              error = t('pages.connectionsPage.mint_failure_no_sign_in_request', { provider: name })
+              crewSignIn = {
+                text: t('pages.connectionsPage.action_failed', {
+                  error: t('pages.connectionsPage.mint_failure_no_sign_in_request_kas', { provider: name }),
+                }),
+              }
+              break
             case 'mint_url_rejected':
               // Name WHICH endpoint was refused when the backend could reduce it
               // to a copy-ready host/path. The error line stays one sentence;
@@ -457,6 +474,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
             text: t('pages.connectionsPage.action_failed', { error }),
             ...(detail ? { detail } : {}),
             ...(help ? { help } : {}),
+            ...(crewSignIn ? { crewSignIn } : {}),
           }
         }
         return next
@@ -1090,6 +1108,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
                     grantSharedWith={status?.grantSharedWith}
                     grantSharedUnconfirmed={status?.grantSharedUnconfirmed}
                     backendLacksOauth={status?.backendLacksOauth === true}
+                    crewSignInOffered={status?.crewSignInOffered === true}
                     needsCrewSignIn={status?.needsCrewSignIn === true}
                     crewSignInNotOwned={status?.crewSignInNotOwned === true}
                     crewMintRefused={status?.crewMintRefused}
