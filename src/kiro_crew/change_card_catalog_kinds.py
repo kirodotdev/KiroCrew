@@ -304,6 +304,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.role_efforts.subagent_light",
         "agent.role_models.background",
         "agent.role_models.optimizer",
+        "agent.role_models.evermind",
         "agent.role_models.subagent",
         "agent.role_models.subagent_light",
         "agent.soft_stop_budget_secs",

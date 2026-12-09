@@ -190,6 +190,8 @@ export interface DashboardState extends CloseWatchState {
    *  `selectSlotListPending` stops waiting and the pane falls back to its empty
    *  state instead of a placeholder that never resolves. */
   slotsFetchFailed: boolean
+  /** GET /api/evermind last said enabled (`useEvermindInfo`); `deleteSlot` then refuses the slot. */
+  evermindEnabled?: boolean
   updateProgress: { step: string; detail: string } | null
   // Desktop updater: an update is discoverable/staged (found|downloading|
   // downloaded). Drives the Settings nav dot + the About tab dot. Mirrored

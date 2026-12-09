@@ -23,6 +23,7 @@ from kiro_crew.dashboard.state import (
     TOOL_STALL_RECOVERY_PREFIX,
     build_tool_stall_recovery_prompt,
 )
+from kiro_crew.evermind.slot import is_evermind_turn
 from kiro_crew.recovery.ladder import L1_TOOL_CALL, SESSION_RECOVERY_MAX_ATTEMPTS, default_ladder
 from kiro_crew.timed_out_call import is_silence_timeout
 
@@ -667,6 +668,10 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             _recovering_promise or _recovering_compaction or _noticed_leak or _recovering_infra
         ):
             post_turn_reply(state, slot, _note_reply_mids)
+            if is_evermind_turn(state, slot):
+                from kiro_crew.evermind.service import turn_landed  # only Evermind loads it
+
+                turn_landed(state, slot, _note_reply_mids)
     else:
         # PERSIST, never release: this turn is about to be re-queued and its reply
         # appended, so a released row would sit before it and move the boundary.

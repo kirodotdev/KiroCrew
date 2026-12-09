@@ -22,6 +22,7 @@ import { ApiError, apiErrorCode, isNotFoundError } from '../api/apiError'
 import { releaseCloseHold, awaitCloseOutcome, expireCloseHold, confirmCloseHold, removeSlotOptimistic, fetchSlots, slotSurfaceKey, sseSlotPatch } from './dashboardSlice'
 import { isClosedIncarnation, watchCloseOutcome } from './dashboard/closeWatch'
 import { isChatPageSurface } from '../utils/channelOrigin'
+import { isEvermindLockedIn, isEvermindProtected } from '../lib/evermind'
 import { isNoteRow } from '../lib/noteContract'
 import { isUntitledSession } from '../utils/sessionDisplayTitle'
 import type { RootState } from './index'
@@ -678,6 +679,14 @@ export const deleteSlot = createAsyncThunk<
     // null, not the localized label: the notice outlives a language switch.
     const refusedTitle = deletedSlot ? (isUntitledSession({ key, title: deletedSlot.title }) ? null : deletedSlot.title!) : key
     const incarnation = deletedSlot?.incarnation
+    // The enabled Evermind session is never closed from the client: every close
+    // path (the row, Cmd+W, a menu, a bulk close) lands here, so refuse it BEFORE
+    // the optimistic removal -- the row never flashes out and back -- and say
+    // where it is turned off instead. The backend refuses it too (409).
+    if (isEvermindLockedIn(root, key)) {
+      if (!discard) dispatch({ type: 'chat/setCloseRefused', payload: { key, title: refusedTitle, reason: 'evermind' } })
+      throw new Error('evermind_protected')
+    }
     // Use the surface key (forward-compat alias for `mode`) so a future
     // backend that emits a distinct `slot.surface` keeps "switch to a peer
     // session" pinned to the same nav destination.
@@ -809,7 +818,7 @@ export const deleteSlot = createAsyncThunk<
       } else {
         dispatch({
           type: 'chat/setCloseRefused',
-          payload: { key, title: refusedTitle, reason: closeRefusalIsHistoryWrite(err) ? 'historyWrite' : 'failed' },
+          payload: { key, title: refusedTitle, reason: closeRefusalIsHistoryWrite(err) ? 'historyWrite' : isEvermindProtected(err) ? 'evermind' : 'failed' },
         })
       }
       throw new Error('save failed')

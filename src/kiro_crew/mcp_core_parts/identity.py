@@ -334,6 +334,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         "mcp_tools/learn.py",
         "mcp_tools/ledger.py",
         "mcp_tools/logs.py",
+        "mcp_tools/evermind.py",
         "mcp_tools/messaging.py",
         "mcp_tools/resources.py",
         "mcp_tools/server_request.py",

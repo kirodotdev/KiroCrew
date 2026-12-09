@@ -16,6 +16,8 @@
     "pinned_memory": "Manage pinned memory",
     "session_ledger_read": "Read progress log",
     "session_ledger_record": "Log progress step",
+    "evermind_zoom": "Open Evermind memory",
+    "evermind_date": "Date Evermind message",
     "skill_search": "Search skills",
     "skill_discover": "Discover skills",
     "skill_fetch": "Fetch skill",

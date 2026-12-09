@@ -438,6 +438,7 @@
   "pages.schedulePage.batchActions.run_confirm_title",
   "pages.schedulePage.batchActions.telegram_updated",
   "pages.developer.agentBackendTab.card_summary_safety_notes",
+  "pages.chatSidebar.evermind_remembered",
   "components.publishHub.expiry_after_days",
   "components.publicPublishAckModal.exposure_window_provider_expiry",
   "components.jobLogsView.idle_runs_hidden",

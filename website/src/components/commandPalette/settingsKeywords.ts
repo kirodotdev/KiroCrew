@@ -299,6 +299,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.earlier-conversation-one-decision-may-carry-in-characters': ['decision context size', 'jev context characters', 'how much conversation jev sees'],
   'developer.explore': ['explore menu', 'try features', 'experimental features', 'explore in top bar'],
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
+  'developer.evermind': ['memory never fills up', 'endless chat memory', 'chat that never forgets', 'long running chat'],
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],

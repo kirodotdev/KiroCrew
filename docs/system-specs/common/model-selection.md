@@ -1079,7 +1079,7 @@ its own once the cache refreshes with a list that carries it.
   that level before the setting write completes.
 - **Pin a cheaper model** for the worker roles only through
   `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`,
-  `optimizer`), read by `AgentConfig.resolve_model(role)` in
+  `optimizer`, `evermind` for the Evermind memory tree's summaries), read by `AgentConfig.resolve_model(role)` in
   `config/sections_agent.py`; the prompt optimizer reads its `optimizer` pin
   directly, and unset leaves it on the model the `kirocrew-lite` spec
   resolves. Roles default to

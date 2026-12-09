@@ -69,6 +69,11 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         try:
             with state.suspend_slots_push():
                 await chat.restore_open_slots_async(state)
+                # Evermind's session is kept while Evermind is on, even one that
+                # never wrote a line for the restore above to find.
+                from kiro_crew.dashboard.handlers.evermind import ensure_slot_at_boot
+
+                await ensure_slot_at_boot(state)
                 restored = await chat.restore_recent_sessions_async(
                     state,
                     cfg.dashboard.restore_window_minutes if cfg.dashboard.restore_sessions else 0,

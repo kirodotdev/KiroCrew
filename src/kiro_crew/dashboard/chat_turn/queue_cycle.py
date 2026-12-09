@@ -13,6 +13,7 @@ from kiro_crew.dashboard.agent_folders import announce_moved as announce_moved_a
 from kiro_crew.dashboard.chat_utils import SYNTHESIS_HELD, SYNTHESIS_UNKNOWN
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE, SUBAGENT_SYNTHESIS_PROMPT
+from kiro_crew.evermind.slot import turn_ended as evermind_turn_ended
 from kiro_crew.messaging.driver import strip_steering_markers
 
 if TYPE_CHECKING:
@@ -845,6 +846,9 @@ async def _end_turn_tail(
         # skip_if_busy for that case. Guarded because a raise here would skip the queue
         # hand-off below, silently stranding queued work at the end of an
         # otherwise successful turn.
+        # A landed Evermind turn drops its backend conversation here: the next
+        # turn starts fresh, with the memory tree's view as its memory.
+        evermind_turn_ended(state, slot, effective_session_key(slot))
         try:
             # A model pick the picker took during THIS turn lands first: the
             # session is idle now, so the harness's live switch can take it

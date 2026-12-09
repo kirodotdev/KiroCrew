@@ -13,7 +13,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_KAS_SUBAGENTS, PREVIEW_EVERMIND, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -197,6 +197,7 @@ export function FeaturePreviewsSection() {
   const webhooks = usePreviewFlag(PREVIEW_WEBHOOKS)
   const remoteCrewChat = useRemoteCrewChat()
   const folderConductor = usePreviewFlag(PREVIEW_FOLDER_CONDUCTOR)
+  const evermind = usePreviewFlag(PREVIEW_EVERMIND)
   const dashboardStaleFields = usePreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
   const dashboardStaleWake = usePreviewFlag(PREVIEW_DASHBOARD_STALE_WAKE)
   const bridgeApprovals = usePreviewFlag(PREVIEW_BRIDGE_APPROVALS)
@@ -383,6 +384,24 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.folder_conductor_desc')}
             checked={folderConductor}
             onChange={v => setPreviewFlag(PREVIEW_FOLDER_CONDUCTOR, v)}
+          />
+        )}
+        {/* Evermind: one chat at the head of the Sessions list whose memory is a
+            summary tree that never fills up. The flag reveals its page, Settings >
+            Evermind, where it is switched on, browsed, cleared or removed; the
+            session itself is the backend's, so this card is an ingress only.
+
+            NO ingress button: turning it on lists the Evermind tab in the
+            Settings rail in the same tick, one glance away. NO "See what it looks
+            like" either -- the capture is optional and the surface is still
+            settling, the same rule the folder-conductor card above follows. */}
+        {!previewsOff && (
+          <SettingsToggle
+            label={i18nT('pages.developer.featurePreviewsTab.evermind')}
+            description={i18nT('pages.developer.featurePreviewsTab.evermind_desc_summary')}
+            hint={i18nT('pages.developer.featurePreviewsTab.evermind_desc')}
+            checked={evermind}
+            onChange={v => setPreviewFlag(PREVIEW_EVERMIND, v)}
           />
         )}
         {/* Worker grill (`worker_grill`): a gateway switch read per conductor turn

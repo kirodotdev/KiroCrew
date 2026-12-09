@@ -236,8 +236,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
 #: the rest of its owners; the module count rose by that one file and nothing new loads. The
 #: other servers had room.
+#: Raised by 1 for ``mcp-core`` (528 to 529): the Evermind tools declare themselves in the
+#: new catalogue module ``kiro_crew.mcp_tools.catalog.evermind``, which spells its switch
+#: path itself so the ``kiro_crew.evermind`` package stays out of the list; the module
+#: count rose by that one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 528,
+    "mcp-core": 529,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

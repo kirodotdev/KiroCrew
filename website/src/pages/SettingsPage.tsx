@@ -31,6 +31,7 @@ import { RELEASE_NOTES_LINK, RELEASE_PARAM } from './settings/ReleasesPanel'
 import { ImportPanel } from './settings/ImportPanel'
 import { ComputerUsePanel } from './settings/ComputerUsePanel'
 import { WebhooksPanel } from './settings/WebhooksPanel'
+import { EvermindPanel } from './settings/EvermindPanel'
 import { PrivacyPanel } from './settings/PrivacyPanel'
 import { useConnectionsUiEnabled, useConnectionsUiPending } from '../hooks/useConnectionsUi'
 import SettingsSearch from './settings/SettingsSearch'
@@ -89,7 +90,7 @@ import { SettingsCard } from '../components/settings'
 import { i18nT } from '../i18n/t'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useConfigPendingCount } from './settings/configPendingQuery'
-import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_EVERMIND, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
 import { isOverviewDrillView } from './overviewDrillViews'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
@@ -128,6 +129,8 @@ function buildTabs() {
     // Old `/developer?tab=agent-backend` links are forwarded here by DeveloperPage.
     { key: 'agent', tile: 'var(--tile-teal)', label: i18nT('settings.tabs.agent.label'), icon: <Cpu size={16} />, group: GROUP_PREFERENCES },
     { key: 'chat', tile: 'var(--tile-green)', label: i18nT('settings.tabs.chat.label'), icon: <MessageSquare size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
+    // Evermind: listed only while its Feature Previews flag is on (below).
+    { key: 'evermind', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.evermind.label'), icon: <Brain size={16} />, group: GROUP_PREFERENCES, description: i18nT('settings.tabs.evermind.description') },
     { key: 'display', tile: 'var(--tile-indigo)', label: i18nT('settings.tabs.display.label'), icon: <Palette size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
     { key: 'voice', tile: 'var(--tile-pink)', label: i18nT('settings.tabs.voice.label'), icon: <Mic size={16} />, group: GROUP_PREFERENCES },
     { key: 'notifications', tile: 'var(--tile-red)', label: i18nT('settings.tabs.notifications.label'), icon: <Bell size={16} />, group: GROUP_PREFERENCES, hostsSubNav: true },
@@ -289,6 +292,9 @@ export default function SettingsPage() {
   // would drop a draft typed into them when the read flips the page to on.
   const connectionsUiPending = useConnectionsUiPending()
   const sessionEnvironmentsPreview = usePreviewFlag(PREVIEW_SESSION_ENVIRONMENTS)
+  // Settings > Evermind follows the same rule: the Feature Previews card is the
+  // switch that reveals it, and the tab is its page's only door.
+  const evermindPreview = usePreviewFlag(PREVIEW_EVERMIND)
   // People exists only while the gateway reports the Shared Crew preview
   // (`KIROCREW_SHARED_CREW_PREVIEW=1`); a browser setting cannot turn it on.
   const sharedCrew = useSharedCrewCapabilities()
@@ -302,6 +308,7 @@ export default function SettingsPage() {
     (t.key !== 'webhooks' || webhooksPreview)
     && (t.key !== 'kiro-account' || kiroSignInOffered || kiroAccountEntry)
     && (t.key !== 'session-environments' || sessionEnvironmentsPreview)
+    && (t.key !== 'evermind' || evermindPreview)
     && (t.key !== 'people' || sharedCrewPreview),
   )
   // Review nudge: dot on the Security entry while a settings file edited outside
@@ -424,6 +431,7 @@ export default function SettingsPage() {
           </Suspense>
         )}
         {tab === 'chat' && <ChatPanel basePath={SETTINGS_BASE_PATH} />}
+        {tab === 'evermind' && evermindPreview && <EvermindPanel />}
         {tab === 'display' && <DisplayPanel basePath={SETTINGS_BASE_PATH} />}
         {tab === 'voice' && <VoicePanel />}
         {tab === 'notifications' && <NotificationsPanel basePath={SETTINGS_BASE_PATH} />}

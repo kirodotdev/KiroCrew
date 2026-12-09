@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers import _prompt_read_within_root
 from kiro_crew.dashboard.responsive_chat import _held_row
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
+from kiro_crew.evermind.slot import is_evermind_turn
 from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     acquire_embed_admission,
@@ -153,6 +154,12 @@ async def _session_replay_history(
     context from quoting the forgotten turns too.
     """
     compressed: str | None = ""
+    if _context_is_new and not _provider_has_history and is_evermind_turn(state, slot):
+        # Evermind's memory is its tree's view (evermind.service), never the
+        # replayed transcript; paid like the suppression arm below.
+        state.sessions.consume_replay_suppression(session_key)
+        state.sessions.consume_first_turn_history_owed(session_key)
+        return ""
     # Provider-agnostic session replay: Kiro Crew's conversation_log
     # is the canonical history source. Skip only when the provider
     # successfully resumed its own native session (same provider,
@@ -904,6 +911,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 _interrupted_turn_preamble = preamble
                 turn._interrupted_turn_preamble = _interrupted_turn_preamble
         logger.info("Chat slot=%s is_new=%s mode=%r", slot.key, is_new, slot.mode)
+        # The turn's own message, before the notices below are prepended to it.
+        _evermind_text = message
         # Drain any pending subagent delivery failures so the LLM knows
         # about timed-out results and can read them from disk. Settled or put
         # back in _turn_settle_debts; a notice the message already carries (a
@@ -924,6 +933,26 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
                 _carries_other_text = True
+        if is_evermind_turn(state, slot):
+            from kiro_crew.evermind import service as evermind  # only Evermind loads it
+
+            if is_slash:
+                evermind.service_for(state).pending.pop(slot.key, None)
+            else:
+                # The memory view stands in for the conversation's history.
+                from kiro_crew.context import window_for_provider_client
+
+                _request_prefix_context = (
+                    await evermind.turn_prefix(
+                        state,
+                        slot,
+                        _evermind_text,
+                        synthetic=_is_synthetic,
+                        window_tokens=window_for_provider_client(client),
+                    )
+                    + _request_prefix_context
+                )
+                turn._request_prefix_context = _request_prefix_context
         # Shared Crew: tell the agent who sent this message (prompt only). On a
         # Crew others can write in, or a turn with a sender line, the text put
         # before the typed text so far (a cancelled turn's request, notices) loses

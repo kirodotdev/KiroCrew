@@ -33,7 +33,7 @@
  * its other languages. The generator rejects an unknown id or locale, a blank or
  * duplicate term, and a term that only repeats the label.
  */
-import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_ARTIFACT_DEPLOY, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_EVERMIND, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { LOCATIONS as apps } from './areas/apps'
 import { LOCATIONS as artifacts } from './areas/artifacts'
 import { LOCATIONS as capabilities } from './areas/capabilities'
@@ -244,6 +244,7 @@ export const PREVIEW_FLAG_ENABLERS: Record<string, string> = {
   [PREVIEW_CONNECTED_COMPUTERS]: 'developer.connected-computers',
   [PREVIEW_EXPLORE]: 'developer.explore',
   [PREVIEW_DASHBOARD_STALE_FIELDS]: 'developer.mark-out-of-date-dashboard-fields',
+  [PREVIEW_EVERMIND]: 'developer.evermind',
 }
 
 /** Single settings a panel draws only while a preview flag is on, on a tab that
@@ -268,4 +269,5 @@ export const SETTING_CONDITION: Record<string, string> = {
 export const SETTINGS_TAB_PREVIEW: Record<string, string> = {
   webhooks: PREVIEW_WEBHOOKS,
   'session-environments': PREVIEW_SESSION_ENVIRONMENTS,
+  evermind: PREVIEW_EVERMIND,
 }

@@ -248,6 +248,24 @@ export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 
 /**
+ * Evermind: one chat with a memory that never fills up, held at the very top
+ * of the Sessions list.
+ *
+ * The session is the backend's: Settings > Evermind switches it on (which
+ * creates and pins the `evermind` slot server-side), browses its memory tree,
+ * clears it or removes it. While it is enabled the sidebar draws that slot as
+ * its ordinary row, first in every layout, decorated and locked against close.
+ *
+ * Gating the INGRESS only, like every flag here: the flag lists the Settings >
+ * Evermind tab. It does not switch the feature off -- a Evermind enabled
+ * before the flag was turned off keeps working and keeps its place in the list,
+ * because that is what the backend reports.
+ *
+ * Default OFF because the memory tree is still settling.
+ */
+export const PREVIEW_EVERMIND = `${PREVIEW_FLAG_PREFIX}evermind`
+
+/**
  * Worker grill: a conductor may offer to let two or three workers grill a costly
  * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
  * and dispatch one moderator worker that runs the fast talk
@@ -333,6 +351,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_WIDGETS,
   PREVIEW_CREW_CLIENT,
   PREVIEW_CREW_REPLY_STATUS,
+  PREVIEW_EVERMIND,
 ]
 
 /**

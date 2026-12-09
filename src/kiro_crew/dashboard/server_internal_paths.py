@@ -175,6 +175,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # fall through to cookie auth and are refused before the handler's own
         # session recognition can run.
         "/api/resource-subscriptions",
+        # MCP-only (evermind_zoom / evermind_date tools); no browser caller.
+        # The handler then answers the Evermind session alone.
+        "/api/evermind/zoom",
+        "/api/evermind/date",
         # MCP-only (the four kirocrew-work tools); no browser caller. Prefix
         # matching covers "/record", "/brief" and "/report". Without this entry
         # the tools' internal-secret calls fall through to cookie auth and are

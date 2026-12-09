@@ -2880,6 +2880,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.evermind",
+    "label": "Evermind",
+    "labelKey": "pages.developer.featurePreviewsTab.evermind",
+    "description": "One chat at the top of Sessions that never forgets.",
+    "hint": "One chat at the top of Sessions with a memory that never fills up — every message is summarized into a memory tree the agent can zoom back into, so it remembers across weeks without compaction. Turning this on adds Settings → Evermind.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.explore",
     "label": "Explore",
     "labelKey": "pages.developer.featurePreviewsTab.explore",

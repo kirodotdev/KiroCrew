@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react'
+import { isEvermindLockedIn } from '../lib/evermind'
 import { useNavigate } from 'react-router-dom'
 import { useAppDispatch, useAppStore } from '../store'
 import { switchSlot, deleteSlot, openActivityToTab, resumeFromHistory, setAgentSwitchNotice } from '../store/chatSlice'
@@ -1141,6 +1142,9 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
         // workers, a chat another person in a shared Crew started).
         'close-chat': () => {
           if (!activeSlot) return
+          // The enabled Evermind session: refused by the thunk with its notice,
+          // so no confirm in front of a close that will not happen.
+          if (isEvermindLockedIn(appStore.getState(), activeSlot)) { dispatch(deleteSlot(activeSlot)); return }
           const modChord = e.metaKey || e.ctrlKey
           const opts = { settingOn: loadChatConfig().confirmCloseSession, checkBusy: modChord, viewerIds: cachedViewerIds() }
           // The slot captured here is the one the chord closed, even if the

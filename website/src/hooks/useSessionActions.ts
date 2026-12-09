@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
+import { isEvermindLockedIn } from '../lib/evermind'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
@@ -529,6 +530,9 @@ export function useSessionActions(mode?: string, opts?: {
  * app that one can leave the window unable to take input once it closes.
  */
 export function closeSessionAsking(dispatch: AppDispatch, slotKey: string): void {
+  // No prompt for the enabled Evermind session: the close is refused (with a notice
+  // pointing to Settings), so asking first would confirm nothing.
+  if (isEvermindLockedIn(store.getState(), slotKey)) { dispatch(deleteSlot(slotKey)); return }
   const closeSlot = () => {
     // Recorded as the close is dispatched, not on `fulfilled` (which trails
     // the peer session's transcript load); a refused close drops the record.

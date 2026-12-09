@@ -141,8 +141,15 @@ def normalize_agent_model(model: object) -> str:
 # sub-agent work pins it here without changing the interactive chat default.
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
 # ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
-# on; unset, it follows the background role.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
+# on; unset, it follows the background role. ``evermind`` writes the Evermind
+# memory tree's summaries (``kiro_crew.evermind.summarizer``).
+ROLE_MODEL_KEYS: tuple[str, ...] = (
+    "background",
+    "subagent",
+    "subagent_light",
+    "optimizer",
+    "evermind",
+)
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place

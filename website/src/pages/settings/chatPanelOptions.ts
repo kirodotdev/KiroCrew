@@ -226,7 +226,7 @@ export type KirocrewConfigShape = {
   agent?: {
     acp_backend?: string
     model?: string
-    role_models?: { background?: string; subagent?: string; optimizer?: string }
+    role_models?: { background?: string; subagent?: string; optimizer?: string; evermind?: string }
     role_efforts?: { background?: string; subagent?: string; optimizer?: string }
     optimizer_instructions?: string
     reasoning_effort?: string

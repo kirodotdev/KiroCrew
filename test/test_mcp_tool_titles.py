@@ -44,6 +44,7 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     # none installed, so the gate is held open here to compare the whole table.
     from kiro_crew.mcp_tools import app_tools
     from kiro_crew.mcp_tools import code_channels as code_channel_tools
+    from kiro_crew.mcp_tools import evermind as evermind_tools
 
     _install_builtins_that_declare_agent_tools()
     monkeypatch.setattr(app_tools, "app_enabled_state", lambda _name: True)
@@ -53,6 +54,8 @@ def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) 
     from kiro_crew import remote_dispatch
 
     monkeypatch.setattr(remote_dispatch, "remote_dispatch_enabled", lambda: True)
+    # And Evermind's, listed only while it is on.
+    monkeypatch.setattr(evermind_tools, "evermind_on", lambda: True)
     listed = {t["name"]: t.get("title") for t in _SERVERS[server]._list_tools()}
     table = _table()[server]
     # Every listed tool has a row, so a tool with no title and no row still fails.

@@ -537,6 +537,12 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 {({ setNodeRef }) => (
                   <div ref={setNodeRef} className="flex flex-col flex-1 min-h-0">
                     {localGroupHeader}
+                    {/* The head row (the enabled Evermind session) sits above
+                     *  every folder and every pinned row: the ordinary row, in the
+                     *  root lane's nav scope so the arrows walk on into the list,
+                     *  and in a hold container of its own. The flat and conductor
+                     *  lanes draw it first through `laneOrder` instead. */}
+                    {sidebarRows.lanes.head && renderSessionRow(sidebarRows.lanes.head, 0, null, 'list', 'list', 'tree:head')}
                     {/* Unfiled sessions ABOVE the folders (dashboard.unfiled_sessions_above_folders).
                      *  The bucket renders first, at natural height, and only when it has
                      *  rows. The lane tail below the folders is then the whole-lower-area

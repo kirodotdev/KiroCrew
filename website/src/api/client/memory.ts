@@ -126,6 +126,36 @@ function sentSelection<T extends MemoryRecordSelection>(selection: T): T {
   return { ...selection, query: { ...selection.query, filters } }
 }
 
+/** `GET /api/evermind`: whether Evermind is on, whether its `evermind`
+ *  slot exists, and the size of its memory tree. */
+export interface EvermindInfo {
+  enabled: boolean
+  slot_exists: boolean
+  messages: number
+  pending_summaries: number
+  view_bytes: number
+  view_lines: number
+  /** The model the summaries resolve to (`agent.role_models.evermind`); "auto"
+   *  when unpinned. Absent on a gateway that predates the setting. */
+  summary_model?: string
+}
+
+/** One line of the current memory view (`GET /api/evermind/view`), oldest first.
+ *  `ref` is `id+n`: the summary covering `n` messages from message `id`. */
+export interface EvermindViewLine {
+  id: number
+  n: number
+  ref: string
+  text: string
+  /** False while the summary is still queued: `text` is then a placeholder. */
+  built: boolean
+}
+
+export interface EvermindView {
+  count: number
+  lines: EvermindViewLine[]
+}
+
 /**
  * The optional `store=` parameter on memory content routes.
  * Embedding configuration is installation-wide; legacy Markdown migration
@@ -422,6 +452,28 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** Fill the missing knowledge vectors (the route's default, non-rebuild path). */
     knowledgeEmbeddingGenerate: () =>
       post('/api/knowledge/embedding/generate', {}).then(j) as Promise<{ embedded: number; total: number; remaining: number }>,
+    /** The Evermind session (the `evermind` chat slot): on or off, and how
+     *  many messages its memory tree has folded in. */
+    evermind: () => get('/api/evermind').then(j) as Promise<EvermindInfo>,
+    setEvermindEnabled: (enabled: boolean) =>
+      post('/api/evermind/enabled', { enabled }).then(j) as Promise<{ enabled: boolean }>,
+    evermindView: () => get('/api/evermind/view').then(j) as Promise<EvermindView>,
+    /** Zoom into one memory line: n=1 is the whole message (paged from `at`),
+     *  otherwise the two lines under `id+n`, as `id+n|text` lines. */
+    evermindBrowse: (id: number, n: number, at?: number) =>
+      get(`/api/evermind/browse?id=${id}&n=${n}${at ? `&at=${at}` : ''}`).then(j) as Promise<{ text: string }>,
+    /** The memory tree as a JSON file: the body and the server's filename. */
+    evermindExport: async (): Promise<{ blob: Blob; filename: string | null }> => {
+      const r = await get('/api/evermind/export')
+      if (!r.ok) await j(r)
+      const cd = r.headers.get('Content-Disposition') || ''
+      const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/.exec(cd)
+      return { blob: await r.blob(), filename: m ? decodeURIComponent(m[1]) : null }
+    },
+    clearEvermind: () => post('/api/evermind/clear').then(j) as Promise<{ ok: boolean }>,
+    /** Turn Evermind off and delete its session; `forget` also erases the memory. */
+    removeEvermind: (forget: boolean) =>
+      post('/api/evermind/remove', { forget }).then(j) as Promise<{ ok: boolean }>,
   }
 
   return { memoryAndVectors, lessons, knowledge }

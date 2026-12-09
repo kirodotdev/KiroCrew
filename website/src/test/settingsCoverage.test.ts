@@ -118,6 +118,8 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ThemeDroppedRulesNotice.tsx': 'informational notice, zero controls',
   'TranslucentPanelsPreview.tsx': 'aria-hidden illustration under the Translucent panels switch (registry id display.translucent-panels, on DisplayPanel); it holds no control of its own',
   'WebhooksPanel.tsx': 'status summary card; the real controls live on the /webhooks page',
+  'EvermindPanel.tsx': "the preview-gated Settings > Evermind page; its switch is a backend action (POST /api/evermind/enabled), not a config path, and the tab is hidden while the flag is off, so a search hit would deep-link to nothing; the Feature Previews card (developer.evermind) is its indexed entry",
+  'EvermindMemoryBrowser.tsx': "the memory browser EvermindPanel mounts: a read-only tree over the memory view, zero controls",
 }
 
 describe('settings coverage gate — PANEL_TAB_MAP completeness', () => {
@@ -252,6 +254,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'PromptInstructionsEditor.tsx': {
     counts: { textarea: 1 },
     reason: "PromptInstructionsEditor's text box — part of a composite the extractor indexes whole from each use (chat.optimize-prompt-instructions, chat.title-instructions)",
+  },
+  'EvermindPanel.tsx': {
+    counts: { Toggle: 1, Checkbox: 1, SimpleSelect: 1 },
+    reason: "the Enabled switch is a backend action (POST /api/evermind/enabled), not a config path, on a preview-gated tab; the Checkbox is the remove dialog's \"also erase its memory\" option, not a setting; the SimpleSelect is the summary model (agent.role_models.evermind), kept out of search because the tab is hidden while the preview flag is off -- its SettingsField still carries the configKey anchor",
   },
   'DecisionsCard.tsx': {
     counts: { input: 1 },

@@ -7,6 +7,7 @@ import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
 import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
 import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
+import { EVERMIND_SLOT_KEY, useEvermindInfo } from '../hooks/useEvermind'
 import { useStore } from 'react-redux'
 import { useAppDispatch, useAppSelector } from '../store'
 import type { RootState } from '../store'
@@ -174,6 +175,16 @@ function ChatSidebarBody({
     (st: RowStatus) => (st.activeSlot && slackHiddenKeys.has(st.activeSlot) ? st.activeSlot : null), [slackHiddenKeys]))
   // eslint-disable-next-line react-hooks/exhaustive-deps -- crewMode stands for the read crewModeView makes
   const localSlots = useMemo(() => crewModeView(slotsProp, false, mateThreads, openSlackHidden), [slotsProp, crewMode, mateThreads, openSlackHidden])
+  // Evermind (Settings > Evermind): while the backend reports it enabled, its
+  // slot is the HEAD row of every lane -- the ordinary session row, held first and
+  // top-level, decorated and locked (./chat-sidebar/rows `headKey`, SessionRow).
+  // Read only when such a slot exists, so an install without one asks nothing.
+  const hasEvermindSlot = localSlots.some(s => s.key === EVERMIND_SLOT_KEY && !s.peer_id)
+  const { data: evermindInfo } = useEvermindInfo({ enabled: hasEvermindSlot, refreshMs: 60_000 })
+  const evermindKey = hasEvermindSlot && evermindInfo?.enabled === true ? EVERMIND_SLOT_KEY : null
+  const evermindRemembered = typeof evermindInfo?.messages === 'number' ? evermindInfo.messages : null
+  const evermindScene = useMemo(() => (evermindKey ? { key: evermindKey, remembered: evermindRemembered } : null),
+    [evermindKey, evermindRemembered])
   const dispatch = useAppDispatch()
   const queryClient = useQueryClient()
   // Read-only store handle for point-in-time reads inside async callbacks (the
@@ -615,6 +626,7 @@ function ChatSidebarBody({
     sortKey,
     clock: Date.now,
     frozen: dragFrozen,
+    headKey: evermindKey,
   }, previousRowsRef.current)
   previousRowsRef.current = sidebarRows
   const creatorFilter = useMemo(() => ({
@@ -1000,6 +1012,7 @@ function ChatSidebarBody({
       digits: digitModifierHeld ? shortcutDigitByKey : null,
       renaming: { key: renamingSlot, scope: renameScope, value: renameValue },
       revealFlash, nativeDragKey: nativeSessionDrag,
+      evermind: evermindScene,
     },
     drag: activeDrag,
   }

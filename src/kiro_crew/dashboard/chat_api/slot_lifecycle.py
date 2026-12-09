@@ -1366,6 +1366,19 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request_app, slot, name, "slot_delete")
     if denied is not None:
         return denied
+    from kiro_crew.evermind.slot import (  # this owner runs on the facade's globals
+        is_evermind_turn,
+    )
+
+    if is_evermind_turn(state, slot):
+        # Removed only from Settings > Evermind (POST /api/evermind/remove).
+        return web.json_response(
+            {
+                "error": "Evermind cannot be closed; turn it off or remove it in Settings.",
+                "code": "evermind_protected",
+            },
+            status=409,
+        )
     # A script cron closes only a slot it created, the fence its other chat routes keep.
     cron_creator = await cron_slot_creator(request)
     if cron_creator:

@@ -12126,6 +12126,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.evermind",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: evermind",
+      "help": "Turn on the 'evermind' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.pod_host_sign_in",
       "kind": "core",
       "type": "boolean",

@@ -34,6 +34,7 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "spawn",
     "learn",
     "ledger",
+    "evermind",
     "skills",
     "logs",
     "control",

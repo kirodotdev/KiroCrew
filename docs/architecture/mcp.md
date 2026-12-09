@@ -4107,6 +4107,8 @@ answers `tools/list` from):
   its own permission gate recorded an approval for that very call, so
   a pre-approved call is refused. Local sessions only. Contract:
   [rfc-aws-owner-granted-access](../request-for-change/rfc-aws-owner-granted-access.md) §8)
+- **Evermind memory:** `evermind_zoom`, `evermind_date` (answered for the
+  Evermind session only; see [evermind](../system-specs/modules/evermind.md))
 - **Sessions and history:** `list_sessions`, `get_chat_session`,
   `search_chat_history`
 - **App Store:** `app_store_search` searches the store's listing for keywords
