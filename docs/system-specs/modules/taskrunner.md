@@ -104,8 +104,9 @@ write and read. A bound member's `__qualname__` and `__module__` name its owner
 (nothing reads them); a class an owner defines (`WorkflowInitializing`,
 `WorkflowRunPublisher`, `_MonotonicAge`) keeps `kiro_crew.taskrunner` as its
 `__module__`, so error chains and tracebacks name the path callers import it from.
-Owners log under the `kiro_crew.taskrunner` logger, never import `taskrunner.py` at
-run time, and import only owners listed before them in `_OWNERS`. `taskrunner.py`
+Owners log under the `kiro_crew.taskrunner` logger, which they all import from
+`taskrunner_log.py` beside the facade, never import `taskrunner.py` at run time, and
+import only owners listed before them in `_OWNERS`. `taskrunner.py`
 keeps every project import it had and every name the tests patch through it (stdlib
 imports that only moved code uses live in its owners) and serves the module-level
 names it defined from their owners; a write through it reaches every owner binding the
