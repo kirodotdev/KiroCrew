@@ -83,6 +83,7 @@ class TestTheRunRecordNamesIt:
         info.resolved_model = "claude-opus-5-5[1m]"
         assert info.served_model_downgrade == _QUALIFIER
 
+
 _SECRET = "sk-" + "proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90"
 
 
