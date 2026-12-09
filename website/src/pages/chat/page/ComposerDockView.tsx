@@ -75,8 +75,7 @@ import TaskProgressBar from '../TaskProgressBar'
 import type { ChatConfig } from '../ChatSettings'
 import { KnowledgePicker } from '../KnowledgePicker'
 import { JumpToBottomButton } from '../../../app-sdk/ChatScrollChrome'
-import NextPromptButton from '../../../components/NextPromptButton'
-import type { NextPromptBelowOptions } from '../../../hooks/useNextPromptBelow'
+import NextPromptButton, { type NextPromptButtonProps } from '../../../components/NextPromptButton'
 import WorkflowProgressBar from '../WorkflowProgressBar'
 import { tryQuickSend } from '../../../lib/quickSend'
 import { THEME_MUTE_SLOT_Z, registerThemeMuteSlot } from '../../../lib/themeDecorLayer'
@@ -306,7 +305,7 @@ interface ComposerDockViewProps {
   inputAreaRef: RefObject<HTMLDivElement>
   isAtBottom: boolean
   /** The chat page's next-prompt control; shown only while the transcript is not at its bottom. */
-  nextPrompt?: NextPromptBelowOptions
+  nextPrompt?: NextPromptButtonProps
   answerQuestionCard: (text: string) => void
   handleCancelQueued: (queueId: string) => void
   handleCancelAllQueued: QueuedMessageActions['onCancelAll']

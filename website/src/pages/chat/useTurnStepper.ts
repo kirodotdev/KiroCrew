@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 import type { ChatSection } from '../../hooks/useChatNavigation'
 import { i18nT } from '../../i18n/t'
 import { isTranscriptRow } from './usePinnedPrompt'
-import { readingPosition, registerTurnStepper, turnStepTarget, type MountedRow } from './turnStep'
+import { notifyTurnStep, readingPosition, registerTurnStepper, turnStepTarget, type MountedRow, type TurnStepDirection } from './turnStep'
 
 export interface UseTurnStepperOptions {
   /** True while the single-chat transcript is on screen and is the session the keyboard acts on. */
@@ -22,8 +22,7 @@ export interface UseTurnStepperOptions {
   flash?: (ts: string) => void
 }
 
-/** The transcript rows mounted in `scroller`, in order, with their top edges. */
-export function mountedRows(scroller: HTMLElement): MountedRow[] {
+function mountedRows(scroller: HTMLElement): MountedRow[] {
   const rows: MountedRow[] = []
   for (const node of scroller.querySelectorAll('[data-display-index]')) {
     if (!isTranscriptRow(node, scroller)) continue
@@ -46,7 +45,9 @@ export function mountedRows(scroller: HTMLElement): MountedRow[] {
  *   transcript stops at the bottom with several prompts below the reading line,
  *   a prompt sent straight after another lands on the head of that pair, and a
  *   key held down fires again before the glide arrives. Any pointer, wheel or
- *   touch input, or any other key, forgets it.
+ *   touch input, or any other key, forgets it, except a press on a control that
+ *   steps (an element marked `data-turn-step`), which continues the run the way
+ *   the chord does.
  * - Otherwise the reading line: the first row at or below the line a jump lands
  *   rows on. Inside a long reply, Alt+↑ therefore goes to that reply's prompt
  *   first, as the banner does.
@@ -60,6 +61,10 @@ export function mountedRows(scroller: HTMLElement): MountedRow[] {
  * The keystroke is claimed whenever the transcript has turns, including a step
  * past either end that has nowhere to go, so a Mac browser does not scroll a
  * page for it instead.
+ *
+ * The registration also carries a peek: the turn a step would land on now,
+ * worked out by the same function the step uses. The stepper notifies the
+ * registry's subscribers after a step and when it forgets a landing it held.
  */
 export function useTurnStepper({ active, turns, windowed, scrollerRef, landingInset, jump, flash }: UseTurnStepperOptions): string {
   const [announcement, setAnnouncement] = useState('')
@@ -73,23 +78,28 @@ export function useTurnStepper({ active, turns, windowed, scrollerRef, landingIn
 
   useEffect(() => {
     if (!active) return
-    const forget = () => { landedRef.current = null }
+    const forget = () => {
+      if (landedRef.current === null) return
+      landedRef.current = null
+      notifyTurnStep()
+    }
+    const onStepControl = (e: Event) => e.target instanceof Element && e.target.closest('[data-turn-step]') !== null
+    const forgetOutsideControl = (e: Event) => { if (!onStepControl(e)) forget() }
     const onKeyDown = (e: KeyboardEvent) => {
       // A modifier on its own (location left/right) starts the next chord rather
       // than ending the run of steps, and the step chord itself continues it.
       if (e.location === 1 || e.location === 2) return
       if (e.altKey && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) return
-      forget()
+      forgetOutsideControl(e)
     }
     const passiveCapture = { capture: true, passive: true } as const
     document.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('pointerdown', forget, true)
+    document.addEventListener('pointerdown', forgetOutsideControl, true)
     document.addEventListener('wheel', forget, passiveCapture)
-    document.addEventListener('touchstart', forget, passiveCapture)
-    const unregister = registerTurnStepper((dir) => {
-      const { turns: list, windowed: partial, landingInset: inset, jump: go, flash: highlight } = latest.current
-      const scroller = scrollerRef.current
-      if (!scroller || list.length === 0) return false
+    document.addEventListener('touchstart', forgetOutsideControl, passiveCapture)
+    // The index in `list` of the turn a step in `dir` lands on now, or -1: from
+    // the turn the last step landed on, else from the reading line.
+    const targetOf = (list: readonly ChatSection[], scroller: HTMLElement, dir: TurnStepDirection): number => {
       const stops = list.map(turn => turn.displayIdx)
       const landed = landedRef.current === null ? -1 : list.findIndex(turn => turn.id === landedRef.current)
       let at: number
@@ -98,14 +108,20 @@ export function useTurnStepper({ active, turns, windowed, scrollerRef, landingIn
         at = list[landed].displayIdx
         onStop = true
       } else {
-        const position = readingPosition(mountedRows(scroller), scroller.getBoundingClientRect().top + inset())
-        if (!position) return true
+        const position = readingPosition(mountedRows(scroller), scroller.getBoundingClientRect().top + latest.current.landingInset())
+        if (!position) return -1
         at = position.at
         onStop = position.onLine
       }
       const target = turnStepTarget(stops, at, onStop, dir)
-      if (target < 0) return true
-      const n = stops.indexOf(target)
+      return target < 0 ? -1 : stops.indexOf(target)
+    }
+    const unregister = registerTurnStepper((dir) => {
+      const { turns: list, windowed: partial, jump: go, flash: highlight } = latest.current
+      const scroller = scrollerRef.current
+      if (!scroller || list.length === 0) return false
+      const n = targetOf(list, scroller, dir)
+      if (n < 0) return true
       const turn = list[n]
       landedRef.current = turn.id
       go(turn.displayIdx)
@@ -114,14 +130,20 @@ export function useTurnStepper({ active, turns, windowed, scrollerRef, landingIn
         position: i18nT(partial ? 'pages.chatPage.turn_minimap_meta_position_windowed' : 'pages.chatPage.turn_minimap_meta_position', { n: n + 1, count: list.length }),
         prompt: turn.label,
       }))
+      notifyTurnStep()
       return true
+    }, (dir) => {
+      const list = latest.current.turns
+      const scroller = scrollerRef.current
+      const n = scroller && list.length > 0 ? targetOf(list, scroller, dir) : -1
+      return n < 0 ? null : list[n]
     })
     return () => {
       unregister()
       document.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('pointerdown', forget, true)
+      document.removeEventListener('pointerdown', forgetOutsideControl, true)
       document.removeEventListener('wheel', forget, passiveCapture)
-      document.removeEventListener('touchstart', forget, passiveCapture)
+      document.removeEventListener('touchstart', forgetOutsideControl, passiveCapture)
       forget()
       setAnnouncement('')
     }

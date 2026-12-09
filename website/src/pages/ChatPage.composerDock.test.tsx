@@ -52,6 +52,7 @@ vi.mock('./chat/TaskProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/TurnClock', () => ({ default: () => null }))
 vi.mock('./chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('./chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
+vi.mock('../components/NextPromptButton', () => ({ default: (p: Captured) => { seen.nextPrompt = p; return null } }))
 vi.mock('../app-sdk/ChatScrollChrome', async (orig) => ({ ...(await orig<typeof import('../app-sdk/ChatScrollChrome')>()), JumpToBottomButton: () => null }))
 // The dock reads where the chat runs (a react-query read); here it runs on this machine.
 const runsHere = vi.hoisted(() => ({ value: true as boolean | undefined }))
@@ -245,6 +246,27 @@ describe('ComposerDockView', () => {
     expect(handleResumeSession).toHaveBeenLastCalledWith('chat-9-1785440411', 'chat-9-1785440411')
     fireEvent.keyDown(options[1], { key: 'Enter' })
     expect(handleResumeSession).toHaveBeenLastCalledWith('chat-8-1785440400', 'chat-8-1785440400')
+  })
+
+  it('shows the next-prompt control only while the transcript is not at its bottom', () => {
+    const nextPrompt = { active: true, turns: [], scrollerRef: { current: null } }
+    const view = render(<ComposerDockView {...dockProps({ nextPrompt, isAtBottom: true })} />)
+    expect(seen.nextPrompt!.active).toBe(false)
+    view.rerender(<ComposerDockView {...dockProps({ nextPrompt, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.active).toBe(true)
+    view.rerender(<ComposerDockView {...dockProps({ nextPrompt: { ...nextPrompt, active: false }, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.active).toBe(false)
+    seen.nextPrompt = null
+    view.rerender(<ComposerDockView {...dockProps({ isAtBottom: false })} />)
+    expect(seen.nextPrompt).toBeNull()
+  })
+
+  it('carries the rail\'s report to the next-prompt control', () => {
+    const nextPrompt = { active: true, turns: [], scrollerRef: { current: null } }
+    const view = render(<ComposerDockView {...dockProps({ nextPrompt: { ...nextPrompt, railDrawn: true }, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.railDrawn).toBe(true)
+    view.rerender(<ComposerDockView {...dockProps({ nextPrompt: { ...nextPrompt, railDrawn: false }, isAtBottom: false })} />)
+    expect(seen.nextPrompt!.railDrawn).toBe(false)
   })
 
   it('hands the transcript quote jump to the composer, so the staged card jumps like a sent one (#34335)', () => {
