@@ -548,6 +548,7 @@ from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E4
 from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_pod_host_lend_cache,
 )
+from conftest_resets_proxy import _reset_proxy_environment  # noqa: E402,F401
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )

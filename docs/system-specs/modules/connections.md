@@ -1229,8 +1229,12 @@ governed, audited agent path.
 pipx/venv install, use that environment's interpreter). `--min-exercised 1`
 reproduces the lane's gate; `--concurrency`/`--timeout` are in `--help`. Both
 `l0_probe` and `l1_smoke` send each request through the proxy
-`http_proxy.resolve_proxy` picks for its URL (HTTPS, then HTTP, honouring the
-host's bypass list), so a probe behind a corporate proxy reaches the provider.
+`http_proxy.resolve_proxy` picks for its URL (the environment's HTTPS, HTTP or
+ALL entry, else the OS settings when no proxy variable is set, honouring the
+host's bypass list; a lone `NO_PROXY` keeps the probe direct), so a probe
+behind a corporate proxy reaches the provider. A configured route whose scheme
+is not HTTP or HTTPS raises a credential-redacted `ProxyUnavailable`; neither
+probe silently connects around it.
 
 ## The registry roster
 
