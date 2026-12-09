@@ -664,7 +664,10 @@ DEPLOY_ARTIFACT_SCHEMA = ToolSchema(
     fields=[
         FieldSpec("site_id", str, required=True, max_len=64),
         FieldSpec("artifact_slug", str, max_len=80, pattern=_ARTIFACT_SLUG_RE),
-        FieldSpec("local_dir", str, max_len=4096),
+        # A path must reach the deploy handler byte-for-byte (item_no_sanitize):
+        # normalising it would rewrite a decomposed (NFD) non-ASCII folder name
+        # and stop it matching the real directory. _do_deploy applies the charset.
+        FieldSpec("local_dir", str, max_len=4096, item_no_sanitize=True),
         FieldSpec("profile", str, max_len=64),
         FieldSpec("ttl_hours", int, min_val=0, max_val=8760),
     ],
