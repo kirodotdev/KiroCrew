@@ -1761,6 +1761,13 @@ names but leaves out, and, on import, the ones of those a machine has not set up
 `portability.<name>` reaches every owner holding the name. The archive builders
 (`create_export_zip`, `stream_export_zip`, `plan_export`) live in `portability_stream.py`,
 which the facade re-exports and which reads these names as `portability.<name>`.
+The Knowledge library (`workspace/knowledge/knowledge.db`, a product database inside the
+workspace tree) travels as one self-contained file, and its `-wal`, `-shm` and `-journal`
+stay behind: the export copies the database and its log through the walk's own
+descriptors into a private directory, where SQLite backs the pair up into one file, and
+copies the pair again when the log restarted, or the database behind an empty log
+changed, in between; after three tries the export fails instead of carrying a library
+the import would refuse.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
