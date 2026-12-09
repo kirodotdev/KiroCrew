@@ -19,6 +19,7 @@ from kiro_crew.config.loader_builders import _build_dashboard_config
 from kiro_crew.config.sections_dashboard_hosts import _coerce_gitlab_hosts
 from kiro_crew.dashboard.handlers import source_providers as source
 from kiro_crew.dashboard.source_providers import hosts
+from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.monitoring.targets import (
     infer_pull_request_kind,
     normalize_pull_request_target,
@@ -139,6 +140,18 @@ async def test_changes_panel_reads_the_project_without_the_url_root(
         for arg in first.args
     )
     assert first.kwargs.get("host") == "gitlab.example.com"
+
+
+def test_sidebar_source_link_names_its_url_root(rooted_allowlist) -> None:
+    # The chip strip reads the project path from the url, so it must know the root.
+    slot = _ChatSlot("s1")
+    slot.append("assistant", f"see {_MR_URL}")
+    slot.append("assistant", "and https://gitlab.com/team/api/-/merge_requests/7")
+
+    links = {link["url"]: link for link in slot._pr_source_links()}
+
+    assert links[_MR_URL]["urlRoot"] == "gitlab"
+    assert "urlRoot" not in links["https://gitlab.com/team/api/-/merge_requests/7"]
 
 
 # --- monitor_watch -----------------------------------------------------------

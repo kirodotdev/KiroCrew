@@ -356,6 +356,7 @@ function emitChangeSources(found: Map<string, AttributedLink>): PullRequestLink[
       number: link.number,
       repo: link.repo,
       kind: link.kind,
+      ...(link.urlRoot ? { urlRoot: link.urlRoot } : {}),
     })
   }
   return out
@@ -717,6 +718,15 @@ function linksInMessage(
     if (found.size >= limit) break
   }
   return [...found.values()]
+}
+
+/** `link` with the URL root its GitLab instance is configured under, for a link
+ *  parsed without the allowlist (a reveal restored from storage). Every other link
+ *  is returned as is. */
+export function withGitlabUrlRoot<T extends PullRequestLink>(link: T, gitlabHosts: readonly string[]): T {
+  if (link.provider !== 'gitlab' || link.urlRoot) return link
+  const urlRoot = parseCandidate(link.url, gitlabHostLookup(gitlabHosts))?.urlRoot
+  return urlRoot ? { ...link, urlRoot } : link
 }
 
 /** Parse ONE url into a source link, or null when it is not a pull request /
