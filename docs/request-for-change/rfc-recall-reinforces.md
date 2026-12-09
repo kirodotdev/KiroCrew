@@ -75,7 +75,15 @@ memory_rate(id: str, verdict: "helped" | "wrong", replaced_by?: str)
 - One memory per call. Rating two memories is two calls in the same step,
   which costs no extra model call (section 6).
 - Answer: one line: `rated`, `changed to wrong`, or why nothing was written
-  (`no such memory`, `already rated today`, `private session`).
+  (`no such memory`, `already rated today`, or a refusal below).
+
+**A rating is a memory write.** `memory_rate` is refused, with the same
+refusal the other memory write tools give, in three cases: where
+`capabilities.memory_writes` is off (the governance gate `learn_add` and
+`pinned_memory` pass through, `_vet_memory_writes_governance`), where the
+config stops memory writes (`memory_writes_off_key`), and in an incognito or
+temporary session. Nothing is stored and ranking does not move. `learn_remove`
+stays as it is today; it is out of scope here.
 
 The tool does not check that this session was shown the id. The gateway does
 not keep a per-session record of the ids it rendered on every path (the
@@ -370,7 +378,7 @@ before it is on main. No stacked PRs.
 
 | Phase | Change | Exit criteria |
 |---|---|---|
-| P1 | `memory_rate` tool, the `memory_verdicts` table with the daily cap and the version reset, the hint (with the half split), the records API fields. No ranking change | Tests: a rating writes one row; a second the same day writes nothing, from another session too; `helped` then `wrong` the same day changes to `wrong`, drops `helped_n` by one and restores `last_helped_at` from `prev_helped_at`; a later-day `wrong` leaves `helped_n` and `last_helped_at` as they were; a `replaced_by` adds one to the named row's `helped_n`; an edit resets the row; a made-up id and a private session write nothing; two processes rating at once keep both; recall scores are unchanged with any table content. Measures 1 and 2 of section 9 collected for 7 days |
+| P1 | `memory_rate` tool, the `memory_verdicts` table with the daily cap and the version reset, the hint (with the half split), the records API fields. No ranking change | Tests: a rating writes one row; a second the same day writes nothing, from another session too; `helped` then `wrong` the same day changes to `wrong`, drops `helped_n` by one and restores `last_helped_at` from `prev_helped_at`; a later-day `wrong` leaves `helped_n` and `last_helped_at` as they were; a `replaced_by` adds one to the named row's `helped_n`; an edit resets the row; a made-up id writes nothing; one refusal test each for `capabilities.memory_writes` off, memory writes off in config, an incognito session and a temporary session, each giving the other write tools' refusal, writing nothing and leaving recall scores unchanged; two processes rating at once keep both; recall scores are unchanged with any table content. Measures 1 and 2 of section 9 collected for 7 days |
 | P2 | V2: the lift at both scoring sites, and the note | With an empty table every recall-ranking test passes unchanged. The lift stays under `MARGIN_site` for any table content. Measure 3 and the rank-concentration check pass |
 | P3 | V1: the edit reset, the stability read from `helped_n` and `last_helped_at`, the `wrong` drop and the note, as section 4 states them | With an empty table, every V1 recall-ranking test on rows never edited passes unchanged. New tests: an edited row with no verdict starts its fade at the edit and scores at most `MARGIN_site` above today; `n` and `t₀` come from `helped_n` and `last_helped_at` and survive a later `wrong`. The lift and drop stay under `MARGIN_site`. Measure 3 and the rank-concentration check pass on V1 |
 
