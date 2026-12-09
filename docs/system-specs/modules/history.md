@@ -3280,10 +3280,13 @@ writer:
   `_update_metadata_locked` first tries `history_rewrite.rewrite_head_streaming`,
   which reads only line 0, stages the new line 0 through `atomic_write` and copies
   the rows after it in 1 MiB chunks, so the transcript is never held in memory.
-  It writes the same bytes, and the stored message count carries over because no
-  row changed. A file it cannot reproduce exactly (no row after line 0, a line 0
-  that is not UTF-8 or holds another line boundary, rows with a `\r` or with bytes
-  that are not UTF-8) writes nothing there and takes the whole-file path. The full save's frozen-prefix and
+  It writes the same bytes, except that `\r\n` row ends (the ones `append_line`
+  writes on Windows) stay as they are where the whole-file path folds them to
+  `\n`, and the stored message count carries over because no row changed. A file
+  it cannot handle (no row after line 0, a line 0 that is not UTF-8 or holds
+  another line boundary, rows with a `\r` not followed by `\n` or with bytes that
+  are not UTF-8) writes nothing there and takes the whole-file path. A line 0
+  ending in `\r\n` is read as ending in `\n`. The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a
