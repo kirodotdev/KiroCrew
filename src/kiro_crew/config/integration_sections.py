@@ -1017,6 +1017,18 @@ class InstancesConfig:
             "is a separate opt-in on top of Enabled. Read per call; no restart.",
         ),
     )
+    pane_relay: bool = field(
+        default=False,
+        metadata=_meta(
+            "Remote Pane Relay",
+            "Open remote crew panes from a dashboard reached over an HTTPS tunnel "
+            "or Tailscale Serve. On such a dashboard the pane cannot load from the "
+            "crew's loopback forward port, so with this on the hub serves the pane "
+            "through its own origin instead, forwarding only the routes a pane needs "
+            "and never a credential-minting one. A dashboard opened on this machine "
+            "(localhost) is unchanged either way. Default off.",
+        ),
+    )
     warm_set_cap: int = field(
         default=_DEFAULT_WARM_SET_CAP,
         metadata=_meta(

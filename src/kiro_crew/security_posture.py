@@ -96,6 +96,15 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Gate-side log line: `_log_rule` redacts a lesson rule only for the store's
         # own INFO lines. The stored rule is unchanged and nothing else is emitted.
         "learn.py",
+        # Log-only: `redact_capability_in_path` is defined here (beside the relay
+        # prefix) and masks the pane-relay capability in a path before it reaches the
+        # SEL audit STORE (`_log_auth`'s `resources=`), which the log_redaction record
+        # factory does not cover. It emits nothing to agent-output egress.
+        "dashboard/token_auth_paths.py",
+        # Log-only: `_audit_denied` masks the pane-relay capability out of the SEL
+        # operation/resources fields of a pre-handler denial (the SEL audit STORE,
+        # not a logging handler). It redacts an audit record, not agent-output egress.
+        "dashboard/server_runtime/security_middleware.py",
         # The Claude child tool title on the parent session, redacted as the event is
         # built, like acp/session_handle_dispatch.py above. The event reaches the
         # browser through the runner's native cards, which are registered sinks.
