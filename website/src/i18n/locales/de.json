@@ -14675,6 +14675,7 @@
         "search_memory_nodes": "Erinnerungsknoten suchen",
         "search_nodes": "Knoten suchen…",
         "load_failed": "Erinnerungsgraph konnte nicht geladen werden",
+        "build_failed": "Der Graph konnte nicht erstellt werden.",
         "retry": "Erneut versuchen",
         "canvas_unavailable": "Dieser Browser kann den Graph nicht zeichnen. Die Suche und der Tab „Erinnerungen“ funktionieren weiter.",
         "fit_view": "Ganz anzeigen",
