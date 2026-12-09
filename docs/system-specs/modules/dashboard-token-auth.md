@@ -675,7 +675,12 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (the items: `conversations:read`), any other turn being `404 not_found`,
      `POST /v1/responses/{response_id}/cancel` (`crew_api_response_cancel`), which
      stops a turn its own grant started for a credential that holds
-     `responses:write`, any other turn being `404 not_found` and left running, and
+     `responses:write`, any other turn being `404 not_found` and left running,
+     `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}`
+     (`crew_api_public_approvals`), which read the tool approvals of the turns its
+     own grant started for a credential that holds `conversations:read`, without
+     the call's reason and title, any other approval being unlisted and
+     `404 not_found`, and
      the six conversation routes (`crew_api_conversations`,
      `crew_api_conversation_lists`), which create, update and delete a
      conversation of its own grant for a credential that holds `responses:write`

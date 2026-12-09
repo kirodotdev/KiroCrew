@@ -1650,7 +1650,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -1727,7 +1729,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit

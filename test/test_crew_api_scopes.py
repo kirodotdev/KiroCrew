@@ -214,6 +214,8 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("POST", "/v1/conversations/{conversation_id}"),
         ("DELETE", "/v1/conversations/{conversation_id}"),
         ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("GET", "/v1/crew/approvals"),
+        ("GET", "/v1/crew/approvals/{approval_id}"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
@@ -232,11 +234,7 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
-    assert crew_api_auth.app_owner_only_routes() == {
-        "/v1/crew/events",
-        "/v1/crew/approvals",
-        "/v1/crew/approvals/{approval_id}",
-    }
+    assert crew_api_auth.app_owner_only_routes() == {"/v1/crew/events"}
 
 
 @pytest.mark.asyncio
