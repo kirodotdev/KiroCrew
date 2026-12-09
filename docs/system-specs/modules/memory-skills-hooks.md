@@ -2953,7 +2953,14 @@ swapped in whole, in one step: the drawn marks hold until the view is read from
 it and each moves from where it was drawn to its new place over 900 ms
 (`MORPH_MS`, `morphStart`; at once under reduced motion). A failed background
 read (the unseen one, Refresh or Retry) keeps the drawn picture and says so above it
-until a read lands, through Retry too; the unseen read that failed shows no bar. The tiles of the drawn picture are read from it in
+until a read lands, through Retry too, or until the person closes it; the unseen read that failed shows no bar.
+A failure on the Graph tab has a close control (`ErrorNotice`'s `onDismiss`) only when something the person
+can use is under it: the failed view, title, link or box read (`memory-graph-read-error`, with Retry), the
+failed read over a drawn picture (Refresh stays in the header), the failed read over an empty store ("No
+memory data" and Refresh stay), and search by meaning not ready. A failure that is all an area shows is that
+area's state and has none: the failed first read (its Retry stays beside it) and the canvas that could not
+start. A closed notice stays gone for that failure; the next failure shows again whatever its text, and so
+does whatever a read leaves when it ends (`useClosable`). The tiles of the drawn picture are read from it in
 memory, so no tile read of its own fails. A swap keeps the titles and
 links read for views only when its revision is unchanged and nobody asked for
 it; it never moves the camera (a search read again updates what is lit), and a
