@@ -2967,7 +2967,10 @@ what it holds, keeps clear of an open detail panel on the right; on a canvas und
 `PANEL_PX` 360 + 24) it takes the full width and at most half the height, and the panel starts under it
 (`MemoryGraphDetail`'s `top`), so no notice covers the panel's title, close, Edit or Forget. It ends above the zoom controls (and the
 select line while it shows); taller than that, it scrolls inside itself. With no graph drawn (the first
-read, an empty store) a notice stays in the card's flow. The tiles of the drawn picture are read from it in
+read, an empty store) a notice stays in the card's flow. A failure's title says what to do by what is
+on screen: over a drawn picture a failed read says to press Retry to bring the graph up to date
+(`refresh_failed`), any other failed read over the drawn graph says to press Retry to load what is missing
+(`read_failed`), and with nothing drawn the title says the graph did not load (`load_failed`). The tiles of the drawn picture are read from it in
 memory, so no tile read of its own fails. A swap keeps the titles and
 links read for views only when its revision is unchanged and nobody asked for
 it; it never moves the camera (a search read again updates what is lit), and a

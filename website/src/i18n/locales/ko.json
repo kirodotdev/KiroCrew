@@ -14222,6 +14222,8 @@
         "load_failed": "메모리 그래프를 불러올 수 없습니다",
         "retry": "다시 시도",
         "canvas_unavailable": "이 브라우저에서는 그래프를 그릴 수 없습니다. 검색과 기억 탭은 계속 사용할 수 있습니다.",
+        "refresh_failed": "그래프를 최신으로 만들려면 ‘다시 시도’를 누르세요.",
+        "read_failed": "빠진 내용을 불러오려면 ‘다시 시도’를 누르세요.",
         "fit_view": "전체 보기",
         "select_area": "영역 선택",
         "select_drag_hint": "드래그해서 영역 선택",

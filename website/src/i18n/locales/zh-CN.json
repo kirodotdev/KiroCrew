@@ -14222,6 +14222,8 @@
         "load_failed": "无法加载记忆图谱",
         "retry": "重试",
         "canvas_unavailable": "此浏览器无法绘制图谱。搜索和“记忆”标签页仍可使用。",
+        "refresh_failed": "按“重试”更新图谱。",
+        "read_failed": "按“重试”加载缺少的内容。",
         "fit_view": "适应视图",
         "select_area": "选择区域",
         "select_drag_hint": "拖动以框选区域",

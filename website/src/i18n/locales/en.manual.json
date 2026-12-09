@@ -7998,6 +7998,8 @@
       "memoryGraphTab": {
         "updated_ago": "Updated {{ago}}",
         "canvas_unavailable": "This browser can't draw the graph. Search and the Memories tab still work.",
+        "refresh_failed": "Press Retry to bring the graph up to date.",
+        "read_failed": "Press Retry to load what is missing.",
         "fit_view": "Fit to view",
         "select_area": "Select an area",
         "select_drag_hint": "Drag to select an area",
