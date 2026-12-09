@@ -436,4 +436,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
+    # like the channel list; the write takes the channel settings gate (owner or
+    # teammate, never another dashboard session).
+    ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
+    ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
 }

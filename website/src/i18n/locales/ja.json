@@ -235,6 +235,8 @@
     "discord_community": "Discord コミュニティ",
     "disk_unavailable": "ディスク: 利用不可",
     "dismiss": "閉じる",
+    "do_not_disturb_unknown": "おやすみモード：読み取り失敗",
+    "do_not_disturb_until": "{{time}} までおやすみモード",
     "dsk": "DSK",
     "expand_sidebar": "サイドバーを展開",
     "gateway_connected": "ゲートウェイに接続済み",
@@ -353,7 +355,9 @@
     "relay_remote_control_off": "この Crew へのリモートアクセスはオフです",
     "relay_remote_control_off_detail": "Crew のオーナーがリモートアクセスをオフにしました。オンに戻せるのはオーナーだけで、Crew のコンピューターから操作します。",
     "relay_remote_control_off_waits": "オンに戻ると、このページは自動的に再接続します。",
-    "terminal_owner_only": "ターミナルを使えるのは Crew のオーナーだけです。"
+    "terminal_owner_only": "ターミナルを使えるのは Crew のオーナーだけです。",
+    "do_not_disturb_manual": "おやすみモードはオフにするまでオンです",
+    "do_not_disturb_until_off_short": "オフにするまで"
   },
   "appSdk": {
     "chatSession": {
@@ -17134,6 +17138,13 @@
         "deliver_to": "送信先",
         "deliver_to_group": "{{name}} の通知の送信先",
         "desktop_alerts": "デスクトップ通知",
+        "dnd_load_failed": "おやすみモードを読み込めなかったため、現在の状態は不明です。",
+        "dnd_on_until": "{{time}} までオン",
+        "dnd_save_failed": "おやすみモードを変更できませんでした。もう一度お試しください。",
+        "dnd_state_unknown": "不明",
+        "do_not_disturb": "おやすみモード",
+        "do_not_disturb_description": "すべてのデバイスで、このインストールの全員に対して、バッジ、バナー、サウンド、プッシュ、チャットアプリへのメッセージを保留します。保留された通知はベルの「ミュート済みを表示」の中で待機します。",
+        "do_not_disturb_exceptions": "重要な通知、承認リクエスト、そして何かを尋ねてくるチャットや失敗したチャットは引き続き届きます。",
         "no_channels": "通知ソースはまだありません。",
         "notify_when_a_background_chat_finishes": "バックグラウンドのチャットが完了したら通知する",
         "notify_when_a_background_chat_finishes_description": "完了したチャットの名前を含むシステム通知を表示します。ただし、このウィンドウが最小化されているか他のアプリの背後にあるときのみです。",
@@ -17296,7 +17307,9 @@
         "channel_tip_terminal": "ターミナルタブのシェルがエラーで終了したとき、または強制終了されたときに通知します。タブは閉じるため、終了コードはここに残ります。",
         "channel_memory": "繰り返しの失敗",
         "channel_tip_memory": "エージェントのツールの失敗が繰り返されたとき、週に1回。メモリーで週1回のお知らせをオンにした場合のみ。",
-        "channel_tip_relay": "リレー経由で開ける共有 Crew が初めてリストに表示されたとき、クルーごとに1回。"
+        "channel_tip_relay": "リレー経由で開ける共有 Crew が初めてリストに表示されたとき、クルーごとに1回。",
+        "dnd_until_off": "オフにするまで",
+        "dnd_on_manual": "オフにするまでオン"
       },
       "privacyPanel": {
         "recordMetricsDescription": "このマシンだけでパフォーマンスメトリクスを記録します。",

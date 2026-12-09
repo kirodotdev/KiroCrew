@@ -2522,6 +2522,15 @@
       "guidable": true
     },
     {
+      "id": "notifications.do-not-disturb",
+      "label": "Do not disturb",
+      "tab": "notifications",
+      "route": "/settings/notifications/alerts?highlight=notifications.do-not-disturb",
+      "description": "Critical notifications, approvals, and a chat that asks you something or fails still come through.",
+      "hint": "Holds badges, banners, sounds, push and chat app messages on every device, for everyone on this install. Held notifications wait in the bell, under Show muted.",
+      "guidable": true
+    },
+    {
       "id": "notifications.sound-category-heartbeat",
       "label": "Heartbeat",
       "tab": "notifications",
