@@ -21,16 +21,14 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.apps.app_call_plumbing import error_response, read_body
 from kiro_crew.apps.kiro_calls import (
-    MAX_REQUEST_BYTES,
     KiroCallError,
     audit_kiro_call,
     call_kiro_operation,
     parse_json_body,
 )
 from kiro_crew.apps.kiro_operations import MAX_KIRO_OPERATIONS
-
-_KIRO_READ_CHUNK = 64 * 1024
 
 
 def kiro_caller(request: web.Request, name: str) -> str | None:
@@ -74,24 +72,6 @@ def kiro_consent_refusal(
     )
 
 
-def _kiro_error(exc: KiroCallError) -> web.Response:
-    return web.json_response(
-        {"error": exc.message, "code": exc.code, "upstream": exc.upstream},
-        status=exc.status,
-        headers={"Retry-After": "1"} if exc.status == 429 else None,
-    )
-
-
-async def _read_kiro_body(request: web.Request) -> bytes:
-    """The whole body, read until it ends; past :data:`MAX_REQUEST_BYTES` it is refused."""
-    raw = bytearray()
-    while chunk := await request.content.read(_KIRO_READ_CHUNK):
-        raw += chunk
-        if len(raw) > MAX_REQUEST_BYTES:
-            raise KiroCallError(413, "body_too_large", "The input is too large.")
-    return bytes(raw)
-
-
 async def handle_kiro_call(request: web.Request) -> web.Response:
     """Forward one approved operation for the app the path names."""
     name = request.match_info["name"]
@@ -99,20 +79,18 @@ async def handle_kiro_call(request: web.Request) -> web.Response:
     caller = kiro_caller(request, name)
     if caller is None:
         audit_kiro_call(name, operation, "refused", "denied", "forbidden")
-        return _kiro_error(
+        return error_response(
             KiroCallError(
                 403,
                 "forbidden",
                 "Only this app's own token or the owner may call its Kiro operations.",
             )
         )
-    if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
-        return _kiro_error(KiroCallError(413, "body_too_large", "The input is too large."))
     try:
-        payload = parse_json_body(await _read_kiro_body(request))
+        payload = parse_json_body(await read_body(request, KiroCallError))
         output = await call_kiro_operation(name, operation, payload, caller=caller)
     except KiroCallError as exc:
-        return _kiro_error(exc)
+        return error_response(exc)
     return web.json_response(output)
 
 

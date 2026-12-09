@@ -42,6 +42,15 @@ import logging
 import time
 from typing import Any
 
+from kiro_crew.apps.app_call_plumbing import (
+    MAX_IN_FLIGHT,
+    MAX_INPUT_DEPTH,
+    MAX_REQUEST_BYTES,
+    check_json_object,
+    enter,
+    leave,
+    parse_json_value,
+)
 from kiro_crew.apps.connection_call_grants import (
     app_connection_calls,
     connection_app_enabled,
@@ -54,15 +63,10 @@ from kiro_crew.apps.connection_mcp import SIGN_IN_HINT, ConnectionCallError, cal
 
 logger = logging.getLogger(__name__)
 
-#: Largest JSON request read from a caller.
-MAX_REQUEST_BYTES = 1024 * 1024
-#: Deepest nesting of the arguments.
-MAX_INPUT_DEPTH = 32
 #: Seconds one call may take, end to end.
 TIMEOUT_S = 60.0
-#: Calls of one app that may run at once.
-MAX_IN_FLIGHT = 8
 
+#: Running calls per app, gated by ``app_call_plumbing.enter`` at ``MAX_IN_FLIGHT``.
 _in_flight: dict[str, int] = {}
 
 
@@ -71,54 +75,18 @@ _in_flight: dict[str, int] = {}
 # ---------------------------------------------------------------------------
 
 
-def _depth_ok(value: Any, depth: int = 0) -> bool:
-    if depth > MAX_INPUT_DEPTH:
-        return False
-    if isinstance(value, dict):
-        return all(_depth_ok(v, depth + 1) for v in value.values())
-    if isinstance(value, list):
-        return all(_depth_ok(v, depth + 1) for v in value)
-    return True
-
-
-def check_arguments(arguments: Any) -> dict[str, Any]:
-    """*arguments* when they are a JSON object within the bounds; else ConnectionCallError."""
-    if not isinstance(arguments, dict):
-        raise ConnectionCallError(400, "invalid_json", "The arguments must be a JSON object.")
-    if not _depth_ok(arguments):
-        raise ConnectionCallError(413, "body_too_large", "The arguments are nested too deep.")
-    try:
-        size = len(json.dumps(arguments, allow_nan=False).encode("utf-8"))
-    except (TypeError, ValueError):
-        raise ConnectionCallError(
-            400, "invalid_json", "The arguments must be plain JSON."
-        ) from None
-    if size > MAX_REQUEST_BYTES:
-        raise ConnectionCallError(413, "body_too_large", "The arguments are too large.")
-    return arguments
-
-
 def parse_call_body(raw: bytes) -> tuple[str, dict[str, Any]]:
     """``(tool, arguments)`` from a request body ``{"tool", "arguments"}``. Raises ConnectionCallError.
 
     ``arguments`` may be left out for a tool that takes none.
     """
-    if len(raw) > MAX_REQUEST_BYTES:
-        raise ConnectionCallError(413, "body_too_large", "The request is too large.")
-    try:
-        body = json.loads(raw) if raw else None
-    except RecursionError:
-        raise ConnectionCallError(
-            413, "body_too_large", "The request is nested too deep."
-        ) from None
-    except ValueError:
-        body = None
+    body = parse_json_value(raw, ConnectionCallError)
     tool = body.get("tool") if isinstance(body, dict) else None
     if not isinstance(body, dict) or not isinstance(tool, str) or not tool:
         raise ConnectionCallError(
             400, "invalid_json", 'The request must be a JSON object with "tool" and "arguments".'
         )
-    return tool, check_arguments(body.get("arguments", {}))
+    return tool, check_json_object(body.get("arguments", {}), ConnectionCallError)
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +236,7 @@ async def _checked(app: str, slug: str, tool: str, arguments: Any) -> dict[str, 
     approved = await asyncio.to_thread(app_connection_calls, app)
     if not (is_connection_slug(slug) and is_tool_name(tool)) or entry(slug, tool) not in approved:
         raise await _refuse_unapproved(app, slug, tool)
-    arguments = check_arguments(arguments)
+    arguments = check_json_object(arguments, ConnectionCallError)
     if not await asyncio.to_thread(custody_on, slug):
         raise ConnectionCallError(
             409,
@@ -303,12 +271,11 @@ async def call_connection_tool(
     except ConnectionCallError as exc:
         audit_connection_call(app, slug, tool, caller, "denied", exc.code)
         raise
-    if _in_flight.get(app, 0) >= MAX_IN_FLIGHT:
+    if not enter(_in_flight, app):
         audit_connection_call(app, slug, tool, caller, "denied", "too_many_calls")
         raise ConnectionCallError(
             429, "too_many_calls", "Too many Connection calls are running for this app."
         )
-    _in_flight[app] = _in_flight.get(app, 0) + 1
     started = time.monotonic()
     stats: dict[str, Any] = {}
     try:
@@ -339,11 +306,7 @@ async def call_connection_tool(
         audit_connection_call(app, slug, tool, caller, "error", exc.code)
         raise
     finally:
-        left = _in_flight.get(app, 1) - 1
-        if left > 0:
-            _in_flight[app] = left
-        else:
-            _in_flight.pop(app, None)
+        leave(_in_flight, app)
         logger.info(
             "connection call: app=%s connection=%s tool=%s status=%s ms=%d in=%d out=%d",
             app,
@@ -367,7 +330,6 @@ __all__ = [
     "access_token",
     "audit_connection_call",
     "call_connection_tool",
-    "check_arguments",
     "custody_on",
     "governance_denial",
     "holds_grant",

@@ -14814,7 +14814,7 @@ Writers: `apps/kiro_operations.py`, `apps/kiro_calls.py`, `apps/routes_kiro.py`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/appDetailPageStagedGrants.ts`.
-The grant readers are the shared ones of `apps/owner_approved_grants.py` (§60).
+The grant readers are the shared ones of `apps/owner_approved_grants.py`, and the error class, input bounds, body reader, error response and in-flight gate are the shared ones of `apps/app_call_plumbing.py` (§60).
 Tests: `test/test_app_kiro_calls.py`.
 
 ## 48. An app's own appearance-pack library (seam level 21)
@@ -16924,7 +16924,15 @@ arguments or the result. A slug or tool that is not a valid one is recorded as `
 A result is vendor data: Crew never puts it into a transcript, and an app that hands it to
 an agent marks it untrusted.
 
-Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
+**Shared with Kiro calls.** `apps/app_call_plumbing.py` owns what both families' requests
+meet: `AppCallError` (`KiroCallError` and `ConnectionCallError` subclass it), the input bounds
+(1 MiB, 32 levels) with `read_body`, `parse_json_object` and `check_json_object`, the error
+response (`error_response`, `Retry-After: 1` on a 429) and the per-app in-flight gate
+(`enter`, `leave`, at 8) over each family's own count. The callers are the same
+`routes_kiro.kiro_caller`, and the grant readers the same `apps/owner_approved_grants.py`.
+
+Writers: `apps/app_call_plumbing.py`, `apps/kiro_calls.py`, `apps/routes_kiro.py`,
+`apps/connection_call_grants.py`, `apps/connection_calls.py`,
 `apps/connection_mcp.py`, `apps/routes_connections.py`, `apps/owner_approved_grants.py`,
 `apps/kiro_operations.py`, `apps/context.py`, `apps/manifest_sections.py`
 (`Permissions.connectionCalls`, `list_errors`), `apps/permission_list_errors.py`,

@@ -660,13 +660,15 @@ class _ChunkedContent:
 
 @pytest.mark.asyncio
 async def test_the_route_reads_a_body_that_arrives_in_pieces() -> None:
-    from kiro_crew.apps.routes_kiro import _read_kiro_body
+    from kiro_crew.apps.app_call_plumbing import read_body
 
     request = SimpleNamespace(content=_ChunkedContent([b'{"id":', b' "w-1"}']))
-    assert kiro_calls.parse_json_body(await _read_kiro_body(request)) == {"id": "w-1"}
+    assert kiro_calls.parse_json_body(await read_body(request, kiro_calls.KiroCallError)) == {
+        "id": "w-1"
+    }
     big = _ChunkedContent([b"x" * kiro_calls.MAX_REQUEST_BYTES, b"y"])
     with pytest.raises(kiro_calls.KiroCallError) as err:
-        await _read_kiro_body(SimpleNamespace(content=big))
+        await read_body(SimpleNamespace(content=big), kiro_calls.KiroCallError)
     assert err.value.code == "body_too_large"
 
 

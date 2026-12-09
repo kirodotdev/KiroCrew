@@ -44,6 +44,7 @@ from typing import Any
 
 import aiohttp
 
+from kiro_crew.apps.app_call_plumbing import AppCallError
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -70,25 +71,8 @@ TokenFor = Callable[[bool], Awaitable[str]]
 Validate = Callable[[dict[str, Any], Any], None]
 
 
-class ConnectionCallError(Exception):
-    """A call that did not succeed. ``code`` and ``status`` are the route's error body.
-
-    ``upstream`` carries the vendor's own status, error type and message when the
-    vendor answered an error. Nothing here holds a credential.
-    """
-
-    def __init__(
-        self, status: int, code: str, message: str, *, upstream: dict[str, Any] | None = None
-    ) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
-        self.upstream = upstream
-
-    def body(self) -> dict[str, Any]:
-        """``{"error": <message>, "code": <code>, "upstream": <vendor error or None>}``."""
-        return {"error": self.message, "code": self.code, "upstream": self.upstream}
+class ConnectionCallError(AppCallError):
+    """A Connection call that did not succeed (``app_call_plumbing.AppCallError``)."""
 
 
 class _Refused(Exception):

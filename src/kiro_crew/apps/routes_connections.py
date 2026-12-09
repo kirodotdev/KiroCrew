@@ -24,7 +24,8 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from kiro_crew.apps import connection_call_grants, connection_calls
+from kiro_crew.apps import connection_call_grants
+from kiro_crew.apps.app_call_plumbing import error_response, read_body
 from kiro_crew.apps.connection_calls import (
     ConnectionCallError,
     audit_connection_call,
@@ -32,8 +33,6 @@ from kiro_crew.apps.connection_calls import (
     parse_call_body,
 )
 from kiro_crew.apps.routes_kiro import _is_host_owner, kiro_caller
-
-_CONNECTION_READ_CHUNK = 64 * 1024
 
 
 def connection_consent_refusal(
@@ -62,24 +61,6 @@ def connection_consent_refusal(
     )
 
 
-def _connection_error(exc: ConnectionCallError) -> web.Response:
-    return web.json_response(
-        {"error": exc.message, "code": exc.code, "upstream": exc.upstream},
-        status=exc.status,
-        headers={"Retry-After": "1"} if exc.status == 429 else None,
-    )
-
-
-async def _read_connection_body(request: web.Request) -> bytes:
-    """The whole body, read until it ends; past ``MAX_REQUEST_BYTES`` it is refused."""
-    raw = bytearray()
-    while chunk := await request.content.read(_CONNECTION_READ_CHUNK):
-        raw += chunk
-        if len(raw) > connection_calls.MAX_REQUEST_BYTES:
-            raise ConnectionCallError(413, "body_too_large", "The request is too large.")
-    return bytes(raw)
-
-
 async def handle_connection_call(request: web.Request) -> web.Response:
     """Call one approved Connection tool for the app the path names."""
     name = request.match_info["name"]
@@ -87,23 +68,18 @@ async def handle_connection_call(request: web.Request) -> web.Response:
     caller = kiro_caller(request, name)
     if caller is None:
         audit_connection_call(name, slug, "", "refused", "denied", "forbidden")
-        return _connection_error(
+        return error_response(
             ConnectionCallError(
                 403,
                 "forbidden",
                 "Only this app's own token or the owner may call its Connection tools.",
             )
         )
-    limit = connection_calls.MAX_REQUEST_BYTES
-    if request.content_length is not None and request.content_length > limit:
-        return _connection_error(
-            ConnectionCallError(413, "body_too_large", "The request is too large.")
-        )
     try:
-        tool, arguments = parse_call_body(await _read_connection_body(request))
+        tool, arguments = parse_call_body(await read_body(request, ConnectionCallError))
         result = await call_connection_tool(name, slug, tool, arguments, caller=caller)
     except ConnectionCallError as exc:
-        return _connection_error(exc)
+        return error_response(exc)
     return web.json_response(result)
 
 

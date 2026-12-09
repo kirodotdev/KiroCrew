@@ -1129,3 +1129,20 @@ async def test_a_schema_refusal_quotes_nothing_the_vendor_wrote(vendor: FakeMcp)
             await _call(arguments={})
         assert err.value.code == "connection_invalid_arguments"
         assert TOKEN not in json.dumps(err.value.body())
+
+
+def test_both_call_families_share_one_set_of_bounds_and_one_error_contract() -> None:
+    from kiro_crew.apps import app_call_plumbing as plumbing
+    from kiro_crew.apps import kiro_calls
+
+    assert issubclass(connection_calls.ConnectionCallError, plumbing.AppCallError)
+    assert issubclass(kiro_calls.KiroCallError, plumbing.AppCallError)
+    for name in ("MAX_REQUEST_BYTES", "MAX_INPUT_DEPTH", "MAX_IN_FLIGHT"):
+        assert getattr(connection_calls, name) is getattr(plumbing, name)
+        assert getattr(kiro_calls, name) is getattr(plumbing, name)
+    counts: dict[str, int] = {}
+    assert all(plumbing.enter(counts, APP) for _ in range(plumbing.MAX_IN_FLIGHT))
+    assert not plumbing.enter(counts, APP)
+    for _ in range(plumbing.MAX_IN_FLIGHT):
+        plumbing.leave(counts, APP)
+    assert counts == {}
