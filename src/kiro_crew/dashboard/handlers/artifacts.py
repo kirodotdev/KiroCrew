@@ -236,6 +236,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _is_agent_call,
         _json_response,
         _non_owner_refusal,
+        _notify_artifact_folders_changed,
         _notify_artifact_update,
         _publish_governance_denied,
         _read_json_body,

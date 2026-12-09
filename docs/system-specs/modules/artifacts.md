@@ -3068,7 +3068,12 @@ session as untouched: storage can then be older than what the composer holds.
 source_path dedup-bump paths), content-carrying PATCH (Save / Snapshot /
 MCP update / revert — metadata-only PATCHes do NOT emit), delete
 (`deleted: true`), relocate, and pull-latest (when the pull actually landed a
-new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
+new snapshot). A folder delete with `delete_contents=true` sends the deleted
+frame for each artifact it destroyed (`deleted_artifact_slugs`; none for one it
+kept), and every folder delete pushes a `refresh` frame of kind
+`artifact_folders`, which re-reads only `['artifacts']` and
+`['artifact-folders']` (`NARROW_KINDS` in `serverState.ts`), so the folder leaves
+every open library too. The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
 `/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
 A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
 wrote reaches a published copy only through a snapshot the owner's own surfaces take.
