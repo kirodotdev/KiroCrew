@@ -1269,12 +1269,12 @@ class _LockedRuntime(FakeRuntime):
             self.wire.append(method)
 
 
-async def _locked_router(mode: str, rt: _LockedRuntime | None = None):
+async def _locked_router(mode: str):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
     router.note_chat_session("chat-1", None, mode=lambda: (mode, mode), identity=lambda: ("", ""))
-    rt = rt or _LockedRuntime()
+    rt = _LockedRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
     return router, rt, sink, audits
@@ -1533,13 +1533,22 @@ class _AnswerThenAsk(_LockedRuntime):
         return await (await self.send_request_for_answer(method, params))
 
 
+async def _driven_by(rt: _AnswerThenAsk):
+    """A Normal chat's router whose step ``s0`` runs on *rt*."""
+    router, _rt, _sink, _audits = await _locked_router("normal")
+    sink = router.sink_for(rt)
+    sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
+    return router, sink
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("redrive", sorted(_REDRIVES))
 async def test_the_request_read_right_after_a_redrives_answer_is_held_for_the_person(
     redrive, monkeypatch
 ):
     method, call = _REDRIVES[redrive]
-    router, rt, sink, _audits = await _locked_router("normal", _AnswerThenAsk(method))
+    rt = _AnswerThenAsk(method)
+    router, sink = await _driven_by(rt)
     monkeypatch.setattr(router.mirror, "status", lambda _w: wire.STATUS_FAILED)
     monkeypatch.setattr(router.mirror, "step_awaits_reply", lambda _w, _s: True)
     sink.on_step_request(20, "s0", PERM, _shell())  # open at the Stop
@@ -1559,7 +1568,7 @@ async def test_only_a_redrives_successful_answer_ends_only_the_stop_it_was_sent_
     from kiro_crew.kas_workflows.router import KasWorkflowError
 
     rt = _AnswerThenAsk(wire.METHOD_RESUME, refused=case == "refused")
-    router, _rt, sink, _audits = await _locked_router("normal", rt)
+    router, sink = await _driven_by(rt)
     await stop_step(router, "s0")
     if case == "newer-stop":
         rt.ahead.append(lambda: router._mark_stopped("s0"))  # pressed again while it waits
