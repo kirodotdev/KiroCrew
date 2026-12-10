@@ -208,6 +208,11 @@ from kiro_crew.metrics.recorder import MetricsRecorder
             {"step": "start", "action": "skip"},
             {"Feature": "onboarding", "Activity": "skip", "Entity": "start"},
         ),
+        (
+            "kirocrew.auth.signed_in",
+            {"amplitude_device_id": "dev-1"},
+            {"Feature": "auth", "Activity": "signed_in", "amplitude_device_id": "dev-1"},
+        ),
     ],
 )
 def test_each_metric_gets_its_shape(name, attrs, expected):

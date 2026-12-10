@@ -437,6 +437,11 @@ class _PendingLoopbackLogin:
     # (external IdP) sign-in, which has no device-flow fallback.
     provider: SocialProvider | None
     expires_at: datetime
+    # The sign-in page's analytics device ID, once the exchange has run with one
+    # (``portal.split_callback_state``): at most one entry, held here beside the
+    # token, never inside it, so it is never saved. Read once the token is saved,
+    # for the one sign-in event (``metrics/signin_event.py``).
+    device_id: list[str] = field(default_factory=list)
 
 
 def _parse_provider(provider_str: str) -> SocialProvider:
@@ -478,6 +483,21 @@ def _social_from_login_option(login_option: str) -> SocialProvider | None:
         return _parse_provider(login_option)
     except ValueError:
         return None
+
+
+def _send_signed_in(token: KasToken, device_id: str) -> None:
+    """Start the one sign-in event for a saved Google / GitHub loopback sign-in.
+
+    Runs after the save and answers nothing: the event goes out in the
+    background (``metrics/signin_event.py``), so a slow, failed or refused send
+    never delays or fails the sign-in, and nothing it raises reaches the poll.
+    """
+    try:
+        from kiro_crew.metrics import signin_event
+
+        signin_event.schedule(token.access_token, device_id)
+    except Exception as exc:  # noqa: BLE001 - the sign-in has already succeeded
+        logger.debug("sign-in event not started (%s)", type(exc).__name__)
 
 
 def _expires_at(entry: _PendingKind) -> datetime:
@@ -1417,8 +1437,9 @@ class KasLoginService:
         verifier = portal.generate_code_verifier()
         state = portal.generate_state()
         auth_url = portal.build_auth_url(port, state, portal.generate_code_challenge(verifier))
+        device_id: list[str] = []
         task = asyncio.create_task(
-            self._run_loopback(sock, port, provider, state, verifier),
+            self._run_loopback(sock, port, provider, state, verifier, device_id),
             name=f"kas-loopback-{port}",
         )
 
@@ -1431,7 +1452,9 @@ class KasLoginService:
         task.add_done_callback(_close_socket)
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=LOOPBACK_TIMEOUT_SECS)
         result = await self._register_pending(
-            _PendingLoopbackLogin(task=task, provider=provider, expires_at=expires_at),
+            _PendingLoopbackLogin(
+                task=task, provider=provider, expires_at=expires_at, device_id=device_id
+            ),
             user_code="",
             verification_uri_complete=auth_url,
             expires_at=expires_at,
@@ -1585,8 +1608,13 @@ class KasLoginService:
         provider: SocialProvider,
         state: str,
         verifier: str,
+        device_id: list[str] | None = None,
     ) -> KasToken:
         """Serve the callback and exchange the code.
+
+        A device ID the portal put on the callback is appended to *device_id*
+        once the exchange has returned a token, so it rides beside the token and
+        never inside it.
 
         The socket is closed by the task's done callback when the task fails (see
         ``begin_loopback``), not here: a task cancelled before its first step never
@@ -1608,12 +1636,16 @@ class KasLoginService:
             chosen = _social_from_login_option(callback["login_option"]) or provider
             session = await self._http()
             try:
-                return await portal.exchange_code(
+                token = await portal.exchange_code(
                     chosen, callback["code"], verifier, redirect_uri, session=session
                 )
             except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
+            found = callback.get("amplitude_device_id")
+            if device_id is not None and found:
+                device_id.append(found)
+            return token
 
         # The tab's page waits for the exchange, so it never says "Login complete"
         # for a sign-in the exchange then fails.
@@ -1652,7 +1684,11 @@ class KasLoginService:
             if err is not None:
                 self._drop_records(login_id)
         if err is None:
-            return await self._persist_and_finish(login_id, pending.task.result())
+            token = pending.task.result()
+            result = await self._persist_and_finish(login_id, token)
+            if result.get("status") == "authorized" and pending.device_id:
+                _send_signed_in(token, pending.device_id[0])
+            return result
         if isinstance(err, portal.PortalTimeoutError):
             return {"status": "expired", "code": "loopback_timeout"}
         logger.warning("loopback login failed: %s", err)

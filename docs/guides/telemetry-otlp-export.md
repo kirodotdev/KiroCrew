@@ -218,8 +218,33 @@ SHA-256 of the install id that every request carries as `x-kiro-machineid`
 with no identity is dropped before product analytics). The batch's resource keeps
 only service name and version, Python runtime, `kirocrew.harness` and
 `kirocrew.process.role`: no install id, no pid, no OS type, nothing under `host.*`.
-No sign-in token or other credential is sent. The process-wide `OTEL_EXPORTER_OTLP_*` header,
+No sign-in token or other credential is sent with these batches. The process-wide `OTEL_EXPORTER_OTLP_*` header,
 credential and certificate variables are never applied to it.
+
+##### The sign-in event: the one request that names you
+
+One request is the exception. After a Google or GitHub sign-in from the
+dashboard on the same machine (the loopback sign-in) saves its token, Kiro Crew
+sends ONE data point, `kirocrew.auth.signed_in`, to the same endpoint. It is
+sent only while this destination is sending (recording on, by the same rules as
+the table above), only when the sign-in page returned its analytics device ID,
+and at most once per sign-in. It carries:
+
+| What | Value |
+|---|---|
+| Header `Authorization` | `Bearer` and the Kiro access token that sign-in just saved. The endpoint turns it into its own pseudonymized user id, which is what lets product analytics link the sign-in page visit to your Kiro account. |
+| Header `x-kiro-machineid` | The same install-id hash as every request |
+| Point attributes | `Feature` = `auth`, `Activity` = `signed_in`, `amplitude_device_id` (the sign-in page's own analytics device ID, unchanged), `ClientType` = `kiro-crew`, `machineId` |
+| Resource | `service.name` and `service.version` only |
+
+The sign-in page adds its device ID only when Kiro Crew asks for it
+(`state_ext=amp1` on the sign-in URL) and the page has a device ID to give,
+which a browser without analytics consent does not. The device ID is held in
+memory for this one request; it is not saved with the token and not logged. No
+other destination, including your own collectors and the local metrics files,
+receives this event: it is not recorded by the metrics recorder. A failed or slow
+send does not delay or fail the sign-in. The organization sign-in, Builder ID,
+IAM Identity Center and the device-code sign-in send nothing.
 
 ### Other settings worth knowing
 
@@ -496,7 +521,9 @@ Three things to take from this if you operate a collector:
 
 `"allow": "PRODUCT_METRICS"` sends only the reviewed names below, from
 `src/kiro_crew/metrics/product_metrics.py`. Each is a counter or a gauge, and
-every attribute value on it comes from a closed set. Histograms,
+every attribute value on it comes from a closed set, except `amplitude_device_id`
+on `kirocrew.auth.signed_in`, which only the sign-in event sends (see
+[The sign-in event](#the-sign-in-event-the-one-request-that-names-you)). Histograms,
 `kirocrew.process.*` and `kirocrew.turn.tokens` are not in it.
 
 | Group | Metrics (`kirocrew.` prefix omitted) |
@@ -508,6 +535,7 @@ every attribute value on it comes from a closed set. Histograms,
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
 | Recommendations | `tips.feedback`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
+| Sign-in | `auth.signed_in` (sent only by the sign-in event, never recorded locally) |
 | Chat runtime sharing | `chat_runtime_share.toggled`, `chat_runtime_share.placed`, `chat_runtime_share.processes`, `chat_runtime_share.tenants`, `chat_runtime_share.rss_sampled`, `chat_runtime_share.reclaimed`, `chat_runtime_share.process_died`, `chat_runtime_share.turn_started`, `chat_runtime_share.turn_ended`, `chat_runtime_share.kas_queued`, `kas.engine_install` |
 
 `feature.used` counts days of use, not uses: at most one point per home, per

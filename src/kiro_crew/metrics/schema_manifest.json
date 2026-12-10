@@ -361,6 +361,27 @@
       }
     },
     {
+      "name": "kirocrew.auth.signed_in",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "signed_in"
+          ]
+        },
+        "Feature": {
+          "values": [
+            "auth"
+          ]
+        },
+        "amplitude_device_id": {}
+      }
+    },
+    {
       "name": "kirocrew.autonudge.loops.started",
       "kind": "counter",
       "unit": "1",

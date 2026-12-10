@@ -46,9 +46,18 @@ What it sends, narrowed by the core (``metrics/destination_filter.py``):
 Identity, added per request by the session: ``x-kiro-machineid``, a SHA-256 of
 the existing install id under a fixed prefix, which the endpoint accepts for
 anonymous ingestion. Never creates the id; without it no request is made. No
-sign-in token or other credential is sent. The hash is never logged or written
-to config; it is the only identity on the descriptor (the ``machineId`` point
-attribute), and the raw install id never leaves the machine.
+sign-in token or other credential is sent on this destination's batches. The
+hash is never logged or written to config; it is the only identity on the
+descriptor (the ``machineId`` point attribute), and the raw install id never
+leaves the machine.
+
+The one exception to "no sign-in token" is not a batch of this destination:
+``metrics/signin_event.py`` sends ONE data point, ``kirocrew.auth.signed_in``,
+after a Google or GitHub loopback sign-in saves its token, and only while this
+destination is kept. That request carries the new Kiro access token as a bearer,
+so the endpoint can name the user, and the sign-in page's analytics device ID as
+the ``amplitude_device_id`` attribute. It goes through this module's session
+(:func:`build_session`), so the same endpoint pin, redirect and TLS rules apply.
 """
 
 from __future__ import annotations

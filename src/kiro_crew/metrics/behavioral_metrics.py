@@ -11,7 +11,7 @@ Every point on that scope carries two closed attributes the collectors in this
 family key on:
 
 * ``Feature`` -- the Crew area, a constant per metric (``tips``, ``feature_video``,
-  ``milestone``, ``app``, ``onboarding``).
+  ``milestone``, ``app``, ``onboarding``, ``auth``).
 * ``Activity`` -- what happened: the value of one closed attribute the emit site
   already sets (a tip's ``action``), or, when the metric has none, the last
   segment of its name (``reached`` for ``kirocrew.milestone.reached``).
@@ -62,6 +62,8 @@ _SHAPES: "Dict[str, Tuple[str, Optional[str], Optional[str]]]" = {
     "kirocrew.app.opened": ("app", None, "app"),
     "kirocrew.app.foreground_time": ("app", None, "app"),
     "kirocrew.onboarding.step": ("onboarding", "action", "step"),
+    # Sent only by metrics/signin_event.py, never through the recorder.
+    "kirocrew.auth.signed_in": ("auth", None, None),
 }
 
 #: The reviewed behavioral metrics: a subset of ``PRODUCT_METRICS``.

@@ -11287,7 +11287,7 @@
     "installReceiptFields": "Official app slug · per-app anonymous token (not linkable across apps) · fresh/update flag · Kiro Crew version",
     "installReceiptTitle": "Official app install receipts",
     "kiroTelemetryTitle": "Kiro telemetry",
-    "kiroTelemetryBody": "Only while Record metrics is on: a reviewed list of product usage metrics, tagged with a one-way hash of the installation ID. No account, email or user ID is sent.",
+    "kiroTelemetryBody": "Only while Record metrics is on: a reviewed list of product usage metrics, tagged with a one-way hash of the installation ID, with no account, email or user ID. The one exception is a single event after a Google or GitHub sign-in: it is sent with your Kiro sign-in token and carries the sign-in page's analytics device ID, so Kiro can link that page visit to your Kiro account.",
     "payloadFields": "Random installation ID · app version · Python minor version · install channel · first-run flag",
     "settingsLabel": "Privacy",
     "shellMacOSLinuxLabel": "macOS / Linux",
