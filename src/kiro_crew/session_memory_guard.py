@@ -14,7 +14,9 @@ which:
   in-flight launch, the gateway itself) or an MCP root, and walking through a
   managed agent harness without ever counting it in a tree;
 * picks ONE tree: the largest test-runner tree (tier 1), else the largest tree
-  rooted at a shell the agent process itself started (tier 2), never one under :data:`TREE_FLOOR_MB`, preferring a
+  rooted at a shell the agent process itself started (tier 2), else the largest tree
+  rooted at another tool process it started (tier 3: a marked command, or an ``rg``
+  the engine runs), never one under :data:`TREE_FLOOR_MB`, preferring a
   session not stopped in the last :data:`COOLDOWN_SECS`;
 * on Linux with pidfd support stops it leaf first through ``terminate_pids_pinned``
   (SIGTERM, SIGKILL after :data:`GRACE_SECS`), which re-identifies each pid before
@@ -74,6 +76,14 @@ _HANDLED_MAX = 256
 
 TIER_TEST = "test"
 TIER_TOOL = "tool"
+#: A process the agent process started that is neither a test runner nor a shell:
+#: a tool command its shell exec'd into (``zsh -c 'python x.py'`` runs as python
+#: with the shell tool's marker), or a search binary the engine runs itself.
+TIER_ENGINE_CHILD = "engine-child"
+#: Basenames an engine runs as its own search tool, with no shell and no marker:
+#: KAS's ``grep_search``/``file_search`` and Claude Code's Grep run ripgrep.
+#: shortcut: ripgrep only; add another engine-run binary here when one is seen to grow.
+ENGINE_TOOL_BASENAMES = frozenset({b"rg"})
 #: The trigger ``memory_fall_watch`` raises when free memory falls fast.
 TRIGGER_FALL = "fall"
 
@@ -407,6 +417,38 @@ def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView)
             and view.is_shell_tool(pid)
             and (pid not in parent or hosts_tools(parent[pid]))
         ]
+        # Tier 3 roots sit outside every tier-1 and tier-2 tree, so a process is in
+        # one candidate at most and those trees are chosen as before.
+        covered: set[int] = set()
+        stack = [root for _tier, root in roots]
+        while stack:
+            pid = stack.pop()
+            if pid not in covered:
+                covered.add(pid)
+                stack.extend(child for child in kids.get(pid, ()) if child in kids)
+
+        def set_marker(pid: int, above: int) -> bool:
+            # The marker counts only where the shell tool set it: one the process
+            # above also carries was inherited (a gateway started from an agent's
+            # shell passes it to every engine and MCP server below it).
+            return view.is_shell_tool(pid) and not view.is_shell_tool(above)
+
+        def is_engine_child(pid: int) -> bool:
+            if pid in covered or is_harness(pid):
+                return False
+            if hosts_tools(pid) and not set_marker(pid, parent.get(pid, runtime)):
+                return False
+            if pid not in parent:
+                # A detached leftover: its shell tool's marker says a tool started it.
+                return set_marker(pid, runtime)
+            if not hosts_tools(parent[pid]):
+                return False
+            # The marker keeps an MCP server the agent started out: it carries none.
+            return _work_orphan_basename(cmd(pid)) in ENGINE_TOOL_BASENAMES or set_marker(
+                pid, parent[pid]
+            )
+
+        roots += [(TIER_ENGINE_CHILD, pid) for pid in kids if is_engine_child(pid)]
         for tier, root in roots:
             candidate = _measure(
                 key, runtime, tier, root, kids, parent, left_start, seen_as, cmd, view
@@ -496,13 +538,13 @@ def _comm_names(cmdline: bytes) -> tuple[str, ...]:
 
 
 def pick(candidates: list[Candidate], stopped_at: dict[str, float], now: float) -> Candidate | None:
-    """The one tree to stop: tier 1 before tier 2, largest first, at or over the floor.
+    """The one tree to stop: tier 1, then 2, then 3, largest first, at or over the floor.
 
     A session stopped within :data:`COOLDOWN_SECS` is skipped while another session
     has an eligible tree in the same tier, and picked when it is the only one: the
     host must not die to honour a cool-down.
     """
-    for tier in (TIER_TEST, TIER_TOOL):
+    for tier in (TIER_TEST, TIER_TOOL, TIER_ENGINE_CHILD):
         eligible = [c for c in candidates if c.tier == tier and c.rss_mb >= TREE_FLOOR_MB]
         if not eligible:
             continue

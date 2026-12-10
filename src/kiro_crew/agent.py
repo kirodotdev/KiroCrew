@@ -654,7 +654,9 @@ _BUNDLED_CFG_DIR: Path = Path(__file__).resolve().parent / "config"
 #
 # An entry may carry a ``spec_gate`` callable, consulted at spec EMISSION time, so
 # a capability that is off (or impossible on this platform) costs no backend
-# process rather than merely no tools. Absent = always emitted.
+# process rather than merely no tools. Absent = always emitted. An entry with a
+# gate names, in ``spec_gate_setting``, the settings-registry id of the Settings
+# row that opens it, so a reader told the gate withheld the server can link there.
 _MANAGED_MCP_SERVERS: dict[str, dict] = {
     "kirocrew-cron": {"invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-cron")},
     "kirocrew-core": {"invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-core")},
@@ -674,6 +676,7 @@ _MANAGED_MCP_SERVERS: dict[str, dict] = {
     "kirocrew-computer": {
         "invocation_fn": lambda: _kirocrew_mcp_invocation("mcp-computer"),
         "spec_gate": _computer_use_spec_gate,
+        "spec_gate_setting": "computer-use.enable-computer-use",
     },
     # Dashboard control (sidebar folder tree + which sessions sit in it).
     # ``opt_in``: an ASSIGNABLE SET, not an always-on capability. The two loops

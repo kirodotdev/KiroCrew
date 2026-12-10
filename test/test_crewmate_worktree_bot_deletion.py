@@ -125,6 +125,69 @@ async def test_bot_deletion_saves_an_archived_workers_project_before_its_worktre
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "saved",
+    ["a NUL byte", "a NUL byte with no gateway state", "a very long path", "a folder elsewhere"],
+)
+async def test_bot_deletion_skips_a_saved_project_that_names_no_folder(
+    repo, tmp_path, monkeypatch, edition_runtime, caplog, saved
+):
+    """A listed worker's saved project that names no folder in the shared worktree is skipped.
+
+    A path holding a NUL byte names no file at all, so it names no shared worktree:
+    it is logged and skipped, and the rest of the deletion runs as for any other
+    worker, down to the private template copy. A very long path or a folder outside
+    the workspace names none either and is passed over the same way. Another closed
+    worker whose project is in the shared worktree is still moved to the checkout.
+    """
+    import logging
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+
+    edition_runtime(_PerWorker())
+    ws = str(tmp_path / "ws-atlas")
+    shared = cw.ensure("atlas", ws, os.path.join(repo, "docs"))
+    _scope, config = _scope_env(monkeypatch, ws)
+    monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
+    bad = {
+        "a very long path": str(tmp_path / ("y" * 5000)),
+        "a folder elsewhere": str(tmp_path / "elsewhere"),
+    }.get(saved, shared.cwd + "\0")
+    worker = {"agent": MATE_WORKER_AGENT, "created_by": "member-atlas"}
+    log = _KeyedLog(
+        {
+            "dashboard:w1": {"project": bad, **worker},
+            "dashboard:w2": {"project": shared.cwd, **worker},
+        }
+    )
+    monkeypatch.setattr(history, "ConversationLog", lambda: log)
+    state = SimpleNamespace(_slots={}, conversation_log=log)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.crewmate_worktree_scope"):
+        try:
+            if saved == "a NUL byte with no gateway state":
+                report = await agents_mod._remove_member_leftovers("Atlas", config, "", None, "cli")
+            else:
+                report = await agents_mod._remove_member_leftovers(
+                    "Atlas", config, "", None, "dashboard", state=state
+                )
+        except Exception as exc:  # noqa: BLE001 - the teardown documents it never raises
+            pytest.fail(f"the Bot's teardown raised {exc!r}")
+
+    assert ("failed", "worktree", "") not in report
+    assert log.meta["dashboard:w1"]["project"] == bad
+    assert ("names no folder" in caplog.text) == saved.startswith("a NUL byte")
+    if saved == "a NUL byte with no gateway state":
+        assert os.path.isdir(shared.cwd)  # the CLI keeps what a saved project names
+        assert log.meta["dashboard:w2"]["project"] == shared.cwd
+    else:
+        checkout = os.path.join(os.path.realpath(repo), "docs")
+        assert not os.path.exists(shared.path)
+        assert log.meta["dashboard:w2"]["project"] == checkout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "held",
     [
         "nothing",

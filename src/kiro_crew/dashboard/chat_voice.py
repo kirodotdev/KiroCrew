@@ -992,13 +992,8 @@ async def api_voice_voices(request: web.Request) -> web.Response:
         raise
     except asyncio.TimeoutError:
         assert proc is not None  # only the wait under wait_for can time out
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        # Reap via communicate(), not wait(): wait_for cancelled the pipe
-        # readers before the kill landed, so a child blocked writing to a
-        # full stderr PIPE is never drained and wait() can hang the request
-        # handler indefinitely.
-        await proc.communicate()
+        # The whole tree: a Windows ``aws.cmd`` launcher's CLI child holds the pipes.
+        await platform_compat.kill_and_reap(proc)
         return web.json_response({"error": "timeout"}, status=504)
     except FileNotFoundError:
         # Defense-in-depth behind the which() guard above: exec can still

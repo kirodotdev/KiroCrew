@@ -22,11 +22,12 @@ generated from the dashboard source rather than recalled. With ``area`` instead
 of ``query`` it lists one area of that index whole (``ui_index.browse_ui``,
 paged under the same byte cap), so a search miss can be answered by choosing
 the entry that means the question. Like ``search_docs`` it reads packaged files
-for its answer; it makes two bounded gateway calls, neither of which changes
-the static answer's content: which language the user's dashboard renders
-(``GET /api/guide/agent/language``), so labels are spelled as the screen
-spells them, and a live observation (``POST /api/guide/agent/observe``) that
-adds ``live`` per result.
+for its answer, with at most two bounded gateway calls: a live observation
+(``POST /api/guide/agent/observe``) that adds ``live`` per result and says
+which language the user's dashboard renders, so labels are spelled as the
+screen spells them, and, when no observation answered, that language on its
+own (``GET /api/guide/agent/language``), which for an app's own session also
+carries the app's declared guide targets.
 
 It also carries ``search_docs``: a read-only search and page read over the
 packaged user docs (``kiro_crew/docs/*.md``), so a how-to question ("how do I
@@ -347,11 +348,11 @@ _MATCH_ORDER = (
 
 
 def _match_strength(r: dict[str, Any]) -> int:
+    """*r*'s rank in ``_MATCH_ORDER`` from 1, 0 for an unknown basis; a query
+    phrase ranks with a search term."""
     basis = str(r.get("match") or "")
     if basis in ("search_term", "query_phrase"):
         return 3
-    if basis == "phrase_overlap":
-        return 2
     return _MATCH_ORDER.index(basis) + 1 if basis in _MATCH_ORDER else 0
 
 
@@ -756,11 +757,16 @@ def _dashboard_ui_lang() -> str | None:
     """The language the caller's dashboard tab renders, or ``None`` when unknown.
 
     One bounded ask of the gateway (``GET /api/guide/agent/language``), fed by
-    the ``X-UI-Lang`` header of the user's own latest send in this chat. Never
-    fails the search: a refusal, no tab or a timeout leaves the labels in the
-    question's language, as before.
+    the ``X-UI-Lang`` header of the user's own latest send in this chat, else
+    the configured dashboard language. It never fails its caller: a refusal
+    or a timeout reads as ``None``.
     """
-    tag = _dashboard_language().get("ui_lang")
+    return _ui_lang_of(_dashboard_language())
+
+
+def _ui_lang_of(answer: dict[str, Any]) -> str | None:
+    """The language a gateway answer names in ``ui_lang``, or ``None`` when it names none."""
+    tag = answer.get("ui_lang")
     return tag if isinstance(tag, str) and tag else None
 
 
@@ -843,8 +849,7 @@ def _browse_for_caller(area: str, lang: str | None, offset: Any) -> dict[str, An
     from kiro_crew.ui_index import browse_ui
 
     answer = _dashboard_language()
-    tag = answer.get("ui_lang")
-    d = browse_ui(area, lang, offset, label_lang=tag if isinstance(tag, str) and tag else None)
+    d = browse_ui(area, lang, offset, label_lang=_ui_lang_of(answer))
     app, entries = answer.get("app"), d.get("entries")
     if d.get("error") or not isinstance(app, str) or not app or not isinstance(entries, list):
         return d
@@ -911,16 +916,10 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     probe = find_ui(query, lang, surface)
     ids = _observable_ids(probe)
     obs = _observe(ids)
-    tag = obs.get("ui_lang")
     # An app's own session is never observed, so it always asks here, and the
     # answer carries its app's declared guide targets.
-    answer = {} if isinstance(tag, str) else _dashboard_language()
-    asked = answer.get("ui_lang")
-    shown = (
-        (tag or None)
-        if isinstance(tag, str)
-        else (asked if isinstance(asked, str) and asked else None)
-    )
+    answer = {} if isinstance(obs.get("ui_lang"), str) else _dashboard_language()
+    shown = _ui_lang_of(obs) or _ui_lang_of(answer)
     d = probe
     if shown:
         # Searched again only when the dashboard's language reads the question
@@ -1029,7 +1028,7 @@ def _blocker_for(
     scopes on its path that reported closed. A scope or predicate the tab did
     not know about (``unknown``) is never a blocker.
     """
-    if status in ("pointable", "offscreen"):
+    if status in _ON_SCREEN:
         return None
     gates = gates or {}
     unmet = [p for p in plan_predicates if predicate_states.get(p) == "unmet"]

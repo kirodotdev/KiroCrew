@@ -17,9 +17,10 @@ the tier hides.
 :func:`run_sandboxed` and :func:`run_sandboxed_async` prepare, run and clean up in
 one call, with the gateway's resource limits applied after ``exec``; prefer them.
 A caller that needs the child's stdio as a stream prepares with
-:func:`sandboxed_argv` instead, runs the returned argv with the returned
-environment, and removes the returned cleanup path, when it is not ``None``, once
-the child has exited.
+:func:`sandboxed_argv_async` instead and starts the plan with ``spawn_limited``
+(seam level 75), which applies the same limits, or runs the returned argv with the
+returned environment itself, without them; either way it removes the returned cleanup
+path, when it is not ``None``, once the child has exited.
 
 :func:`minimal_env` is the base environment the gateway gives its own install and
 build children: this process's location hints and nothing else.
@@ -38,10 +39,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from kiro_crew import platform_compat, sandbox
-from kiro_crew.apps.backend_sdk import _platform
+from kiro_crew.apps.backend_sdk import _platform, limited_spawn
 from kiro_crew.apps.registry_pipeline import subprocess_env
 
 if TYPE_CHECKING:
+    from kiro_crew.apps.backend_sdk.limited_spawn import SandboxedPlan
     from kiro_crew.apps.context import AppContext
 
 #: Raised when the gateway could not, or will not, sandbox the child. No child was
@@ -205,6 +207,33 @@ def _checked_mode(mode: str) -> str:
     )
 
 
+def _enclosing_holds(enclosing: str, tier: str) -> bool:
+    """Whether a child started in a Kiro Crew sandbox at *enclosing* runs at *tier* or stricter.
+
+    Such a child cannot leave that sandbox and is not wrapped again, so it runs at
+    *enclosing* (``sandbox.enclosing_sandbox_tier``'s answer). Any Kiro Crew sandbox holds
+    ``standard``; a stricter *tier* is held only by a tier the strictness order puts at or
+    above it, so ``"unknown"`` holds no tier above ``standard``. The install tier and
+    ``run_git_isolated`` refuse a spawn on ``False``.
+    """
+    if tier == "standard":
+        return True
+    return enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing
+
+
+def _looser_enclosing_refusal(
+    enclosing: str, wanted: str, detail: str
+) -> sandbox.SandboxUnavailableError:
+    """The refusal of a child that would run in the enclosing sandbox at *enclosing*, not *wanted*."""
+    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
+    return SandboxUnavailableError(
+        f"this process runs inside a sandbox at {held}, and a child started here runs in "
+        f"it rather than at {wanted}, so no child was started",
+        kind="no_backend",
+        detail=detail,
+    )
+
+
 def _install_tier() -> str:
     """The tier a spawn that asked for :data:`INSTALL_SANDBOX_MODE` runs at.
 
@@ -227,16 +256,12 @@ def _install_tier() -> str:
     configured = sandbox.configured_sandbox_mode()
     tier = stricter_sandbox_mode(str(sandbox.effective_sandbox_mode(configured)), "standard")
     enclosing = sandbox.enclosing_sandbox_tier()
-    if enclosing is None or tier == "standard":
+    if enclosing is None or _enclosing_holds(enclosing, tier):
         return tier
-    if enclosing != "unknown" and stricter_sandbox_mode(enclosing, tier) == enclosing:
-        return tier
-    held = "a tier that is not known" if enclosing == "unknown" else f"the {enclosing} tier"
-    raise SandboxUnavailableError(
-        f"this process runs inside a sandbox at {held}, and a child started here runs in "
-        f"it rather than at the install's {tier} tier, so no child was started",
-        kind="no_backend",
-        detail=f"enclosing sandbox tier {enclosing}, install tier {tier}",
+    raise _looser_enclosing_refusal(
+        enclosing,
+        f"the install's {tier} tier",
+        f"enclosing sandbox tier {enclosing}, install tier {tier}",
     )
 
 
@@ -720,7 +745,7 @@ async def sandboxed_argv_async(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
-) -> SpawnPlan:
+) -> SandboxedPlan:
     """:func:`sandboxed_argv` prepared off the event loop.
 
     ``kiro_crew.sandbox.sandboxed_spawn_argv_async``: the preparation does
@@ -728,15 +753,20 @@ async def sandboxed_argv_async(
     cancellation, which would otherwise leave its cleanup path behind.
     *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* are checked and
     resolved as :func:`sandboxed_argv` does it, off the loop.
+
+    The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 75),
+    the one value :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
+    starts, once and unchanged, under a resource-limit profile.
     """
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
     masks = await _masks_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
     with _prepare_refusals(masks):
-        return await sandbox.sandboxed_spawn_argv_async(
+        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
             argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
         )
+    return limited_spawn.issue_sandboxed_plan(wrapped, scrubbed, cleanup)
 
 
 def _remove_cleanup(cleanup: str | None) -> None:

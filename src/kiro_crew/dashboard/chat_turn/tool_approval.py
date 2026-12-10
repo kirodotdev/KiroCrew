@@ -88,6 +88,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.grant_override import _answer_override_by_grant
     from kiro_crew.dashboard.chat_turn.native_cards import _safe_native_crew_debug_title
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
+        _lesson_triggers_advise,
+        _pre_tool_hooks_refused,
+    )
     from kiro_crew.dashboard.chat_turn.tool_rows import _tcid_identity_key, _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -682,56 +686,6 @@ async def _on_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTIN
     return flow
 
 
-async def _pre_tool_hooks_refused(
-    turn: _ChatTurn,
-    event: Any,
-    validated_tool: str,
-) -> bool:
-    """Fire PreToolUse for *event* unless the hook gate above already did.
-
-    True when a hook blocked the call or failed, with the refusal already sent.
-    An auto-approve rung that approves with no card calls this first, so a hook's
-    BLOCKED holds there as it does on the card.
-    """
-    if turn._pre_tool_hooks_fired:
-        return False
-    try:
-        pre_hook_results = await _fire(
-            turn,
-            HOOK_EVENT_PRE_TOOL_USE,
-            tool_name=validated_tool,
-            tool_input=hook_tool_input(event.raw_tool_params, event.tool_input),
-            tool_id=event.harness_tool_id,
-            tool_identity=event.tool_name,
-            mcp_server=event.mcp_server_name,
-        )
-    except Exception as hook_exc:
-        await _reject_hook_error(
-            turn.client,
-            turn.slot,
-            event,
-            session_key=turn.session_key,
-            error=str(hook_exc),
-            refusal_notices=turn._refusal_notices,
-            state=turn.state,
-            refusal_reasons=turn._refusal_reasons,
-        )
-        return True
-    if _pre_tool_hooks_should_block(pre_hook_results):
-        await _reject_hook_blocked(
-            turn.client,
-            turn.slot,
-            event,
-            session_key=turn.session_key,
-            pre_hook_results=pre_hook_results,
-            refusal_reasons=turn._refusal_reasons,
-            refusal_notices=turn._refusal_notices,
-            refusal_causes=turn._refusal_causes,
-        )
-        return True
-    return False
-
-
 async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTINUE] | None:
     """Decide a permission request the turn can answer itself: hooks, trust reads, grants and auto-approve."""
     _native_tracker = turn._native_tracker
@@ -1150,6 +1104,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                         refusal_causes=turn._refusal_causes,
                     )
                     return _Flow.CONTINUE
+                await _lesson_triggers_advise(turn, event)
                 approval_sent = await client.approve_tool(
                     event.request_id, **_deny_waiver_kwargs(turn)
                 )
@@ -1239,6 +1194,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             )
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
+        await _lesson_triggers_advise(turn, event)
         # Hooks passed — fall through to patterns/trust-reads/trust/yolo/interactive
     # Native crew auto-approve: when a native subagent (crew pipeline)
     # is active and the session is configured to auto-approve subagent

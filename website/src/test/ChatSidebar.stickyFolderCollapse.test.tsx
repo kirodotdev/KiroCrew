@@ -184,7 +184,8 @@ function stubPinnedGeometry(
 
 /** Every session row's recorded `layout` prop, in DOM order. */
 function rowLayouts(): string[] {
-  return [...document.querySelectorAll('[data-layout]')].map(el => el.getAttribute('data-layout') ?? '')
+  // The rows only: the lane's hidden order pulse is not a row.
+  return [...document.querySelectorAll('[data-layout]:not([data-row-order-pulse])')].map(el => el.getAttribute('data-layout') ?? '')
 }
 
 /** The folder body's grid box, which carries the close transition. */

@@ -6,6 +6,7 @@ import { renderWithProviders } from '../../test/helpers'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../../components/NavigationLeaveGuard'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
 import { browserStageStore } from '../../hooks/useBrowserLive.stage'
+import { MotionGlobalConfig } from 'framer-motion'
 
 /* The crewmate's schedules, on the Profile card (crewmate-panel IA).
  *
@@ -242,6 +243,13 @@ async function answer(choice: 'Cancel' | 'Discard') {
   const ask = await screen.findByRole('dialog')
   fireEvent.click(within(ask).getByRole('button', { name: new RegExp(choice, 'i') }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+}
+
+/** The floating card unmounts only after its exit fade (`FACE_FLIGHT_SECS`), which can
+ *  outlast waitFor's 1 s on a loaded runner. A case that waits for the card to close skips it. */
+function skipCardFade() {
+  MotionGlobalConfig.skipAnimations = true
+  onTestFinished(() => { MotionGlobalConfig.skipAnimations = false })
 }
 
 const rows = () => screen.getAllByTestId('crew-schedule-row')
@@ -536,6 +544,7 @@ describe('MembersPage Profile card — New schedule', () => {
 
 describe('MembersPage Profile card — unsaved schedule draft', () => {
   it('asks before the card\'s close control discards a draft, and keeps the draft on Cancel', async () => {
+    skipCardFade()
     await openDraft()
     fireEvent.click(screen.getByTestId('crew-profile-close'))
     await answer('Cancel')
@@ -567,6 +576,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
   })
 
   it('the identity pill closes an open card through the same question instead of remounting it over a draft', async () => {
+    skipCardFade()
     // The pill is `aria-expanded` and a press on it while the card is open is a
     // CLOSE. Re-opening set the card's tab back to Profile, and the tab is part of
     // its React key, so a card opened on another tab (the quiet-chat Sessions link)
@@ -605,6 +615,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
   })
 
   it('asks before a click beside the card or the identity pill drops typed Export lessons', async () => {
+    skipCardFade()
     await openCrewmate()
     fireEvent.click(screen.getByTestId('member-identity-pill'))
     const card = await screen.findByTestId('crew-profile-panel')
@@ -1199,6 +1210,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
   })
 
   it.each(['dispatched', 'queued', 'refused', 'unknown', 'response-late', 'transport-error'] as const)('handles a %s receipt without silently losing or resending the request', async status => {
+    skipCardFade()
     if (status === 'transport-error' || status === 'response-late') {
       vi.mocked(api.sendChat).mockRejectedValue(status === 'response-late' ? new DOMException('deadline', 'AbortError') : new TypeError('connection lost'))
     } else {

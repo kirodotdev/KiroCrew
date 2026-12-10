@@ -2469,8 +2469,22 @@ column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
 full roster** (`roster_show`) pins the roster column back beside the thread —
-page state (`rosterPinned`), not persisted, since the folded roster is the
-desktop norm and a pin is a detour from it. While pinned the aside is `hidden
+kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
+in sessionStorage, so it survives leaving the page and coming back but not a
+new tab or window), since the folded roster is the desktop norm and a pin is a
+detour from it. A person who wants the pin as their norm turns on Settings →
+Display → Sidebar → **Keep the roster open on the Bots page**
+(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
+by default, kept per browser like the Discover switch beside it). Until it is
+on, the popover draws a small **Always keep it open** (`roster_keep_open`)
+under **Show the full roster**: it turns the setting on through the same
+`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
+`useMembersPageLayout`). While it is on, every mount of the page off the phone
+layout starts pinned, so the roster
+header's close control (`member-roster-hide`) folds the column only until the
+page mounts again. A phone mount ignores it: below `md` the roster is a drawer
+with no pinned column, and a pin at mount would draw the roster as the whole
+page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
@@ -6178,7 +6192,9 @@ things here and leaves every other git step to the worker's prompt
    Only the transcripts the session listing marks as a worker of this Bot are read:
    the worker agent, created by this Bot's thread or by a key that names no Bot's
    thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
-   and keeps every shared worktree a saved project names, moving none. The facts are
+   and keeps every shared worktree a saved project names, moving none. A saved
+   project holding a NUL byte names no folder: it is logged and keeps nothing, so
+   one such transcript never stops the sweep. The facts are
    recorded only after the move is established, so a resume that cannot establish
    the new worktree -- the worker's branch is still checked out in the old
    workspace -- keeps its old worktree, saved path and facts, so repository
@@ -7135,7 +7151,8 @@ old session's report, under the id the reload keeps, until the reloaded one is
 handed over; `AcpProvider.mcp_reinject_pending`);
 the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
 link where the person fixes it, when there is one: the governance guide for a
-registry, the dashboard's MCP Servers page for a switch or a url,
+registry, the dashboard's MCP Servers page for a switch or a url, the Settings
+row that opens a closed feature gate (the managed server's `spec_gate_setting`),
 `mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
 row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official

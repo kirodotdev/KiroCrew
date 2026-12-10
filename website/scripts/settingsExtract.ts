@@ -141,6 +141,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'TouchLayoutSetting.tsx': 'general',
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
+  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's

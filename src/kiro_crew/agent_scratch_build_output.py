@@ -83,7 +83,7 @@ def _derived_data_shape(path: Path) -> bool:
     """
     if _DERIVED_DATA_HOME not in (path.name, path.parent.name):
         return False
-    if not any(_is_plain_dir(path / name) for name in _DERIVED_DATA_OUTPUT):
+    if not any(is_plain_dir(path / name) for name in _DERIVED_DATA_OUTPUT):
         return False
     try:
         names = {entry.name for entry in os.scandir(path)}
@@ -95,7 +95,7 @@ def _derived_data_shape(path: Path) -> bool:
     # real directories.
     for name in names:
         is_file = name in _DERIVED_DATA_FILES
-        if not (_is_regular_file(path / name) if is_file else _is_plain_dir(path / name)):
+        if not (_is_regular_file(path / name) if is_file else is_plain_dir(path / name)):
             return False
     return True
 
@@ -107,7 +107,8 @@ def _is_regular_file(path: Path) -> bool:
         return False
 
 
-def _is_plain_dir(path: Path) -> bool:
+def is_plain_dir(path: Path) -> bool:
+    """A real directory, read with ``lstat``: a link or junction is not."""
     try:
         info = os.lstat(path)
     except OSError:

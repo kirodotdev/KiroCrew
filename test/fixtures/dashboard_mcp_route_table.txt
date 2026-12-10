@@ -33,6 +33,7 @@ GET /api/lessons api_lessons
 POST /api/lessons api_lessons_create
 DELETE /api/lessons api_lessons_delete
 PATCH /api/lessons api_lessons_update
+PUT /api/lessons/trigger api_lessons_trigger
 HEAD /api/resource-subscriptions api_resource_subscriptions_list
 GET /api/resource-subscriptions api_resource_subscriptions_list
 POST /api/resource-subscriptions api_resource_subscribe
