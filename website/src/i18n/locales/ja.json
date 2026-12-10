@@ -225,6 +225,7 @@
     "check_logs_for_details": "詳細はログを確認してください。",
     "click_to_collapse_readouts": "クリックして読み取り値を折りたたむ",
     "click_to_expand_readouts": "クリックして読み取り値を展開",
+    "readouts": "読み取り値",
     "click_to_hide": "クリックして非表示",
     "close": "閉じる",
     "collapse_sidebar": "サイドバーを折りたたむ",
