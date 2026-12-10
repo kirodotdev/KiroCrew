@@ -1906,7 +1906,7 @@ describe('the dots and links follow the camera in the frame it moves', () => {
       if (button === 'Zoom in') expect(inkOf(g)).toBeGreaterThan(start)
     }
     expect([g.colorUploads, g.sizeUploads]).toEqual([colours, sizes])
-    // The buffers hold the per-kind size factor and the per-memory alpha only.
+    // The buffers hold the per-kind size factor and the one dot alpha only.
     NODES.forEach((n, i) => expect(g.sizes[i]).toBeCloseTo(KIND_SIZE[n.kind], 6))
     expect(alphaOf(g, 'aa')).toBe(Math.fround(DOT_ALPHA))
   })

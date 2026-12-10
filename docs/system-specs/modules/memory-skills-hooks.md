@@ -2687,8 +2687,9 @@ neighbours sit about 70 px apart and a phone's view still holds dozens of
 memories; a pan keeps the view's centre over the layout's bounds (`panBy`), so
 neither ever leaves the canvas showing empty space, which read as a blank canvas
 on a phone. Its opacity follows the screen-saturation rule (`inkAlpha`): a
-topic's dots ink about 60% of its round on screen, never below 18% opacity,
-so a crowded view reads light at the overview and turns solid as it spreads.
+topic's dots ink about 60% of its round on screen, the ink never below 0.18,
+so a crowded view reads light at the overview and grows stronger as it spreads;
+the ink is a share of the dot's own opacity (`DOT_ALPHA`), so no dot is drawn solid.
 The view takes one ink for every dot (`viewInk`): the build sizes each round by
 √count, so `inkAlpha` gives every topic the same value right after a build, and
 the view's ink is the one for the median r²/count of every topic the overview

@@ -592,9 +592,9 @@ export const INK_TARGET = 0.6
 export const MIN_INK_ALPHA = 0.18
 
 /**
- * Dot opacity for a cluster of `count` dots of `dotPx` pixels drawn over a
- * disc `radiusPx` wide on screen: light where dots pile up, solid once they
- * spread apart as the view zooms in.
+ * Dot ink for a cluster of `count` dots of `dotPx` pixels drawn over a
+ * disc `radiusPx` wide on screen: light where dots pile up, full once they
+ * spread apart as the view zooms in. It scales the dot's own DOT_ALPHA.
  */
 export function inkAlpha(count: number, dotPx: number, radiusPx: number): number {
   if (count <= 0) return 1
@@ -609,9 +609,7 @@ export function inkAlpha(count: number, dotPx: number, radiusPx: number): number
 export const APART_POWER = { dark: 0.7, light: 1 } as const
 
 /** The most ink a dot takes on the dark canvas. Full ink there drew far-apart
- *  marks brighter than anything else in the graph; at this ink the brightest
- *  marks send about 0.8 of that light and still stand out about 4.7 to 1 from
- *  the canvas. */
+ *  marks brighter than anything else in the graph. The ink scales DOT_ALPHA. */
 export const DARK_PEAK_INK = 0.88
 
 /** Every memory's own opacity, the same for a fact, a lesson and an experience,
