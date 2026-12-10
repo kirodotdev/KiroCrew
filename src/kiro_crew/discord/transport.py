@@ -216,20 +216,25 @@ class DiscordTransport(MessagingTransport):
         or the operator lists it again.
 
         Fails closed on shape: a field that is not a list keeps the PREVIOUS
-        value and logs at WARNING, and ``auto_thread`` must be a bool. Allow-list
+        value and logs at WARNING (a malformed ``allowed_user_ids`` also keeps
+        the previous ``owner_id``), and ``auto_thread`` must be a bool. Allow-list
         changes are SEL-audited by COUNT (the receive path audits its own
         outcomes on the same channel); ids are never logged.
         """
-        owner = getattr(section, "owner_id", "")
-        self._owner_id = owner if isinstance(owner, str) else ""
         users = _coerce_snowflakes(getattr(section, "allowed_user_ids", None))
         if users is None:
+            # The owner moves only with a valid roster, as the dispatcher's
+            # ``!sessions`` owner does, so both keep one previous answer.
             logger.warning(
                 "discord: allowed_user_ids is not a list in the reloaded config; keeping the "
-                "previous allow-list (%d id(s))",
+                "previous allow-list (%d id(s)) and owner",
                 len(self._allowed),
             )
-        elif users != self._allowed:
+            users = self._allowed
+        else:
+            owner = getattr(section, "owner_id", "")
+            self._owner_id = owner if isinstance(owner, str) else ""
+        if users != self._allowed:
             added, removed = len(users - self._allowed), len(self._allowed - users)
             self._allowed = users
             logger.info("discord: allow-list reloaded (+%d/-%d id(s))", added, removed)

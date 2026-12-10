@@ -126,6 +126,31 @@ class TestSharedOwnerRule:
         )
         assert transport.explicit_owner_target() is None
 
+    def test_a_malformed_roster_reload_keeps_both_owners_in_step(self) -> None:
+        cfg = _cfg()
+        cfg.discord.owner_id = "111"
+        _prime_live(cfg)
+        transport = _transport(["111", "222"], owner_id="111")
+        d = DiscordDispatcher(
+            sessions=FakeSessions(),  # type: ignore[arg-type]
+            ctx_builder=FakeCtx(),  # type: ignore[arg-type]
+            cfg=cfg,
+            allowed_user_ids={"111", "222"},
+        )
+        d.transport = transport
+        d.reconfigure(
+            SimpleNamespace(
+                allowed_user_ids="111,222",
+                allowed_thread_ids=[],
+                allowed_channel_ids=[],
+                owner_id="222",
+            )
+        )
+        # Neither holder takes the new owner while the roster is unreadable.
+        assert transport.explicit_owner_target() == "user:111"
+        assert d._session_resume.is_owner("111")
+        assert not d._session_resume.is_owner("222")
+
     def test_session_control_owner_dm_and_bridge_replies_name_the_set_owner(self) -> None:
         from kiro_crew.dashboard.handlers.messaging import _owner_dm_target
         from kiro_crew.dashboard.session_control_parts.target_authorization import _sole_owner

@@ -72,8 +72,9 @@ def _owner_dm_target(transport: Any) -> str:
     )
     if direct_count > 1:
         logger.info(
-            "send_message: %d configured DM targets and no owner field, so no single "
-            "recipient can be inferred; degrading to the dashboard notification",
+            "send_message: %d configured DM targets and no owner field (unset, or naming "
+            "none of them), so no single recipient can be inferred; degrading to the dashboard "
+            "notification",
             direct_count,
         )
     return ""
