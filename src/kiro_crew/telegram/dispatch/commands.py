@@ -457,9 +457,9 @@ async def _bind_bot_before_work(
     gate authorized, and refuses when the route now runs another agent or kind:
     the work would land on a conversation nobody authorized. The owner is asked
     again before the bind, so a sender the gate let through on a template key
-    never opens a Bot's memory. A binding that fails refuses the work, as it
-    refuses the turn. A *resumed* key is the dashboard's to bind. Returns whether
-    it refused.
+    never opens a Bot's memory. A picked Bot that does not resolve, or a
+    binding that fails, refuses the work, as it refuses the turn. A *resumed*
+    key is the dashboard's to bind. Returns whether it refused.
     """
     if resumed or not _starts_work(cmd, arg):
         return False
@@ -471,9 +471,9 @@ async def _bind_bot_before_work(
         return True
     if not target.runs_bot:
         return False
-    if user_id is None or not self._is_owner(user_id):
-        from kiro_crew.telegram.dispatch import pickers as _pickers
+    from kiro_crew.telegram.dispatch import pickers as _pickers
 
+    if user_id is None or not self._is_owner(user_id):
         _pickers._audit_bot_refusal(user_id or 0, f"telegram.bot_{cmd}", target.agent)
         await self._reply(chat_id, _pickers.BOT_OWNER_ONLY, thread=thread)
         return True
@@ -483,7 +483,8 @@ async def _bind_bot_before_work(
 
     crew = await asyncio.to_thread(resolve_channel_crew, target.agent)
     if crew is None:
-        return False
+        await self._reply(chat_id, _pickers.BOT_GONE, thread=thread)
+        return True
     try:
         await _bind_route_bot(self, session_key, crew.crew_agent)
     except UnknownMemoryStore as exc:

@@ -450,3 +450,25 @@ def test_a_template_route_that_stays_put_still_spawns(monkeypatch: pytest.Monkey
     assert [e[0] for e in d.events] == ["spawn"]
     assert d.events[0][1] == d._session_key(("direct", "8"))
     assert d.audits == []
+
+
+@pytest.mark.parametrize("cmd", ["spawn", "task"])
+def test_a_picked_bot_that_does_not_resolve_refuses_the_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cmd: str
+) -> None:
+    # The Bot picked with /bots is deleted or renamed before its first turn: the
+    # work is refused, as the turn is, rather than run on Global memory.
+    from kiro_crew.slack import channel_crew
+
+    d = _picked(monkeypatch, {7})
+    monkeypatch.setattr(channel_crew, "resolve_channel_crew", lambda name: None)
+
+    if cmd == "spawn":
+        asyncio.run(d.handle_message(_dm("/spawn read the notes")))
+    else:
+        asyncio.run(d.handle_message(_dm(f"/task run {_spec(tmp_path)}")))
+
+    assert d.events == []
+    d.subagent_manager.spawn.assert_not_called()
+    d.task_runner.start_background.assert_not_awaited()
+    assert pickers.BOT_GONE in _said(d.client)
