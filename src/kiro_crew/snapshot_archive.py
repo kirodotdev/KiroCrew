@@ -1282,6 +1282,22 @@ def _bundle_lacks_all(bundle: Path, paths: list[str]) -> bool:
     return manifest_read
 
 
+def _bundle_carries_data(archive: tarfile.TarFile) -> bool:
+    """Whether the open *archive* holds any regular file besides its root ``MANIFEST.json``.
+
+    A run whose data home holds nothing the selected components carry, as when a
+    scheduled run reads a data home nobody has used, writes a bundle with only its
+    manifest. ``snapshot_main`` asks this of the bundle it just wrote, through the
+    read-back probe that already walked every header, so the ``--keep`` prune never
+    counts such a bundle as a backup.
+    """
+    for member in archive:
+        parts = PurePosixPath(member.name).parts
+        if member.isfile() and len(parts) >= 2 and parts[1:] != ("MANIFEST.json",):
+            return True
+    return False
+
+
 def _bundle_carries_named_stores(snap: Path) -> bool:
     """Was *snap* written by a build that stages the ``memory_stores/`` tree?
 

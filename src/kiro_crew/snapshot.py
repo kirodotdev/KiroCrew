@@ -91,6 +91,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
     ManifestUnreadable,
     _ArchiveTooLarge,
     _bound_gib,
+    _bundle_carries_data,
     _bundle_carries_named_stores,
     _bundle_lacks_all,
     _chain_is_link_free,
@@ -926,6 +927,7 @@ def snapshot_main(
     try:
         with tarfile.open(outfile) as probe:
             _refuse_oversized_archive(probe, max_bytes=archive_bound)
+            carries_data = _bundle_carries_data(probe)
     except _ArchiveTooLarge as e:
         print(f"❌ {e}.")
         print(
@@ -940,7 +942,21 @@ def snapshot_main(
         _audit("snapshot_rejected", f"{outfile} ({human}): unreadable: {e}")
         return 1
 
-    print(f"✅ Snapshot created: {outfile} ({human})")
+    # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
+    # so a new reason counts as incomplete by default.
+    omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
+    if carries_data:
+        print(f"✅ Snapshot created: {outfile} ({human})")
+    else:
+        # Most often the wrong data home: a cron line that misses KIROCREW_HOME.
+        print(f"⚠️  Snapshot written to {outfile} ({human}), but it carries no data.")
+        print(
+            f"   It holds no file from {_safe_name(mc)}. If your data lives elsewhere, "
+            "set KIROCREW_HOME for this run."
+        )
+        if omitted:
+            print("   Some of what it was asked to carry was left out (see MANIFEST.json).")
+        print("   Nothing was pruned.")
     # The bundle on local disk is not redacted either, so it gets the same notice as
     # the copy that leaves the host: which components carry credential material.
     _report_unresolved_payload(selected, uploading=False)
@@ -949,9 +965,9 @@ def snapshot_main(
     _audit("snapshot_created", f"{outfile} ({human})")
 
     # Prune. --keep is a promise about local disk, so retention runs after every
-    # successful bundle unless the omission guard below holds it: a daily backup must
-    # not turn into an unbounded pile of bundles -- the disk fills, and then the
-    # snapshot that would have worked cannot be written either.
+    # successful bundle unless it carries no data or the omission guard below holds it:
+    # a daily backup must not turn into an unbounded pile of bundles -- the disk fills,
+    # and then the snapshot that would have worked cannot be written either.
     # Newest by the stamp in the name, not the mtime: a bundle copied back in
     # from off-host storage is not newer than the one this run just wrote. That
     # bundle holds the first slot whatever the others say, so a clock set back
@@ -965,13 +981,12 @@ def snapshot_main(
     # does not prove absence: a database can still ride as a byte copy. The member check
     # lets a schedule that can never carry a path (a sandboxed cron) keep its count.
     # Every other older bundle is kept, and goes away on the next complete run.
-    # Asked as a CLASS via `pinned_fs.omits_wanted_data`, never by listing reason codes,
-    # so a new reason counts as incomplete by default.
-    omitted = [s for s in omissions if pinned_fs.omits_wanted_data(s["reason"])]
     # Older bundles name the cron store as an archive does, not as the data home does.
     omitted_paths = [archive_member_path(str(s["path"])) for s in omitted]
     held: list[Path] = []
-    for old in snaps[args.keep :]:
+    # A bundle that carries no data prunes nothing. The next run with data prunes back to
+    # --keep as before, so empty bundles still fill slots and it keeps fewer with data.
+    for old in snaps[args.keep :] if carries_data else []:
         if omitted and not _bundle_lacks_all(old, omitted_paths):
             held.append(old)
             continue
