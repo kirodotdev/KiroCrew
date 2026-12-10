@@ -9528,7 +9528,8 @@
       "upload_to_provider_failed_title": "{{provider}}-এ আপলোড ব্যর্থ হয়েছে",
       "live_links_check_failed_detail": "এখানে পাবলিক ওয়েব কপির লিংক না-ও থাকতে পারে। কোন AWS profile পড়া যায়নি, তা Artifact Deploy পেজে দেখা যায়।",
       "live_links_check_failed_prompt": "Artifacts পেজ যাচাই করতে পারেনি কোন artifact পাবলিক ওয়েবে আছে। সাইট তালিকা জানিয়েছে: {{reasons}}। কারণ খুঁজে বের করো এবং আমাকে বলো কীভাবে ঠিক করব।",
-      "upload_destinations_check_failed": "আপলোডের গন্তব্যগুলো রিফ্রেশ করা যায়নি"
+      "upload_destinations_check_failed": "আপলোডের গন্তব্যগুলো রিফ্রেশ করা যায়নি",
+      "upload_remote_ahead": "{{provider}}-এ এই কপির একটি নতুন সংস্করণ আছে। আনতে বা ওভাররাইট করতে আর্টিফ্যাক্টটি খোলো।"
     },
     "capabilitiesPage": {
       "agent_capabilities": "কাস্টমাইজ",

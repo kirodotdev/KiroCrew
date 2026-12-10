@@ -43,6 +43,17 @@ export type HomeHandlers = {
   onMaterialize: (path: string, sessionKey?: string) => void
   materializingPath: string | null
   onPreviewDoc: (d: SessionDoc) => void
+  /** Home only: an upload is about to start, so an output it turns into a
+   *  kept artifact stays in view (the library grid leaves it unset). */
+  onBeforeUpload?: (a: Artifact) => void
+}
+
+/** The entry's upload, telling Home first so a moving output stays in view. */
+function useHomeUpload(a: Artifact, h: HomeHandlers): UploadToDrive | null {
+  const upload = useUploadToDrive(a)
+  if (!upload || !h.onBeforeUpload) return upload
+  const before = h.onBeforeUpload
+  return { ...upload, upload: () => { before(a); upload.upload() } }
 }
 
 /** "Doc · CI Health · 3d ago": what it is, where it lives or came from, when. */
@@ -124,7 +135,7 @@ export function ArtifactCard({ a, meta, output, h, onDelete, deletingSlug }: {
   onDelete?: (a: Artifact) => void
   deletingSlug?: string | null
 }) {
-  const upload = useUploadToDrive(a)
+  const upload = useHomeUpload(a, h)
   return (
     <DndDraggable id={`card-artifact:${a.slug}`} data={{ type: 'artifact', slug: a.slug, name: a.name, folderId: a.folder_id || '' } satisfies LibraryDrag}>
       {({ setNodeRef, listeners, isDragging }) => (
@@ -239,7 +250,7 @@ function DocCard({ d, h }: { d: SessionDoc; h: HomeHandlers }) {
 }
 
 function ArtifactRow({ a, meta, h }: { a: Artifact; meta: string; h: HomeHandlers }) {
-  const upload = useUploadToDrive(a)
+  const upload = useHomeUpload(a, h)
   return (
     // A row files into a folder by drag, as the gallery card does.
     <DndDraggable id={`row-artifact:${a.slug}`} data={{ type: 'artifact', slug: a.slug, name: a.name, folderId: a.folder_id || '' } satisfies LibraryDrag}>
@@ -373,6 +384,13 @@ export function ArtifactsHome({ artifacts, sessionDocs, outputCap, folders, view
         keepFirst(`path:${path}`)
         noteFocus(`home-src:${path}`)
         h.onMaterialize(path, sessionKey)
+      },
+      // An uploaded output is no longer swept, so it moves to Recent as a kept
+      // one does: it leads Recent and focus follows it.
+      onBeforeUpload: (a) => {
+        if (!a.sweepable) return
+        keepFirst(`slug:${a.slug}`)
+        noteFocus(layoutKeyOf(a))
       },
     }
   }, [h])

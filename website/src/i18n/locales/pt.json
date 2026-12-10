@@ -9715,7 +9715,8 @@
       "upload_to_provider_failed_title": "Falha ao enviar para o {{provider}}",
       "live_links_check_failed_detail": "Os links para cópias na web pública podem estar faltando aqui. A página Artifact Deploy mostra qual perfil da AWS não pôde ser lido.",
       "live_links_check_failed_prompt": "A página Artifacts não conseguiu verificar quais artefatos estão na web pública. A lista de sites informou: {{reasons}}. Descubra o motivo e me diga como corrigir.",
-      "upload_destinations_check_failed": "Não foi possível atualizar os destinos de envio"
+      "upload_destinations_check_failed": "Não foi possível atualizar os destinos de envio",
+      "upload_remote_ahead": "{{provider}} tem uma versão mais recente desta cópia. Abra o artefato para trazê-la ou substituí-la."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personalizar",

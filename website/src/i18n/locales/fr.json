@@ -9715,7 +9715,8 @@
       "upload_to_provider_failed_title": "Échec de l’envoi vers {{provider}}",
       "live_links_check_failed_detail": "Les liens vers les copies sur le web public peuvent manquer ici. La page Artifact Deploy indique quel profil AWS n’a pas pu être lu.",
       "live_links_check_failed_prompt": "La page Artifacts n’a pas pu vérifier quels artefacts sont sur le web public. La liste des sites a indiqué : {{reasons}}. Trouve pourquoi et dis-moi comment corriger.",
-      "upload_destinations_check_failed": "Impossible d’actualiser les destinations d’envoi"
+      "upload_destinations_check_failed": "Impossible d’actualiser les destinations d’envoi",
+      "upload_remote_ahead": "{{provider}} a une version plus récente de cette copie. Ouvre l’artefact pour la récupérer ou l’écraser."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personnaliser",

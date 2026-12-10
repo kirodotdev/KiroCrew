@@ -9341,7 +9341,8 @@
       "upload_to_provider_failed_title": "上传到 {{provider}} 失败",
       "live_links_check_failed_detail": "这里可能缺少公开网页副本的链接。Artifact Deploy 页面会显示哪个 AWS profile 无法读取。",
       "live_links_check_failed_prompt": "Artifacts 页面无法检查哪些 artifact 已发布到公开网页。站点列表报告：{{reasons}}。请找出原因并告诉我如何修复。",
-      "upload_destinations_check_failed": "无法刷新上传目标"
+      "upload_destinations_check_failed": "无法刷新上传目标",
+      "upload_remote_ahead": "{{provider}} 中有这份副本的更新版本。打开该工件即可拉取或覆盖。"
     },
     "capabilitiesPage": {
       "agent_capabilities": "自定义",

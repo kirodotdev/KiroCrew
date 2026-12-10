@@ -4275,7 +4275,8 @@
       "upload_to_provider_failed_title": "Upload to {{provider}} failed",
       "live_links_check_failed_detail": "Links to public-web copies may be missing here. The Artifact Deploy page shows which AWS profile could not be read.",
       "live_links_check_failed_prompt": "The Artifacts page could not check which artifacts are on the public web. The site listing reported: {{reasons}}. Find out why and tell me how to fix it.",
-      "upload_destinations_check_failed": "Could not refresh the upload destinations"
+      "upload_destinations_check_failed": "Could not refresh the upload destinations",
+      "upload_remote_ahead": "{{provider}} has a newer version of this copy. Open the artifact to pull it or overwrite it."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Customize"

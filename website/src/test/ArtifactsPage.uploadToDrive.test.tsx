@@ -90,6 +90,7 @@ function seed(artifact: Artifact, providers: PublishProviderDescriptor[], defaul
   })
   m.publishArtifactToCoreProvider = vi.fn()
   m.overwriteRemote = vi.fn()
+  m.upstreamStatus = vi.fn().mockResolvedValue({ upstream_ahead: false })
   return m
 }
 
@@ -145,6 +146,37 @@ describe('Artifacts library: Upload to the default store', () => {
     // A re-publish would send the recorded audience back and could restore a
     // reader someone revoked at the destination.
     expect(m.publishArtifactToCoreProvider).not.toHaveBeenCalled()
+  })
+
+  it('does not overwrite a copy that has newer changes at the destination', async () => {
+    const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
+    m.upstreamStatus = vi.fn().mockResolvedValue({ upstream_ahead: true })
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
+    fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }, LIBRARY_MS))
+    expect(await screen.findByTestId('upload-to-drive-error', {}, LIBRARY_MS)).toHaveTextContent('My Drive has a newer version of this copy.')
+    expect(m.overwriteRemote).not.toHaveBeenCalled()
+  })
+
+  it('keeps an uploaded Recent output in view on Home as it moves to Recent', async () => {
+    // Published elsewhere, so they offer no upload of their own.
+    const others = Array.from({ length: 8 }, (_, i) => mk({
+      slug: `kept-${i}`, name: `Kept ${i}`, updated_at: `2026-11-0${i + 2}T10:00:00.000000+00:00`, publication: mkPub({ provider: 'other' }),
+    }))
+    const m = seed(mk({ sweepable: true }), [mkProvider('drive')])
+    m.artifacts.mockResolvedValue({ artifacts: [mk({ sweepable: true }), ...others] })
+    m.publishArtifactToCoreProvider.mockImplementation(async () => {
+      const published = mk({ publication: mkPub() })
+      m.artifacts.mockResolvedValue({ artifacts: [published, ...others] })
+      return published
+    })
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS))
+    // Once the list says it is no longer output, eight newer Recent entries
+    // would push it past the visible slice by date.
+    await screen.findByText('No recent output from your sessions', {}, LIBRARY_MS)
+    expect(screen.getByRole('button', { name: 'Upload a new version to My Drive' })).toBeInTheDocument()
   })
 
   it('drops the hand-off from an upload error while a folder name is being typed', async () => {
@@ -315,10 +347,13 @@ describe('Artifact viewer: Upload to the default store', () => {
       { route: '/artifacts/launch-notes' },
     )
     await screen.findByText('Launch Notes', {}, LIBRARY_MS)
-    r.queryClient.setQueryData(['upstream-status', 'launch-notes'], { upstream_ahead: true })
+    const before = m.upstreamStatus.mock.calls.length
     fireEvent.click(await findMoreItem('Upload a new version to My Drive'))
     await waitFor(() => expect(m.overwriteRemote).toHaveBeenCalledWith('launch-notes'))
-    await waitFor(() => expect(r.queryClient.getQueryState(['upstream-status', 'launch-notes'])?.isInvalidated).toBe(true))
+    // One read checks the copy before the push; one more re-reads it after,
+    // so the banner shows the state the new version left.
+    await waitFor(() => expect(m.upstreamStatus.mock.calls.length).toBeGreaterThanOrEqual(before + 2), LIBRARY_MS)
+    expect(r.queryClient.getQueryData(['upstream-status', 'launch-notes'])).toEqual({ upstream_ahead: false })
   })
 
   it('offers a new version and the copy\'s link once the artifact is uploaded', async () => {

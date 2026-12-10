@@ -9715,7 +9715,8 @@
       "upload_to_provider_failed_title": "Caricamento su {{provider}} non riuscito",
       "live_links_check_failed_detail": "Qui potrebbero mancare i link alle copie sul web pubblico. La pagina Artifact Deploy indica quale profilo AWS non è stato letto.",
       "live_links_check_failed_prompt": "La pagina Artifacts non è riuscita a verificare quali artefatti sono sul web pubblico. L’elenco dei siti ha riportato: {{reasons}}. Scopri il motivo e dimmi come risolverlo.",
-      "upload_destinations_check_failed": "Impossibile aggiornare le destinazioni di caricamento"
+      "upload_destinations_check_failed": "Impossibile aggiornare le destinazioni di caricamento",
+      "upload_remote_ahead": "{{provider}} ha una versione più recente di questa copia. Apri l’artefatto per recuperarla o sovrascriverla."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personalizza",

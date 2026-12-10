@@ -1154,7 +1154,11 @@ every library row, card and table row, and the detail page's More menu, offer
 `POST /api/artifacts/{slug}/publish` on a first upload, PRIVATE. A later one is
 `POST /api/artifacts/{slug}/overwrite-remote`, content only: a new version of the
 same copy whose sharing stays as the destination has it, because re-sending the
-audience Kiro Crew last recorded could restore a reader revoked there. Once a
+audience Kiro Crew last recorded could restore a reader revoked there. That call
+force-pushes, so a later upload reads `upstream-status` first and, when the copy
+changed at the destination (`upstream_ahead`), pushes nothing and says so: the
+viewer's sync banner owns the Pull latest / Overwrite choice. On Home an output
+uploaded this way leads Recent, as a kept one does, so it stays in view. Once a
 copy exists the entry's one upload control opens a menu with a new version and an
 "Open in <destination>" link; where an entry already has a pop-out button (library
 table rows, phone gallery cards) a "More actions" menu takes the pop-out and the

@@ -64,6 +64,18 @@ export function useUploadToDrive(artifact: Artifact | undefined): UploadToDrive 
   const mutation = useMutation({
     mutationFn: async () => {
       if (!target || !slug) throw new Error('no upload destination')
+      // A new version force-pushes over the copy, so a copy someone changed at
+      // the destination is left to the viewer, whose banner offers Pull latest
+      // or Overwrite with both versions in view.
+      if (pub) {
+        // Through the viewer's own query, so its banner shows the same answer.
+        const status = (await qc.fetchQuery({
+          queryKey: ['upstream-status', slug],
+          queryFn: () => api.upstreamStatus(slug),
+          staleTime: 0,
+        })) as { upstream_ahead?: boolean } | null
+        if (status?.upstream_ahead) throw new Error(i18nT('pages.artifactsPage.upload_remote_ahead', { provider: target.display_name }))
+      }
       const r = (pub
         ? await api.overwriteRemote(slug)
         : await api.publishArtifactToCoreProvider(slug, target.name, 'PRIVATE', [])) as Artifact & {

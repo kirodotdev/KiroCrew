@@ -9902,7 +9902,8 @@
       "upload_to_provider_failed_title": "Не удалось загрузить в {{provider}}",
       "live_links_check_failed_detail": "Здесь могут отсутствовать ссылки на копии в публичном вебе. На странице Artifact Deploy видно, какой профиль AWS не удалось прочитать.",
       "live_links_check_failed_prompt": "Страница Artifacts не смогла проверить, какие артефакты опубликованы в публичном вебе. Список сайтов сообщил: {{reasons}}. Выясни причину и скажи, как это исправить.",
-      "upload_destinations_check_failed": "Не удалось обновить места загрузки"
+      "upload_destinations_check_failed": "Не удалось обновить места загрузки",
+      "upload_remote_ahead": "В {{provider}} есть более новая версия этой копии. Открой артефакт, чтобы забрать её или перезаписать."
     },
     "capabilitiesPage": {
       "agent_capabilities": "Кастомизация",
