@@ -11,10 +11,11 @@ import { X } from 'lucide-react'
 import { api } from '../../../api/client'
 import { IconButton } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import Modal from '../../../components/Modal'
 import { fmtNumber } from '../../../i18n/format'
 import type { MemoryRecordRef } from '../../../types/memoryEditing'
 import { MEMORY_QUERY_PREFIXES, memoryQueryRetry, storeDisplayName, useMemoryStores } from '../MemoryStoreCard'
-import { errorText } from '../memoryRecordParts'
+import { MEMORY_RECORD_LABELS, errorText } from '../memoryRecordParts'
 import { useMemoryRecordEdit, type MemoryEditSelection } from '../useMemoryRecordEdit'
 import { MemoryRecordDetail } from './MemoryRecordDetail'
 import { MORE_BELOW_MASK } from '../../../components/ModelEffortDropdown'
@@ -23,10 +24,12 @@ import { useScrollEdgesY } from '../../../hooks/useScrollEdges'
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 export const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focusOnOpen, phone, top, onClose, onEdited, onForgotten, onEditing }: {
+export function MemoryGraphDetail({ store, record, nodeRef, label, topic, related, focusOnOpen, phone, top, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
+  /** The title the graph already holds for it: shown at once, until the record's read answers. */
+  label?: string
   /** Its topic on the graph and how many memories that holds: a touch screen has no hover line to say it. */
   topic?: string | null
   /** The memories it has a line to on the graph, shown under its fields. */
@@ -53,6 +56,8 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focu
   const read = useQuery({
     queryKey: ['memory-records', store, 'graph-detail', nodeRef],
     queryFn: () => api.memoryRecords(store, { q: '', kind: 'all', filters: { ref: [nodeRef] } }, 0, 1),
+    // A dot the graph has no record of yet opens before its place is read: no ref to ask by.
+    enabled: nodeRef !== '',
     retry: memoryQueryRetry,
     // Every open reads again, cached or not: an answer from an earlier open is not shown.
     refetchOnMount: 'always',
@@ -107,7 +112,18 @@ export function MemoryGraphDetail({ store, record, nodeRef, topic, related, focu
   }, [gone, editing, onClose, onForgotten])
   const closeButton = <IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 shrink-0 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
   let content
-  if (row) {
+  // Until the record answers, the card shows what the graph holds: its kind and title.
+  // The title is the one the graph already draws for the dot; the record's text replaces it.
+  if (!row && !read.error && !gone) {
+    const kindTitle = t(MEMORY_RECORD_LABELS[record.kind])
+    const text = label ? <p className="whitespace-pre-wrap break-words text-[15px] leading-6 text-text [overflow-wrap:anywhere]">{label}</p> : null
+    content = phone
+      ? <Modal open title={kindTitle} onClose={onClose}><div data-testid="memory-graph-detail-pending" aria-busy="true">{text}</div></Modal>
+      : <aside aria-label={kindTitle} aria-busy="true" className="w-full space-y-4 rounded-2xl border border-border bg-card p-5" data-testid="memory-graph-detail-pending">
+        <div className="flex items-center justify-between gap-2"><h3 className="m-0 text-[15px] font-semibold text-text">{kindTitle}</h3>{closeButton}</div>
+        {text}
+      </aside>
+  } else if (row) {
     content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} related={related} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
       onEdit={() => edit.begin({ type: 'set', row })} onForget={() => edit.begin({ type: 'forget', row })}
       onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
