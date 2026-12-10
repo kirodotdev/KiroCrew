@@ -1949,6 +1949,12 @@ chat and back does not turn it on. An absent `signinOnLaunch` means on; an
 untouched form still has no draft. A successful launch drops only the draft it
 used, including that toggle, and preserves edits made while the request ran.
 
+The form's Identity Center start URL check mirrors `normalize_start_url`, and a
+typed URL it refuses keeps Launch off and says which rule it breaks (not
+`https://`, a disallowed character, or not a web address), under the field and
+beside Launch, in the sign-in chooser's own sentences. An empty field shows no
+error under it; the hint beside Launch asks for the start URL and region.
+
 **A restart resumes a launch its engine can resume, and terminalizes the rest.**
 The worker is a daemon thread, so a gateway restart takes it with the process
 while the job file still reads `running`. On first store use in a new process, a

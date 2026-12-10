@@ -110,7 +110,7 @@ import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
 } from './RemoteCrewPanelLaunch'
 import { CREW_SWITCH_HINT_ID, CrewRow } from './RemoteCrewPanelCrewRow'
-import { LaunchFormCard, PrereqCard } from './RemoteCrewPanelSetupCards'
+import { LaunchFormCard, PrereqCard, type StartUrlProblem } from './RemoteCrewPanelSetupCards'
 import { AddCrewModal, CrewSection, RemoteCrewSettingsSection, type AddCrewMode } from './RemoteCrewPanelSections'
 export { TurnUrlField } from './RemoteCrewPanelCrewRow'
 
@@ -273,14 +273,19 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   // scheme may be omitted (https is assumed), the host is any valid DNS name
   // (Identity Center portals live in other partitions and on custom domains,
   // not only <org>.awsapps.com), and characters that would be unsafe on the
-  // remote shell are refused. The form only decides whether Launch is enabled.
-  const identityStartUrlOk = (() => {
+  // remote shell are refused. The form decides whether Launch is enabled, and
+  // names the backend rule a typed URL breaks so the field can say why.
+  const identityStartUrlProblem = ((): StartUrlProblem | null => {
     const v = identityStartUrl.trim()
-    if (!v || /[\s"'`$\\;&|<>(){}[\]*?!~#]/.test(v)) return false
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^https:\/\//i.test(v)) return false // http:, ftp:, ...
+    if (!v) return 'empty'
+    if (/[\s"'`$\\;&|<>(){}[\]*?!~#]/.test(v)) return 'characters'
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && !/^https:\/\//i.test(v)) return 'not_https' // http:, ftp:, ...
     const bare = v.replace(/^https:\/\//i, '')
     return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(\/[^?#]*)?$/i.test(bare)
+      ? null
+      : 'not_a_url'
   })()
+  const identityStartUrlOk = identityStartUrlProblem === null
   const identityRegionOk = AWS_REGION_RE.test(identityRegion.trim())
   // The EC2 region is checked the same way before Launch: an empty field would
   // otherwise go out as '' and the gateway would quietly pick its own default,
@@ -1418,7 +1423,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           profile={profile} region={region} customType={launchCustomType} customTypeOffered={customTypeOffered} setCustomType={setCustomType} sizeKey={sizeKey} setSizeKey={setSizeKey} showMoreSizes={showMoreSizes} setShowMoreSizes={setShowMoreSizes}
           subnetId={subnetId} setSubnetId={v => { setSubnetId(v); setSubnetErr(null) }} subnetErr={subnetErr} identityQuery={identityQuery} identityChosen={identityChosen}
           identityUnknownCause={identityUnknownCause} identityRadioShown={identityRadioShown} identityMode={identityMode}
-          identityStartUrl={identityStartUrl} identityStartUrlOk={identityStartUrlOk} identityRegion={identityRegion}
+          identityStartUrl={identityStartUrl} identityStartUrlProblem={identityStartUrlProblem} identityRegion={identityRegion}
           identityRegionOk={identityRegionOk} onIdentity={chooseIdentity} launchBuiltin={launchBuiltin}
           launchReady={launchReady} alreadyLaunched={alreadyLaunched} launching={launchMutation.isPending}
           setupRunning={setupRunning} launchFailed={launchFailed} launchFailedNothingCreated={launchFailedNothingCreated}

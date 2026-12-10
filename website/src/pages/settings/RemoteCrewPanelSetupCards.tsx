@@ -15,6 +15,7 @@ import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
 import InfoTip from '../../components/InfoTip'
+import { ssoStartUrlRefusalText } from '../../components/ssoStartUrlRefusal'
 import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
@@ -276,13 +277,18 @@ export function PrereqCard({
 const SUBNET_ERROR_ID = 'remote-crew-subnet-error'
 const SUBNET_INPUT_ID = 'remote-crew-subnet'
 const IDENTITY_REGION_INPUT_ID = 'remote-crew-identity-region'
+const IDENTITY_START_URL_ERROR_ID = 'remote-crew-identity-start-url-error'
+
+/** The backend start-URL rule (login_target.normalize_start_url's `reason`) a
+ *  typed URL breaks, or 'empty' while the field holds nothing. */
+export type StartUrlProblem = 'empty' | 'characters' | 'not_https' | 'not_a_url'
 
 /** The launch form: size (a tier or a custom instance type), subnet, the Kiro identity the
  *  crew signs in as, billing note and Launch. */
 export function LaunchFormCard({
   profile, region, customType, customTypeOffered, setCustomType, sizeKey, setSizeKey, showMoreSizes, setShowMoreSizes, subnetId, setSubnetId, subnetErr,
   identityQuery, identityChosen, identityUnknownCause, identityRadioShown, identityMode,
-  identityStartUrl, identityStartUrlOk, identityRegion, identityRegionOk, onIdentity,
+  identityStartUrl, identityStartUrlProblem, identityRegion, identityRegionOk, onIdentity,
   launchBuiltin, launchReady, alreadyLaunched, launching, setupRunning, launchFailed,
   launchFailedNothingCreated, launchFailedCrewListed, launchCancelled, identityResolving, identityUnknown,
   identityOk, regionOk, blockingOk, blockingCheck, signinOnLaunch, setSigninOnLaunch,
@@ -308,7 +314,8 @@ export function LaunchFormCard({
   identityRadioShown: boolean
   identityMode: 'builder_id' | 'identity_center'
   identityStartUrl: string
-  identityStartUrlOk: boolean
+  /** Why the start URL cannot launch, or null when it can. */
+  identityStartUrlProblem: StartUrlProblem | null
   identityRegion: string
   identityRegionOk: boolean
   /** The reader's own sign-in choice: marks it chosen and sets the field. */
@@ -337,6 +344,8 @@ export function LaunchFormCard({
   // which is the same account this launches into.
   // A tier and a custom type are one choice: picking either clears the other.
   const pickTier = (k: SizeTier['key']) => { setCustomType(''); setSizeKey(k) }
+  // '' for an empty field, which the Launch hint already names.
+  const startUrlError = ssoStartUrlRefusalText(identityStartUrlProblem)
   // Launching writes to the gateway, so both launch buttons are refused while
   // the dashboard is offline. The form's own choices stay live.
   const online = useConnected()
@@ -512,9 +521,15 @@ export function LaunchFormCard({
                     onChange={e => { onIdentity({ startUrl: e.target.value }) }}
                     placeholder="https://example.awsapps.com/start"
                     spellCheck={false}
-                    aria-invalid={identityStartUrl !== '' && !identityStartUrlOk}
-                    className="mt-1 w-full px-2 py-1.5 text-[13px] font-mono bg-bg border border-border rounded text-text outline-hidden focus-visible:border-accent"
+                    aria-invalid={startUrlError !== ''}
+                    aria-describedby={startUrlError ? IDENTITY_START_URL_ERROR_ID : undefined}
+                    className="mt-1 w-full px-2 py-1.5 text-[13px] font-mono bg-bg border border-border rounded text-text outline-hidden focus-visible:border-accent aria-invalid:border-danger"
                   />
+                  {startUrlError && (
+                    <span id={IDENTITY_START_URL_ERROR_ID} className="block mt-1 text-danger">
+                      {startUrlError}
+                    </span>
+                  )}
                 </label>
                 <div className="block text-[12px] text-muted">
                   <span className="inline-flex items-center gap-1.5">
@@ -597,7 +612,9 @@ export function LaunchFormCard({
               ? i18nT('pages.settings.remoteCrewPanel.identity_choose')
               : i18nT('pages.settings.remoteCrewPanel.identity_resolving')
             : signinOnLaunch && !identityOk
-              ? i18nT('pages.settings.remoteCrewPanel.identity_incomplete')
+              ? identityMode === 'identity_center' && startUrlError
+                ? startUrlError
+                : i18nT('pages.settings.remoteCrewPanel.identity_incomplete')
               : !regionOk
                 ? i18nT('pages.settings.remoteCrewPanel.region_required')
                 : blockingOk
