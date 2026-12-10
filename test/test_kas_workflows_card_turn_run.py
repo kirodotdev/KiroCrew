@@ -18,6 +18,7 @@ from test_kas_workflows_step_gate import PERM, _sent, _shell
 from kiro_crew.dashboard import card_send
 from kiro_crew.dashboard.chat_runner import _kas_card_turn_reader
 from kiro_crew.kas_workflows import mirror, policy, wire
+from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 from kiro_crew.kas_workflows.router_base import DashboardHooks
 from kiro_crew.testing.wait import async_wait_until
 
@@ -80,12 +81,12 @@ def _run_workflow_called(sink, workflow_id: str = "w0") -> None:
     sink.on_watched_notification("session/update", {"sessionId": "acp-parent", "update": update})
 
 
-def _run_workflow_begun(sink) -> None:
+def _run_workflow_begun(sink, call_id: str = "tc-run", status: str = "in_progress") -> None:
     """The first frame of chat-1's ``run_workflow`` call, as Kiro Agent sends it."""
     update = {
         "sessionUpdate": "tool_call",
-        "toolCallId": "tc-run",
-        "status": "in_progress",
+        "toolCallId": call_id,
+        "status": status,
         "title": "Run Workflow",
         "rawInput": {"inputs": {}, "workflowPath": "/notes/count-notes.workflow.json"},
     }
@@ -252,6 +253,67 @@ async def test_a_replay_of_a_past_call_during_a_card_turn_keeps_nothing():
 
     # Then: the person's run is not stopped, and chat-1's Trust approves its step
     assert (_cancels(rt), _sent(rt)) == ([], ["yes"])
+
+
+@pytest.mark.parametrize(
+    ("begun", "end"),
+    [
+        ("in_progress", {"status": "failed"}),
+        (
+            "in_progress",
+            {
+                "status": "completed",
+                "rawInput": {"workflowPath": "/w"},
+                "rawOutput": {"error": "refused"},
+            },
+        ),
+        ("completed", {"status": "completed", "rawOutput": "Workflow 'w-p' started."}),
+    ],
+    ids=["failed", "refused-no-run-id", "replayed"],
+)
+async def test_a_card_turns_call_with_the_id_of_a_persons_ended_call_is_the_cards(begun, end):
+    # Given: a person's run_workflow call of chat-1 that ended naming no run
+    router = _router([])
+    rt = FakeRuntime()
+    sink = router.sink_for(rt)
+    _run_workflow_begun(sink, status=begun)
+    update = {"sessionUpdate": "tool_call_update", "toolCallId": "tc-run", **end}
+    sink.on_watched_notification("session/update", {"sessionId": "acp-parent", "update": update})
+
+    # When: a card's turn makes a call with the same id, which starts w0, and w0's step asks
+    with card_send.card_turn("dashboard:chat-1"):
+        _run_workflow_begun(sink)
+        _run_workflow_called(sink)
+        sink.on_notification(wire.NOTIFY_RUN_START, dict(_RUN_START))
+        await _step_asks(router, rt, sink)
+
+    # Then: the card's run is stopped and its step refused
+    assert (_cancels(rt), _sent(rt)) == ([wire.METHOD_CANCEL], ["no"])
+
+
+async def test_the_record_of_persons_calls_keeps_the_newest_and_leaves_with_its_session():
+    # Given: chat-1 on session acp-parent of a Kiro Agent process
+    router = _router([])
+    sink = router.sink_for(FakeRuntime())
+
+    def turn_on(session: str, runtime: FakeRuntime) -> None:
+        chat = SimpleNamespace(client=SimpleNamespace(runtime=runtime, session_id=session))
+        router.note_chat_session("chat-1", chat, identity=lambda: ("", "", "dashboard:chat-1"))
+
+    process = FakeRuntime()
+    turn_on("acp-parent", process)
+
+    # When: one more call than the record holds begins with no card mark
+    for n in range(MAX_ROUTED_RUNS + 1):
+        _run_workflow_begun(sink, f"tc-{n}")
+
+    # Then: the oldest is dropped; a turn on the same session keeps the rest, a reset drops them
+    assert len(router._person_calls) == MAX_ROUTED_RUNS
+    assert ("acp-parent", "tc-0") not in router._person_calls
+    turn_on("acp-parent", process)
+    assert len(router._person_calls) == MAX_ROUTED_RUNS
+    turn_on("acp-new", process)
+    assert router._person_calls == {}
 
 
 async def test_a_card_turns_call_naming_another_chats_run_leaves_that_run_alone():

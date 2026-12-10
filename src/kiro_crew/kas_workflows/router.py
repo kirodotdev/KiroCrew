@@ -99,7 +99,6 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     BOOT_RECOVERY_SLACK_SECS,
     BOOT_RECOVERY_TURN_SECS,
     CONTROL_METHODS,
-    MARKER_TTL_SECS,
     MAX_CHAT_SESSIONS_LISTED,
     MAX_DEFINITION_BYTES,
     MAX_GRANT_SESSIONS,
@@ -291,9 +290,9 @@ class KasWorkflowRouter:
         #: Runs a Dashboard card's turn started, to whether their stop was sent; their
         #: steps' requests are refused (``router_gate._stop_card_run``).
         self._card_runs: dict[str, bool] = {}
-        #: ``run_workflow`` calls whose first frame was read with no card mark, to that
-        #: turn's channel origin (``router_gate._note_card_run_call``).
-        self._person_calls: dict[str, bool] = {}
+        #: ``run_workflow`` calls whose first frame was read with no card mark, by session and
+        #: call id, to that turn's channel origin (``router_gate._note_card_run_call``).
+        self._person_calls: dict[tuple[str, str], bool] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
@@ -1287,7 +1286,9 @@ class KasWorkflowRouter:
         if binding is None:
             return
         session_id = binding[1]
-        self._slot_binding.pop(slot_key, None)
+        held = self._slot_binding.pop(slot_key, None)
+        if held is not None and (held[1] != session_id or held[0]() is not binding[0]):
+            _r_gate._forget_person_calls(self, held[1])  # a reset, or a new process
         self._slot_binding[slot_key] = (weakref.ref(binding[0]), session_id)
         while len(self._slot_binding) > MAX_PARENT_SESSIONS:
             self._slot_binding.pop(next(iter(self._slot_binding)))
@@ -1401,11 +1402,6 @@ class KasWorkflowRouter:
         """Install how a chat is sent an observe turn (the dashboard's chat slots)."""
         self._turn_starter = starter
 
-    def _expire_observes(self) -> None:
-        cutoff = self._clock() - MARKER_TTL_SECS
-        for token in [t for t, held in self._observes.items() if held[1] < cutoff]:
-            self._observes.pop(token, None)
-
     def prepare_observe(
         self,
         slot_key: str,
@@ -1450,15 +1446,8 @@ class KasWorkflowRouter:
 
     observe_from_channel = _r_gate.observe_from_channel
     observe_from_card = _r_gate.observe_from_card
-
-    def take_observe(self, slot_key: str, token: str) -> str | None:
-        """Consume *token* and return the session it watches, only for *slot_key*."""
-        self._expire_observes()
-        held = self._observes.get(token)
-        if held is None or held[0] != slot_key:
-            return None
-        self._observes.pop(token, None)
-        return held[2]
+    _expire_observes = _r_gate._expire_observes
+    take_observe = _r_gate.take_observe
 
     def _schedule_observe(self, workflow_id: str, params: Mapping[str, Any]) -> None:
         """On a run's end, send its parent chat one observe turn. Never blocks.

@@ -242,9 +242,12 @@ Every run has a visible parent, the chat it belongs to:
   with neither sighting, such as a person's run Kiro Agent resumes during a card's
   turn, is not stopped, and neither is one whose card's turn a Stop ended before the
   router read that call's frame, nor one the turn Kiro Agent wakes for a card run's
-  end starts before the observe turn reading it has entered the card mark.
+  end starts when the call's completion and the run's `run_start` are both read
+  before the observe turn reading it has entered the card mark.
   A call whose first frame (`tool_call`) was read
-  while no card's turn ran stays that turn's: its run is not stopped when the
+  while no card's turn ran, and no observe turn for a card run's end was pending
+  on its session (`router_gate._card_end_unread`), stays that turn's: its run is
+  not stopped when the
   call's completion or the run's `run_start` is read during a later card's turn.
   A call whose first frame is itself read during a card's turn is taken for that
   turn's, which a person's call can be when a Stop's cancel goes unanswered past

@@ -33,6 +33,7 @@ from chat_runner_coverage_helpers import (
     _slot,
 )
 from kas_workflow_helpers import FakeRuntime, listed_run, make_router, name_chat_session
+from test_kas_workflows_card_turn_run import _run_workflow_begun, _run_workflow_called
 from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew import session_directive
@@ -402,6 +403,47 @@ async def test_the_end_of_a_card_stopped_run_is_read_by_a_cards_turn(chat):
 
     # Then: the turn's call takes no grant, and the run its model starts is stopped
     client.approve_tool.assert_not_awaited()
+    await async_wait_until(lambda: stops() == ["w-old", "w-new"])
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_woken_turn_begins_before_the_observe_turn_runs_is_a_cards(chat):
+    # Given: run w-old, which a Dashboard card's turn on the chat started and Kiro Crew stopped
+    from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+    state, client, slot, router, _started = chat
+    rt = _card_stopped_run(router, slot)
+    sink = router.sink_for(rt)
+
+    def stops() -> list[str]:
+        return [p["workflowId"] for m, p in rt.calls if m == wire.METHOD_CANCEL]
+
+    await async_wait_until(lambda: stops() == ["w-old"])
+    router.set_turn_starter(observe_turn_starter(state))
+
+    async def observed():
+        # The call's completion and run w-new's start, read during the observe turn.
+        _run_workflow_called(sink, "w-new")
+        sink.on_notification(
+            wire.NOTIFY_RUN_START, {"workflowId": "w-new", "parentSessionId": PARENT}
+        )
+        yield _complete()
+
+    client.stream_observe = MagicMock(side_effect=lambda *_a, **_kw: observed())
+    client.stream = MagicMock(side_effect=lambda *_a, **_kw: _async_iter([_complete()]))
+    client.stream_command = client.stream
+    slot._empty_response_retries = 2
+
+    # When: its end arrives, and the first frame of a run_workflow call of the turn Kiro
+    # Agent wakes is read before the observe turn's task has run
+    with _quiet_sel():
+        _end_run(router, rt, "aborted")
+        _run_workflow_begun(sink)
+        await async_wait_until(lambda: slot.task is not None)
+        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+    await _settle(slot)
+
+    # Then: the run that call starts is stopped
     await async_wait_until(lambda: stops() == ["w-old", "w-new"])
 
 

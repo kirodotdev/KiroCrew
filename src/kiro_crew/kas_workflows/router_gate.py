@@ -350,6 +350,22 @@ def observe_from_card(self: KasWorkflowRouter, message: str) -> bool:
     return held is not None and held[4] is True
 
 
+def _expire_observes(self: KasWorkflowRouter) -> None:
+    cutoff = self._clock() - router_base.MARKER_TTL_SECS
+    for token in [t for t, held in self._observes.items() if held[1] < cutoff]:
+        self._observes.pop(token, None)
+
+
+def take_observe(self: KasWorkflowRouter, slot_key: str, token: str) -> str | None:
+    """Consume *token* and return the session it watches, only for *slot_key*."""
+    self._expire_observes()
+    held = self._observes.get(token)
+    if held is None or held[0] != slot_key:
+        return None
+    self._observes.pop(token, None)
+    return held[2]
+
+
 def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:
     """Keep whether channel content started *workflow_id*, for the run's whole life.
 
@@ -468,9 +484,10 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     ``run_start`` is read, or a mirror full of live runs does not hide the run. A call
     of another turn of the chat is read while no card mark is set, and a run the
     mirror holds under another session is another chat's, left alone. A call whose
-    first frame (``tool_call``) was read with no card mark stays that turn's when its
-    completion is read during a card's turn: its run's origin is kept from that turn,
-    so the run's first sight does not stop it either.
+    first frame (``tool_call``) was read with no card mark, and while no observe turn
+    for a card run's end was pending on the session (:func:`_card_end_unread`), stays
+    that turn's when its completion is read during a card's turn: its run's origin is
+    kept from that turn, so the run's first sight does not stop it either.
     """
     from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
@@ -479,6 +496,10 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     if slot_key is None or not isinstance(update, Mapping):
         return
     kind, call_id = update.get("sessionUpdate"), update.get("toolCallId")
+    key = (session_id, call_id) if isinstance(call_id, str) else None
+    ended = kind == "tool_call_update" and update.get("status") in ("completed", "failed")
+    # Every end of the call leaves the record: a failed or refused call, a replayed one.
+    from_channel = self._person_calls.pop(key, None) if ended and key is not None else None
     called, result = update.get("rawInput"), update.get("rawOutput")
     # run_workflow's two forms. update_workflow also takes a workflowPrompt, but names
     # the run it changes, as every other workflow tool of Kiro Agent does.
@@ -486,10 +507,10 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
         return
     if called.get("workflowPath") is None and called.get("workflowPrompt") is None:
         return
-    call_id = call_id if isinstance(call_id, str) else None
     if kind == "tool_call":
-        if call_id is not None and not _card_turn_runs(self, slot_key):
-            self._person_calls[call_id] = _turn_from_channel(self, slot_key)
+        card = _card_turn_runs(self, slot_key) or _card_end_unread(self, session_id)
+        if key is not None and not card:
+            self._person_calls[key] = _turn_from_channel(self, slot_key)
             while len(self._person_calls) > MAX_ROUTED_RUNS:
                 self._person_calls.pop(next(iter(self._person_calls)))
         return
@@ -500,12 +521,27 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
         return
     if self.mirror.parent_of(workflow_id) not in (None, session_id):
         return
-    from_channel = self._person_calls.pop(call_id, None) if call_id is not None else None
     if from_channel is not None:
         _note_run_origin(self, workflow_id, from_channel=from_channel)
     elif _card_turn_runs(self, slot_key):
         _stop_card_run(self, workflow_id)
         _send_card_stop(self, workflow_id)
+
+
+def _forget_person_calls(self: KasWorkflowRouter, session_id: str) -> None:
+    """Drop the record of *session_id*'s calls, once its chat runs on another session or process."""
+    for key in [k for k in self._person_calls if k[0] == session_id]:
+        del self._person_calls[key]
+
+
+def _card_end_unread(self: KasWorkflowRouter, session_id: str) -> bool:
+    """Whether an observe turn for a card run's end on *session_id* is queued or starting.
+
+    The turn Kiro Agent wakes for that end can send its first frames before the
+    observe turn has entered the card mark.
+    """
+    self._expire_observes()
+    return any(held[2] == session_id and held[4] for held in self._observes.values())
 
 
 async def _cancel_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
