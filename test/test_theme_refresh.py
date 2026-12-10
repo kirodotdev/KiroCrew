@@ -139,6 +139,7 @@ async def _call(
     body: Any = None,
     raw: bytes | None = None,
     user: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, dict]:
     """Call the theme routes; ``user`` makes the caller that dashboard session."""
     middlewares: list[Any] = []
@@ -167,6 +168,8 @@ async def _call(
             kwargs["headers"] = {"Content-Type": "application/json"}
         elif body is not None:
             kwargs["json"] = body
+        if headers:
+            kwargs["headers"] = {**kwargs.get("headers", {}), **headers}
         resp = await client.request(method, path, **kwargs)
         return resp.status, await resp.json()
 
@@ -516,7 +519,11 @@ class TestListedSource:
         assert not any(r["slug"].startswith(".") for r in rows)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("caller", ["U0SOMEONEELSE", None], ids=["other-session", "no-state"])
+    @pytest.mark.parametrize(
+        ("caller", "relayed"),
+        [("U0SOMEONEELSE", False), (None, False), (_OWNER, True)],
+        ids=["other-session", "no-state", "owner-through-pane-relay"],
+    )
     async def test_only_the_owner_sees_where_a_pack_came_from(
         self,
         themes_dir: Path,
@@ -525,16 +532,25 @@ class TestListedSource:
         github_stub: dict[str, Any],
         owner_subject: str,
         caller: str | None,
+        relayed: bool,
     ) -> None:
-        """A dashboard session the theme write gate refuses (an allowlist link), and a
-        request with no dashboard state to judge, see that a pack refreshes and its
-        source type, never the recorded URL or local path."""
+        """A dashboard session the theme write gate refuses (an allowlist link), a
+        request with no dashboard state to judge, and the owner's session reached
+        through the pane relay (a capability holder's view) see that a pack
+        refreshes and its source type, never the recorded URL or local path."""
+        from kiro_crew.dashboard.instance_pane_marker import PANE_RELAY_MARKER
+
         src = _pack(tmp_path / "pack")
         await _install({"type": "local", "path": str(src)})
         github_stub["repo"] = _pack(tmp_path / "upstream", slug="gh", name="GH")
         await _install({"type": "github", "url": "https://github.com/acme/gh-theme"})
 
-        status, body = await _call("GET", "/api/themes", user=caller)
+        status, body = await _call(
+            "GET",
+            "/api/themes",
+            user=caller,
+            headers={PANE_RELAY_MARKER: "1"} if relayed else None,
+        )
         assert status == 200
         rows = body["themes"]
         local, gh = _installed_row(rows), _installed_row(rows, "gh")

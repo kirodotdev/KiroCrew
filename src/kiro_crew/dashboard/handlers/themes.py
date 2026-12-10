@@ -247,11 +247,16 @@ def _may_see_install_locator(request: web.Request) -> bool:
     callers that can press Refresh) sees it. Any other dashboard session, and an
     app token or internal caller, gets the source type alone. A predicate, not
     the gate itself: a non-owner read is not a refusal and writes no denial row.
-    It fails closed: a request it cannot evaluate gets the type alone.
+    It fails closed: a request it cannot evaluate gets the type alone. A request
+    the pane relay forwarded presents the owner's session for a capability
+    holder, so like ``owner_view_for_request`` it never gets the owner's view.
     """
     from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
     try:
+        if relayed_by_pane(request):
+            return False
         return bool(is_owner_dashboard_request(request))
     except Exception:
         # No dashboard state to name an owner by (or an unexpected shape): not an

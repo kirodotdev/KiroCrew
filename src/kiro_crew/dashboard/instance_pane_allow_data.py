@@ -928,6 +928,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/themes"),
         ("POST", "/api/themes/install"),
         ("POST", "/api/themes/install-zip"),
+        ("POST", "/api/themes/{slug}/refresh"),
         ("POST", "/api/tips/feedback"),
         ("POST", "/api/update"),
         ("POST", "/api/update/arm"),
