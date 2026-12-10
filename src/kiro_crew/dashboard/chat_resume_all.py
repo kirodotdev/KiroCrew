@@ -76,7 +76,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -271,7 +271,8 @@ async def _resume_candidates(
 ) -> None:
     """Continue every candidate, at most ``RESUME_ALL_MAX_RUNNING`` turns at once.
 
-    Each candidate takes a permit before its dispatch, in registration order
+    Candidates dispatch one after another in their order, and each takes a permit
+    before its dispatch, in registration order
     (``asyncio.Semaphore`` wakes waiters first in, first out). A dispatch that
     started a turn hands its permit back when that turn's task is done; a refusal
     or a failure hands it back at once. This returns once every candidate is
@@ -316,7 +317,16 @@ async def _resume_candidates(
 
         _follow(None)
 
-    async def _one(name: str, slot: _ChatSlot) -> None:
+    # Each candidate starts its dispatch only after ``continue_slot_turn`` for the
+    # one before it has returned, which is after that one's turn has started (or
+    # it was refused): the candidates are in the order to resume them (a
+    # restart's record names its running turns by when their runs started), and
+    # a transcript read that finishes early, a slot lock held a moment, or the
+    # queue drain's own awaits must not let a later chat start first. The turns
+    # themselves still run together, up to the permit bound.
+    dispatched = [asyncio.Event() for _ in candidates]
+
+    async def _one(index: int, name: str, slot: _ChatSlot) -> None:
         await permits.acquire()
         try:
             # While the gateway's memory preparation runs, the queue drain parks
@@ -327,6 +337,8 @@ async def _resume_candidates(
             # A restored row's transcript is read on a worker thread, not by the
             # ``slot.messages`` reads inside ``continue_slot_turn``.
             await load_window_off_loop(slot)
+            if index:
+                await dispatched[index - 1].wait()
             # require_interrupted: a candidate whose turn ended cleanly between
             # the collect and its dispatch is refused as ``turn_not_failed``, so
             # a finished session never gets the carry-on body nobody asked for.
@@ -367,13 +379,18 @@ async def _resume_candidates(
     waiting = {name for name, _slot in candidates}
     setattr(state, _WAITING_ATTR, waiting)
 
-    async def _one_then_done(name: str, slot: _ChatSlot) -> None:
+    async def _one_then_done(index: int, name: str, slot: _ChatSlot) -> None:
         try:
-            await _one(name, slot)
+            await _one(index, name, slot)
         finally:
+            # Also set however this one ended before its dispatch (refused,
+            # failed or cancelled), so the next candidate is never left waiting.
+            dispatched[index].set()
             waiting.discard(name)
 
-    await asyncio.gather(*(_one_then_done(name, slot) for name, slot in candidates))
+    await asyncio.gather(
+        *(_one_then_done(index, name, slot) for index, (name, slot) in enumerate(candidates))
+    )
 
     if candidates:
         logger.info(
@@ -474,6 +491,7 @@ def start_resume_all(
     *,
     crew_mode: bool = False,
     only: frozenset[str] | None = None,
+    order: Sequence[str] | None = None,
     modes: frozenset[str] = CHAT_PAGE_MODES,
     user_origin: bool = True,
 ) -> tuple[int, dict[str, Any]]:
@@ -481,7 +499,10 @@ def start_resume_all(
 
     *only*, when given, is the set of session keys the press counted (and the
     owner confirmed): a candidate outside it is left alone, so a session that
-    became interrupted after the press never joins its run. *modes* is
+    became interrupted after the press never joins its run. *order*, when given,
+    is the order the run dispatches in (names it does not list go last, in
+    registration order): the restart's resume passes the order its record
+    wrote, running turns by when their run started. *modes* is
     :func:`collect_interrupted_idle`'s. *user_origin* is whether the resumed
     turns count as ones the person sent: the route's press does; a caller that
     resumes on its own passes False.
@@ -501,6 +522,10 @@ def start_resume_all(
     candidates = collect_interrupted_idle(state, crew_mode=crew_mode, modes=modes)
     if only is not None:
         candidates = [(name, slot) for name, slot in candidates if name in only]
+    if order is not None:
+        rank = {name: index for index, name in enumerate(order)}
+        # Stable: names the order does not list keep registration order, last.
+        candidates.sort(key=lambda pair: rank.get(pair[0], len(rank)))
     if not candidates:
         return 200, {"ok": True, "total": 0, "run_id": ""}
     run_id = uuid.uuid4().hex[:12]

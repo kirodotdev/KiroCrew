@@ -99,13 +99,16 @@ class TestServerAppliers:
         subs = self._register(state)
         w = live.watch()
         w.prime(KiroCrewConfig.load())
-        assert KiroCrewConfig.load().auto_update is True
-        _write(cfg_file, {"agent": {"model": "model-a", "log_level": "INFO"}, "auto_update": False})
+        assert KiroCrewConfig.load().overnight_update is True
+        _write(
+            cfg_file,
+            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": False},
+        )
         change = await w.refresh_now()
-        assert change is not None and change.changed == frozenset({"auto_update"})
+        assert change is not None and change.changed == frozenset({"overnight_update"})
         assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
-        sub = subs["auto_update"]
-        assert sub.prefixes == ("auto_update",)
+        sub = subs["overnight_update"]
+        assert sub.prefixes == ("overnight_update",)
         cfg = KiroCrewConfig()
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
@@ -144,7 +147,7 @@ class TestServerAppliers:
         sub = subs["dashboard.update_reminders"]
         assert sub.prefixes == ("dashboard.update_reminders",)
         cfg = KiroCrewConfig()
-        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
@@ -189,7 +192,7 @@ class TestServerAppliers:
         sub = subs["dashboard.sidebar_view"]
         assert f"dashboard.{key}" in sub.prefixes
         cfg = KiroCrewConfig()
-        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     def test_the_chat_default_model_has_an_applier(self) -> None:

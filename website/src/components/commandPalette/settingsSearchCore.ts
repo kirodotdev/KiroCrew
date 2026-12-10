@@ -143,9 +143,8 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
  *  then self-heals to the first group -- so an offered hit would land without its control. */
 export const FEATURE_TIPS_SETTING_ID = 'chat.feature-tips'
 
-/** Registry ids of the two update switches on the About tab (`utils/updateSwitches`). */
-export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-the-gateway-automatically'
-export const APP_AUTO_DOWNLOAD_SETTING_ID = 'about.install-app-updates-automatically'
+/** Registry id of the About tab's one automatic-update switch (`utils/updateSwitches`). */
+export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-overnight'
 
 /** The config key of Channels' switch, which `ChannelsSetting` draws only while it is on. */
 export const CHANNELS_SWITCH_KEY = 'dashboard.channels_enabled'
@@ -281,8 +280,8 @@ export function settingEntryOffered(
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled
-  if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway
-  if (entry.id === APP_AUTO_DOWNLOAD_SETTING_ID) return governance.updateSwitches.app
+  // About draws it where either updater owns the install.
+  if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway || governance.updateSwitches.app
   if (entry.id === KIRO_SIGN_IN_SETTING_ID) return governance.kiroSignInOffered !== false
   if (entry.id === ENABLE_REMOTE_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== true
   if (entry.id === AUTO_CONNECT_CREWS_SETTING_ID) return governance.remoteCrewsEnabled !== false
