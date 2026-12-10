@@ -10102,6 +10102,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "Você não entrou no Kiro. Execute um destes comandos no seu terminal.",
+        "kiro_cli_signed_in": "Você entrou no Kiro. Envie sua mensagem de novo para continuar.",
         "resume": "Retomar",
         "resume_hint": "Retomar de onde parou. O trabalho já gravado no disco permanece intacto.",
         "retry_connection_lost": "Conexão perdida{{detail}} — retome para continuar de onde parou.",

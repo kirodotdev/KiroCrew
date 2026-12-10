@@ -10102,6 +10102,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "Aucune connexion à Kiro. Exécute l’une de ces commandes dans ton terminal.",
+        "kiro_cli_signed_in": "Connexion à Kiro établie. Renvoie ton message pour continuer.",
         "resume": "Reprendre",
         "resume_hint": "Reprendre là où ça s’est arrêté. Le travail déjà écrit sur le disque reste intact.",
         "retry_connection_lost": "Connexion perdue{{detail}} — reprends là où ça s’est arrêté.",

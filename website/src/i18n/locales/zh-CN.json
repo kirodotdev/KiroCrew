@@ -9708,6 +9708,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "你尚未登录 Kiro。请在终端中运行以下任一命令。",
+        "kiro_cli_signed_in": "你已登录 Kiro。请重新发送你的消息以继续。",
         "resume": "恢复",
         "resume_hint": "从中断处恢复。已经写入磁盘的改动都还在。",
         "retry_connection_lost": "连接已中断{{detail}} — 恢复即可从中断处继续。",

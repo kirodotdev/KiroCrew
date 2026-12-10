@@ -9708,6 +9708,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "Kiro에 로그인하지 않았습니다. 터미널에서 다음 명령 중 하나를 실행하세요.",
+        "kiro_cli_signed_in": "Kiro에 로그인되었습니다. 계속하려면 메시지를 다시 보내세요.",
         "resume": "재개",
         "resume_hint": "중단된 지점부터 재개합니다. 이미 디스크에 기록된 작업은 그대로 유지됩니다.",
         "retry_connection_lost": "연결이 끊어졌습니다{{detail}} — 재개하면 중단된 지점부터 이어집니다.",

@@ -10102,6 +10102,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "No has iniciado sesión en Kiro. Ejecuta uno de estos comandos en tu terminal.",
+        "kiro_cli_signed_in": "Has iniciado sesión en Kiro. Envía tu mensaje de nuevo para continuar.",
         "resume": "Reanudar",
         "resume_hint": "Reanudar donde se detuvo. El trabajo ya escrito en disco no se altera.",
         "retry_connection_lost": "Conexión perdida{{detail}} — reanuda para seguir desde donde se detuvo.",

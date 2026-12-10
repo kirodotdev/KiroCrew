@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Trans } from 'react-i18next'
+import { CheckCircle2 } from 'lucide-react'
 
 import SignInCommands, { KiroCliCheckAgain } from '../../components/KiroCliSignInCommands'
 import { KiroSignInDialog } from '../../components/KiroSignInDialog'
@@ -24,6 +25,9 @@ import { i18nT } from '../../i18n/t'
  * dialog, and keeps that button alone once kiro-cli reads signed in. A Shared
  * Crew teammate reads the Crew's-owner notice in that button's place, under
  * "This Crew isn't signed in to Kiro" in place of the row's text and the commands.
+ *
+ * A Check sign-in again that finds kiro-cli signed in leaves one line in the row's
+ * place: signed in, send the message again.
  */
 export default function KiroCliSignInRow({
   fallback,
@@ -34,6 +38,9 @@ export default function KiroCliSignInRow({
 }) {
   const { statusQuery, checkAgain, checking } = useKiroPrerequisite({ poll: false })
   const [open, setOpen] = useState(false)
+  // Set once this row's own Check sign-in again has answered: only that probe of
+  // the host, never the boot-time latch, may say the sign-in works again.
+  const [checked, setChecked] = useState(false)
   // Kiro Crew's own sign-in is the Crew's owner's: a teammate is not offered it.
   const { notOwner } = useViewerIsNotOwner()
   const status = statusQuery.data
@@ -55,7 +62,9 @@ export default function KiroCliSignInRow({
       </>
     ) : null
     if (!checkable && !crew) return null
-    const check = <KiroCliCheckAgain installed busy={checking} onClick={() => void checkAgain()} />
+    const check = (
+      <KiroCliCheckAgain installed busy={checking} onClick={() => void checkAgain().then(() => setChecked(true))} />
+    )
     return (
       <div className="mt-3 flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-3">
         {checkable && crew ? (
@@ -94,6 +103,18 @@ export default function KiroCliSignInRow({
   // can leave it stale), it keeps the row's own text, which names the same
   // commands, with Check sign-in again where kiro-cli is installed and, on a relay
   // Kiro Crew's sign-in starts, the Sign in fallback.
+  // A Check sign-in again that found kiro-cli signed in: the row says so and that
+  // the turn is sent again by hand, in place of the failed turn's text and buttons.
+  if (checked && !statusQuery.isError && status?.installed && status.authenticated) {
+    return (
+      <Card className="mb-0 p-3 self-center w-full max-w-full min-w-0" data-testid="error-card" data-kiro-cli-sign-in="true">
+        <p className="m-0 text-[13px] leading-5 text-text-strong" data-testid="kiro-cli-sign-in-ok">
+          <CheckCircle2 size={14} className="lucide-inline text-ok mr-1" aria-hidden="true" />
+          {i18nT('pages.chat.errorCard.kiro_cli_signed_in')}
+        </p>
+      </Card>
+    )
+  }
   if (!commandsShow) {
     const checkable = !!status?.installed
     return (

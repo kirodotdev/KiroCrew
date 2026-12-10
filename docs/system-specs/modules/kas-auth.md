@@ -1527,6 +1527,9 @@ started in a new process, runs on whatever account the vault holds then.
   failed turn's record, and the status is only re-probed at boot and on Check
   again, so a status that cannot name the commands or still reads signed in keeps
   the row's own text, with Check sign-in again where kiro-cli is installed.
+  Once the row's own Check sign-in again reads kiro-cli installed and signed in, the
+  row is one line in place of its text and buttons: signed in, send the message
+  again. The turn is not re-sent for the person.
   A Check sign-in again that fails keeps the last answer and shows an inline
   `ErrorNotice` saying the check did not run.
   The request id behind the strip's copy button is shown as selectable text in an

@@ -9905,6 +9905,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "Du bist nicht bei Kiro angemeldet. Führe einen dieser Befehle in deinem Terminal aus.",
+        "kiro_cli_signed_in": "Du bist bei Kiro angemeldet. Sende deine Nachricht erneut, um fortzufahren.",
         "resume": "Wieder aufnehmen",
         "resume_hint": "Ab der Unterbrechung wieder aufnehmen. Bereits auf die Festplatte geschriebene Arbeit bleibt unberührt.",
         "retry_connection_lost": "Verbindung verloren{{detail}} – wieder aufnehmen, um an der Unterbrechung weiterzumachen.",

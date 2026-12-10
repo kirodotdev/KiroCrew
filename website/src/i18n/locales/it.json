@@ -10102,6 +10102,7 @@
       },
       "errorCard": {
         "kiro_cli_signed_out": "Non hai effettuato l’accesso a Kiro. Esegui uno di questi comandi nel terminale.",
+        "kiro_cli_signed_in": "Hai effettuato l’accesso a Kiro. Invia di nuovo il messaggio per continuare.",
         "resume": "Riprendi",
         "resume_hint": "Riprendi da dove si è fermato. Il lavoro già scritto su disco resta intatto.",
         "retry_connection_lost": "Connessione persa{{detail}} — riprendi da dove si è fermato.",
