@@ -83,7 +83,7 @@ def check_json_object(payload: Any, error: type[AppCallError]) -> dict[str, Any]
 
 
 def parse_json_value(raw: bytes, error: type[AppCallError]) -> Any:
-    """The JSON value of a request body; ``None`` when it is empty. Raises *error*."""
+    """The JSON value of a request body; ``None`` when it is empty or holds ``null``. Raises *error*."""
     if len(raw) > MAX_REQUEST_BYTES:
         raise error(413, "body_too_large", "The input is too large.")
     if not raw:
@@ -97,9 +97,14 @@ def parse_json_value(raw: bytes, error: type[AppCallError]) -> Any:
 
 
 def parse_json_object(raw: bytes, error: type[AppCallError]) -> dict[str, Any]:
-    """A request body as a JSON object within both bounds; an empty body is ``{}``."""
-    value = parse_json_value(raw, error)
-    return {} if value is None else check_json_object(value, error)
+    """A request body as a JSON object within both bounds; an empty body is ``{}``.
+
+    Only an empty body is ``{}``: a body that holds JSON ``null`` is not an object and is
+    refused like any other non-object.
+    """
+    if not raw:
+        return {}
+    return check_json_object(parse_json_value(raw, error), error)
 
 
 async def read_body(request: Any, error: type[AppCallError]) -> bytes:

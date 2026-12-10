@@ -14764,7 +14764,8 @@ the seam the same way: its handler holds the app's token or its `ctx`.
 step sends nothing: exact membership in `app_kiro_operations` (an app that is not enabled
 is 403 `app_disabled`, declared but not approved is 403 `operation_not_approved`, undeclared
 is 404 `unknown_operation`); the input is a
-JSON object of at most 1 MiB and 32 levels, read until the body ends (the route reads it in
+JSON object of at most 1 MiB and 32 levels (only an empty body reads as `{}`; a body of
+JSON `null` is refused like any other non-object), read until the body ends (the route reads it in
 chunks, refusing past 1 MiB), and a value CBOR cannot carry (an integer past 64 bits, a lone
 surrogate) is 400 `invalid_json`; at most 8 calls of one app in flight (429
 `too_many_calls` with `Retry-After: 1`); the upstream signs; the call goes out with no redirect followed, the

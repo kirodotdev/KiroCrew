@@ -703,6 +703,30 @@ async def test_the_in_flight_refusal_carries_retry_after(
     assert (await resp.json())["code"] == "too_many_calls" and fake.seen == []
 
 
+@pytest.mark.parametrize("body", [b"null", b" null ", b"[]", b"3", b'"x"'])
+def test_a_body_that_is_not_an_object_is_refused_and_only_an_empty_one_is_empty(
+    body: bytes,
+) -> None:
+    assert kiro_calls.parse_json_body(b"") == {}
+    with pytest.raises(kiro_calls.KiroCallError) as err:
+        kiro_calls.parse_json_body(body)
+    assert (err.value.status, err.value.code) == (400, "invalid_json")
+
+
+@pytest.mark.asyncio
+async def test_the_route_refuses_a_null_body_before_sending(
+    gateway: tuple[TestClient, FakeBff],
+) -> None:
+    client, fake = gateway
+    resp = await client.post(
+        f"/api/apps/{APP}/kiro/GetWidget",
+        data=b"null",
+        headers={"X-Test-Caller": "app", "X-Test-App": APP},
+    )
+    assert resp.status == 400 and (await resp.json())["code"] == "invalid_json"
+    assert fake.seen == []
+
+
 def test_a_body_nested_past_the_parser_is_too_large_not_a_crash() -> None:
     with pytest.raises(kiro_calls.KiroCallError) as err:
         kiro_calls.parse_json_body(b"[" * 200_000)
