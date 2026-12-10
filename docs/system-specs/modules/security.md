@@ -5009,7 +5009,7 @@ starts an engine of its own choosing and never counts. An engine seen marking a 
 for the gateway's life, an SEL row names the call, and the turn is cancelled.
 A call KAS's classifier refuses itself (`_meta.kiro.policyDenial` naming an
 `evaluate` rule) never reaches Crew's gate: Crew logs one WARNING and one SEL row
-(`outcome=denied`, `decided_by=kas`) and starts its tool row with "Blocked by KAS".
+(`outcome=denied`, `decided_by=kas`) and starts its tool row with "Blocked by Kiro Agent".
 Calls a user-written always-allow rule or preset allows still run without Crew asking.
 Every child Crew spawns carries `KIRO_TRUST_CLASSIFIER_MODE=off`; only an opted-in
 session's own `extra_env` carries `enforce` (`session_env`), which also keys it onto
