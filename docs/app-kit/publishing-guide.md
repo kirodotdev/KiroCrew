@@ -687,7 +687,9 @@ installed one.
 - `minKiroCrewVersion` is checked on install and update, by the gateway that serves
   the request; a too-old gateway refuses with its own version and says to update
   Kiro Crew, then restart that gateway. `kirocrew app install` names the version
-  of the gateway that decided.
+  of the gateway that decided. The store does not offer an update whose listing
+  states a `minKiroCrewVersion` newer than that gateway; for an official-catalog
+  app that takes the catalog publishing the field beside `version`.
 - Users update from the store or via `POST /api/apps/{name}/update`. For a
   registry-sourced app the update runs its preflight, stops the backend and
   deregisters the app's resources, then re-clones, rebuilds, and re-runs

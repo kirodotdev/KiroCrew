@@ -424,6 +424,7 @@ def _enrich_with_install_status(
     shell commands (installed outside Kiro Crew's app manager).
     """
     from kiro_crew.apps.market_source import is_market_source  # facade star import stays
+    from kiro_crew.apps.version import check_min_version  # facade star import stays
 
     detected = detected or set()
     for entry in entries:
@@ -451,9 +452,12 @@ def _enrich_with_install_status(
             from_market = is_market_source(existing.get("source"))
             if from_market:
                 entry["installedFrom"] = "market"
-            entry["updateAvailable"] = not from_market and _version_newer(
-                entry.get("version", ""),
-                existing.get("version", ""),
+            # A version that needs a newer Kiro Crew is refused by the install
+            # step, so it is not offered as an update either.
+            entry["updateAvailable"] = (
+                not from_market
+                and _version_newer(entry.get("version", ""), existing.get("version", ""))
+                and check_min_version(entry.get("minKiroCrewVersion", "")) is None
             )
         elif externally_detected:
             entry["installedVersion"] = "unknown"
