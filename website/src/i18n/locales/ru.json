@@ -18638,7 +18638,8 @@
       },
       "promptInstructionsEditor": {
         "save": "Сохранить",
-        "reset_to_default": "Сбросить по умолчанию",
+        "saved": "Сохранено",
+        "fill_with_default": "Заполнить текстом по умолчанию",
         "see_the_full_prompt": "Показать весь промпт"
       },
       "postureDisclosure": {

@@ -9741,7 +9741,8 @@
       },
       "promptInstructionsEditor": {
         "save": "Save",
-        "reset_to_default": "Reset to default",
+        "saved": "Saved",
+        "fill_with_default": "Fill with default text",
         "see_the_full_prompt": "See the full prompt"
       },
       "notificationsPanel": {

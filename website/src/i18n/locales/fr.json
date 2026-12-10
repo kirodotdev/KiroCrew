@@ -18192,7 +18192,8 @@
       },
       "promptInstructionsEditor": {
         "save": "Enregistrer",
-        "reset_to_default": "Rétablir la valeur par défaut",
+        "saved": "Enregistré",
+        "fill_with_default": "Remplir avec le texte par défaut",
         "see_the_full_prompt": "Voir le prompt complet"
       },
       "postureDisclosure": {

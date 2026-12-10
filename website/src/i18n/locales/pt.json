@@ -18192,7 +18192,8 @@
       },
       "promptInstructionsEditor": {
         "save": "Salvar",
-        "reset_to_default": "Restaurar padrão",
+        "saved": "Salvo",
+        "fill_with_default": "Preencher com o texto padrão",
         "see_the_full_prompt": "Ver o prompt completo"
       },
       "postureDisclosure": {

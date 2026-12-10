@@ -17746,7 +17746,8 @@
       },
       "promptInstructionsEditor": {
         "save": "Speichern",
-        "reset_to_default": "Auf Standard zurücksetzen",
+        "saved": "Gespeichert",
+        "fill_with_default": "Mit Standardtext füllen",
         "see_the_full_prompt": "Ganzen Prompt ansehen"
       },
       "postureDisclosure": {
