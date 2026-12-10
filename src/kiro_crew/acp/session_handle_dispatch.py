@@ -93,6 +93,7 @@ from kiro_crew.acp.types import (
     EVENT_TOOL_RESULT,
     JSONRPC_METHOD_NOT_FOUND,
     OWN_STEERING_REQUEST_METHODS,
+    STEERING_ANSWER_READ,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
@@ -100,6 +101,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -759,6 +761,11 @@ async def _dispatch_events(
             if msg is None:
                 # Runtime process died — sentinel
                 raise self._died("Runtime process died during prompt")
+            if msg.method == STEERING_ANSWER_READ:
+                # Crew's own marker, queued where a claude steering answer was read:
+                # the frames after it are the adapter's output after the answer.
+                claude_steer_runs(self).answer_read((msg.params or {}).get("token"))
+                continue
 
             # What Claude Code's background work sent before this frame, drawn
             # above it by the dashboard turn alone (``raw_sdk_tasks``), as the

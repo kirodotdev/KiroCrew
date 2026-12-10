@@ -27,7 +27,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_agent_binding,
     _audit_caller_claimed,
     _audit_owner_port,
-    _audit_spawn_capacity_refused,
+    _audit_spawn_capacity,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.identity import (
@@ -997,10 +997,15 @@ async def _serve_control_frame(
         peer_pid, refusal = await _control_sender_refusal(writer)
         if refusal:
             logger.warning("gatewayd: set-spawn-capacity refused: %s", refusal)
-            _audit_spawn_capacity_refused(peer_pid, refusal)
+            _audit_spawn_capacity(peer_pid, "denied", refusal)
             await _write_json_line(writer, {"type": "spawn-capacity-rejected", "reason": refusal})
             return True
-        await _write_json_line(writer, _apply_set_spawn_capacity(register, admission))
+        reply = _apply_set_spawn_capacity(register, admission)
+        if reply.get("type") == "spawn-capacity":
+            _audit_spawn_capacity(peer_pid, "allowed", f"capacity={reply.get('capacity')}")
+        else:
+            _audit_spawn_capacity(peer_pid, "denied", str(reply.get("reason", "")))
+        await _write_json_line(writer, reply)
         return True
 
     # Owner-port announce (one-shot control connection from the gateway that

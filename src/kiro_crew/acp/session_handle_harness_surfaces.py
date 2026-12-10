@@ -14,6 +14,9 @@ frames here, one session at a time, through the same readers:
 * a claude Agent-tool child's frame (``session_handle_claude_children``), read before
   any of these.
 
+A claude session's own frame also moves the steers its turn accepted on
+(``acp.steering_wire.ClaudeSteerRuns``), so a stopped turn reports the ones it ran.
+
 Each reader checks its own ``ACP_BACKENDS_*`` set and that the frame names this
 session, so a frame of another session, or of a backend outside the sets, passes
 through unchanged (harness-parity H13).
@@ -43,6 +46,7 @@ from kiro_crew.acp.types import (
     UPDATE_NOTICE,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
 )
 
 if TYPE_CHECKING:
@@ -70,6 +74,10 @@ def _own_update(handle: AcpSessionHandle, msg: JsonRpcMessage) -> list[AcpEvent]
     frame_sid = str(params.get("sessionId") or "")
     if not isinstance(update, dict) or (frame_sid and frame_sid != handle._session_id):
         return handle._handle_update_frame(msg)
+    # A cycle result or a running cycle's output of this session's own model moves
+    # the accepted steers on; a frame stamped with an Agent call does not
+    # (``ClaudeSteerRuns``).
+    claude_steer_runs(handle).observe(params, handle._session_id)
     # The readers take the per-chat client; they read the fields this handle names
     # alike (``_session_id``, ``backend``, ``_compaction_summaries``, the mode fields).
     reader: Any = handle

@@ -617,6 +617,12 @@ def _apply_trust_fields(
         ):
             entry.pop("stargazersCount", None)
 
+        # ``updatedAt`` orders the "Recently updated" sort and is not a trust
+        # cue, but an external index could otherwise pin its apps to the top by
+        # claiming a future date: only the catalog's value is kept.
+        if entry.get("_registry"):
+            entry.pop("updatedAt", None)
+
         index_author = entry.pop("_index_author", None)
         folded_author = _fold_author(index_author)
         if entry.get("_registry"):

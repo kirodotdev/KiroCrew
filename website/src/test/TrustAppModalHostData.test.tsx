@@ -89,6 +89,21 @@ describe('TrustAppModal host data disclosure', () => {
     expect(onlyCopies.getByTestId('trust-host-exports')).toBeTruthy()
   })
 
+  it('gives the chat pictures their own line, after the sessions copy', () => {
+    const dialog = renderModal({
+      ...BASE, ...trustGrants({ hostData: ['export.sessions.attachments', 'export.sessions'] }),
+    })
+    expect(dialog.queryByTestId('trust-host-data')).toBeNull()
+    const copies = within(dialog.getByTestId('trust-host-exports'))
+    expect(copies.getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      `${K}.host_data_export_sessions`,
+      `${K}.host_data_export_sessions_attachments`,
+    ])
+    // The pictures' image bytes are not cleaned, so the box does not lead by saying every copy is.
+    expect(copies.getByText(`${K}.host_data_exports_desc_with_pictures`)).toBeTruthy()
+    expect(copies.queryByText(`${K}.host_data_exports_desc`)).toBeNull()
+  })
+
   it('keeps the known entries in one fixed order', () => {
     expect(knownHostData(['artifacts.read', 'x', 'awsProfiles.read'])).toEqual(['awsProfiles.read', 'artifacts.read'])
     expect(knownHostData('artifacts.read')).toEqual([])
@@ -148,6 +163,19 @@ describe('host data entries on the app page', () => {
     expect(within(screen.getByTestId('staged-host-data')).getByText(`${K}.host_data_aws_profiles_read`)).toBeTruthy()
     expect(within(screen.getByTestId('staged-host-exports')).getByText(`${K}.host_data_export_snapshot`)).toBeTruthy()
     expect(screen.getByText('pages.appDetailPage.grants_reconsent_host_exports')).toBeTruthy()
+  })
+
+  it('holds the chat pictures back on their own line when an update adds them', () => {
+    const app = { name: 'drive', hostDataGrant: { approved: ['export.sessions'], staged: ['export.sessions.attachments'] } } as unknown as AppInfo
+    const staged = stagedGrantsOf(app)
+    expect(staged.stagedHostData).toEqual(['export.sessions.attachments'])
+    expect(staged.hasStagedGrants).toBe(true)
+    render(<HostDataStaged staged={staged.stagedHostData} />)
+    expect(within(screen.getByTestId('staged-host-exports')).getByText(`${K}.host_data_export_sessions_attachments`)).toBeTruthy()
+    expect(screen.queryByTestId('staged-host-data')).toBeNull()
+    // The pictures' image bytes are not cleaned, so the label does not say every copy is.
+    expect(screen.getByText('pages.appDetailPage.grants_reconsent_host_exports_with_pictures')).toBeTruthy()
+    expect(screen.queryByText('pages.appDetailPage.grants_reconsent_host_exports')).toBeNull()
   })
 
   it('holds nothing back once every entry is approved', () => {

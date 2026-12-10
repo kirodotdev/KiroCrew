@@ -5315,7 +5315,7 @@ pid `state.json` records through the same guarded kill as step 1 (`_end_orphan_p
 audited `orphan_reconcile_kill`), and `clear_leaked_process` drops the flag, keeping the rest
 of the tombstone, unless the kill `failed`, in which case the next start tries again. A live
 pid the identity check cannot vouch for (`_is_orphan_process` False: no `/proc` on macOS or
-Windows, or a `/proc` entry newer than the recorded spawn) is not signalled; `_end_orphan_process`
+Windows, or a process whose `/proc/<pid>/stat` start time is after the recorded spawn) is not signalled; `_end_orphan_process`
 returns `unverified` for it, never the None that means not running, and the flag is dropped
 with a WARNING naming the pid and saying the process may still be running, because the next
 start would read the same answer. The restart kill therefore signals only where `/proc`
@@ -5332,7 +5332,10 @@ words: `killed` says ended, `refused` says the lease table left it to other tena
 Once the parent acknowledges a leaked completion, the `delivered` tombstone write also
 unlinks the parent's workspace copy (`agent-<id>.md`), as a clean delivery does. A later
 tombstone write that carries no outcome (a delivery acknowledgement) keeps the flag, as it keeps
-`outcome`. A completed run whose leaked completion was queued, digest-held or left as an
+`outcome`. Off the event loop on Windows, `_read_tombstone_at` reads the prior file through
+`read_bytes_with_retry`, so a sharing violation from a brief hold is retried within the
+replace budget rather than taken for an unreadable record; a hold that outlasts it, or a
+corrupt file, still drops the carried fields with the one WARNING. A completed run whose leaked completion was queued, digest-held or left as an
 undelivered notice on a dashboard parent keeps its `completed` outcome, so the gateway's ledger
 owes it a `delivered` mark: the owed `SubagentDelivery` carries `leaked_process` (read from
 `SubagentInfo._leaked_process` where the debt is taken, in `_defer_queued_delivery`, the wave

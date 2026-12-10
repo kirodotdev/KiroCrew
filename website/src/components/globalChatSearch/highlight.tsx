@@ -1,16 +1,13 @@
 import type { ReactNode } from 'react'
 import { usableMarks } from '../../utils/fuzzyMatch'
+import { queryWords } from '../../utils/highlightText'
 
 /** The `[start, end)` ranges of *text* that hold one of *query*'s words, merged.
  *
  *  Case-insensitive, words of two or more characters (a one-letter word would
  *  mark half the excerpt), quotes and a leading `-` (an excluded word) dropped. */
 export function matchRanges(text: string, query: string): Array<[number, number]> {
-  const words = query
-    .split(/\s+/)
-    .filter(w => !w.startsWith('-'))
-    .map(w => w.replace(/^"+|"+$/g, ''))
-    .filter(w => w.length >= 2)
+  const words = queryWords(query)
   const lower = text.toLowerCase()
   const ranges: Array<[number, number]> = []
   for (const word of words) {

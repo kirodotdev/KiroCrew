@@ -372,7 +372,7 @@ the gateway names the account the list was read for.
 With such an account and an empty list, the group still shows, with the empty
 text.
 
-**Settings → Remote Crew** shows the same list in a **Shared Crews** card, read
+**Settings → Remote Crew** shows the same list in a **Shared with me** card, read
 from the same request, so the two can't disagree. Under its note the card shows
 one muted line, **Signed in with** and the account kind, such as Builder ID. For
 IAM Identity Center it adds the portal host, so a sign-in to the wrong portal is

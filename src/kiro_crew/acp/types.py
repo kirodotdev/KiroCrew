@@ -26,6 +26,9 @@ from kiro_crew.acp.provider_labels import (  # noqa: F401 - re-exported for exis
 
 # The steer-request readers, re-exported for existing importers.
 from kiro_crew.acp.steering_wire import (  # noqa: F401
+    STEERING_ANSWER_READ,
+    ClaudeSteerRuns,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_advertised,
