@@ -43,6 +43,7 @@ class FakeLaunchctl:
         self.disabled: set[str] = set()
         self.leaving: dict[str, int] = {}
         self.refuse_bootout = False
+        self.refuse_bootout_in: set[str] = set()
         self.crashing = False
         # Domains whose loaded job prints no pid (a copy that exited at once).
         self.pidless: set[str] = set()
@@ -116,7 +117,7 @@ class FakeLaunchctl:
                 argv, 125, "", "125: Domain does not support specified action"
             )
         if verb == "bootout":
-            if self.refuse_bootout:
+            if self.refuse_bootout or domain in self.refuse_bootout_in:
                 return subprocess.CompletedProcess(argv, 1, "", "Operation not permitted")
             if domain not in self.loaded:
                 return subprocess.CompletedProcess(
@@ -454,6 +455,19 @@ def test_disable_boots_out_the_job_in_every_domain_that_holds_it(mac):
     with _run(fake):
         assert mac.disable() == (True, [], True)
     assert fake.loaded == set()
+
+
+def test_a_partial_bootout_still_counts_as_a_stop_that_ran(mac):
+    """The gui/<uid> gateway is booted out but user/<uid> refuses: the stop ran,
+    so the user-stop mark must stay, and the disable is still not lasting."""
+    fake = FakeLaunchctl()
+    _with_plist(mac)
+    fake.loaded = {GUI, USER}
+    fake.pidless = {USER}
+    fake.refuse_bootout_in = {USER}
+    with _run(fake):
+        assert mac.disable() == (False, [], True)
+    assert fake.loaded == {USER}
 
 
 def test_enable_reads_a_running_job_past_a_pid_less_gui_copy(mac):
