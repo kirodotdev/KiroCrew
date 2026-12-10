@@ -474,6 +474,12 @@ class SubagentInfo:
     credits: float = 0.0
     # The run's summed dollar cost, from the same attempts; zero on a credit-billed harness.
     cost_usd: float = 0.0
+    # The run's summed token counts, from the same attempts; zero on a harness
+    # that reports none (kiro-cli).
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
     # Shared with terminal reporters so a reap need not wait for a cancelled
     # consumer's state-write drain before settling the active attempt.
     _credit_accounting: _RunCreditAccounting | None = field(default=None, repr=False, compare=False)

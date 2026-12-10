@@ -248,5 +248,14 @@
  * Level 73 adds `backend_present` to `pod status --json`, the orphaned pod homes to
  * `pod ls --json --orphans` and `--checkout` on `pod up`, which pins the checkout's real
  * path under the pod's lock; a page gains nothing at that level.
+ * Level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
+ * which only the owner's own yes writes an older install's missing host-exec grant; a
+ * page gains nothing at that level.
+ * Level 75 adds the backend SDK's `spawn_limited`, which starts a plan only
+ * `sandboxed_argv_async` issued under a resource-limit profile, and `tree=` on its
+ * `kill_and_reap`, which also ends a descendant that left the child's process group; a
+ * page gains nothing at that level.
+ * Level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
+ * `--usage` on `pod ls --json`; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 73
+export const APP_SDK_LEVEL = 76

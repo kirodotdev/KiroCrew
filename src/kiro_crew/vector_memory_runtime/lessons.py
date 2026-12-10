@@ -464,6 +464,9 @@ def resolve_exact_rule(
             stored_scope = _lesson_scope(decoded)
             if stored_scope:
                 enriched["repo_scope"] = stored_scope
+            # A trigger changes only through ``update_lesson_trigger``.
+            if "trigger" in decoded:
+                enriched["trigger"] = decoded["trigger"]
             # Tier is write-once too, so enrichment never demotes a standing rule
             # to a past finding. Re-tiering is its own call
             # (``update_lesson_applies``); re-scoping and recategorizing are a

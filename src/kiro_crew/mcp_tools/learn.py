@@ -165,8 +165,43 @@ def learn_add(name: str, args: dict[str, Any]) -> str:
     applies = args.get("applies", "")
     if applies:
         payload["applies"] = applies
+    raw_trigger = args.get("trigger")
+    trigger_value: dict[str, str] | None = None
+    if raw_trigger is not None:
+        from kiro_crew.lesson_triggers import TriggerError, parse_trigger
+
+        try:
+            parsed = parse_trigger(raw_trigger)
+        except TriggerError as exc:
+            return f"Error: lesson NOT saved: {exc}"
+        trigger_value = parsed.to_value()
     d = mcp_core._post("/api/lessons", payload)
-    return _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+    reply = _with_pin_note(d, _learn_add_reply(d, rule, repo_scope))
+    if trigger_value is None or not (
+        isinstance(d, dict) and d.get("ok", True) and not d.get("error")
+    ):
+        return reply
+    # An empty scope selects only the unscoped row, never a scoped copy of the rule.
+    body: dict[str, Any] = {"rule": rule, "trigger": trigger_value, "repo_scope": repo_scope}
+    t = mcp_core._put("/api/lessons/trigger", body)
+    if isinstance(t, dict) and t.get("ok"):
+        return f"{reply}\n{_trigger_set_note(repo_scope)}"
+    reason = (t.get("error") or t.get("outcome")) if isinstance(t, dict) else t
+    return f"{reply}\nThe lesson was saved but its trigger was not: {reason}"
+
+
+def _trigger_set_note(repo_scope: str) -> str:
+    """What the agent is told after its trigger is saved: when it is actually checked."""
+    from kiro_crew import lesson_triggers_runtime as _ltr
+
+    if repo_scope:
+        return "Trigger saved. A repository-scoped lesson's trigger is not checked yet."
+    if _ltr.configured_mode() == _ltr.MODE_OFF:
+        return (
+            "Trigger saved. memory.lesson_triggers is off, so it is not checked until "
+            "a person turns it on."
+        )
+    return "Trigger set: it is checked at matching tool calls."
 
 
 _AUTO_PIN_NOTES = {

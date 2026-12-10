@@ -174,10 +174,14 @@ _SPAWN_NAMES = {
 # routed through the sandbox chokepoint. ``_prepare_sandboxed_spawn`` is the
 # prerequisite flow's async adapter; the dedicated regression test below pins
 # it to ``sandboxed_spawn_argv`` so this indirection cannot weaken the gate.
+# ``redeem_sandboxed_plan`` is the backend SDK's ``spawn_limited``: it starts only
+# a plan ``sandboxed_argv_async`` issued from the chokepoint's own answer, which
+# ``test_the_limited_spawn_only_redeems_a_chokepoint_plan`` pins.
 _ROUTED_TOKENS = (
     "sandboxed_spawn_argv",
     "wrap_argv",
     "_prepare_sandboxed_spawn",
+    "redeem_sandboxed_plan",
 )
 
 # Token marking a routed function as also applying a kernel resource ceiling
@@ -645,6 +649,7 @@ _CGROUP_TOKENS = (
     "cgroup_scope_argv",
     "sandboxed_spawn_argv",
     "_prepare_sandboxed_spawn",
+    "redeem_sandboxed_plan",
 )
 
 
@@ -750,6 +755,35 @@ def test_prerequisite_async_adapter_keeps_sandbox_chokepoint():
     )
     owner_source = ast.get_source_segment(sandbox_source, owner) or ""
     assert "asyncio.to_thread" in owner_source or "run_in_executor" in owner_source
+
+
+def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
+    """``redeem_sandboxed_plan`` counts as routed only while a plan comes from one place.
+
+    The backend SDK's ``spawn_limited`` starts what ``redeem_sandboxed_plan`` hands
+    back, and only ``issue_sandboxed_plan`` fills that registry. So the one function
+    that calls ``issue_sandboxed_plan`` must be ``sandboxed_argv_async``, and it must
+    call the chokepoint itself: then the token in a spawning function still means the
+    argv came out of ``sandboxed_spawn_argv``.
+    """
+
+    def calls_issuer(node: ast.AST) -> bool:
+        func = node.func if isinstance(node, ast.Call) else None
+        return (isinstance(func, ast.Attribute) and func.attr == "issue_sandboxed_plan") or (
+            isinstance(func, ast.Name) and func.id == "issue_sandboxed_plan"
+        )
+
+    issuers: dict[str, str] = {}
+    for path, source in candidate_sources(require_all=("issue_sandboxed_plan(",)):
+        tree = ast.parse(source, str(path))
+        for func in ast.walk(tree):
+            if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                calls_issuer(node) for node in ast.walk(func)
+            ):
+                key = f"{path.relative_to(_SRC_ROOT).as_posix()}::{func.name}"
+                issuers[key] = ast.get_source_segment(source, func) or ""
+    assert list(issuers) == ["apps/backend_sdk/spawn.py::sandboxed_argv_async"]
+    assert "sandbox.sandboxed_spawn_argv_async(" in issuers[next(iter(issuers))]
 
 
 def test_benign_allowlist_has_no_stale_entries():

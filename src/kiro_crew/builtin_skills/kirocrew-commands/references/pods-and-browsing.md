@@ -20,12 +20,15 @@ Scheduler. `<wt>` is a worktree name
 | `kirocrew pod up <wt> --checkout PATH` | Boot PATH (resolved once to its real path) instead of the resolved worktree; refuses if the pod is pinned to another checkout |
 | `kirocrew pod ls` | List running pods |
 | `kirocrew pod ls --json --orphans` | Print `{pods, orphans}`: the usual rows plus every pod HOME left behind, with `age` (seconds) and `unused` |
+| `kirocrew pod ls --json --usage` | Add `usage` to each row: the unit's `memory_current`, `memory_max`, `cpu_usage_nsec`, `tasks_current` and `invocation_id` on Linux, `null` elsewhere; every row also names `provisioned` (`{venv, dist}` or `null`) |
 | `kirocrew pod status <wt>` | Up/down + health for one pod |
 | `kirocrew pod token <wt>` | (Re)mint a dashboard token for a running pod |
 | `kirocrew pod url <wt>` | Print the pod's base URL |
 | `kirocrew pod logs <wt> -n N` | Tail the pod's journal |
 | `kirocrew pod down <wt>` | Evict the pod and delete its isolated HOME |
 | `kirocrew pod down <wt> --expect-checkout PATH` | Stop and reclaim only if the pod is pinned to that checkout; any other pin, none, or an unreadable one refuses and stops nothing |
+| `kirocrew pod down <wt> --expect-checkout PATH --expect-missing` | Also refuse while anything (a link included) is still at PATH |
+| `kirocrew pod down <wt> --json` | Print `{name, outcome, pin, checkout, was_up, had_home, refused, error}`; `outcome` is `stopped`, `reclaimed`, `handed_over` or `failed`, and only the first two exit 0 |
 | `kirocrew pod restart <wt>` | Restart a pod in place, keeping its home; `--memory` and `--cpu` apply new ceilings (`--json`, `--wait-secs`) |
 | `kirocrew pod prune` | Bulk-reclaim orphaned pod HOMEs (`--older-than 3d` by default, `--all`, `--dry-run`, `--json`) |
 | `kirocrew pod scenarios` | List the seed scenarios `pod up --seed <scenario>` accepts (`--json`) |

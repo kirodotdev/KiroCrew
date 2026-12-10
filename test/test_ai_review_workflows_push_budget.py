@@ -545,6 +545,7 @@ class TestTheSecurityFenceSurvivesThePushBudgetText:
             "residual/crash-data-loss-corruption",
             "harness-parity",
             "no-test-side-effects",
+            "yolo-and-trust-stay-unbound",
         ],
     )
     def test_a_recurring_dangerous_class_item_stays_fenced(self, tmp_path: Path, anchor: str):

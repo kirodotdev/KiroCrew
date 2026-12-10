@@ -17,9 +17,10 @@ the tier hides.
 :func:`run_sandboxed` and :func:`run_sandboxed_async` prepare, run and clean up in
 one call, with the gateway's resource limits applied after ``exec``; prefer them.
 A caller that needs the child's stdio as a stream prepares with
-:func:`sandboxed_argv` instead, runs the returned argv with the returned
-environment, and removes the returned cleanup path, when it is not ``None``, once
-the child has exited.
+:func:`sandboxed_argv_async` instead and starts the plan with ``spawn_limited``
+(seam level 75), which applies the same limits, or runs the returned argv with the
+returned environment itself, without them; either way it removes the returned cleanup
+path, when it is not ``None``, once the child has exited.
 
 :func:`minimal_env` is the base environment the gateway gives its own install and
 build children: this process's location hints and nothing else.
@@ -38,10 +39,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from kiro_crew import platform_compat, sandbox
-from kiro_crew.apps.backend_sdk import _platform
+from kiro_crew.apps.backend_sdk import _platform, limited_spawn
 from kiro_crew.apps.registry_pipeline import subprocess_env
 
 if TYPE_CHECKING:
+    from kiro_crew.apps.backend_sdk.limited_spawn import SandboxedPlan
     from kiro_crew.apps.context import AppContext
 
 #: Raised when the gateway could not, or will not, sandbox the child. No child was
@@ -720,7 +722,7 @@ async def sandboxed_argv_async(
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
     hide_data_home_secrets: bool = False,
     hide_data_home: bool | AppContext = False,
-) -> SpawnPlan:
+) -> SandboxedPlan:
     """:func:`sandboxed_argv` prepared off the event loop.
 
     ``kiro_crew.sandbox.sandboxed_spawn_argv_async``: the preparation does
@@ -728,15 +730,20 @@ async def sandboxed_argv_async(
     cancellation, which would otherwise leave its cleanup path behind.
     *extra_hidden_dirs*, *hide_data_home_secrets* and *hide_data_home* are checked and
     resolved as :func:`sandboxed_argv` does it, off the loop.
+
+    The ``(argv, env, cleanup)`` tuple comes back as a ``SandboxedPlan`` (seam level 75),
+    the one value :func:`~kiro_crew.apps.backend_sdk.limited_spawn.spawn_limited`
+    starts, once and unchanged, under a resource-limit profile.
     """
     checked = _checked_mode(mode)
     await _platform.ensure_context_off_loop()
     tier = await _resolved_mode_off_loop(checked)
     masks = await _masks_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets, hide_data_home)
     with _prepare_refusals(masks):
-        return await sandbox.sandboxed_spawn_argv_async(
+        wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
             argv, tier, env=env, strip_python_env=strip_python_env, **masks.options()
         )
+    return limited_spawn.issue_sandboxed_plan(wrapped, scrubbed, cleanup)
 
 
 def _remove_cleanup(cleanup: str | None) -> None:

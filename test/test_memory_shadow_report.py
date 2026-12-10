@@ -380,6 +380,7 @@ def test_meta_prefixes_match_the_owning_modules() -> None:
         "pref_kind_routing": "memory_pref_kind_routing",
         "member_lesson_dedup": "memory_lesson_dedup",
         "dream": "memory_dream",
+        "lesson_triggers": "lesson_triggers_runtime",
     }
     sources = {s.name: s.source for s in msr.STAGES if s.name not in msr._RECEIPT_STAGES}
     assert set(sources) == set(owners)

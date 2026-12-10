@@ -933,6 +933,28 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({}, {"tests/fakehost.py": "ctx.audit.record_or_raise('git', 'invoked')\n"}, {}),
         (
             {},
+            {
+                "backend/grant.py": (
+                    "async def f(ctx, request):\n"
+                    "    return await ctx.lifecycle.request_host_exec_grant(\n"
+                    "        request, text='t', purpose='p'\n"
+                    "    )\n"
+                )
+            },
+            {"ctx.lifecycle": 2, "ctx.lifecycle.request_host_exec_grant": 74},
+        ),
+        (
+            {},
+            {
+                "backend/grant.py": (
+                    "def f(ctx):\n"
+                    "    return getattr(ctx.lifecycle, 'request_host_exec_grant', None)\n"
+                )
+            },
+            {"ctx.lifecycle": 2, "ctx.lifecycle.request_host_exec_grant": 74},
+        ),
+        (
+            {},
             {"tests/fakehost.py": "from kiro_crew.apps.backend_sdk import canonical_file_path\n"},
             {},
         ),

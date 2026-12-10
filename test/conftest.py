@@ -420,6 +420,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
     _forget_hook_load_backoff,
+    _forget_host_exec_grant_cards,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_vend_state,
@@ -513,6 +514,7 @@ from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest an
     _forget_resolved_bins,
     _no_background_launcher_check,
 )
+from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
 )

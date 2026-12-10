@@ -1,7 +1,8 @@
 """``kirocrew pod <verb>`` — kubectl-style control of worktree test pods.
 
 Thin verb layer over :mod:`kiro_crew.pod.runtime` / :mod:`kiro_crew.pod.unit`.
-Dispatched from :func:`kiro_crew.cli_commands._pod`.
+Dispatched from :func:`kiro_crew.cli_commands._pod`. ``pod down`` is defined in
+:mod:`kiro_crew.pod.cli_down` and bound in the verb table here.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod.cli_down import _down
 from kiro_crew.pod.config import POD_HEALTH_WAIT_SECS_DEFAULT, PodConfig
 from kiro_crew.sel import sel
 from kiro_crew.shell_quoting import shell_quoted
@@ -58,6 +60,24 @@ def _audit(operation: str, outcome: str, resources: str = "", error: str = "") -
 def _die(msg: str) -> NoReturn:
     print(f"pod: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+@contextlib.contextmanager
+def _stdout_to_stderr() -> Iterator[None]:
+    """Re-print on stderr whatever the block prints on stdout, for a ``--json`` verb.
+
+    The delete path a verb runs in-process (``stop_pod`` -> ``cleanup_home``) prints
+    its diagnostics to stdout; interleaved with the verb's one JSON document they
+    would corrupt it. They stay visible on stderr, never parsed, and nothing is
+    dropped, also when the block raises.
+    """
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            yield
+    finally:
+        if buf.getvalue():
+            print(buf.getvalue(), file=sys.stderr, end="")
 
 
 @contextlib.contextmanager
@@ -1085,72 +1105,6 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         print(f"  stop     : kirocrew pod down {name}")
 
 
-def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
-    name = rt.validate_name(args.name)
-    # The stop, the state it is judged against, and the env-file removal all move
-    # together under the per-name mutex: unlinking the env file after releasing
-    # the lock let a concurrent `up` — which pins its checkout under the same
-    # mutex — have its fresh pin deleted by this stale teardown. Sampling
-    # was_up/had_home OUTSIDE the lock had the same shape: a concurrent `up`
-    # holding the lock meant we sampled "not running, nothing to reclaim", waited,
-    # and then judged a REAL failure against that stale answer — swallowing it and
-    # deleting the live pod's checkout pin.
-    with rt.pod_name_mutex(cfg, name):
-        expected = getattr(args, "expect_checkout", None)
-        if expected is not None:
-            refusal = read_json.pin_refusal(cfg, name, expected)
-            if refusal:
-                _audit("pod.down", "denied", f"name={name}", error=refusal)
-                _die(f"{name}: {refusal}; nothing was stopped")
-        was_up = rt.is_active(cfg, name)
-        # Whether there is residue to reclaim is a separate question from whether
-        # the pod is running: `down` is also the documented way to reclaim an
-        # orphaned HOME left by a pod that went away without one.
-        had_home = cfg.home_dir(name).exists()
-        cp = rt.stop_pod(cfg, name)
-        # A nonzero stop means the pod may still be live, or its HOME survived —
-        # don't claim success or delete the env file. Gated on there being
-        # something at stake: an inactive Linux name with no HOME left behind has
-        # nothing to lose, and `systemctl stop` on an instance of a template that
-        # was never installed reports "unit not loaded" — swallowing that keeps
-        # `pod down <never-used-name>` the documented no-op it has always been.
-        # When the pod WAS up, or a HOME is there to reclaim, the failure is
-        # fatal: a reclaim that could not finish must not report success.
-        # On macOS it is always fatal, because a loaded-but-dead agent has no pid
-        # (was_up False) yet still needs its unload CONFIRMED before anything is
-        # torn down. Windows is the same shape: a task whose gateway already died
-        # leaves no supervised pid, so `was_up` is False while the task itself is
-        # still registered and must be deleted before the HOME is reclaimed.
-        if cp.returncode != 0 and (was_up or had_home or rt.IS_MACOS or rt.IS_WINDOWS):
-            _audit("pod.down", "failure", f"name={name}", error=f"stop rc={cp.returncode}")
-            detail = (cp.stderr or "").strip()
-            if rt.IS_WINDOWS:
-                # The refusal names what could not be proven; this names the way out.
-                detail = f"{detail} {rt.win_backend.MANUAL_RETIREMENT_POINTER}"
-            _die(f"stopping pod {name} failed: {detail}")
-        if rt.RECLAIMED_MARKER in (cp.stdout or ""):
-            # Defense-in-depth for writers that bypass the mutex: a new pod
-            # claimed this name mid-teardown. The old pod is gone, but the env
-            # file now pins the NEW pod's checkout — leave it alone.
-            _audit("pod.down", "allowed", f"name={name} was_up={was_up} reclaimed=1")
-            print(
-                f"pod '{name}' stopped — the name was immediately reclaimed by a new "
-                "pod, whose state was left untouched"
-            )
-            return
-        # Clear the pinned CHECKOUT= / SEED= so the next `up` re-resolves cleanly.
-        env_file = cfg.env_file(name)
-        if env_file.exists():
-            env_file.unlink()
-    _audit("pod.down", "allowed", f"name={name} was_up={was_up}")
-    if was_up:
-        print(f"pod '{name}' stopped — isolated HOME nuked (zero residue), live plane untouched")
-    elif had_home:
-        print(f"pod '{name}' was not running — reclaimed the isolated HOME it left behind")
-    else:
-        print(f"pod '{name}' was not running (nothing to stop)")
-
-
 def _health_label(code: int) -> str:
     """Human rendering of a :func:`rt.health` verdict.
 
@@ -1171,20 +1125,24 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
     # `ls`/`down` make them visible. The bare `--json` array keeps its shape (three
     # callers parse it), so orphans reach JSON only in the `--orphans` document.
     if args.json:
+        # `usage` costs a service-manager query, so only `--usage` pays for it.
+        usage = read_json.usage(cfg, names) if getattr(args, "usage", False) else None
         # An unpinned port shells `cksum`, so deriving it twice per row would
         # double the subprocess count for the same answer.
         rows: list[dict[str, object]] = []
         for n in names:
             p = rt.derive_port(cfg, n)
-            rows.append(
-                {
-                    "name": n,
-                    "port": p,
-                    "health": rt.health(cfg, n, p),
-                    **_limits_of(cfg, n).as_json(),
-                    **read_json.identity(cfg, n),
-                }
-            )
+            row: dict[str, object] = {
+                "name": n,
+                "port": p,
+                "health": rt.health(cfg, n, p),
+                **_limits_of(cfg, n).as_json(),
+                **read_json.identity(cfg, n),
+                "provisioned": read_json.provisioned(cfg, n),
+            }
+            if usage is not None:
+                row["usage"] = usage.get(n)
+            rows.append(row)
         if getattr(args, "orphans", False):
             print(json.dumps({"pods": rows, "orphans": read_json.orphans(cfg, live)}))
         else:
@@ -1359,15 +1317,8 @@ def _prune(cfg: PodConfig, args: argparse.Namespace) -> None:
             results.append({"name": name, "status": "would-reclaim", "detail": ""})
             continue
         if args.json:
-            # The delete path underneath (stop_pod -> cleanup_home) prints its
-            # diagnostics to stdout; interleaved with the machine output they
-            # would corrupt the JSON document. Reroute them to stderr — kept
-            # visible, never parsed.
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
+            with _stdout_to_stderr():
                 row = _prune_one(cfg, name)
-            if buf.getvalue():
-                print(buf.getvalue(), file=sys.stderr, end="")
             results.append(row)
         else:
             results.append(_prune_one(cfg, name))

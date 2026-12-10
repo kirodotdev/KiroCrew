@@ -19776,6 +19776,7 @@
         "open_sign_in": "Apri la pagina di accesso",
         "plugin": "Plugin di Session Manager",
         "plugin_install_page": "Apri la pagina di installazione del Session Manager plugin su AWS",
+        "plugin_left_off": "Chiedi all’amministratore del computer su cui gira {{productName}} di impedire agli altri account di modificare la cartella {{folder}} e i programmi che contiene. Fino ad allora, la connessione a una crew tramite Session Manager non riesce: {{productName}} non lascia che i programmi aws e ssh che avvia cerchino in quella cartella il plugin che si trova in {{path}}. Ciò che ha rilevato il controllo della cartella: {{reason}}.",
         "plugin_missing": "Non installato — serve per raggiungere la crew senza aprire alcuna porta SSH.",
         "plugin_missing_needs_admin": "Per installarlo servono i diritti di amministratore (sudo) sul computer su cui gira {{productName}}. Se non li hai, chiedi a un amministratore di installarvi il Session Manager plugin di AWS, poi verifica di nuovo.",
         "plugin_missing_no_command": "Installalo sul computer su cui gira {{productName}} seguendo i passaggi di AWS, poi verifica di nuovo.",

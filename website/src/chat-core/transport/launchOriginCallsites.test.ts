@@ -74,7 +74,6 @@ const STAGED: Record<string, StagedRow> = {
   'src/components/chat/GrillCard.tsx': { stage: 0, autoSendUrl: 0, composeSend: 1, why: 'seen', reason: 'a discussion card: the person reads and edits its fields, then presses Start or No thanks' },
   'src/components/commandBar/useCommandBarOverlayActivation.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'seen', reason: 'a command with an argument: the person reads the resolved text under Will send and presses Enter' },
   'src/components/milestones/useMilestones.ts': { stage: 1, autoSendUrl: 1, composeSend: 0, why: 'no picture', reason: 'a direct-send starter: a shipped catalog prompt that names no path' },
-  'src/pages/ProjectsPage.tsx': { stage: 0, autoSendUrl: 1, composeSend: 0, why: 'unmarked launch', reason: 'a planned run’s Chat: the plan’s text goes out unmarked' },
   'src/pages/chat/McpSignInNeededNotice.tsx': { stage: 0, autoSendUrl: 0, composeSend: 1, why: 'seen', reason: 'the person presses the Sign in button that names its server, which sends the catalog sign-in sentence' },
   'src/pages/overview/PromptsTab.tsx': { stage: 0, autoSendUrl: 2, composeSend: 0, why: 'no picture', reason: 'Send to: only the prompt’s `@name` goes out, which cannot name a picture; the gateway expands it as it does a typed `@name`' },
 }

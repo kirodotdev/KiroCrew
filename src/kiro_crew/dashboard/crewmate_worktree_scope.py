@@ -867,7 +867,8 @@ def _save_shared_projects(
     listed or such a transcript cannot be read yet, since a project in them is
     then not known. A closed transcript whose first line is damaged for good
     holds no project (:func:`_first_line_is_corrupt`) and keeps nothing; an open
-    one may still be working in a shared worktree, so it keeps them all.
+    one may still be working in a shared worktree, so it keeps them all. A saved
+    project holding a NUL byte names no folder, so it is logged and keeps nothing.
     """
     from kiro_crew import crewmate_worktree as cw
     from kiro_crew.history_files import transcript_stem, transcript_stems
@@ -921,7 +922,12 @@ def _save_shared_projects(
             return shared
         saved = meta.get("project")
         saved = saved if isinstance(saved, str) else ""
-        real = os.path.realpath(saved) if saved else ""
+        try:
+            real = os.path.realpath(saved) if saved else ""
+        except ValueError:
+            # A NUL byte: the path names no file, so no shared worktree either.
+            logger.warning("session %s: its saved project names no folder; skipped", key)
+            continue
         tree = next((t for t in shared if real and cw._contains(t, real)), None)
         if tree is None:
             continue

@@ -482,6 +482,42 @@ unchanged. ``pod up --checkout PATH`` boots that checkout, resolved once to its 
 path, and pins it under the pod's lock; a path that does not resolve to a directory, or a
 pod already pinned to another checkout or whose pin cannot be read, refuses with nothing
 started.
+
+Level 74 adds ``ctx.lifecycle.request_host_exec_grant(request, *, text, purpose,
+wait_secs=20)``, for an install that turned an app on before its host-exec grant
+existed: the record says on and no grant stands. Under the app's own name only, the
+gateway raises one person-only card per app in the calling session's dashboard tab,
+while the record says on and governance permits activating the app, and writes the grant
+only on an answer the shared-decision record names the owner as giving, after reading
+both again under the record lock ``disable_app`` holds. The answer is ``"granted"``,
+``"asked"`` while the card waits past ``wait_secs`` (at most 30), or ``""``; the owner's
+no is kept until the gateway restarts, and every decision is a Security Event Log row
+attributed to the app, the ``allowed`` one fail-closed before the grant. It grants what
+the owner's enable of the app grants and nothing else.
+
+Level 75 adds the backend SDK's ``spawn_limited`` and ``tree=`` on its ``kill_and_reap``,
+for a backend that streams a long sandboxed run itself. ``sandboxed_argv_async`` now
+returns its ``(argv, env, cleanup)`` as a plan only that call issues, and
+``spawn_limited(plan, *, profile, stdin, stdout, stderr, cwd, start_new_session)``
+starts it once, unchanged, under the ``tool`` or ``build`` resource-limit profile,
+returning the ``asyncio`` process; any other value, a changed plan or a second start is
+refused with nothing started. ``kill_and_reap(proc, tree=True)`` takes only a process
+``spawn_limited`` returned: on POSIX it reads the child's descendants first, each tied to
+its start and only while the child's pid still names the process that started, then kills
+each one only while its pid still names it, and the child with its group, so one that left the group is ended too; on Windows it drains the tree through
+exact process handles. The child
+runs in the plan's own sandbox, under a ceiling never above the caller's own; it gains no
+reach the plan did not give it.
+
+Level 76 adds two more for an app that removes a worktree after it stops its pod.
+``pod down --json`` prints one object whose ``outcome`` is ``stopped``, ``reclaimed``,
+``handed_over`` or ``failed``, and the exit status is 0 only for the first two, so a
+refusal, a hand-over to a new pod or a stop that did not complete never reads as done.
+``pod down --expect-checkout PATH --expect-missing`` also refuses while anything is at
+PATH, checked under the same lock after the pin compare and before anything is stopped.
+Each ``pod ls --json`` row names ``provisioned``, ``{venv, dist}`` for its pinned
+checkout or ``null``, and ``pod ls --json --usage`` adds ``usage``, the unit's memory,
+CPU time and task count from one service-manager query on Linux and ``null`` elsewhere.
 """
 
-APP_SDK_LEVEL = 73
+APP_SDK_LEVEL = 76

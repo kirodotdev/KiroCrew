@@ -1754,6 +1754,21 @@ program: the program sits in the refused tool's dir (such as
 ladder's `ssh_unreachable` reason adds the same text for a host whose
 `ProxyCommand` runs the plugin.
 
+An accepted `session-manager-plugin` can still be out of a child's reach: the
+fallback dir it was found in (for AWS's installer link that is `/usr/local/bin`,
+never the folder the link resolves to) fails the directory check, or holds
+another refused tool, so it is not on the child's `PATH`
+(`deploy.engine.aws_tool_left_off`). When the directory check refuses that dir,
+a program missing from a `ProxyCommand` that sits in it (the plugin, or `aws`
+beside it) is named with that dir and the check's reason
+(`token_mint.left_off_plugin_folder`, read only when no plugin is refused). The
+SSM forward's plugin error names the dir and why for both causes instead of the
+install step, and so does the `ssh_unreachable` reason for a host whose
+`ProxyCommand` runs the plugin by name (`token_mint.left_off_plugin_message`).
+None of this changes what is accepted, offered or started. The read runs no
+sweep: on the ssh lane a refusal an earlier sweep recorded may be stale until the
+next one.
+
 ### Dev host / home server (primary)
 
 Use your SSH config alias or `user@hostname`. As long as a key in your
@@ -1882,7 +1897,7 @@ and both name the one AWS CLI install guide (`aws.AWS_CLI_INSTALL_URL`).
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). |
+| `GET /api/cloud/preflight?profile=&region=` | AWS reachability + the prerequisite checklist (the doctor checks as JSON). An installed plugin whose folder the gateway's children do not get on their `PATH` keeps `session_manager_plugin: true` and adds `session_manager_plugin_left_off_path`, `_folder` and `_reason` (each `""` otherwise). |
 | `GET /api/cloud/identity` | The launching machine's own Kiro sign-in (from `kiro-cli whoami`), so the launch form can preselect a sign-in target. A suggestion only: never a credential and never the launch's authority. |
 | `GET /api/cloud/instance-types?profile=&region=` | The EC2 instance types the Region offers for a Crew host, `{region, instance_types: [{instance_type, vcpu, memory_gib, arch, zones}]}` (`cloud/instance_types.py`, cached five minutes). Backs the launch form's Custom instance type; the form says offered is not in stock. |
 | `GET /api/cloud/iam-policy` | The minimum IAM policy document to paste into the user's account. |
