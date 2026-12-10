@@ -1131,7 +1131,10 @@ channel-first ladder above and keep Slack as the fallback:
   release until the re-run is done, so a sub-agent completion waiting on the key
   is injected into the re-run's session instead of starting a bare one, and the
   cron route waits out an open gap before it reads the parent as gone
-  (`test/test_cron_retry_waiting_completion.py`). A sequence re-runs only the
+  (`test/test_cron_retry_waiting_completion.py`). The re-run's KAS re-projection
+  that raises leaves that gap open, since it did not open it
+  (`spec_hooks_reproject.reproject_unattended_claim`), so the hold also covers the
+  re-run's own backoff (`test/test_cron_retry_reprojection_failure.py`). A sequence re-runs only the
   step that failed, since the steps before it may have used tools, and its
   backoff releases the step's session without a reset, as the single-agent
   transient arm does. A failed re-run is reported by the error that caused it and
