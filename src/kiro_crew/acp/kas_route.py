@@ -199,7 +199,8 @@ def kiro_cli_signed_out(*, environ: Mapping[str, str], home: Path) -> bool:
     ``.env``: the key is a whole kiro-cli login on its own) and kiro-cli's own
     identity store was read and holds no login. Every unknown answers False, so
     a store that will not open, or a login this reader cannot identify, keeps
-    the relay. Blocking file IO, SEL-audited by the store reader.
+    the relay. Blocking file IO, SEL-audited by the store reader; inside
+    ``lts_sign_in.one_kiro_cli_store_read`` one read answers every call.
     """
     try:
         if kiro_cli_api_key_set(environ):
@@ -215,12 +216,17 @@ def kiro_cli_signed_out(*, environ: Mapping[str, str], home: Path) -> bool:
         if identity_store_is_relocated(sys.platform, home, dict(environ)):
             return False
         path = kiro_identity_store_path(sys.platform, home, dict(environ))
-        definitive: list[bool] = []
-        fingerprint = identity_fingerprint(path, definitive=definitive)
+
+        def _read() -> tuple[str, bool]:
+            definitive: list[bool] = []
+            fingerprint = identity_fingerprint(path, definitive=definitive)
+            return fingerprint, definitive == [True]
+
+        fingerprint, definitive = sign_in.kiro_cli_identity_read(path, _read)
     except Exception:  # noqa: BLE001 - an unreadable answer proves nothing
         logger.debug("could not read kiro-cli's sign-in for the KAS route", exc_info=True)
         return False
-    return fingerprint == "" and definitive == [True]
+    return fingerprint == "" and definitive
 
 
 def _crew_holds_usable_sign_in() -> bool:
