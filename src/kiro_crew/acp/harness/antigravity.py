@@ -74,6 +74,9 @@ ANTIGRAVITY_ACP_BIN_ENV = "ANTIGRAVITY_ACP_BIN"
 #: child to the exact sibling it resolved, rather than relying on ambient state.
 ANTIGRAVITY_HARNESS_PATH_ENV = "ANTIGRAVITY_HARNESS_PATH"
 
+# This hint, the per-host one below and the sign-in remedy in ``host_auth`` are
+# translated by the dashboard from catalog rows holding their exact English
+# (``test_harness_server_copy.py``): reword one and reword its row with it.
 ANTIGRAVITY_INSTALL_HINT = (
     f"Kiro Crew verifies Google Antigravity ACP {ANTIGRAVITY_VERIFIED_VERSION} only and "
     "refuses other versions until they are verified, so install that one: download "

@@ -43,6 +43,7 @@ import {
   AgentStatusBadge,
   CopyCommand,
   WorkloadPodSandboxHint,
+  localizedServerCopy,
   type AgentNotReadyReason,
 } from './agentHarness'
 
@@ -1042,11 +1043,11 @@ function OtherCodingAgents({
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}
                             </p>
                           )}
-                          {/* Server-owned sentence, rendered verbatim like Settings → Agent Harness
-                              does: it names this harness's own sign-in, which Kiro Crew
-                              neither performs nor can check. */}
+                          {/* Server-owned sentence, rendered like Settings → Agent Harness
+                              does (translated only when the catalog knows it): it names this
+                              harness's own sign-in, which Kiro Crew neither performs nor can check. */}
                           {shown.auth?.signs_in_separately && shown.auth.sign_in_remedy ? (
-                            <p className="text-[12px] leading-relaxed text-muted">{shown.auth.sign_in_remedy}</p>
+                            <p className="text-[12px] leading-relaxed text-muted">{localizedServerCopy(shown.auth.sign_in_remedy)}</p>
                           ) : null}
                           {/* Nothing to re-check on an agent that is installed, ready
                               and allowed to start: the only action left is to use it.

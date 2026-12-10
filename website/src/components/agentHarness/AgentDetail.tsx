@@ -5,6 +5,7 @@ import type { AcpBackendProbe } from '../../api/client'
 import { Btn, SendBtn } from '../ui'
 import InfoTip from '../InfoTip'
 import { CopyCommand } from './CopyCommand'
+import { localizedServerCopy } from './serverCopy'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 
@@ -32,7 +33,8 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * A curl installer or an empty command needs no Node.js, so they get no line.
  *
  * `install_instructions` are steps no one command performs (Google Antigravity's
- * archive download): shown as text under the missing components, never copyable.
+ * archive download): shown as text under the missing components, never copyable,
+ * in the dashboard's language when the catalog knows the sentence (`serverCopy.ts`).
  *
  * `installGuideUrl` is for a harness with no one-liner (Kiro CLI): without it the
  * card says "Install it" and gives the reader nothing to install it with.
@@ -79,7 +81,7 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
         </p>
       ) : null}
       {probe.install_instructions && (
-        <p className="text-[12px] leading-relaxed text-muted">{probe.install_instructions}</p>
+        <p className="text-[12px] leading-relaxed text-muted">{localizedServerCopy(probe.install_instructions)}</p>
       )}
       {!probe.install_command && installGuideUrl && (
         <a

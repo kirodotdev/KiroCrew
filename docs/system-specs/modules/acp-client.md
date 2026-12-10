@@ -1323,7 +1323,10 @@ Claude and Antigravity launches need additional detail here:
   same version rule (the generic hint on a host no archive matches), sent as
   `install_instructions` text, never as a copyable `install_command`, since a
   download and an unpack is no one-line command. The card's sign-in caveat (`sign_in_remedy` in
-  `agent_sdk/host_auth.py`) says it too, so an installed card shows it. The child always receives the resolved helper in
+  `agent_sdk/host_auth.py`) says it too, so an installed card shows it. The dashboard shows
+  both sentences in its own language through catalog rows holding their exact English
+  (`agentHarness/serverCopy.ts`), which `test/test_harness_server_copy.py` pins to these
+  strings: reword one and update its row and translations in the same change. The child always receives the resolved helper in
   `ANTIGRAVITY_HARNESS_PATH`. Crew writes
   `mode=default` before the first prompt and refuses `auto_edit` or `yolo`. The
   spawn arms the completed-unasked tripwire (`_unasked_shell_tripwire`,
