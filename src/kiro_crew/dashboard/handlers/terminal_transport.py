@@ -277,12 +277,13 @@ async def _close_terminal_ws_bounded(
     error_message: str | None = None,
     error_code: str | None = None,
     close_code: int | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> None:
     """Best-effort terminal WebSocket cleanup with bounded transport waits."""
     if ws.closed:
         return
     if error_message is not None:
-        frame: dict[str, Any] = {"type": "error", "message": error_message}
+        frame: dict[str, Any] = {"type": "error", "message": error_message, **(extra or {})}
         if error_code is not None:
             frame["code"] = error_code
         try:

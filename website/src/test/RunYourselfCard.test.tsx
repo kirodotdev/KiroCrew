@@ -65,7 +65,7 @@ describe('RunYourselfCard', () => {
     setTerminalEnabledFlag(false)
     renderWithProviders(<RunYourselfCard code={INSTALL} />)
     expect(screen.queryByRole('button', { name: 'Run in terminal' })).not.toBeInTheDocument()
-    expect(screen.getByRole('status').textContent).toMatch(/Running commands isn't available here/)
+    expect(screen.getByRole('status').textContent).toMatch(/The Terminal is turned off/)
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(INSTALL))
     expect(requests).toHaveLength(0)
@@ -149,7 +149,7 @@ describe('RunYourselfCard', () => {
   it('says the terminal is unavailable only when the dashboard has none', () => {
     setTerminalEnabledFlag(false)
     renderWithProviders(<RunYourselfCard code={INSTALL} />)
-    expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here, so copy it into the Terminal app on your computer.")
+    expect(screen.getByRole('status').textContent).toBe("The Terminal is turned off (dashboard.terminal.enabled, or your organization's policy). Settings → Display → Terminal shows which, or copy the command into the Terminal app on your computer.")
   })
 
   it('leaves an explicit refusal to the host and keeps Run', () => {

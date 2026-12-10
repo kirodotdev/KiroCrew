@@ -12987,6 +12987,20 @@
       }
     },
     {
+      "path": "dashboard.terminal.enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Terminal panel",
+      "help": "Show the Terminal in the dashboard and let it open shells on this computer. Off hides the Terminal everywhere and ends every running terminal shell.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "dashboard.terminal.shell",
       "kind": "core",
       "type": "string",

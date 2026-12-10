@@ -42,6 +42,7 @@ from kiro_crew.dashboard.handlers.core_config_view import (
     _kas_in_use,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
+from kiro_crew.dashboard.handlers.terminal_session import _policy_refuses_terminal
 from kiro_crew.metrics import kiro_export as _kiro_export
 from kiro_crew.update_deferral import SkipListFull, merge_update_nudge_record
 
@@ -654,6 +655,32 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 f"{path_key}={value}",
                 403,
             )
+
+    # The dashboard's Terminal switch under a security policy that refuses the
+    # terminal: the enable is refused with a code the Settings row turns into its
+    # locked presentation, so the switch cannot store `true` behind a refusal.
+    # Turning it off stays writable, a narrower local choice that composes.
+    if path_key == "dashboard.terminal.enabled" and value is True:
+        if await asyncio.to_thread(_policy_refuses_terminal):
+            _log_sel("denied", f"{path_key}={value}")
+            return web.json_response(
+                {
+                    "error": "the terminal is disabled by your administrator's security policy",
+                    "code": "terminal_locked_by_policy",
+                },
+                status=403,
+            )
+
+    # Every Terminal key reaches the machine owner's shells (the switch ends them,
+    # the shell key picks what they launch), and only the host owner can open the
+    # Terminal, so a teammate who passed the owner gate above has no write here.
+    if path_key.startswith("dashboard.terminal.") and not is_host_owner_dashboard_request(request):
+        return _deny(
+            "only the Crew owner can change the Terminal",
+            path_key,
+            status=403,
+            code="owner_only",
+        )
 
     # Local metric collection is offered as local-only ("Nothing is exported"), and
     # that promise has to hold for every state this route can reach. It would not:

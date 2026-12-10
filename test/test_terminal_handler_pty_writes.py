@@ -493,6 +493,28 @@ class TestWriteSerialization:
         assert ws.closed is True
 
     @pytest.mark.asyncio
+    async def test_the_error_frame_carries_the_extra_fields_beside_its_code(self):
+        ws = MagicMock()
+        ws.closed = False
+        ws.send_str = AsyncMock()
+        ws.close = AsyncMock()
+
+        await terminal._close_terminal_ws_bounded(
+            ws,
+            error_message="Terminal panel disabled",
+            error_code="terminal_disabled",
+            extra={"locked_by_policy": True},
+        )
+
+        assert json.loads(ws.send_str.await_args.args[0]) == {
+            "type": "error",
+            "message": "Terminal panel disabled",
+            "code": "terminal_disabled",
+            "locked_by_policy": True,
+        }
+        ws.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_stalled_replay_releases_lock_for_later_candidate(self, monkeypatch):
         old_ws = MagicMock()
         stalled_ws = MagicMock()

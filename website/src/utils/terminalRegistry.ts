@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import type { FitAddon } from '@xterm/addon-fit'
+import { queryClient } from '../api/queryClient'
+import { publishTerminalEnabled } from '../hooks/useTerminalEnabled'
 import { shellBaseName } from './fenceShell'
 import type { Osc52CopyHandle } from '../lib/terminalOsc52'
 
@@ -158,7 +160,7 @@ export function onTerminalReady(
   onFailure?: () => void,
 ): () => void {
   const known = conns.get(sessionId)
-  if (known?.invalidCwd || known?.wrongMachine || known?.atLimit) { onFailure?.(); return () => {} }
+  if (known?.invalidCwd || known?.wrongMachine || known?.atLimit || known?.disabledByConfig) { onFailure?.(); return () => {} }
   if (getTerminalWs(sessionId)) { onReady(); return () => {} }
   let set = readyListeners.get(sessionId)
   if (!set) { set = new Set(); readyListeners.set(sessionId, set) }
@@ -292,6 +294,13 @@ interface Conn {
    * clears the flag); the online/visibility revive listeners leave it alone.
    */
   displaced: boolean
+  /**
+   * The gateway refused the dial with `terminal_disabled`: the terminal is
+   * turned off by configuration (`dashboard.terminal.enabled`) or by policy.
+   * The redial chain stops; the mark clears when the enabled flag returns to
+   * true (every parked tab redials) or on a manual Reconnect.
+   */
+  disabledByConfig: boolean
   /** Set by `dropTerminalDataForThisKey` until the key event being dispatched is handled. */
   dropData?: boolean
   /** Set when early input past EARLY_INPUT_CAP was dropped, until the pane's notice is dismissed. */
@@ -301,6 +310,43 @@ interface Conn {
   opened?: boolean
 }
 const conns = new Map<string, Conn>()
+
+/* ── "Some connection is parked on a `terminal_disabled` refusal" ──
+ * Published for the popout window, which draws the off notice from the
+ * enabled query and this Boolean, never from the registry flag's default. */
+let disabledAny = false
+const disabledAnyListeners = new Set<() => void>()
+function notifyDisabledAny() {
+  let next = false
+  for (const c of conns.values()) if (c.disabledByConfig) { next = true; break }
+  if (next === disabledAny) return
+  disabledAny = next
+  for (const cb of disabledAnyListeners) cb()
+}
+
+/** React hook: whether any managed connection is parked because the gateway
+ *  said the terminal is turned off by configuration. */
+export function useAnyTerminalDisabledByConfig(): boolean {
+  return useSyncExternalStore(
+    (cb) => { disabledAnyListeners.add(cb); return () => { disabledAnyListeners.delete(cb) } },
+    () => disabledAny,
+    () => false,
+  )
+}
+
+// The owner turned the switch on, or a refetch answered `enabled: true`: every
+// tab parked on a `terminal_disabled` refusal redials by itself.
+subscribeEnabled(() => {
+  if (!_enabled) return
+  for (const [id, c] of conns) {
+    if (!c.disabledByConfig) continue
+    c.disabledByConfig = false
+    c.retries = 0
+    notifyStatus(id)
+    retryTerminalConnection(id, false)
+  }
+  notifyDisabledAny()
+})
 
 /**
  * Input typed before a session's first dial settled, in typed order: keys as
@@ -550,6 +596,22 @@ export function useTerminalDisplaced(sessionId: string): boolean {
   )
 }
 
+/** React hook: whether this session is parked because the gateway said the
+ *  terminal is turned off by configuration (`dashboard.terminal.enabled`).
+ *  Same listener set as the status: it only changes alongside a status transition. */
+export function useTerminalDisabledByConfig(sessionId: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      let s = statusListeners.get(sessionId)
+      if (!s) { s = new Set(); statusListeners.set(sessionId, s) }
+      s.add(cb)
+      return () => { s?.delete(cb) }
+    },
+    () => conns.get(sessionId)?.disabledByConfig ?? false,
+    () => false,
+  )
+}
+
 /** React hook: a session's live connection status. Undefined until a
  *  connection is managed for the session. */
 export function useTerminalConnStatus(sessionId: string): TerminalConnStatus | undefined {
@@ -649,7 +711,7 @@ export function retryTerminalConnection(sessionId: string, manual = true, cwd?: 
   if (!c || c.disposed) return
   // Only the user re-arms a deliberate handoff or a rejected cwd. Automatic
   // revives must neither displace another window nor retry an unchanged path.
-  if (c.displaced || c.invalidCwd || c.wrongMachine || c.atLimit) {
+  if (c.displaced || c.invalidCwd || c.wrongMachine || c.atLimit || c.disabledByConfig) {
     if (!manual) return
     // Only explicit recovery from a refused directory can change the target.
     // An empty override asks the server to use its terminal starting directory.
@@ -658,7 +720,9 @@ export function retryTerminalConnection(sessionId: string, manual = true, cwd?: 
     c.invalidCwd = false
     c.wrongMachine = false
     c.atLimit = false
+    c.disabledByConfig = false
     notifyStatus(sessionId)
+    notifyDisabledAny()
   }
   if (manual) setManualRetry(sessionId, c)
   const rs = c.ws?.readyState
@@ -700,7 +764,7 @@ if (typeof window !== 'undefined') {
 }
 
 function connect(sessionId: string, c: Conn) {
-  if (c.disposed || c.invalidCwd || c.wrongMachine || c.atLimit) return
+  if (c.disposed || c.invalidCwd || c.wrongMachine || c.atLimit || c.disabledByConfig) return
   if (c.retries >= MAX_RETRIES) {
     // Backoff exhausted: no further dial will happen until a revive event
     // (online / tab foreground) or a manual Reconnect re-arms it. This is the
@@ -787,14 +851,20 @@ function connect(sessionId: string, c: Conn) {
           c.placementRefusals = (c.placementRefusals ?? 0) + 1
           c.retries = c.placementRefusals - 1
         }
-        if (m && m.type === 'error' && (m.code === 'terminal_invalid_cwd' || m.code === 'terminal_wrong_machine' || m.code === 'terminal_max_sessions')) {
+        if (m && m.type === 'error' && (m.code === 'terminal_invalid_cwd' || m.code === 'terminal_wrong_machine' || m.code === 'terminal_max_sessions' || m.code === 'terminal_disabled')) {
           if (m.code === 'terminal_invalid_cwd') c.invalidCwd = true
           else if (m.code === 'terminal_max_sessions') c.atLimit = true
+          else if (m.code === 'terminal_disabled') c.disabledByConfig = true
           else c.wrongMachine = true
           clearTimeout(c.reconnectTimer)
           c.reconnectTimer = undefined
           unregisterTerminalWs(sessionId)
           setConnStatus(sessionId, c, 'disconnected')
+          if (m.code === 'terminal_disabled') {
+            notifyDisabledAny()
+            // The probe's mirror turns this into the registry flag; nothing here does.
+            void publishTerminalEnabled(queryClient, { enabled: false, locked_by_policy: m.locked_by_policy === true, sessions: [] })
+          }
         }
         if (m && m.type === 'error') {
           // A new socket may recover the terminal, but cannot inherit a command
@@ -819,8 +889,8 @@ function connect(sessionId: string, c: Conn) {
       handleShellExit(sessionId, c, { status: null })
       return
     }
-    if (c.displaced || c.invalidCwd || c.wrongMachine || c.atLimit) {
-      // A deliberate handoff, rejected cwd, refused machine or full gateway needs an explicit user retry.
+    if (c.displaced || c.invalidCwd || c.wrongMachine || c.atLimit || c.disabledByConfig) {
+      // A deliberate handoff, rejected cwd, refused machine, full gateway or turned-off terminal needs an explicit user retry.
       clearTimeout(c.reconnectTimer)
       c.reconnectTimer = undefined
       setConnStatus(sessionId, c, 'disconnected')
@@ -875,7 +945,7 @@ export function ensureTerminalConnection(
   osc52?: Pick<Osc52CopyHandle, 'suspend' | 'resume' | 'closeWindow'>,
 ): void {
   if (conns.has(sessionId)) return
-  const c: Conn = { term, fit, cwd, remoteSlot, chatSlot, osc52, ws: null, disposed: false, retries: 0, status: 'reconnecting', invalidCwd: false, manualRetry: false, displaced: false }
+  const c: Conn = { term, fit, cwd, remoteSlot, chatSlot, osc52, ws: null, disposed: false, retries: 0, status: 'reconnecting', invalidCwd: false, manualRetry: false, displaced: false, disabledByConfig: false }
   conns.set(sessionId, c)
   // Wire terminal I/O once (the term is cached for the session's lifetime;
   // its listeners are cleaned up by term.dispose() in destroyTerm).
@@ -920,6 +990,7 @@ export function disposeTerminalConnection(sessionId: string): void {
     shells.delete(sessionId)
     fenceShells.delete(sessionId)
     statusListeners.delete(sessionId)
+    notifyDisabledAny()
   }
   if (listeners) for (const listener of listeners) listener.onFailure?.()
 }
