@@ -508,6 +508,16 @@ each one only while its pid still names it, and the child with its group, so one
 exact process handles. The child
 runs in the plan's own sandbox, under a ceiling never above the caller's own; it gains no
 reach the plan did not give it.
+
+Level 76 adds two more for an app that removes a worktree after it stops its pod.
+``pod down --json`` prints one object whose ``outcome`` is ``stopped``, ``reclaimed``,
+``handed_over`` or ``failed``, and the exit status is 0 only for the first two, so a
+refusal, a hand-over to a new pod or a stop that did not complete never reads as done.
+``pod down --expect-checkout PATH --expect-missing`` also refuses while anything is at
+PATH, checked under the same lock after the pin compare and before anything is stopped.
+Each ``pod ls --json`` row names ``provisioned``, ``{venv, dist}`` for its pinned
+checkout or ``null``, and ``pod ls --json --usage`` adds ``usage``, the unit's memory,
+CPU time and task count from one service-manager query on Linux and ``null`` elsewhere.
 """
 
-APP_SDK_LEVEL = 75
+APP_SDK_LEVEL = 76

@@ -255,5 +255,7 @@
  * `sandboxed_argv_async` issued under a resource-limit profile, and `tree=` on its
  * `kill_and_reap`, which also ends a descendant that left the child's process group; a
  * page gains nothing at that level.
+ * Level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
+ * `--usage` on `pod ls --json`; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 75
+export const APP_SDK_LEVEL = 76
