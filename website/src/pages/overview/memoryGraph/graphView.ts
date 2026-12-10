@@ -614,6 +614,11 @@ export const APART_POWER = { dark: 0.7, light: 1 } as const
  *  the canvas. */
 export const DARK_PEAK_INK = 0.88
 
+/** Every memory's own opacity, the same for a fact, a lesson and an experience,
+ *  so no kind's view reads brighter than another and a faint dot means nothing
+ *  a person has to learn. The zoom's ink multiplies it in the shader. */
+export const DOT_ALPHA = 1 / PHI
+
 /**
  * The share of its disc a topic's dots light at `ink`, for dots that cover
  * `cover` of the disc (their areas summed, so above 1 where they pile up):

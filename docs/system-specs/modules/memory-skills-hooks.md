@@ -2665,9 +2665,11 @@ live region, and the bar keeps `aria-valuenow`. Each node carries
 `weight`, recall's weight for it (`episodic_search.recall_weight`, the same age
 decay recall ranks by, computed for the start of the current UTC day by
 `memory_graph_service._weight_day`, the same day that keys the refresh), refreshed at the UTC day change (seen by the first refresh after it), when the tier's effective
-default or per-tag decay rates change, or when the row itself changes (its importance, its tags, or a new row), which sets an experience's fade (never below 45%
-opacity); a V2 store does not decay (`memory_decay.applies`), so its
-experiences carry weight 1 and none fades. The look follows data-map tools
+default or per-tag decay rates change, or when the row itself changes (its importance, its tags, or a new row); a V2 store does not decay (`memory_decay.applies`), so its
+experiences carry weight 1. The weight ranks which memory a name is placed for
+first; it does not fade a dot. Every kind, fact, lesson and experience, is drawn at
+one opacity (`graphView.DOT_ALPHA`, 1 / PHI), which the zoom's ink multiplies in the
+shader, so no kind's view reads brighter than another. The look follows data-map tools
 (DataMapPlot, Embedding Atlas, deepscatter). A memory takes its topic cluster's
 colour (`graphColors.topicColors`): a muted OKLCH hue that the cluster centre's
 angle around the middle of the layout sets, so neighbouring topics get related
