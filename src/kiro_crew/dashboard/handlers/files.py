@@ -648,6 +648,11 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
 #: Largest file ``/api/file-download`` reads whole into memory. A larger one is
 #: streamed in bounded chunks. The route is owner-only and does not scan content.
 _DOWNLOAD_SCAN_MAX_BYTES = _MAX_UPLOAD_BYTES
+#: The byte count of a ``/api/file-download`` body, sent beside Content-Length.
+#: A proxy that re-frames the body, such as an HTTP/2 tunnel, drops
+#: Content-Length and keeps this header, and the dashboard reads it to choose
+#: between buffering the file in the page and the browser's own download.
+_FILE_SIZE_HEADER = "X-File-Size"
 #: How long one chunk read of an unscanned download may take before the
 #: response is dropped. A healthy disk answers a chunk in milliseconds; a hung
 #: network mount never does, and the read must not hold the response open.

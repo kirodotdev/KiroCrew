@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         _DOWNLOAD_CHUNK_STALL_SECS,
         _DOWNLOAD_SCAN_MAX_BYTES,
         _FILE_BUSY_ERROR,
+        _FILE_SIZE_HEADER,
         _STREAM_CHUNK_BYTES,
         _STREAM_MAX_BYTES,
         _STREAM_TEXT_PROBE_BYTES,
@@ -404,6 +405,7 @@ async def api_file_download(request: web.Request) -> web.StreamResponse:
             "Content-Disposition": f"attachment; filename*=UTF-8''{safe_name}",
             "Content-Type": content_type,
             "X-Content-Type-Options": "nosniff",
+            _FILE_SIZE_HEADER: str(len(data)),
         },
     )
 
@@ -434,6 +436,7 @@ async def _stream_unscanned_download(
         },
     )
     resp.content_length = size
+    resp.headers[_FILE_SIZE_HEADER] = str(size)
     # SEL: the ALLOW decision is recorded before any byte moves.
     _sel().log_tool_invocation(
         session_key="dashboard",
