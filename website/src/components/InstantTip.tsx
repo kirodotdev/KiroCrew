@@ -503,7 +503,7 @@ export function useInstantTip({ hold = 0, placement = 'above', openOnTap = false
     onBlur: () => { keyboardFocusRef.current = false; dismiss() },
   }
 
-  return { tip, tipHandlers, tipId, arm }
+  return { tip, tipHandlers, tipId, arm, hide }
 }
 
 /** The bubble. Shared chrome here; the caller passes only content and a
@@ -640,7 +640,10 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * after the browser's native `title` delay.
  *
  * `label` undefined turns it off: no handlers are added and nothing renders
- * (the hook still runs, so a caller may switch it on and off). `own` is the
+ * (the hook still runs, so a caller may switch it on and off). Turning it off
+ * also closes an open bubble and drops a pending open: with the handlers gone
+ * no leave or blur would close it, and the old bubble would paint again, at
+ * its old place, the moment the label came back. `own` is the
  * caller's handlers for the same events; each one runs before the hint's.
  * No `aria-describedby`: the description would repeat the accessible name
  * the screen reader just read.
@@ -652,8 +655,11 @@ function both<E>(own: ((e: E) => void) | undefined, tip: (e: E) => void): (e: E)
  * on each side, so a long name wraps instead of crossing the right edge.
  */
 export function useLabelTip(label: string | undefined, own: LabelTipHandlers = {}): { handlers: LabelTipHandlers; bubble: React.ReactNode } {
-  const { tip, tipHandlers, tipId } = useInstantTip()
-  if (!label) return { handlers: own, bubble: null }
+  const { tip, tipHandlers, tipId, hide } = useInstantTip()
+  const off = !label
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (off) hide() }, [off])
+  if (off) return { handlers: own, bubble: null }
   return {
     handlers: {
       onPointerEnter: both(own.onPointerEnter, tipHandlers.onPointerEnter),

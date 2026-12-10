@@ -77,6 +77,7 @@ beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Par
 import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { DARK_PEAK_INK, dotPxAt, fitBox, viewInk, zoomFromFit } from '../pages/overview/memoryGraph/graphView'
 import { STRETCH_LIMIT, WHEEL_RELEASE_MS } from '../pages/overview/memoryGraph/zoomFloor'
+import { OPEN_DELAY_MS } from '../components/InstantTip'
 
 /** Every api mock back to its default before each test: no answer one test set reaches the next. */
 const restoreApi = captureMockDefaults(api)
@@ -322,6 +323,24 @@ describe('the fit view is the farthest the camera rests', () => {
     // The pending release fires during the + flight; the flight runs to its end.
     for (let i = 0; i < 30; i++) await frame()
     expect(g.view.k / FIT.k).toBeGreaterThan(1.05)
+  })
+
+  it('shows no Zoom out hint at the fit view, on hover or keyboard focus, and shows it again after one zoom in', async () => {
+    const { frame, press } = await open(3, Math.sqrt(0.75), 3)
+    const tip = () => screen.queryByRole('tooltip')
+    fireEvent.mouseEnter(zoomOut()); await frame(OPEN_DELAY_MS + 20)
+    expect(tip()).toBeNull()
+    fireEvent.mouseLeave(zoomOut())
+    act(() => { zoomOut().focus() })
+    expect(tip()).toBeNull()
+    act(() => { zoomOut().blur() })
+    press('Zoom in'); for (let i = 0; i < 30; i++) await frame()
+    fireEvent.mouseEnter(zoomOut()); await frame(OPEN_DELAY_MS + 20)
+    expect(tip()).toHaveTextContent('Zoom out')
+    // Pressed back to the fit view under the resting pointer: the open hint closes as the button turns disabled.
+    press('Zoom out'); for (let i = 0; i < 30; i++) await frame()
+    expect(zoomOut().getAttribute('aria-disabled')).toBe('true')
+    expect(tip()).toBeNull()
   })
 
   it('stops the fly back under a finger that lands and holds still, and flies back again on its lift', async () => {

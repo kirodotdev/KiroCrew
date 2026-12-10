@@ -230,6 +230,9 @@ is closed), pinnable by tap for touch — so a surface outside Settings reaches
 for the same component rather than a bare `title` attribute or a hand-rolled
 hover.
 
+A disabled `IconButton` (`disabled` or `aria-disabled`) shows no `InstantTip`
+hint, and a hint that is open when it turns disabled closes.
+
 `InstantTip` does not show its hint on a touch tap: the mouse events a browser
 replays for a tap are ignored, because a hint appearing mid-tap can cost the click
 (a real mouse on a touch device still hovers). An anchor whose bubble outranks its
