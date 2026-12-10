@@ -547,8 +547,9 @@ def _set_boot_start(enable: bool, on_stop: Callable[[], None] | None = None) -> 
 def disable_service(on_stop: Callable[[], None] | None = None) -> tuple[int, bool]:
     """Stop the service and keep it from starting at boot or login, leaving it
     installed. Returns ``(exit code, stop_ran)``; see :func:`_set_boot_start`.
-    *on_stop* is called just before a stop is sent to a running service, so it
-    still counts when a raise (Ctrl+C) cuts the call short."""
+    *on_stop* is called once a stop has been sent to a running service (on
+    Linux after ``systemctl stop`` returns, or when an interrupt cuts it
+    short), so the stop still counts when a raise (Ctrl+C) ends the call."""
     return _set_boot_start(False, on_stop)
 
 

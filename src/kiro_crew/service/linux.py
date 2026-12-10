@@ -448,9 +448,10 @@ def disable(
     """Keep the unit installed but stop it starting at boot or login, and stop it
     now: ``systemctl disable`` then ``stop`` in every scope that has it. Same
     return as :func:`_set_boot_start`: its last value says whether a ``stop``
-    ran and took in any scope. *on_stop* is called just before a ``stop`` on a
-    running unit is sent, so a caller still knows a stop began when a raise
-    (Ctrl+C) cuts the call short."""
+    ran and took in any scope. *on_stop* is called once a ``stop`` on a running
+    unit has been sent (after ``systemctl stop`` returns, or when an
+    interrupt cuts it short), so a caller still knows a stop began when a
+    raise (Ctrl+C) ends the call."""
     return _set_boot_start(("disable", "stop"), on_stop)
 
 

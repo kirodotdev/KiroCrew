@@ -50,6 +50,28 @@ def service_identity() -> Identity:
     return judge(pids, {os.getpid(), os.getppid()})
 
 
+def service_runs_pid(pid: int) -> bool:
+    """Whether every running kirocrew unit's main pid is *pid* or its launcher.
+
+    ``service_identity`` for another process: the proof ``service disable`` asks
+    that the gateway whose data home it marks is the one it stops. Anything not
+    proven (no unit pid read, a query that failed) is False.
+    """
+    from kiro_crew.service import common
+
+    plat = common.current_platform()
+    try:
+        if plat == common.Platform.SYSTEMD:
+            pids = _systemd_main_pids()
+        elif plat == common.Platform.LAUNCHD:
+            pids = _launchd_pids()
+        else:
+            return False
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return judge(pids, {pid, platform_compat.get_ppid(pid)}) == "service"
+
+
 def judge(pids: list[int], mine: set[int]) -> Identity:
     """The verdict for the main *pids* of every running unit a service restart reaches.
 

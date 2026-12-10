@@ -659,8 +659,12 @@ def _service_cmd(args: argparse.Namespace) -> int:
             # fail the proof. A missed mark would let its grants come back. Asked
             # only while the gateway is up: a crash-looping unit has no listener
             # to prove, and no live gateway for a missed mark to leave running.
-            if service_controller.is_service_up() and not kept_grants.port_in_this_home(
-                resolve_client_port(None)
+            # It must also be the process the service runs (its main pid or
+            # launcher), so a foreground gateway of this home cannot vouch for a
+            # service that runs on another data home.
+            if service_controller.is_service_up() and not (
+                kept_grants.port_in_this_home(resolve_client_port(None))
+                and kept_grants.port_is_the_service(resolve_client_port(None))
             ):
                 print(
                     f"❌ Could not confirm the running service uses this data home "
