@@ -142,11 +142,32 @@ def rearm_reinjection(
       backend compacting its own window drops the session-start context, landed or
       not, so the next turn must send it again.
 
+    A turn that consumed the flag, landed and saw no compaction settles the
+    session map's copy of the mark (``note_reinjection_landed``), so the next
+    session record (a restart, an idle resume) does not send the block again into
+    a conversation that holds it. ``note_turn_landed`` settles it too, but only on
+    a success stop; this settle follows the re-arm's own, wider verdict. The copy
+    keeps its guards: only the record that took it, never while a newer mark is
+    armed.
+
     ``landed`` means the turn was recorded a success; a cancelled turn is NOT
     landed, since the backend drops it from its transcript. Call from the turn's
     ``finally``. Never raises.
     """
-    if not compacted and (not consumed or landed):
+    if consumed and landed and not compacted:
+        # The copy this turn carried is in the conversation: the persisted mark
+        # must agree with the verdict that kept the in-memory flag clear, or
+        # the next session record sends the whole block again.
+        settle = getattr(sessions, "note_reinjection_landed", None)
+        if callable(settle):
+            try:
+                settle(session_key)
+            except Exception:
+                logger.debug(
+                    "settling the reinjection mark failed session=%s", session_key, exc_info=True
+                )
+        return
+    if not compacted and not consumed:
         return
     mark = getattr(sessions, "mark_needs_reinjection", None)
     if not callable(mark):

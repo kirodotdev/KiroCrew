@@ -608,7 +608,9 @@ answer through `messaging.dispatch.ChannelTurns`; `test/test_reinjection_gate.py
 pins that per module. The flag is also kept in the session map
 (`session_map.COMPACTED_FLAG`) until a turn lands, so a restart or resume before
 then does not lose it: that resume's slim prompt carries the list below too, and
-a fresh start drops the copy. `build_message` then
+a fresh start drops the copy. "Lands" is the same verdict that keeps the flag
+clear: `rearm_reinjection` settles the copy for a turn that consumed the flag,
+landed and saw no backend compaction, so the copies never disagree. `build_message` then
 re-adds, once:
 
 1. the memory activity index and the `[Memory tools]` line;

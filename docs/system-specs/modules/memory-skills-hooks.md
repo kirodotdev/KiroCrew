@@ -11812,8 +11812,9 @@ copy): `mark_needs_reinjection` copies it to the
 session map (`session_map.COMPACTED_FLAG`), and so do the arms that keep a session
 whose `/compact` may still finish (a dispatched Claude compact that timed out, an
 in-place compact with no status), `consume_needs_reinjection` reads it
-once per session record, a landed turn (`note_turn_landed`) clears it, and a fresh
-claim (`note_session_head`) drops it.
+once per session record, a landed turn clears it (`note_turn_landed`, and
+`rearm_reinjection` for a turn that consumed the flag on the verdict that keeps the
+flag clear), and a fresh claim (`note_session_head`) drops it.
 The `[SESSION RESUMED` marker does not say where the session start sits: an
 engine that holds the agent prompt as its own (`template://<agent>#prompt`, a
 session head) never had it in the history.
