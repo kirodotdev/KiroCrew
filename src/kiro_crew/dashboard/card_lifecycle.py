@@ -877,7 +877,9 @@ class CardLifecycle:
     def __init__(self, state: Any, *, enabled: bool = False) -> None:
         self.state = state
         self.enabled = enabled
-        self.publisher = CardPublisher(self._generate, self._valid, self._changed)
+        self.publisher = CardPublisher(
+            self._generate, self._valid, self._changed, published=self._published
+        )
         #: Slot key -> a card the PRODUCT derived, with its owner identity and stamp. See
         #: :meth:`publish_derived`; deliberately not an entry in the queue above.
         self.derived: dict[str, dict] = {}
@@ -1063,6 +1065,18 @@ class CardLifecycle:
         self.state._background_tasks.add(self._derived_worker)
         self._derived_worker.add_done_callback(self.state._background_tasks.discard)
 
+    def _published(self, key: str) -> None:
+        """A generation's payload is stored: re-bind its numbers once, without a model call.
+
+        Growth after its last fold read found no card to re-bind (the session's first), or
+        one this publish just replaced with older numbers. The generation logs its own
+        spend, so that window is rarely empty; a refresh of equal numbers stores nothing.
+        """
+        if not self.enabled:
+            return
+        self._derived_pending.add(key)
+        self._start_derived_worker()
+
     def log_grew(self, session_id: str) -> None:
         """A crew log unit grew. Called on the emitter's WRITER thread.
 
@@ -1145,9 +1159,9 @@ class CardLifecycle:
         self._card_workers[key] = _bound_workers(reads)
         if entry.payload is None:
             return
-        # Written even while a generation is in flight: that generation re-reads the
-        # folds after its model call, so its numbers are newer still if it publishes,
-        # and if it fails these are the ones left standing.
+        # Written even while a generation is in flight, so if it fails these are the ones
+        # left standing. Its publish replaces them with its own read, which can be the
+        # OLDER one when the log moved after it; :meth:`_published` re-binds after that.
         judgment = cast(
             "CrewMainJudgment", {f: entry.payload["data"].get(f, "") for f in JUDGMENT_FIELDS}
         )

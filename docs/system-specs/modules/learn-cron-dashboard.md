@@ -4957,8 +4957,10 @@ may carry. The privacy and remoteness exclusions apply to both, and a derived ca
 them on every read rather than at publish alone, evicting one whose slot has since turned
 incognito or remote -- a stored card must not outlive the condition that permitted it. The
 MODEL card's numbers are folded from the session's crew log and re-bound on each later
-crew-log event without a model call; the model writes only the layout and three sentences,
-and a card whose model part carries a digit is refused (see [artifacts](artifacts.md)). A
+crew-log event without a model call, and once more after each generation's publish, whose
+own numbers can predate growth that landed during it; the model writes only the layout and
+three sentences, and a card whose model part carries a digit is refused (see
+[artifacts](artifacts.md)). A
 derived write carries the source record's publish stamp and an older one cannot overwrite a
 newer card, so a delayed read cannot republish a stale board as current. At an EQUAL stamp
 only the publish route wins, with one exception: a pipeline board's numbers come from the
