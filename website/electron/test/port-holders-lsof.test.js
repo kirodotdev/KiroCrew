@@ -38,8 +38,29 @@ test("lsofListenPids treats lsof's no-match exit as a free port", async () => {
 
 test("lsofListenPids rejects when lsof is killed at its timeout", async () => {
   const timedOut = Object.assign(new Error("Command failed"), { code: null, killed: true, signal: "SIGTERM" });
-  const { lsofListenPids } = holders((_file, _args, _options, callback) => callback(timedOut, "", ""));
+  let runs = 0;
+  const { lsofListenPids } = holders((_file, _args, _options, callback) => { runs += 1; callback(timedOut, "", ""); });
   await assert.rejects(lsofListenPids(5476));
+  assert.strictEqual(runs, 2, "a failed run is tried once more before rejecting");
+});
+
+test("lsofListenPids retries a signalled run once and logs how it ended", async () => {
+  const signalled = Object.assign(new Error("Command failed"), { code: null, killed: false, signal: "SIGKILL" });
+  const answers = [[signalled, ""], [null, "14595\n"]];
+  const logs = [];
+  const { lsofListenPids } = createPortHolders({
+    fs: {},
+    os,
+    path,
+    execFile: (_file, _args, _options, callback) => callback(...answers.shift(), ""),
+    processObj: { platform: "darwin", getuid: () => 501 },
+    dirname: "/virtual",
+    isWindows: false,
+    log: (line) => logs.push(line),
+    getSpawnedExecutablePaths: () => [],
+  });
+  assert.deepStrictEqual(await lsofListenPids(5476), [14595]);
+  assert.ok(logs.some((line) => line.includes("signal=SIGKILL") && line.includes("killed=false")), logs.join("\n"));
 });
 
 // Recovery cannot ask a missing lsof who holds the port, so a real bind

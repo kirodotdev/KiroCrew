@@ -1203,7 +1203,11 @@ path has one. That state is **permanent wherever the owner probe cannot run at
 all**, and not Windows-only: on POSIX hosts `lsofListenPids` rejects on
 `ENOENT`/`EACCES` — `resolveLsof` tries absolute candidates then `PATH` — so a
 machine with no `lsof` returns `"unknown"` on every call. Windows reaches the
-same state through a netstat or PowerShell failure, usually transiently.
+same state through a netstat or PowerShell failure, usually transiently. A
+failed `lsof` run is tried once more before it reads as unknown, and a pid that
+is this app's own live gateway child is ours on every platform without a
+command-line read. A live child alone never makes the owner ours: the listener's
+pid must name it.
 
 It is accepted because it is how every other host-capability channel already
 fails closed. Recovering the row on such a shell wants a retrying sync in the

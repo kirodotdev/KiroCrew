@@ -87,3 +87,61 @@ test("win32: once our child has exited its pid earns no trust", async () => {
 
   assert.strictEqual(await supervisor.probePrimaryPortOwner(), "unidentified");
 });
+
+// macOS: lsof names `state.holder` (or nothing), and the next
+// `state.failLsofRuns` runs end on a signal with no output. Every ps read
+// fails, so only the own-child rule can name the holder ours.
+function darwinHarness(state) {
+  return harness({
+    execFileFn: (file, _args, _options, callback) => {
+      if (String(file).endsWith("lsof")) {
+        if (state.failLsofRuns > 0) {
+          state.failLsofRuns -= 1;
+          callback(Object.assign(new Error("Command failed: lsof"), { code: null, killed: false, signal: "SIGKILL" }), "", "");
+          return;
+        }
+        if (state.holder) callback(null, `${state.holder}\n`, "");
+        else callback(Object.assign(new Error("Command failed: lsof"), { code: 1, killed: false, signal: null }), "", "");
+        return;
+      }
+      callback(new Error(`unexpected command: ${file}`), "", "");
+    },
+    processRef: {
+      platform: "darwin",
+      arch: "arm64",
+      env: { KIROCREW_HOME: "/virtual/kirocrew-home" },
+      resourcesPath: "/virtual/resources",
+      getuid: () => 501,
+      kill() { throw new Error("no such process"); },
+    },
+  });
+}
+
+test("darwin: one signalled lsof run is retried and our child's pid is ours", async () => {
+  const state = { holder: null, failLsofRuns: 0 };
+  const { supervisor, spawnCalls, logs } = darwinHarness(state);
+
+  assert.strictEqual(await supervisor.start(), true);
+  assert.strictEqual(spawnCalls.length, 1, "this process started the gateway");
+  state.holder = SPAWNED_PID;
+  state.failLsofRuns = 1;
+
+  assert.strictEqual(await supervisor.probePrimaryPortOwner(), "kirocrew");
+  assert.ok(logs.some((line) => line.includes("signal=SIGKILL") && line.includes("killed=false")),
+    "the failed run's signal is logged");
+});
+
+test("darwin: a live child alone does not make an unread or foreign holder ours", async () => {
+  const state = { holder: null, failLsofRuns: 0 };
+  const { supervisor } = darwinHarness(state);
+  assert.strictEqual(await supervisor.start(), true);
+
+  // Both runs fail: nothing names the holder, so a live child earns no trust.
+  state.holder = SPAWNED_PID;
+  state.failLsofRuns = 2;
+  assert.strictEqual(await supervisor.probePrimaryPortOwner(), "unknown");
+
+  // A listener that is not our child stays judged by its (unreadable) command.
+  state.holder = SPAWNED_PID + 999;
+  assert.strictEqual(await supervisor.probePrimaryPortOwner(), "unidentified");
+});
