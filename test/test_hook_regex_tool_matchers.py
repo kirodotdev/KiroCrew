@@ -157,8 +157,8 @@ def test_the_fire_path_runs_the_hook_for_a_write_and_not_for_a_read():
     assert asyncio.run(run()) == {"fs_write": True, "read_file": False}
 
 
-def _count_children(monkeypatch, *, timeout: bool = False) -> list[int]:
-    """Count the regex children started; with *timeout*, each one times out."""
+def _count_children(monkeypatch, *, stall: bool = False) -> list[int]:
+    """Count the regex children started; with *stall*, each one times out."""
     import subprocess
 
     started: list[int] = []
@@ -167,7 +167,7 @@ def _count_children(monkeypatch, *, timeout: bool = False) -> list[int]:
     def run(argv, *a, **k):
         if argv[-1] == hooks_mod._TOOL_REGEX_CHILD_SRC:
             started.append(1)
-            if timeout:
+            if stall:
                 raise subprocess.TimeoutExpired(argv, k.get("timeout", 0))
         return real_run(argv, *a, **k)
 
@@ -185,7 +185,7 @@ def test_a_repeated_pattern_and_names_start_one_child(monkeypatch):
 
 
 def test_a_timeout_is_not_cached(monkeypatch):
-    started = _count_children(monkeypatch, timeout=True)
+    started = _count_children(monkeypatch, stall=True)
     assert not _regex_matches(GUARD, ("fs_write",))
     assert not _regex_matches(GUARD, ("fs_write",))
     assert len(started) == 2
