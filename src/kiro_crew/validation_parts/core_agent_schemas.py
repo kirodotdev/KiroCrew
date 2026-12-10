@@ -252,6 +252,8 @@ LEARN_ADD_SCHEMA = ToolSchema(
         # those separates a standing rule from a past finding. Absent leaves the
         # row unstated, which is served as a standing rule.
         FieldSpec("applies", str, allowed=ALLOWED_LESSON_APPLIES),
+        # Checked by ``lesson_triggers.parse_trigger`` before anything is written.
+        FieldSpec("trigger", dict),
         # scope/workspace: the /api/lessons handler stores and lists
         # workspace-scoped lessons, but that tier does NOT reach a prompt -- the
         # context builder gates injected lessons on repo_scope instead. The

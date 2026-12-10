@@ -1259,6 +1259,97 @@ async def api_lessons_update(request: web.Request) -> web.Response:
     return web.json_response({"ok": outcome in ("updated", "unchanged"), "outcome": outcome})
 
 
+async def api_lessons_trigger(request: web.Request) -> web.Response:
+    """PUT /api/lessons/trigger — set or clear one lesson's trigger in place.
+
+    Body: ``{"rule", "repo_scope"?, "trigger": {...} | null}``. Gated like PATCH.
+    A trigger only shows its lesson at a matching call; it never refuses one.
+    """
+    from kiro_crew.lesson_triggers import TriggerError, parse_trigger
+
+    denied = await require_owner_for_dashboard_caller(request, "lessons.trigger")
+    if denied is not None:
+        return denied
+    state: DashboardState = request.app["state"]
+    sk = request.headers.get("X-Session-Key", "")
+    refusal = await _recognize_session(
+        state, sk, "lessons.trigger", blocks_persisted_mode=is_incognito_transcript
+    )
+    if refusal is not None:
+        return refusal
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    writes_off = memory_writes_off_key(cfg.memory)
+    if _is_restricted_session(state, request) or writes_off is not None:
+        code = "restricted_session" if writes_off is None else "writes_disabled"
+        _sel().log_api_access(
+            caller=sk,
+            operation="lessons.trigger",
+            outcome="denied",
+            source="dashboard",
+            resources=code,
+        )
+        return web.json_response(
+            {"error": "Memory writes are not allowed.", "code": code}, status=403
+        )
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    rule = body.get("rule")
+    if not isinstance(rule, str) or not rule.strip():
+        return web.json_response(
+            {"error": "rule is required", "code": "validation_error"}, status=400
+        )
+    repo_scope = body.get("repo_scope")
+    if repo_scope is not None and not isinstance(repo_scope, str):
+        return web.json_response(
+            {"error": "repo_scope must be a string", "code": "validation_error"}, status=400
+        )
+    raw_trigger = body.get("trigger")
+    trigger_value: dict[str, str] | None = None
+    if raw_trigger is not None:
+        try:
+            parsed = parse_trigger(raw_trigger)
+        except TriggerError as exc:
+            return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
+        trigger_value = parsed.to_value()
+    _lesson_silo, refusal = await resolve_lesson_memory_store(request, state, "lessons.trigger")
+    if refusal is not None:
+        return refusal
+    from kiro_crew.memory_provider.chokepoints import session_route
+
+    memory_route = await asyncio.to_thread(session_route, _lesson_silo, sk or None)
+    if memory_route.replaces:
+        return web.json_response({"ok": False, "outcome": "unsupported"})
+    memory_refusal = await _prepare_member_lesson_store(_lesson_silo)
+    if memory_refusal is not None:
+        return memory_refusal
+    _lesson_mem = (
+        await asyncio.to_thread(ContextBuilder.get_memory_for, memory_store=_lesson_silo)
+        if _lesson_silo
+        else _get_memory(state)
+    )
+    vs = _lesson_mem.vector_store
+    if vs is None or (
+        vs.algorithm_version != "v2" and not await asyncio.to_thread(vs.has_any_decodable_lesson)
+    ):
+        return web.json_response({"ok": False, "outcome": "unsupported"})
+    try:
+        outcome = await asyncio.to_thread(
+            vs.update_lesson_trigger, rule, repo_scope, trigger=trigger_value
+        )
+    except ValueError as exc:
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
+    if outcome == "updated":
+        from kiro_crew import lesson_triggers_runtime
+
+        lesson_triggers_runtime.invalidate(vs)
+        state.push_refresh("lessons")
+        if not _lesson_silo:
+            emit_lessons_changed(LESSON_UPDATED, LESSON_SOURCE_USER)
+    return web.json_response({"ok": outcome in ("updated", "unchanged"), "outcome": outcome})
+
+
 # ``LESSON_LIST_LIMIT`` / ``LESSON_LIST_LIMIT_MAX`` (the ``GET /api/lessons``
 # window) are imported from ``validation.py`` beside the tool schema that
 # advertises them. Both branches of the handler apply the window, so the
@@ -1673,6 +1764,12 @@ async def api_lessons(request: web.Request) -> web.Response:
 guard_owner_surface_routes(
     globals(),
     member_scoped=frozenset(
-        {"api_lessons", "api_lessons_create", "api_lessons_delete", "api_lessons_update"}
+        {
+            "api_lessons",
+            "api_lessons_create",
+            "api_lessons_delete",
+            "api_lessons_update",
+            "api_lessons_trigger",
+        }
     ),
 )

@@ -133,6 +133,15 @@ STAGES: Final[tuple[Stage, ...]] = (
         ),
     ),
     Stage(
+        "lesson_triggers",
+        "memory_lesson_trigger_log:",
+        _modes.lesson_triggers_mode_from,
+        bias=(
+            "seen = tool calls checked against lessons that carry a trigger, "
+            "changed = calls a trigger matched; shadow shows and refuses nothing"
+        ),
+    ),
+    Stage(
         "lesson_topic_index",
         "receipts:lesson_topic_index",
         _modes.lesson_topic_index_mode_from,
@@ -146,7 +155,7 @@ STAGES: Final[tuple[Stage, ...]] = (
 )
 STAGE_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in STAGES)
 #: Stages with no outcome trace to join.
-_UNTRACED: Final[frozenset[str]] = frozenset()
+_UNTRACED: Final[frozenset[str]] = frozenset({"lesson_triggers"})
 _DREAM: Final = "dream"
 #: Kinds that change no row, so only labels can judge them.
 _DREAM_LABEL_ONLY: Final = frozenset({"numbered_family"})
@@ -661,6 +670,8 @@ def _base_and_changed(stage: Stage, total: dict[str, int]) -> tuple[int, int | N
         return total.get("facts", 0), total.get("gated", 0)
     if stage.name == "pref_kind_routing":
         return total.get("facts", 0), total.get("state", 0)
+    if stage.name == "lesson_triggers":
+        return total.get("rows", 0), total.get("hits", 0)
     if stage.name == "member_lesson_dedup":
         return total.get("lessons", 0) + total.get("checked", 0), sum(
             n for k, n in total.items() if k.endswith("_folds")

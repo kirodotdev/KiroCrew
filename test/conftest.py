@@ -514,6 +514,7 @@ from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest an
     _forget_resolved_bins,
     _no_background_launcher_check,
 )
+from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
 )

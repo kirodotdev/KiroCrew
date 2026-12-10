@@ -1243,6 +1243,7 @@ def register_memory_parser(sub: _Commands) -> None:
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
+            "lesson_triggers",
             "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",
