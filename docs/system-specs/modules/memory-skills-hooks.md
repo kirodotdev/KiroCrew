@@ -3408,7 +3408,10 @@ spread or size pulse. At 520 ms the shared 3,000 ms afterglow begins:
 time constant. Every mark shrinks and fades together, ending at 3,520 ms.
 Light themes preserve HSL hue and lightness while raising saturation to 98%; the
 strike boosts opacity toward 1 by at most `0.45*flash`. Dark themes retain hue
-with strike lightness 0.73. There are no rings, edge glows, link pulses, fills or
+with strike lightness 0.73. On both, the lit and strike colours then keep their
+OKLab lightness and hue but stop at `RECALL_CHROMA_GAIN` (1.6) times the resting
+dot's OKLCH chroma (`capRecallChroma` is the shader's JS copy): uncapped, the
+dark lit colour averaged chroma 0.23 against the dot's 0.10. There are no rings, edge glows, link pulses, fills or
 activation overlay canvas. A repeated hit restarts its cluster's animation.
 The point shader (`scripts/cosmos-graph-activity.mjs`) receives arrival and packed
 hold/strength once per batch; a negative packed hold identifies the instant seed.
