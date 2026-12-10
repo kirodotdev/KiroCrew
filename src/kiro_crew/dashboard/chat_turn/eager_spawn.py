@@ -248,8 +248,9 @@ _RESUME_PREFETCH_TTL_SECS = 600.0
 # or slots created/reconfigured in sequence, each stack one full kiro-cli
 # process (RSS, plus the session's own MCP servers; the native session lock
 # too when resumed) until the TTL or idle sweep fires. The cap is HOST-
-# DERIVED (``resource_status.prewarm_allowance``): the fixed ceiling below
-# on an ample host, one session when memory is tight, none when it is
+# DERIVED (``resource_status.prewarm_allowance``): the machine's ceiling
+# (``resource_status.prewarm_ceiling``: the fixed number below, one on a machine
+# with 16 GiB or less) on an ample host, one session when memory is tight, none when it is
 # critical — so a host that cannot afford idle agent processes stops
 # pre-warming them instead of stacking one per slot and then evicting. The
 # allowance is applied at four points: as ADMISSION before the spawn, sized on
@@ -479,10 +480,11 @@ def _release_prefetch_reservation(new_key: str) -> None:
         del _armed_prefetches[new_key]
 
 
-async def _cap_armed_prefetches(
-    sessions: Any, new_key: str, cap: int = _RESUME_PREFETCH_MAX_LIVE
-) -> None:
+async def _cap_armed_prefetches(sessions: Any, new_key: str, cap: int | None = None) -> None:
     """Register *new_key* as armed and evict oldest unclaimed beyond *cap*.
+
+    *cap* defaults to this machine's ceiling (``resource_status.prewarm_ceiling``),
+    read at the call.
 
     The just-registered key is the newest and is never the one evicted, so the
     bound applies to the OTHER entries: at most ``cap - 1`` of them stay. A
@@ -496,6 +498,8 @@ async def _cap_armed_prefetches(
     read zero before the spawn and ``_admit_prefetch`` had refused.
     """
     global _arm_generation
+    if cap is None:
+        cap = resource_status.prewarm_ceiling()
     _arm_generation += 1
     _armed_prefetches.pop(new_key, None)  # re-arm moves the key to newest
     _armed_prefetches[new_key] = _arm_generation

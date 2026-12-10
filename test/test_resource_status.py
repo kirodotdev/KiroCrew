@@ -31,6 +31,15 @@ def _cfg(pressure: float, critical: float) -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
+def _large_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pre-warm ceiling follows the machine's size; pin a large one so no case
+    here turns on the RAM of the runner. Cases about a small machine patch it."""
+    from kiro_crew import embeddings_settings
+
+    monkeypatch.setattr(embeddings_settings, "small_memory_host", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _unmeasurable_slice(monkeypatch: pytest.MonkeyPatch) -> None:
     """Default every case here to a slice whose task count cannot be read.
 
@@ -650,7 +659,7 @@ def test_prewarm_allowance_follows_tuned_thresholds(avail: float, expected: int)
     assert rs.prewarm_allowance(avail, tuned) == expected
     # Cross-check against the posture for the same reading and config.
     posture = rs._classify(avail, *rs._resolve_thresholds(tuned))
-    assert rs.prewarm_allowance(avail, tuned) == rs._PREWARM_BY_POSTURE[posture]
+    assert rs.prewarm_allowance(avail, tuned) == rs.prewarm_allowance_for_posture(posture)
 
 
 def test_prewarm_allowance_disabled_pressure_keeps_the_cap() -> None:

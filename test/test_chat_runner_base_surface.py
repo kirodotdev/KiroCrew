@@ -700,7 +700,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cap_armed_prefetches",
             "async function",
-            "(sessions: 'Any', new_key: 'str', cap: 'int' = 3) -> 'None'",
+            "(sessions: 'Any', new_key: 'str', cap: 'int | None' = None) -> 'None'",
         ),
         (
             "schedule_eager_spawn",
