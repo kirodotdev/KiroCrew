@@ -22,7 +22,7 @@ A blocking `spawn_sub_agents` call returns its children's results inline. [#1768
 
 Issue #18743 asks how a brokered reply should earn the same suppression. Two answers were considered. One is a brokered acknowledgement: the stub confirms each relayed frame back through the broker to the backend, and the commit waits for it. The other is to commit on the parent turn's own outcome, which #17684 already does for the unbrokered path.
 
-This document recommends the second. A brokered reply records a pending mark under its spawning attempt exactly as an unbrokered one does, with `written` replaced by a new `relayed` reason that means "handed to the broker". The mark is confirmed when the attempt lands and kiro-cli's own ACP stream reported that tool call `completed`; anything else revokes it. No frame on the MCP relay path changes, no `kirocrew.*` key travels anywhere, and the only new state is a `call_id` on each held mark and a capped per-attempt set of completed call ids, both dropped when the attempt settles.
+This document recommends the second. A brokered reply records a pending mark under its spawning attempt exactly as an unbrokered one does, with `written` replaced by a new `relayed` reason that means "handed to the broker". The mark is confirmed when the attempt lands and kiro-cli's own ACP stream, in the parent's own session, reported that very tool call `completed` with the reply the backend wrote; anything else revokes it. No MCP frame changes, no `kirocrew.*` key travels anywhere, and the only new state is the call's key and a reply digest on each held mark, dropped when the attempt settles, and a capped set of reported calls, each taken by the settle that reads it.
 
 ## Motivation
 
@@ -45,13 +45,13 @@ No frame has been observed lost on these hops, and no user has reported such a l
 ## Goals
 
 - A brokered `spawn_sub_agents` reply suppresses its children's completion turns under the same rule as an unbrokered one.
-- A result is acknowledged only after kiro-cli reported the call `completed` and the parent turn that received it landed. Anything short of that is a revoke, and the completion is delivered: a duplicate, never a loss.
+- A result is acknowledged only after kiro-cli reported the call `completed` with the reply unchanged and the parent turn that received it landed. Anything short of that is a revoke, and the completion is delivered: a duplicate, never a loss.
 - Each review point #18743 lists under "Clears when" is answered (section 4).
 
 ## Non-goals
 
-- Changing any frame the broker, the stub or a backend sends or reads.
-- Confirming delivery for MCP tools other than the inline-collecting `spawn_sub_agents` call. No other call has an outcome hook today.
+- Changing any frame the broker, the stub or a backend sends or reads, or the reply's text.
+- Confirming delivery for MCP tools other than the inline-collecting `spawn_sub_agents` call. `spawn_status` also has an outcome hook now (`StatusReadAnswer`); on a pooled backend it keeps marking nothing.
 - Making a pooled backend's write count as `written`. `written` keeps its #17684 meaning.
 - Turning `stub_servers` on for `kirocrew-core` by default. That stays an operator choice; this document only removes the reason it is blocked.
 - `spawn_run` delivery, deferring completions while a parent turn is busy ([#17898](https://github.com/kirodotdev/KiroCrew/issues/17898)), and the dashboard-born tab's own window ([#23495](https://github.com/kirodotdev/KiroCrew/issues/23495)).
@@ -78,22 +78,28 @@ The issue's body and comments describe an earlier #17684 head, which committed a
 
 A brokered reply sends its mark with a reason that says how far the frame got:
 
-| `on_answered` sees | Mark sent | Gateway records |
+| The write | Hook, mark sent | Gateway records |
 |---|---|---|
-| `respond()` wrote the whole frame to kiro-cli's pipe | `written: true` (as today) | pending under the spawning attempt |
-| the reply went to the broker connection (pooled backend) and the write returned without error | `relayed: true` (new) | pending under the spawning attempt |
-| the write failed or was cut | nothing | nothing; completions are delivered |
+| `respond()` wrote the whole frame to kiro-cli's pipe | `on_answered(True)`: `ids` and `written: true` (as today) | pending under the spawning attempt |
+| the reply went to the broker connection (pooled backend) and the write returned without error | `on_relayed(text)`: `relayed_ids`, `tool_call_id` and `digest` (new) | pending under the spawning attempt, for a parent on kiro-cli |
+| the write failed or was cut | `on_answered(False)`: nothing | nothing; completions are delivered |
 
-A `relayed` mark is held under the spawning attempt like a `written` one, with one more condition on its confirm. The gateway already reads kiro-cli's ACP stream for the turn, including each `tool_call_update` and its `rawOutput` (`_extract_tool_call_update` in `acp/client_tool_events.py`, `acp/_dispatch_parts/tool_result_events.py`). A `relayed` mark is confirmed only when both hold:
+A `relayed` mark is held under the spawning attempt like a `written` one, with one more condition on its confirm. The gateway already reads kiro-cli's ACP stream for the turn, including each `tool_call_update` and its `rawOutput` (`parse_session_update` in `acp/_dispatch_parts/session_update_parser.py`, through `acp/_dispatch_parts/tool_result_events.py`). A `relayed` mark is confirmed only when both hold:
 
 - the attempt landed (`note_turn_landed`, then `settle_turn`), and
-- in that attempt's stream, the `spawn_sub_agents` tool call that carried the mark reached `status: completed`, and its output carries the call's `call_id` (the 12-hex-character id #17684 already sends in the `POST /api/spawn` body; the implementation adds it to the result text `wave.py` returns). The `call_id` leads the result text, so neither the backend's `MAX_RESPONSE_LEN` cut nor the gateway's display cut removes it, and the implementation PR tests that it survives the gateway's redaction. The match is limited to the ACP `toolCallId` of that `spawn_sub_agents` call: the same string in any other tool's output does not count.
+- the `spawn_sub_agents` tool call that carried the mark reached `status: completed` in kiro-cli's ACP stream, in the parent's own session, and its output is the reply the backend wrote. The call is named by its harness ACP `toolCallId`, which kiro-cli sends as the call's `_meta.progressToken` and the gateway puts in the caller block it injects on the forwarded `tools/call` (`backend_wire._carry_tool_call_id`); the backend reads it from there, as the approval gate does. The mark carries that `tool_call_id` and the SHA-256 `digest` of the reply's text, and the gateway keys it by the parent's ACP session id and the `tool_call_id`. The parser digests the raw MCP result text of that same call in that same session, before redaction and the display cut; the mark is confirmed only when the two digests are equal. The call is named by the trusted `_meta` pair its `tool_call` frame carried, so the same text from any other tool does not count. A call that carries no `toolCallId` sends no relayed mark. The reply's text does not change.
 
-A deadline, a stop, a reap, a cancellation or a failure before landing revokes the mark, and so does a `failed` status for that call or no matching `completed` update at all. The parked completion then takes its route.
+The digest is needed because the broker can change a reply on the way: past `response_spill_threshold_bytes` it writes the text to a file and forwards its first 16 KiB and the file's path. kiro-cli then reports that call `completed`, but the children past the prefix did not reach the turn inline; its text is not the reply, so it confirms nothing.
+
+The shared ACP parser (`parse_session_update`), which parses every session update of a kiro-cli session on its handle (`AcpSessionHandle`) whichever engine runs the turn, reports each terminal update of such a call to one process-wide set (`spawn_call_receipts`) under the session's scope and the call's `toolCallId`: the digest of a `completed` call's text, or nothing for any other ending; a second report that differs voids the first until 1,024 newer reports drop the entry. No engine forwards anything. It reports on kiro-cli only (`harness_backend`), the harness whose result frames were checked, and only from frames that name the session itself: a native child's frames, which the same handle parses, and a sessionless frame, which a lone session also gets from a co-tenant, never report. A client built directly on `AcpClient` reports nothing. The settle of the attempt holding the relayed mark takes the call's entry.
+
+A relayed mark names its children `relayed_ids`, not `ids`: a gateway from before #27508 honoured any `ids` mark at once, and would have taken a relayed one as delivered at the backend's write. Every released gateway that has the route answers a body without `ids` with `400 ids_required`; one without the route answers `404`.
+
+A deadline, a stop, a reap, a cancellation or a failure before landing revokes the mark, and so does a `failed` status for that call, a `completed` update with other text, or no `completed` update at all. A written mark for the same child in the same attempt keeps its own evidence. The parked completion then takes its route.
 
 ### 1.3 Why this is enough evidence
 
-If the frame is lost after the backend's write, kiro-cli never receives that result. Either the turn stays parked on the call until the engine's deadline, the user's stop or the reap ends it, none of which is a landed stop reason, or the stub answers the call itself. The stub does that when its bridge ends with requests outstanding: `_emit_error_frames` in `mcp_gateway/stub_bridge.py` answers each abandoned id with an error frame. The model may then carry on, so the turn can land, and landing alone would confirm a lost result. Whatever status kiro-cli reports for that call, the stub's error frame cannot carry the call's `call_id`, so no `completed` match exists and the mark is revoked. The same holds for a broker restart (`stub_link` answers abandoned ids the same way), kiro-cli no longer reading, and kiro-cli's own call timeout.
+If the frame is lost after the backend's write, kiro-cli never receives that result. Either the turn stays parked on the call until the engine's deadline, the user's stop or the reap ends it, none of which is a landed stop reason, or the stub answers the call itself. The stub does that when its bridge ends with requests outstanding: `_emit_error_frames` in `mcp_gateway/stub_bridge.py` answers each abandoned id with an error frame. The model may then carry on, so the turn can land, and landing alone would confirm a lost result. Whatever status kiro-cli reports for that call, the stub's error frame is not the reply, so its digest differs and the mark is revoked. The same holds for a broker restart (`stub_link` answers abandoned ids the same way), kiro-cli no longer reading, and kiro-cli's own call timeout.
 
 If the frame arrives, kiro-cli reports the call `completed` with the result in `rawOutput`, the model reads it, and the turn continues. That is stronger evidence than a relay acknowledgement: an acknowledgement proves the stub wrote bytes into a pipe, and this proves kiro-cli parsed the result and the turn went on past it.
 
@@ -107,12 +113,12 @@ The stub confirms each relayed `tools/call` response back through the broker to 
 
 | | Brokered acknowledgement | Parent turn's outcome (recommended) |
 |---|---|---|
-| What it proves | the stub wrote the frame into kiro-cli's pipe | kiro-cli reported the call `completed` with its `call_id`, and the turn landed |
-| New wire surface | a capability, an offer field on forwarded `tools/call`, a stub answer line, a backend reply | none on any MCP frame; two optional fields on Kiro Crew's own `mark-collected` body |
-| New state | per-connection confirmation table in the broker; waiter pool in the backend | a `call_id` on each held mark and a capped per-attempt set of completed call ids |
+| What it proves | the stub wrote the frame into kiro-cli's pipe | kiro-cli reported the call `completed` with the reply unchanged, and the turn landed |
+| New wire surface | a capability, an offer field on forwarded `tools/call`, a stub answer line, a backend reply | none on any MCP frame; a relayed body on Kiro Crew's own `mark-collected` route |
+| New state | per-connection confirmation table in the broker; waiter pool in the backend | a call key and digest on each held mark and a capped set of reported calls |
 | Third-party servers | must never see the offer field, so the broker must strip it per backend | untouched |
-| Event loop | the stub's pipe-drain wait must not block its loop; the backend waiter must be bounded and timed out | no new wait |
-| Mixed versions | old stub or old broker answers nothing; silence must be read as a drop, with a timeout per call | old backend sends no `relayed`; old gateway ignores the unknown field (section 5) |
+| Event loop | the stub's pipe-drain wait must not block its loop; the backend waiter must be bounded and timed out | no new wait; the pooled backend's dispatch thread sends one mark POST, each network attempt with a 5 s timeout and a refused connection retried after a short backoff, where the direct path sends up to two |
+| Mixed versions | old stub or old broker answers nothing; silence must be read as a drop, with a timeout per call | old backend sends no relayed mark; old gateway refuses a body without `ids` (section 5) |
 | Latency to commit | one relay round trip | the rest of the parent turn |
 | A stub error frame after a lost frame | the acknowledgement never comes; revoke | no matching `completed` update; revoke |
 | Covers a result kiro-cli reports but drops | no | no |
@@ -125,46 +131,47 @@ This is #17684's position and costs one redundant turn per child on a stubbed `k
 
 ## 3. Bounds
 
-`relayed` adds one field to each held mark (its `call_id`) and one per-attempt set of the `spawn_sub_agents` call ids the ACP stream reported `completed`. The set is needed because the ACP update can arrive before the mark's POST. It is capped at the same 200 entries as a mark body, each a 12-character id, and dropped when the attempt settles. Everything else reuses #17684's bounds: one `mark-collected` body carries at most the first 200 child ids, each at most `_COLLECTED_ID_MAX_LEN` (128), and a pending mark lives only as long as its attempt. The implementation PR tests both new bounds.
+A relayed mark adds one pair to each held mark (the call's key, the parent's ACP session id and the `tool_call_id`, and the digest) and one process-wide set of the reports the ACP stream gave for `spawn_sub_agents` calls, each a key and a digest or nothing. The set is needed because the ACP update can arrive before the mark's POST. It holds at most 1,024 calls, each `tool_call_id` at most 128 printable ASCII characters and each digest 64 hex characters, drops the oldest first, and gives each call up to the first settle that asks for it; a call no mark names stays until it is dropped. A dropped entry is forgotten, a voided one included: a later terminal update of that call then counts alone, which needs 1,024 other `spawn_sub_agents` calls to end between two terminal updates of one call. Everything else reuses #17684's bounds: one `mark-collected` body carries at most the first 200 child ids, each at most `_COLLECTED_ID_MAX_LEN` (128), and a pending mark lives only as long as its attempt. The implementation PR tests both new bounds.
 
 ## 4. The "Clears when" points
 
 | Point from #18743 | Answer |
 |---|---|
-| Confirmation is asked only for calls that need it (a call with an outcome hook) | Only a call whose `DeferredTool` carries `on_answered` sends a mark. Today that is the inline-collecting `spawn_sub_agents` call alone. Every other call is relayed exactly as now. |
-| A third-party MCP server never sees a `kirocrew.*` key | Nothing is added to any MCP frame. `relayed` travels only on the `mark-collected` HTTP body from `kirocrew-core` to its own gateway. |
-| Every new table and waiter is bounded in bytes and count | One field per held mark and one per-attempt set, both capped and dropped at settle (section 3). No waiter is added. |
-| No blocking probe runs on an event loop | There is no probe. `on_answered` reads the return of a write it already made, and the `completed` check reads ACP events the gateway already parses. |
+| Confirmation is asked only for calls that need it (a call with an outcome hook) | Only a call whose `DeferredTool` overrides `on_relayed` sends a relayed mark: the inline-collecting `spawn_sub_agents` call alone. Every other call is relayed exactly as now. |
+| A third-party MCP server never sees a `kirocrew.*` key | Nothing is added to any MCP frame. The relayed mark travels only on the `mark-collected` HTTP body from `kirocrew-core` to its own gateway, and the `toolCallId` it names is the one the gateway already puts in `kirocrew-core`'s own caller block. |
+| Every new table and waiter is bounded in bytes and count | One pair per held mark, dropped at settle, and one set capped in count, id length and digest length (section 3). No waiter is added. |
+| No blocking probe runs on an event loop | There is no probe. The dispatcher reads the return of a write it already made, `on_relayed` then sends one mark POST as `on_answered` does, and the `completed` check reads ACP events the gateway already parses. |
 | Mixed old and new installs read silence as a drop | Each version mix ends in "deliver the completion" (section 5). |
 | Weigh the parent turn's outcome against a brokered acknowledgement | Section 2.1; the outcome is recommended. |
 
 ## 5. Rollout and compatibility
 
-One implementation PR, after #17684 merges, since it extends #17684's `mark-collected` route and `on_answered` contract.
+One implementation PR, on the `mark-collected` route and `on_answered` contract that #27508 landed.
 
 | Backend (`kirocrew-core`) | Gateway | Result |
 |---|---|---|
-| old | old or new | no mark on a brokered reply; completions delivered |
-| new | old | the old gateway does not read `relayed` and records nothing, since it records only `written: true`; completions delivered |
-| new | new | `relayed` mark held under the spawning attempt; confirmed on landing, revoked otherwise |
+| before #27508 (v0.11.x) | the same release | marks before the write, and that gateway takes the ids as collected at once, as that release does without this change |
+| #27508 or later, without this change | old or new | no mark on a brokered reply; completions delivered |
+| new | old | the relayed body has no `ids`, so the old gateway answers `400 ids_required` and records nothing; completions delivered |
+| new | new | relayed mark held under the spawning attempt; confirmed on landing with a matching receipt, revoked otherwise |
 
-The new-backend, old-gateway row depends on #17684's rule that a mark without `written: true` changes nothing. The implementation PR keeps that rule and pins that a body without `written: true` flags nothing under the predecessor contract. A gateway and its `kirocrew-core` normally share a version, so the mixed rows only occur during a restart.
+The new-backend, old-gateway row does not depend on the old gateway reading `written`: every released `mark-collected` route refuses a body without `ids`, and a gateway with no route refuses the POST and records nothing. A gateway and its `kirocrew-core` normally share a version, so the mixed rows only occur during a restart.
 
-The wire contracts #17684's spec marks as changeable until this issue (the `/api/spawn` inline fields, the commit body, `DeferredTool.on_answered`) change by an optional `relayed` field and a `call_id` field on the commit body, the `call_id` in the returned result text, and `on_answered` taking a reason instead of a bool. The states table in `docs/system-specs/modules/subagent.md` keeps its rows. Its commit trigger on the brokered path moves from "nothing" to "the spawning attempt's landing", and the implementation PR names that row.
+The wire contracts #17684's spec marks as changeable until this issue (the `/api/spawn` inline fields, the commit body, `DeferredTool.on_answered`) change by a second body for the commit (`relayed_ids`, `tool_call_id`, `digest`) and a `DeferredTool.on_relayed(text)` hook that runs instead of `on_answered` for a pooled backend's whole write, with the call's harness `toolCallId` installed as its identity. Its default calls `on_answered(False)`, so `on_answered(bool)` keeps its signature and a call that does not override the hook behaves as before. The states table #17684 added is not in `docs/system-specs/modules/subagent.md` on main; its inline-collection section states the brokered path's rule.
 
 Phases:
 
-1. **Phase 1: `relayed` marks.** `on_answered` reports `relayed` for a pooled write that returned without error; `api_spawn_mark_collected` records it under the spawning attempt; `settle_turn` confirms it only with the matching `completed` update. Every engine that calls `note_turn_landed` also forwards the completed `spawn_sub_agents` call ids it saw: `turn_bracket.py`, `cron_turn.py`, `cron_turn_sequence.py`, the Telegram `turn_engine.py` and `task_executor.py`. Exit criteria: a brokered `spawn_sub_agents` call whose parent turn lands injects no completion turn; a stub killed after the backend's write, whose error frames let the turn land, injects every completion; one whose turn is cancelled, stopped or reaped after the backend's write injects every completion; a gateway without the field ignores it.
-2. **Phase 2: unblock stubbing `kirocrew-core`.** Remove the #18743 reference in `docs/system-specs/modules/subagent.md` (the pooled-backend line under the inline-collection section, added by #17684). Exit criteria: a live run with `kirocrew-core` stubbed, with a cron and a channel parent, matches #17684's unbrokered manual-verification table.
+1. **Phase 1: `relayed` marks.** `on_relayed` sends a `relayed` mark for a pooled write that returned without error; `api_spawn_mark_collected` records it under the spawning attempt; `settle_turn` confirms it only with the matching `completed` update, which the shared ACP parser notes (section 1.2), so no engine changes. Exit criteria: a brokered `spawn_sub_agents` call whose parent turn lands injects no completion turn; a relay lost after the backend's write, whose stub answers the call with an error frame and lets the turn land, injects every completion (a stub that dies instead leaves the call to kiro-cli, whose report cannot carry the reply either); one whose turn is cancelled, stopped or reaped after the backend's write revokes every mark, so each completion is delivered (a reaped cron turn's is left owed to the next start, as on main); a gateway without the relayed body refuses it.
+2. **Phase 2: unblock stubbing `kirocrew-core`.** `docs/system-specs/modules/subagent.md` on main names no #18743 reference, so nothing is left to remove there. Exit criteria: a live run with `kirocrew-core` stubbed, with a cron and a channel parent, matches #17684's unbrokered manual-verification table.
 
 Either phase can be abandoned alone. Without Phase 1, the system keeps #17684's behaviour.
 
 ## 6. Security considerations
 
-`relayed` is accepted only on the existing `mark-collected` route, from the caller that route already admits, under the attempt `turn_token` already checks. It grants nothing a `written` mark does not. A forged `relayed` mark could at worst suppress a completion turn whose result the turn did not land with, and the landing check revokes that mark.
+A relayed mark is accepted only on the existing `mark-collected` route, from the caller that route already admits, under the attempt `turn_token` already checks. It grants nothing a `written` mark does not. A forged relayed mark could at worst suppress a completion turn whose result the turn did not land with; the report check revokes such a mark even when the turn lands, since the report must be kiro-cli's own for that `toolCallId` in the parent's session with the digest of the reply the mark names. The report proves that this call's reply reached kiro-cli, not which children it carried: the route takes the children from `kirocrew-core`'s `relayed_ids`, as it takes a written mark's `ids`, so it trusts `kirocrew-core` to name only the children that call returned. A report needs a terminal frame routed to that session, whose call `_meta` names `kirocrew-core`'s `spawn_sub_agents`, so model text, another tool's output, a child's frame or another session cannot make one.
 
 ## 7. Open questions
 
 1. Should `relayed` and `written` collapse into one reason now that both are settled by landing? Keeping both preserves the record of how far a frame got, which helps when diagnosing a revoke. This document keeps both.
 2. The case in section 1.3 where kiro-cli reports a result `completed` but it never reaches the model is covered by neither design. It is out of scope here; a fix would belong in kiro-cli.
-3. Matching the `completed` update by `call_id` in the output text assumes kiro-cli passes `kirocrew-core`'s text through `rawOutput` unchanged, which `tool_result_events.py` reads today. If a backend other than kiro-cli summarizes tool output, the match fails and the mark is revoked: a duplicate, never a loss. The implementation PR records which harnesses pass the match.
+3. Matching the `completed` update by digest assumes kiro-cli passes `kirocrew-core`'s text through `rawOutput` unchanged, which `tool_result_events.py` reads today, and that it sends the call's `toolCallId` as its `_meta.progressToken` (`backend_wire._carry_tool_call_id`). If it changes the text, the match fails and the mark is revoked: a duplicate, never a loss; without the token no relayed mark is sent. Phase 1 reports on kiro-cli only, and its tests use kiro-cli's captured MCP result frames (`test/fixtures/acp_frames/kiro/spec-servers-off-wire-live.jsonl`). The gateway holds a relayed mark only for a parent whose provider is kiro-cli on its ACP runtime handle, so on every other harness a brokered reply's completions are delivered again, as before.

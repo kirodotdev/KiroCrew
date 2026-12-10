@@ -565,11 +565,13 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
 
     Called by the spawn_sub_agents MCP tool once the reply frame carrying these
     results was written to its parent's pipe (``on_answered``, never before the
-    write and never from a pooled backend), with ``written: true``. Only such a
-    mark flags each named child of the claimed parent ``_collected_inline``, the
-    mark every completion route reads, so the subsequent _subagent_done callback
-    skips the _run_chat injection (the model already processed these results as
-    a tool-call return value). Without this, each completion event triggers a
+    write), with ``ids`` and ``written: true``, or, from a pooled backend, once it
+    was written into the MCP broker (``on_relayed``), with ``relayed_ids``, the
+    call's harness ``tool_call_id`` and the ``digest`` of the text written. Only such a mark
+    flags each named child of the claimed parent ``_collected_inline``, the mark
+    every completion route reads, so the subsequent _subagent_done callback skips
+    the _run_chat injection (the model already processed these results as a
+    tool-call return value). Without this, each completion event triggers a
     redundant LLM turn whose response shadows any [OPTIONS:] buttons the
     synthesis message rendered.
 
@@ -591,10 +593,24 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
     not_object = body_not_object_error(body)
     if not_object is not None:
         return not_object
-    ids = body.get("ids")
+    from kiro_crew.spawn_call_receipts import valid_digest, valid_tool_call_id
+
+    # A relayed mark names its children apart from ``ids``, so a gateway that
+    # honours any ``ids`` mark refuses it rather than taking it as delivered.
+    relayed_ids = body.get("relayed_ids")
+    ids = body.get("ids") if relayed_ids is None else relayed_ids
     if not ids or not isinstance(ids, list):
         return web.json_response(
             {"error": "'ids' array required", "code": "ids_required"}, status=400
+        )
+    relay = (body.get("tool_call_id"), body.get("digest")) if relayed_ids is not None else None
+    if relay is not None and not (valid_tool_call_id(relay[0]) and valid_digest(relay[1])):
+        return web.json_response(
+            {
+                "error": "a relayed mark needs a valid tool_call_id and digest",
+                "code": "invalid_relayed_mark",
+            },
+            status=400,
         )
     parent_session = str(body.get("parent_session", "") or "")
     _, refusal = await internal_memory_scope(
@@ -606,11 +622,12 @@ async def api_spawn_mark_collected(request: web.Request) -> web.Response:
         refusal = _app_token_batch_refusal(request, parent_session, ids=ids)
     if refusal is not None:
         return refusal
-    # Only a mark sent after its reply frame was written changes anything: a
-    # caller that does not say so (a kirocrew-core from before this mark moved
-    # behind the write) may have marked a reply the parent never received.
-    written = body.get("written") is True
-    if written:
+    # Only a mark sent after its reply frame was written changes anything, or a
+    # relayed one: a caller that says neither (a kirocrew-core from before this
+    # mark moved behind the write) may have marked a reply the parent never received.
+    if relay is not None:
+        _flag_collected_inline(state, ids, parent_session, relay=relay)
+    elif body.get("written") is True:
         _flag_collected_inline(state, ids, parent_session)
     slot_name = dashboard_slot_key(parent_session)
     if not slot_name or not state.get_slot(slot_name):
@@ -670,7 +687,13 @@ def _settle_collected_on_slot(slot: Any, ids: set[str], subagents: Any = None) -
     return owed
 
 
-def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session: str) -> set[str]:
+def _flag_collected_inline(
+    state: DashboardState,
+    ids: list[Any],
+    parent_session: str,
+    *,
+    relay: tuple[str, str] | None = None,
+) -> set[str]:
     """Flag the claimed parent's OWN named children as delivered inline, and
     return the ids flagged.
 
@@ -687,7 +710,11 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
     (``_seen_done_under``, stamped by ``GET /api/spawn/{id}``): a mark processed
     after its attempt ended, while no turn or a later attempt holds the permit (an
     in-claim retry, the same task's next turn, another turn, an injection or a
-    compaction), flags nothing, so the completion is delivered.
+    compaction), flags nothing, so the completion is delivered. A ``relay``
+    (``tool_call_id``, digest) holds them as relayed marks (``_inline_relay``: the
+    call's key in the parent's ACP session, and the digest), which that attempt's
+    landed release confirms only with kiro-cli's report of that call
+    (``_settle_inline``).
     """
     flagged: set[str] = set()
     mgr = state.subagents
@@ -699,6 +726,21 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
     token = state.sessions.turn_token(parent_session, open_attempt=False)
     if token is None:
         return flagged
+    held_relay: tuple[tuple[str, str], str] | None = None
+    if relay is not None:
+        # Only kiro-cli on its ACP runtime handle reports the call a relayed mark
+        # needs, and only in the parent's own ACP session; on any other session,
+        # holding it would only delay the completion.
+        provider = getattr(state.sessions, "get_provider", lambda _key: None)(parent_session)
+        scope = getattr(provider, "session_id", "")
+        if (
+            getattr(provider, "is_kiro_backend", False) is not True
+            or getattr(provider, "is_acp_runtime_backend", False) is not True
+            or not isinstance(scope, str)
+            or not scope
+        ):
+            return flagged
+        held_relay = ((scope, relay[0]), relay[1])
     foreign = 0
     for aid in ids[:200]:
         if not isinstance(aid, str) or not 0 < len(aid) <= _COLLECTED_ID_MAX_LEN:
@@ -717,6 +759,14 @@ def _flag_collected_inline(state: DashboardState, ids: list[Any], parent_session
             # is not the one holding the permit now: that attempt ended and the
             # reply reached no live turn.
             continue
+        # A written mark already held under this attempt is evidence enough: a
+        # relayed one for the same child does not replace it.
+        written_here = (
+            getattr(record, "_inline_state", "") == "pending"
+            and getattr(record, "_inline_token", None) == token
+            and getattr(record, "_inline_relay", None) is None
+        )
+        record._inline_relay = None if written_here else held_relay
         record._inline_state = "pending"
         record._inline_token = token
         record._collected_inline = True

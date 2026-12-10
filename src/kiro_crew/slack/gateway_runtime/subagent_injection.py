@@ -66,7 +66,8 @@ def _delivered_inline(mgr: Any, carried: tuple[str, ...]) -> bool:
     The first question :func:`_inline_verdict` asks for every route. A member
     counts only when its live record carries ``_collected_inline``, which
     ``POST /api/spawn/mark-collected`` sets once the parent's own blocking
-    ``spawn_sub_agents`` reply holding it was written to the parent's pipe. An
+    ``spawn_sub_agents`` reply holding it was written to the parent's pipe, or
+    relayed into the MCP broker (then pending until kiro-cli reports it). An
     empty announce, an unknown or evicted record, or any unmarked member answers
     False, so the announce is delivered: a duplicate at worst, never a loss.
     """
@@ -207,15 +208,30 @@ def _settle_inline(
     whether to reset the session it is delivered into. A landed turn's marks also
     settle their children on a tab that shows the parent
     (``_settle_collected_on_slot``): a completion of theirs already queued there
-    is removed, never played as a second turn.
+    is removed, never played as a second turn. A relayed mark (``_inline_relay``)
+    is revoked even when the turn landed, unless kiro-cli reported that call, in
+    the parent's own session, completed with the reply
+    (``kiro_crew.spawn_call_receipts``).
     """
+    from kiro_crew import spawn_call_receipts
+
     mgr = self.subagent_mgr
-    confirmed: dict[str, set[str]] = {}
+    records = {}
     for aid in child_ids:
         record = mgr.get(aid) if mgr is not None else None
-        if record is None or getattr(record, "_inline_token", None) != token:
-            continue
-        if landed:
+        if record is not None and getattr(record, "_inline_token", None) == token:
+            records[aid] = record
+    relays = {
+        aid: relay
+        for aid, record in records.items()
+        if isinstance(relay := getattr(record, "_inline_relay", None), tuple)
+    }
+    reports = spawn_call_receipts.take({key for key, _ in relays.values()})
+    revoked = {aid for aid, (key, digest) in relays.items() if reports.get(key) != digest}
+    confirmed: dict[str, set[str]] = {}
+    for aid, record in records.items():
+        record._inline_relay = None
+        if landed and aid not in revoked:
             record._inline_state = INLINE_CONFIRMED
             confirmed.setdefault(str(record.parent_session_key), set()).add(aid)
         else:
@@ -229,11 +245,14 @@ def _settle_inline(
         # owed, its folders untombstoned, for the next start to re-announce.
         logger.warning("Settled %s off the event loop; its parked results wait", token[0])
         return
+    settled = {aid for ids in confirmed.values() for aid in ids}
     for completion in self._inline_parked.pop(token, []):
         # A cron parent's cron or tab route delivers into the cron session (the
         # tab's turn runs on it), so the cron turn's own cleanup must not reset
-        # it first. A channel route never serves a cron parent.
-        counted = not landed and completion.parent_key.startswith("cron:")
+        # it first. A channel route never serves a cron parent. Only a child
+        # confirmed here is not delivered: one whose record is gone is.
+        delivered = not landed or not settled.issuperset(completion.carried)
+        counted = delivered and completion.parent_key.startswith("cron:")
         if counted:
             key = completion.parent_key
             self._cron_injecting[key] = self._cron_injecting.get(key, 0) + 1

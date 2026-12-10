@@ -392,6 +392,12 @@ class SubagentInfo:
     # (``kiro_crew.parent_turns``).
     _inline_state: str = ""
     _inline_token: tuple[str, Any, int] | None = None
+    # A pending mark a pooled ``kirocrew-core`` relayed (``relayed_ids``): its call's
+    # key in the parent's ACP session (scope and ``toolCallId``) and the digest of
+    # the reply. Its turn's landing confirms it only when kiro-cli reported that call
+    # completed with that reply (``kiro_crew.spawn_call_receipts``). None for a
+    # written mark, which a later relayed one in the same attempt does not replace.
+    _inline_relay: tuple[tuple[str, str], str] | None = None
     # The attempt holding the parent's turn permit, with its prompt in flight, when
     # the parent's own tool's spawn request arrived (``POST /api/spawn``), or None
     # when no such turn held it then, that attempt did not hold it when the spawn

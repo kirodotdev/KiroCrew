@@ -616,6 +616,9 @@ from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
 )
+from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_spawn_call_receipts,
+)
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_crew_api_chat_places,
     _forget_gateway_instance_log,

@@ -14,7 +14,7 @@ import hashlib
 import logging
 from typing import Any
 
-from kiro_crew import mcp_apps_render, session_directive
+from kiro_crew import mcp_apps_render, session_directive, spawn_call_receipts
 from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
     _dumps_degraded,
@@ -39,6 +39,16 @@ from kiro_crew.security.credential_sources import tool_output_fingerprints
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.acp._dispatch")
+
+#: ``kirocrew-core``'s ``spawn_sub_agents`` as a trusted tool name spells it: bare,
+#: or server-qualified the two ways ``session_directive.match_tool`` reads.
+_SPAWN_SUB_AGENTS_NAMES = frozenset(
+    {
+        "spawn_sub_agents",
+        f"{session_directive.CORE_MCP_SERVER}___spawn_sub_agents",
+        f"mcp__{session_directive.CORE_MCP_SERVER}__spawn_sub_agents",
+    }
+)
 
 
 def _mcp_content_text(payload: dict[str, Any]) -> str | None:
@@ -567,3 +577,57 @@ def parse_todo_snapshot(
         "description": _redact(description)[:TODO_TEXT_MAX],
         "tasks": tasks,
     }
+
+
+def _mcp_result_text(update: dict[str, Any]) -> str | None:
+    """The text of the MCP result a terminal ``tool_call_update`` carries, raw, or
+    None: kiro-cli forwards it as ``rawOutput.items[].Json``, the shape
+    ``test/fixtures/acp_frames/kiro/spec-servers-off-wire-live.jsonl`` captured."""
+    raw_output = update.get("rawOutput")
+    items = raw_output.get("items") if isinstance(raw_output, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    texts: list[str] = []
+    for item in items:
+        envelope = item.get("Json") if isinstance(item, dict) else None
+        text = _mcp_content_text(envelope) if isinstance(envelope, dict) else None
+        if text is None:
+            return None
+        texts.append(text)
+    return "\n".join(texts)
+
+
+def note_spawn_call_receipt(
+    update: dict[str, Any],
+    mcp_server_name_cache: dict[str, str] | None,
+    tool_name_cache: dict[str, str] | None,
+    cache_scope: str = "",
+) -> None:
+    """Note how a ``kirocrew-core`` ``spawn_sub_agents`` call ended, under this
+    session's scope and its ``toolCallId`` (:mod:`kiro_crew.spawn_call_receipts`):
+    the digest of a ``completed`` call's MCP result text, or nothing otherwise.
+
+    A pooled ``kirocrew-core``'s relayed mark names the same ``toolCallId`` and the
+    digest of the reply it wrote, so this report is what confirms it. The call is
+    identified by the trusted ``_meta`` pair its ``tool_call`` frame cached, since
+    a result frame carries none. The text is the raw MCP result, before redaction
+    and the display cut, so its digest equals the backend's only when kiro-cli
+    received the reply unchanged.
+    """
+    status = update.get("status")
+    tool_call_id = update.get("toolCallId")
+    if status not in TERMINAL_TOOL_STATUSES or not isinstance(tool_call_id, str):
+        return
+    if not spawn_call_receipts.valid_tool_call_id(tool_call_id):
+        # No relayed mark can name it, so nothing would take it.
+        return
+    key = scoped_tool_cache_key(cache_scope, tool_call_id)
+    server = (mcp_server_name_cache or {}).get(key, "")
+    tool = (tool_name_cache or {}).get(key, "")
+    if server != session_directive.CORE_MCP_SERVER or tool not in _SPAWN_SUB_AGENTS_NAMES:
+        return
+    text = _mcp_result_text(update) if status == "completed" else None
+    spawn_call_receipts.note_terminal(
+        (cache_scope, tool_call_id),
+        spawn_call_receipts.reply_digest(text) if text is not None else "",
+    )

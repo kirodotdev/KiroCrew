@@ -34,6 +34,7 @@ from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
 )
 from kiro_crew.acp._dispatch_parts.tool_result_events import (
     _build_tool_result_event,
+    note_spawn_call_receipt,
     parse_todo_snapshot,
 )
 from kiro_crew.acp.harness_tool_names import start_event_tool_id
@@ -49,6 +50,7 @@ from kiro_crew.acp.types import (
     UPDATE_TOOL_CALL_UPDATE,
     AcpEvent,
 )
+from kiro_crew.acp_backends import ACP_BACKEND_KIRO
 from kiro_crew.metrics.tool_calls import note_tool_call_started
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS
 
@@ -61,7 +63,9 @@ from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS
 #
 # The parser is PURE except for the optional caller-owned ``tool_input_cache``
 # dict it may write (the ``toolCallId -> redacted input`` map each class keeps so
-# a later tool result can recover the originating input). All redaction of
+# a later tool result can recover the originating input) and two process-wide
+# records: the tool-call metrics registry (``kiro_crew.metrics.tool_calls``) and the
+# ``spawn_call_receipts`` a terminal ``spawn_sub_agents`` update notes. All redaction of
 # LLM-influenced fields (titles, inputs, purposes, outputs) happens in this parser,
 # through the helpers in ``surfaced_text``, so tool data is never surfaced
 # unredacted. Stats and stale/stall bookkeeping stay
@@ -591,6 +595,7 @@ def parse_session_update(
     cache_overflow: set[str] | None = None,
     identity_unreadable_cache: dict[str, bool] | None = None,
     harness_backend: str = "",
+    spawn_receipts: bool = False,
 ) -> list[AcpEvent]:
     """Parse one ``session/update`` inner ``update`` dict into ``AcpEvent``s.
 
@@ -609,6 +614,9 @@ def parse_session_update(
     through ``AcpSessionHandle._tool_call_cache_overflow_for_wire`` -- retains as
     it always did; the bound is the KAS projection's, not a change to the
     first-class harness's construction (H13).
+    ``spawn_receipts`` is True only for frames routed to the session itself: on
+    kiro-cli they may report a ``spawn_sub_agents`` call
+    (:func:`note_spawn_call_receipt`); a child's or an ownerless frame never does.
     """
     if not isinstance(update, dict):
         return []
@@ -649,6 +657,9 @@ def parse_session_update(
         result = _build_tool_result_event(update, cache_scope)
         if result is not None:
             events.append(result)
+        if spawn_receipts and harness_backend == ACP_BACKEND_KIRO:
+            # Read before the caller releases the call's caches at its terminal.
+            note_spawn_call_receipt(update, mcp_server_name_cache, tool_name_cache, cache_scope)
         refine = _build_tool_refinement_event(
             update,
             tool_input_cache,

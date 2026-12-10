@@ -334,6 +334,13 @@ def _run_stdio_dispatch_loop(
         flagged = error_prefix_is_error and text.startswith("Error:")
         return build_tool_response(text, is_error=flagged)
 
+    def _frame_text(frame: dict[str, Any]) -> str:
+        """The text block a framed tool result carries, as the client receives it."""
+        content = frame.get("content")
+        block = content[0] if isinstance(content, list) and content else None
+        text = block.get("text") if isinstance(block, dict) else None
+        return text if isinstance(text, str) else ""
+
     def _run_tool(
         req_id: Any,
         tool_name: str,
@@ -1102,7 +1109,8 @@ def _run_stdio_dispatch_loop(
 
     def _commit_settled(entry: _DeferredEntry, text: str) -> None:
         """Commit with the call's identity installed, answer with ``text``, then
-        tell the call whether that answer reached the client (``on_answered``).
+        tell the call how far that answer got (``on_answered``, or ``on_relayed``
+        for a pooled backend's whole write).
         """
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
@@ -1119,24 +1127,37 @@ def _run_stdio_dispatch_loop(
             set_current_tenant_nonce("")
         # A write that raises propagates before the hook below: unanswered, the
         # call is told nothing, which claims nothing delivered.
-        written = respond(entry.req_id, _tool_response(text)) is True
+        frame = _tool_response(text)
+        written = respond(entry.req_id, frame) is True
         # A pooled backend writes into the MCP gateway's broker, whose relay to
-        # the client confirms nothing back, so none of its answers counts.
-        _tell_answered(entry, written and not is_pooled_backend())
+        # the client confirms nothing back, so none of its answers counts as
+        # written: a whole write there is only relayed, with the text it carried.
+        relayed = _frame_text(frame) if written and is_pooled_backend() else None
+        _tell_answered(entry, written and relayed is None, relayed=relayed)
 
-    def _tell_answered(entry: _DeferredEntry, written: bool) -> None:
-        """Run the call's ``on_answered`` with its identity installed."""
+    def _tell_answered(entry: _DeferredEntry, written: bool, *, relayed: str | None = None) -> None:
+        """Run the call's ``on_answered``, or ``on_relayed`` with the relayed text,
+        with its identity installed: caller, tenant nonce and harness ``toolCallId``."""
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
+        set_current_tool_call_id(entry.tool_call_id)
         try:
-            entry.deferred.on_answered(written)
+            if relayed is not None:
+                entry.deferred.on_relayed(relayed)
+            else:
+                entry.deferred.on_answered(written)
         except Exception:  # noqa: BLE001 - one call's hook must not end the server
             logger.warning(
-                "%s: on_answered failed for request %s", server_name, entry.req_id, exc_info=True
+                "%s: %s failed for request %s",
+                server_name,
+                "on_answered" if relayed is None else "on_relayed",
+                entry.req_id,
+                exc_info=True,
             )
         finally:
             set_current_caller(None)
             set_current_tenant_nonce("")
+            set_current_tool_call_id("")
 
     def _harvest_step(key: str, entry: _DeferredEntry) -> bool:
         """Consume a FINISHED step: answer or drop the call as its outcome and

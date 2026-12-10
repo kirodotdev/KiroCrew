@@ -24,7 +24,7 @@ from typing import Any
 from kiro_crew import mcp_core
 from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVERIFIED_MODEL_NOTE
 from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS
-from kiro_crew.mcp_caller import heartbeat_fields
+from kiro_crew.mcp_caller import current_tool_call_id, heartbeat_fields
 from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
 from kiro_crew.platform import redact_via_context as redact
@@ -807,13 +807,29 @@ class _SubAgentsStep(DeferredTool):
     def on_answered(self, written: bool) -> None:
         # The reply that carries these members is now in the parent's pipe, so
         # their completion events must not play as a second turn. Marked only
-        # then: a torn write, a pooled backend's answer, a cancel or a crash
-        # before the write marks nothing, and each member is delivered as an
-        # ordinary completion -- a duplicate at worst, never a loss.
+        # then: a torn write, a cancel or a crash before the write marks nothing,
+        # and each member is delivered as an ordinary completion -- a duplicate at
+        # worst, never a loss. A pooled backend's whole write is ``on_relayed``.
         ids, self._answered_ids = self._answered_ids, []
         if not written or not ids or not self.parent_session:
             return
         self._mark_collected(ids)
+
+    def on_relayed(self, text: str) -> None:
+        # A pooled backend's whole write reached the MCP broker, not kiro-cli. The
+        # mark says so (``relayed_ids`` with the call's harness ``toolCallId``, from
+        # the gateway-authored caller block, and the digest of the text written,
+        # never ``written``): the gateway holds it under the spawning attempt and
+        # confirms it only when that attempt landed and kiro-cli reported this
+        # very call completed with the same text. A call with no ``toolCallId``
+        # marks nothing.
+        ids, self._answered_ids = self._answered_ids, []
+        tool_call_id = current_tool_call_id()
+        if not ids or not self.parent_session or not tool_call_id:
+            return
+        post_mark_collected(
+            ids, self.parent_session, tool="spawn_sub_agents", relayed=(tool_call_id, text)
+        )
 
     def _mark_collected(self, ids: list[str]) -> None:
         """Tell the gateway these children's results were returned inline.

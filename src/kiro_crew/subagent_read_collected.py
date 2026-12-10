@@ -20,6 +20,7 @@ from typing import Any
 from kiro_crew import mcp_core
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.platform import redact_log_via_context as redact_log
+from kiro_crew.spawn_call_receipts import reply_digest
 
 logger = logging.getLogger(__name__)
 
@@ -29,16 +30,36 @@ logger = logging.getLogger(__name__)
 MARK_TIMEOUTS: tuple[float, ...] = (5, 10)
 
 
-def post_mark_collected(ids: list[str], parent_session: str, *, tool: str) -> None:
+def post_mark_collected(
+    ids: list[str],
+    parent_session: str,
+    *,
+    tool: str,
+    relayed: tuple[str, str] | None = None,
+) -> None:
     """Tell the gateway the parent now holds these children's results.
 
-    A transport failure leaves the outcome unknown, so the mark is sent once
-    more; a repeat of a mark that landed changes nothing. A definite refusal is
-    not retried. Never raises: a failed mark only costs the duplicate turn.
+    With ``relayed`` (the call's harness ``toolCallId`` and the text written) the
+    reply went into the MCP broker from a pooled backend, not into kiro-cli's pipe.
+    The mark then names the children as ``relayed_ids``, never ``ids``, with that
+    ``toolCallId`` and the text's digest, so a gateway that reads only ``ids``
+    refuses it, and this one confirms it only on the parent turn's own outcome. It
+    is sent once: that backend's dispatch thread answers every session's calls.
+
+    A written mark's transport failure leaves the outcome unknown, so it is sent
+    once more; a repeat of a mark that landed changes nothing. A definite refusal
+    is not retried. Never raises: a failed mark only costs the duplicate turn.
     """
-    body = {"ids": ids, "parent_session": parent_session, "written": True}
+    body: dict[str, Any] = {"parent_session": parent_session}
+    timeouts = MARK_TIMEOUTS
+    if relayed is not None:
+        tool_call_id, text = relayed
+        body.update(relayed_ids=ids, tool_call_id=tool_call_id, digest=reply_digest(text))
+        timeouts = MARK_TIMEOUTS[:1]
+    else:
+        body.update(ids=ids, written=True)
     data: dict[str, Any] = {}
-    for timeout in MARK_TIMEOUTS:
+    for timeout in timeouts:
         try:
             data = mcp_core._post("/api/spawn/mark-collected", body, timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - a failed mark must not fail the reply

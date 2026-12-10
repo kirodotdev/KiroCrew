@@ -506,6 +506,9 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         cache_scope=self._session_id,
         cache_overflow=self._tool_call_cache_overflow_for_wire(),
         harness_backend=getattr(self._runtime, "acp_backend", "") or "",
+        # Only a frame that names this session reports its own spawn call: a lone
+        # session also gets a co-tenant's sessionless frame (``_owns_mcp_frame``).
+        spawn_receipts=frame_sid == self._session_id,
     )
     if (
         session_update in (UPDATE_AGENT_MESSAGE_CHUNK, UPDATE_AGENT_THOUGHT_CHUNK)
