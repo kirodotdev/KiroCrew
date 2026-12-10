@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { attachGraphGestures, type GestureTarget } from '../pages/overview/memoryGraphGestures'
 import { panBy, toLayout, toScreen, zoomAt, type View } from '../pages/overview/memoryGraph/graphView'
+import { WHEEL_RELEASE_MS } from '../pages/overview/memoryGraph/zoomFloor'
 
 const SIZE = { width: 400, height: 300 }
 
@@ -12,10 +13,11 @@ function mount(overNode = false, selectBox = false) {
   const target: GestureTarget = {
     panBy: d => { view.current = panBy(view.current, d) },
     zoomAt: (at, f) => { view.current = zoomAt(view.current, SIZE, at, f) },
+    release: vi.fn(),
   }
   const handlers = { overNode: () => overNode, onBox: vi.fn(), onSelect: vi.fn(), onClear: vi.fn(), selectBox: () => selectBox }
   const { detach, cancel } = attachGraphGestures(container, target, handlers)
-  return { container, view, handlers, detach, cancel }
+  return { container, view, handlers, detach, cancel, release: target.release as ReturnType<typeof vi.fn> }
 }
 const pointer = (type: string, target: EventTarget, init: Record<string, unknown>, pointerType = 'mouse', pointerId = 1) => {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
@@ -63,6 +65,53 @@ describe('the memory graph gestures (Figma model)', () => {
     const zoomed = view.current.k
     container.dispatchEvent(wheel({ deltaY: 100 }, { metaKey: true }))
     expect(view.current.k).toBeLessThan(zoomed)
+  })
+
+  it('ends a wheel move once no wheel event came for WHEEL_RELEASE_MS, and never while they keep coming', () => {
+    vi.useFakeTimers()
+    try {
+      const { container, release, detach } = mount()
+      for (let i = 0; i < 20; i++) { container.dispatchEvent(wheel({ deltaY: 4 }, { ctrlKey: true })); vi.advanceTimersByTime(WHEEL_RELEASE_MS - 1) }
+      expect(release).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(release).toHaveBeenCalledTimes(1)
+      // A wheel pan ends the same way: a pan during the fly back must not leave the view past the fit view.
+      container.dispatchEvent(wheel({ deltaY: 40 }))
+      vi.advanceTimersByTime(WHEEL_RELEASE_MS - 1)
+      container.dispatchEvent(wheel({ deltaY: 4 }, { ctrlKey: true }))
+      vi.advanceTimersByTime(WHEEL_RELEASE_MS - 1)
+      expect(release).toHaveBeenCalledTimes(1)
+      vi.advanceTimersByTime(1)
+      expect(release).toHaveBeenCalledTimes(2)
+      // Detached mid-zoom, it ends nothing later.
+      container.dispatchEvent(wheel({ deltaY: 4 }, { ctrlKey: true }))
+      detach()
+      vi.advanceTimersByTime(WHEEL_RELEASE_MS * 2)
+      expect(release).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('ends a mouse pan drag on its lift, after the hand lets go', () => {
+    const { container, release } = mount()
+    const order: string[] = []
+    release.mockImplementation(() => order.push('release'))
+    pointer('pointerdown', container, { button: 0, clientX: 100, clientY: 100 })
+    pointer('pointermove', window, { clientX: 60, clientY: 100 })
+    expect(release).not.toHaveBeenCalled()
+    pointer('pointerup', window, { clientX: 60, clientY: 100 })
+    expect(order).toEqual(['release'])
+  })
+
+  it('ends a pinch when the last finger lifts, not the first', () => {
+    const { container, release } = mount()
+    pointer('pointerdown', container, { clientX: 100, clientY: 100 }, 'touch', 1)
+    pointer('pointerdown', container, { clientX: 200, clientY: 100 }, 'touch', 2)
+    pointer('pointermove', window, { clientX: 150, clientY: 100 }, 'touch', 2)
+    pointer('pointerup', window, { clientX: 150, clientY: 100 }, 'touch', 2)
+    expect(release).not.toHaveBeenCalled()
+    pointer('pointermove', window, { clientX: 90, clientY: 100 }, 'touch', 1)
+    pointer('pointercancel', window, { clientX: 90, clientY: 100 }, 'touch', 1)
+    expect(release).toHaveBeenCalledTimes(1)
   })
 
   it('with the select switch on, draws a box on a drag and hands it over without moving the view, over a memory too', () => {
