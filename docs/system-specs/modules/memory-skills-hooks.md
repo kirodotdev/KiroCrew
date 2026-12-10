@@ -7057,7 +7057,11 @@ where it is off is not told to pin anything.
   answers `ready` and the tool saves it through `POST /api/lessons` (which answers the
   `key` the lesson landed on) and then pins that key. A pin refused after the write
   landed, or a pin request that fails after a lesson was saved, answers
-  `saved_not_pinned` with the saved id; a lesson saved to the JSONL
+  `saved_not_pinned` with the saved id; a lesson the vector store already holds under
+  the exact rule answers `unchanged` with the key of the row that holds it, which is
+  pinned and the answer says it already existed (a pin the route refuses, such as one
+  already pinned, is told as the route answered it, never as a fresh save to remove);
+  a lesson saved to the JSONL
   fallback, which has no key, is reported saved but not pinnable; a refused write is
   not a pin. An episode the store already holds is not written again: the live episode
   its text dedup matches (`episodic_write.duplicate_episode_id`) is pinned and the answer
@@ -7520,7 +7524,10 @@ health watch does not report healthy, that sends memory off the machine without 
 Bot's store (`multi_store: false` for a store other than `default`), or that is asked
 for in a Shared Crew, gives a route with `unavailable` set. Prompts then carry
 `[Memory unavailable] <name> did not answer (...)`, recall carries a notice, and
-`learn_add` answers `refused` / `provider_unavailable`. Crew's own memory never stands
+`learn_add` answers `refused` / `provider_unavailable`; `learn_list`, `learn_remove`
+and `learn_update` name the route's reason (`too_many_lessons` too, for a remove or
+update past the scan bound) instead of "no lessons", "nothing matches" or "cannot change
+a tier". Crew's own memory never stands
 in. A resolver fault for a configured provider reads the same way
 (`chokepoints.session_route`).
 
