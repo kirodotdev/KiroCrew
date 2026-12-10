@@ -245,5 +245,8 @@
  * Level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
  * `refresh=` on its `node_bin_dirs`, for a backend that drives the install it runs under;
  * a page gains nothing at that level.
+ * Level 73 adds `backend_present` to `pod status --json`, the orphaned pod homes to
+ * `pod ls --json --orphans` and `--checkout` on `pod up`, which pins the checkout's real
+ * path under the pod's lock; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 72
+export const APP_SDK_LEVEL = 73

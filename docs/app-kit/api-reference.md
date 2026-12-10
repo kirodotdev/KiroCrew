@@ -4283,6 +4283,9 @@ your own `data_dir`;
 and level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
 `refresh=` on its `node_bin_dirs`, for a backend that drives the Kiro Crew install it runs
 under;
+and level 73 adds `backend_present` to `pod status --json`, the pod homes left with no pod
+to `pod ls --json --orphans`, and `--checkout` on `pod up`, which boots and pins that
+checkout's real path;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

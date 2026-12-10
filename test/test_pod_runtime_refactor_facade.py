@@ -809,6 +809,7 @@ _RUNTIME_SURFACE = frozenset(
         "is_scenario_ref",
         "json",
         "launchd",
+        "left_behind_homes",
         "listening_pid_tool_available",
         "loaded_teardown_hook",
         "loopback_owner_pids",
