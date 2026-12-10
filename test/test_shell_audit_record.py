@@ -85,6 +85,14 @@ def test_the_file_follows_the_hooks_own_home_spelling() -> None:
     # ``${KIROCREW_HOME:-...}`` takes the fallback for an empty value as for an unset one.
     assert shell_audit_record_path({"KIROCREW_HOME": "", "HOME": "/u"}) == "/u/.kiro/crew/audit.log"
     assert shell_audit_record_path({"HOME": "/u"}) == "/u/.kiro/crew/audit.log"
+    assert shell_audit_record_path({"HOME": ""}) == "/.kiro/crew/audit.log"
+    # The shell's own string form, ``<home>/audit.log``: equal without a trailing slash,
+    # and the same file with one (the shell doubles the slash, the join does not).
+    for home in ("/d/h", "/d/h/"):
+        shell_form = home + "/audit.log"
+        joined = shell_audit_record_path({"KIROCREW_HOME": home})
+        assert os.path.normpath(joined) == os.path.normpath(shell_form)
+    assert shell_audit_record_path({"KIROCREW_HOME": "/d/h"}) == "/d/h" + "/audit.log"
 
 
 @posix_only

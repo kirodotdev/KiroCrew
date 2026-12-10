@@ -32,6 +32,7 @@ import errno
 import functools
 import json
 import os
+import posixpath
 import stat
 import time
 from collections.abc import Mapping
@@ -122,9 +123,11 @@ def shell_audit_record_path(env: Mapping[str, str]) -> str:
         # The Windows form resolves the home as ``os.path.expanduser('~')`` does.
         home = home or os.path.join(os.path.expanduser("~"), ".kiro", "crew")
         return os.path.join(home, SHELL_AUDIT_LOG_NAME)
-    # ``${KIROCREW_HOME:-$HOME/.kiro/crew}``: an empty value falls back as an unset one.
-    home = home or env.get("HOME", "") + "/.kiro/crew"
-    return home + "/" + SHELL_AUDIT_LOG_NAME
+    # ``${KIROCREW_HOME:-$HOME/.kiro/crew}``: an empty value falls back as an unset one,
+    # and an empty HOME leaves ``/.kiro/crew``, as the shell's expansion does. A trailing
+    # slash the shell would double names the same file.
+    home = home or posixpath.join(env.get("HOME") or "/", ".kiro", "crew")
+    return posixpath.join(home, SHELL_AUDIT_LOG_NAME)
 
 
 def append_shell_audit_record(env: Mapping[str, str], payload: bytes) -> None:
