@@ -2572,7 +2572,9 @@ an entry ends, so the next load is attempted at once, when:
 
 - the app's hooks load (`record_loaded_hook_signature`, or the anti-churn record
   of a denied app);
-- its hook signature changes, since new code or a rotated secret is a fresh start;
+- its hook signature changes, since new code or a rotated secret is a fresh start
+  (the signature covers each declared hook file and every other `.py` file under
+  its top-level package, so an edit to a module a hook imports counts);
 - it is enabled from the dashboard (`handle_enable_app`), whether it was off or
   already on;
 - it is disabled or uninstalled (`on_app_disable`, or the reconciler finding it
@@ -7600,9 +7602,27 @@ transaction opens, naming both paths, with an SEL `data_in_two_places` record: n
 deletes either copy, and the user moves what they need back into `data/`. With no
 `data/`, the copy is what the install or update puts back.
 
+**An app directory that is a git checkout.** The copy never carries a `.git` entry,
+so one of any shape at the app directory's root was put there after the install: the
+directory is someone's git checkout, and an update's swap would retire it with the
+files it tracks. An update refuses it with code `app_update_git_checkout`, not
+retryable, and a sentence that names the folder, says nothing was changed and gives
+both ways on: keep the folder's version (copy it elsewhere, remove the `.git` entry,
+`kirocrew app update <name> --source <the copy>`) or replace it (remove the `.git`
+entry, update again) (`git_checkout_obstruction`). Each update entry asks before it
+changes anything: the update route in `_locked_preflight` (`409`), so Sync from the
+recorded folder, Update All and the automatic updater refuse before a startup hook, the
+backend or a registration is stopped; `install_from_registry` beside its
+marketplace refusal, before any clone or take-down, for the detail page's Update and
+Discover over an installed app. `update_app` asks again before its transaction opens,
+for every caller that reaches the swap; a caller that passes its result through
+answers `400`.
+
 Writers: `apps/manager_install.py::install_app`, `update_app`, `apps/manager_uninstall.py::uninstall_app`,
 `apps/manager_tree.py::copy_app_tree_as_installed`, `_remove_any_shape`, `gateway_data_dir_obstruction`,
-`_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`, `_restore_old_entries`;
+`git_checkout_obstruction`, `_update_trees`, `_move_out_old_entries`, `_move_in_new_entries`,
+`_restore_old_entries`; `apps/routes_install.py::_locked_preflight`;
+`apps/registry_pipeline/install.py::install_from_registry` (the git-checkout refusal);
 `apps/manager_adopt.py::recover_interrupted_adoption`, `_sweep_dead_leftovers`;
 `apps/registry.py::_run_app_build`,
 `apps/registry_pipeline/install.py::install_from_registry` (the refusal's two
@@ -7622,7 +7642,10 @@ sandbox keeps its seal and mask across an update; the rollback at each swap step
 a hard kill at every forward and restore step settling whole; the taken-name stop;
 the no-record sweep; the earlier-shape recovery; the case-folded `Data/`),
 `test/test_app_update_swap_leftovers.py`,
-`test/test_app_data_moves_by_rename.py`.
+`test/test_app_data_moves_by_rename.py`,
+`test/test_app_manager_copy_tree.py::TestCopyAppTree::test_an_app_folder_that_is_a_git_checkout_refuses_the_update_before_the_transaction`,
+`test/test_apps_routes_coverage_update_uninstall.py::TestUpdateApp` (Sync and the registry
+install routes over a git checkout refused before anything stops or is cloned).
 
 
 
@@ -9191,10 +9214,15 @@ level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
 `attachments=True` on `ctx.host_exports.sessions`, the chat pictures' image bytes carried as
 they are (§55);
 level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
-`submit` never waits on a thread start (§40).
+`submit` never waits on a thread start (§40);
+level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn `mode` the gateway
+resolves to the install's own sandbox tier, never looser than `standard` (§40);
+level 70 adds `git=` to the backend SDK's `git_hook_disable_args` and its async form, the
+absolute path of the git the sandboxed hook listing runs, and a listing the sandbox
+launcher did not start raises `GitHookScanError` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62 and 68 have one name each, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48, 62, 68 and 69 have one name each and level 70 one keyword, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12248,8 +12276,9 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
 | Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
 | Sandbox tier (level 48) | `stricter_sandbox_mode(mode, floor)` | `sandbox._clamp_sandbox_mode_to_floor(mode, floor)` with *floor* first read through `sandbox._SANDBOX_MODE_ALIASES` and checked against `platform.governance._ORDINAL_SCALES["sandbox"]` (`ValueError` otherwise, `TypeError` for a non-`str`), the answer read through `_SANDBOX_MODE_ALIASES` |
+| Sandbox tier (level 69) | `INSTALL_SANDBOX_MODE`, a `mode` of the four spawn names, `start_sandboxed_child` (and `ctx.start_sandboxed_child`) and the two git hook names | `spawn._install_tier` on each spawn, after the platform context: `stricter_sandbox_mode(sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode()), "standard")`, refused with `SandboxUnavailableError` when `sandbox.enclosing_sandbox_tier()` is looser (or `unknown` above `standard`), then the named tier's own path (`spawn._hidden_dirs_for` against that tier, then the chokepoint) |
 | Sandboxed child (level 29) | `start_sandboxed_child(argv, *, mode, env, strip_python_env, cwd, input, merge_stderr, timeout, stop_grace, max_line_chars, max_buffered_lines, max_output_bytes, extra_hidden_dirs, hide_data_home_secrets)`, `SandboxedChild`, `SandboxedChildRefused`; `ctx.start_sandboxed_child(...)` in-process | `apps.backend_sdk.children.start_child`: the grant `apps.sandboxed_child_host.denial_cause`, then `sandbox.sandboxed_spawn_argv_async` and `sandbox.create_subprocess_limited` under `_process_group_supervisor`'s control pipe (POSIX) or in a `platform_compat.open_kill_on_close_job` Job (Windows) |
-| Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
+| Git hooks (level 17; `git` level 70) | `git_hook_disable_args(cwd, *, mode, env, git)`, `git_hook_disable_args_async(cwd, *, mode, env, git)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner and `backend_sdk.git_hooks._checked_git` vetting `git`; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
@@ -12617,12 +12646,40 @@ without a copy of the strictness order: the order is governance's `_ORDINAL_SCAL
 read at call time. A mode the order does not know is clamped up to the floor, never read as
 looser; an LTS build reads `off` as the shipped tier, as every spawn path does; `auto` reads
 as `standard` in the floor and in the answer. The answer is the gateway's own tier name,
-so it can be one the spawn names do not take: they take `standard` and `strict`
-(`spawn.SANDBOX_MODES`), and `cc` lies between them, so an app that spawns through them runs
-a child at `strict` for any answer stricter than `standard`. A floor the order does not know
+so it can be one the spawn names do not take by name: they take `standard` and `strict`
+(`spawn.SANDBOX_MODES`), and `cc` lies between them, so an app that names a tier runs a
+child at `strict` for any answer stricter than `standard`. A floor the order does not know
 raises `ValueError` before the clamp runs, and a non-`str` argument `TypeError`. It reads no
 config, policy or file. Pinned by
 `test/test_app_backend_sdk_stricter_tier.py`.
+`INSTALL_SANDBOX_MODE` (level 69, ungated: it can only keep or tighten what an app could
+already name) is that same resolution done by the gateway on each spawn, so a child runs at
+the install's own tier, `cc` included, without the app naming it. It is a `mode` value, not
+a tier: `spawn._checked_mode` takes it besides `SANDBOX_MODES`, and after the platform
+context, `spawn._install_tier` reads the operator's `agent.sandbox`
+(`sandbox.configured_sandbox_mode`, whose unreadable-config fallback is `auto`), clamps it
+up to the governed `sandbox.min_level` floor (`sandbox.effective_sandbox_mode`, which raises
+on a governed host whose policy cannot be composed, so nothing is prepared) and raises it to
+`standard` with `stricter_sandbox_mode`, so `off` and a value the order does not know run at
+`standard`, never unsandboxed. Every input is the gateway's own read: none comes from the
+app's arguments, and its `env` only seeds the child's environment. The resolved tier then
+takes the named tier's own path, the hidden-path checks against that tier and the same
+chokepoint with its environment scrub; nothing is a second spawn path, and no mask or seal
+is added. The four spawn names resolve it off the loop in their async forms, as does
+`start_child`, before the grant is read; the git hook names resolve it before the scan,
+for the scan alone, and the app's real git call resolves it again when it spawns.
+A child cannot leave the sandbox its caller runs in: a spawned backend runs in one
+(`apps/backend.py` wraps it at `standard`, raised by a governed floor), and the
+chokepoint's nested passthrough (`sandbox_wrap.wrap_argv`) runs the child in that sandbox
+at its tier, adding only the requested tier's environment scrub, never the `.aws` and
+`.kube` masks of `cc` and `strict`. A named tier keeps that passthrough. The install
+mode promises the install's tier, so `spawn._install_tier` also reads
+`sandbox.enclosing_sandbox_tier` (the passthrough's own reader, `None` where the spawn is
+wrapped afresh) and raises `SandboxUnavailableError` before anything is prepared when the
+enclosing tier is looser than the install's, or `unknown` while the install's is above
+`standard`; `standard` holds in any Kiro Crew sandbox. Any other string (`cc`, `off`,
+`auto`, a case variant) is still refused with `ValueError` before anything is read or
+prepared. Pinned by `test/test_app_backend_sdk_install_sandbox_mode.py`.
 `publish_denied_reason` is the publish chokepoint the gateway's own routes ask, keyed on the
 request's `X-Session-Key`. Its `lists_checked_by_caller` skip is not offered, since only the
 core deploy path checks the lists itself, and a refusal is never answered as a falsy value.
@@ -12844,8 +12901,9 @@ reach, so no permission gates it: the tools are the app's own, in the app's own 
 
 **No widening knob.** A public signature carries only the parameters the apps use, and
 never one that adds reach. `sandboxed_argv` accepts the `standard` and `strict` tiers
-and refuses any other value (`off` included) with `ValueError` before anything is
-prepared; the private chokepoint's `extra_visible_dirs`, `extra_private_dirs`,
+and `INSTALL_SANDBOX_MODE` (level 69), which the gateway resolves from the install's own
+config and governance and never below `standard`, and refuses any other value (`off` and
+`cc` included) with `ValueError` before anything is prepared; the private chokepoint's `extra_visible_dirs`, `extra_private_dirs`,
 `extra_writable_dirs`, `first_party_fixed_argv` and `is_kiro_cli` lift a mask, open a
 window or a write window in a sealed parent or reclassify the child, which is the
 gateway's decision for its own spawns, so they are not offered. The one window an app's
@@ -12949,9 +13007,22 @@ deadline nothing reads such a writer's pipes, so the pipe's flow control, not th
 process's memory, holds it back. The uncapped run (`max_output_bytes=None`) keeps
 `communicate()` and `kill_and_reap` unchanged. The git hook names are listed by a
 git that runs inside the sandbox at the caller's tier, through `sandboxed_spawn_argv`
-read at call time: `git_config_hooks`' unsandboxed default runner and its `runner`,
-`spawn_argv` and `git` parameters each pick what runs outside that chokepoint, so none
-is offered, and the listing reaches nothing a `run_sandboxed` git could not. A relative
+read at call time: `git_config_hooks`' unsandboxed default runner and its `runner` and
+`spawn_argv` parameters each pick what runs outside that chokepoint, so none is offered,
+and the listing reaches nothing a `run_sandboxed` git could not. `git` (level 70) picks
+only the program the sandboxed listing runs, so an app whose real call runs a git by
+absolute path lists the hooks with that same git: `None` runs `git` by name, and anything
+but the absolute path of an existing regular file this process may execute (followed
+through a link, as `exec` follows it) raises `ValueError` before a git starts, `TypeError`
+for a value that is no path; the async form stats it on a worker thread. A listing the
+sandbox launcher did not start (a non-zero exit with a line under
+`sandbox_unavailable.LAUNCHER_EXIT_PREFIXES`, such as a git it cannot exec inside the
+sandbox) raises `GitHookScanError` with the launcher's stderr as `git_stderr`, rather than
+reading the launcher's exit 1 as `git config`'s "no match"; a git that ran and found no
+hook still exits 1 with no such line and lists none. That holds for every caller of
+`config_hook_disable_args_sandboxed`, the gateway's own included, and the worktree
+endpoint's `_run_git` answers such a scan as it answers its real call's launcher refusal.
+A relative
 `cwd` is joined to the process's working directory once, in
 `config_hook_disable_args_sandboxed`, and that one path is both the listing git's
 working directory and its `-C` target, so the scan reads the repository the caller's git
@@ -13177,7 +13248,12 @@ plus the context member `ctx.sealed_record` (`_CONTEXT_SEAMS`). Level 55 adds `l
 `venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`. Level 60 adds
 `is_sensitive_write_path` and `aws_executable`. Level 61 adds `AWSError`,
 `ArtifactNotFoundError` and `ArtifactValidationError`. Level 62 adds `copy_file_nofollow`.
-Level 68 adds `blocking_pool`.
+Level 68 adds `blocking_pool`. Level 69 adds `INSTALL_SANDBOX_MODE`. Level 70 adds the
+keyword `git` on `git_hook_disable_args` and its async form, which `_KEYWORD_LEVELS` does
+not list: the pin tool counts a whole word, and a tree that runs git names that word
+whether or not it passes the keyword, so listing it would pin every such tree at 70. An
+app that passes `git=` checks `SDK_LEVEL >= 70` itself; an older gateway refuses the
+keyword with `TypeError`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -13430,6 +13506,9 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,
 `test/test_app_backend_sdk_blocking_pool.py`,
+`test/test_app_backend_sdk_install_sandbox_mode.py`,
+`test/test_app_backend_sdk_git_hooks_absolute_git.py`,
+`test/test_git_config_hooks_launcher_exit.py`,
 `test/test_app_backend_sdk_provider_cli.py`,
 `test/test_apps_backend_coverage_dispatch.py`, `test/test_app_backend_settings_env.py`,
 `test/test_app_sandboxed_child.py`, `test/test_app_sandboxed_child_grant.py`,
@@ -16370,7 +16449,7 @@ startup hooks and the cron service's run claims are read after them, in the loop
 step that returns the answer, so work that starts on the loop while the off-loop
 reads run is still seen. Then it
 calls `routes_install.apply_app_update`, the sequence `handle_update_app` runs for the
-Update endpoint: lifecycle lock, startup-hook preflight, then for a registry app
+Update endpoint: lifecycle lock, git-checkout and startup-hook preflight, then for a registry app
 `_reinstall_from_registry`, which runs `install_from_registry` (provenance pin,
 admission, clone, build) and takes the app down, backend stop and deregistration,
 only right before `update_app` copies the new files with `data/` kept, restoring it

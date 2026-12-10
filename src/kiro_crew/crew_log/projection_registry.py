@@ -832,9 +832,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
-        # The item map now keeps a window of the newest ids past its first ones, so a
-        # savepoint that refused them describes another map and refolds cold.
-        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        # Two past the base: the item map keeps a window of the newest ids past its
+        # first ones, then a board's ``items`` came to count only its own board's
+        # creates (a conductor's new generation starts it again, and an id leaving the
+        # window keeps it). An older savepoint refused those ids or holds another
+        # board's count under the current generation, which no later entry resets, so
+        # it refolds cold. A carried state is not retired by a version move, so one
+        # written by an older build keeps its counts until that slot's next board.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "

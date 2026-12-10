@@ -497,6 +497,29 @@ retrying, resuming and give-up rows (`throttle_give_up`,
 `TRANSIENT_THROTTLE_GIVE_UP_TEXT`) say "Requests are being throttled", which is true
 of both.
 
+**The terminal card names a throttle.** When a prompt's retries run out on a throttle
+and the dashboard chat turn ends on the plain error card (`_on_acp_error_card`,
+`Error: <message>`, no `kind` and no notice token), the card carries
+`meta.error_kind: "throttle"` (`ERROR_KIND_META_KEY` and `THROTTLE_ERROR_KIND` in
+`dashboard/chat_utils.py`). That covers a provider throttle and Kiro's per-user limit
+alike, whether the ladder ran out before the first token or the one post-token continue
+was spent. The value is the transport's tag from the raw frame (`AcpError.throttle`),
+never the card's prose, so a reader of the slot read (`GET /api/chat/slots/{slot}`)
+can key on the field. The field is not the row's `kind`: `kind` picks the card the
+dashboard draws, which merges and acts on a row with a `kind` differently
+(`errorNoticeRunKey` in `gatewayNotice.ts`), so a card with a `kind` or a notice token
+of its own (a sign-in, a refused model) carries no `error_kind`; its own meta says
+what ended the turn. A card that ends an `agent.fallback_model` walk reads the error
+it holds, the last candidate's, as a cron run's `last_error_kind` does; a refused
+selected model still gives it the `model_unavailable` kind, and then no `error_kind`.
+Two other cards carry none. A card written after a Stop ends a turn the person
+stopped. A turn the agent started retries nothing and opens with no row of its own, so
+its card would read as the end of the turn before it. The retrying, resuming and give-up rows
+name a throttle by their `notice` token instead, and a ladder that a Stop, a newer
+message after output or a nested turn cuts short can end on the give-up row, or on no
+error row of its own, rather than the card. `test/test_terminal_throttle_error_kind.py`
+pins the card cases.
+
 A **network-path drop** is the one transient class that waits by time rather
 than by count. `AcpError.connection_failure` is set from the raw frame when the
 verdict is transient and `classify_provider_error` names the frame

@@ -18,8 +18,9 @@ raises (its Slack seam's included), the dashboard's UI language, the model picke
 shape, an atomic write through a pinned parent, the liveness of a process a record names, the stdio loop of its own MCP
 server, the app's own sealed record, the venv checks and edition answer a pull-and-build
 asks, the write-side sensitive-path gate, the ``aws`` CLI's location, the classes its
-AWS CLI and artifact library seams raise, and a thread pool of its own whose ``submit``
-never waits on a thread start) otherwise looks
+AWS CLI and artifact library seams raise, a thread pool of its own whose ``submit``
+never waits on a thread start, and the mode that runs a sandboxed child at the
+install's own tier) otherwise looks
 up a private ``kiro_crew`` name by string. Those
 names move between releases, so each lookup is a gap that keeps a wheel copy alive.
 This package is the stable spelling of the most-used of them.
@@ -52,7 +53,9 @@ named.
 **Level-gated.** ``SDK_LEVEL`` is the App Kit seam level of this build
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
 added after the package carries its own level in ``_EXPORT_LEVELS``, and a keyword
-added to a name after the name in ``_KEYWORD_LEVELS``. An app reads the package
+added to a name after the name in ``_KEYWORD_LEVELS``, but for ``git`` (level 70) on the
+git hook names: the adoption pin tool counts a whole word, and every tree that runs git
+names it, so an app that passes it checks ``SDK_LEVEL >= 70`` itself. An app reads the package
 through a feature-detected import, and a later name with ``getattr(sdk, name, None)``,
 and keeps its own refusal on an older gateway.
 
@@ -191,6 +194,7 @@ if TYPE_CHECKING:
         read_sealed_record,
     )
     from kiro_crew.apps.backend_sdk.spawn import (  # noqa: F401
+        INSTALL_SANDBOX_MODE,
         OutputLimitExceeded,
         SandboxUnavailableError,
         configured_sandbox_mode,
@@ -324,6 +328,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
     "scrub_outbound": "redaction",
+    "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
     "SandboxUnavailableError": "spawn",
     "configured_sandbox_mode": "spawn",
@@ -459,6 +464,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "ArtifactValidationError": 61,
     "copy_file_nofollow": 62,
     "blocking_pool": 68,
+    "INSTALL_SANDBOX_MODE": 69,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
@@ -466,7 +472,11 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names, and
 #: ``parent_dir_fd`` on ``atomic_write``. A
 #: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
-#: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name.
+#: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
+#: on ``git_hook_disable_args`` and its async form (level 70) is not listed: the tool
+#: counts a whole word, and a tree that runs git names that word whether or not it passes
+#: the keyword, so it would pin every such tree at 70. An app that passes ``git=`` checks
+#: ``SDK_LEVEL >= 70`` itself; an older gateway refuses the keyword with ``TypeError``.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
