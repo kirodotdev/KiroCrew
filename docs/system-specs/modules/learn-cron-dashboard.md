@@ -4722,6 +4722,22 @@ gives no other sign. A
 session with nothing to compact yet (`_compact_empty_session_notice`) answers at
 once and gets no frame. Pinned by `test_compact_command_turn.py`.
 
+**A steer sent while its turn is still starting waits for the prompt.** Until
+the turn's stream yields its first event (`prompt_handoff.prompt_answered`, read
+by `prompt_has_run`) a new chat's slot may have no client yet, the
+turn may still be building its context, or the engine may not yet have marked a
+handed-off prompt active, so the client reports no prompt in flight. For a
+person's own steer (`user_origin`) `steer_into_running_turn` first awaits `hold_until_prompt_in_flight`
+(`chat_delivery_turn_probes.py`), which looks again every
+`STEER_HOLD_POLL_SECS` until the prompt is in flight (and written: `_prompt_written`), the turn ends, is stopped
+or gives way to the next, or `STEER_HOLD_SECS` pass; the steer then takes the
+usual checks, so it joins the prompt instead of queueing as a second turn. A turn
+whose stream has yielded an event and has no prompt in flight has had its answer
+and is not held for, nor is a turn still waiting for fair admission
+(`admission_pending`), which a steer must not join. A peer or automation steer is not held: it keeps its own
+hold (`deferred_steer`) or queue path.
+Pinned by `test_steer_hold_until_prompt.py`.
+
 ### Wait countdown and early end (`/api/session-keepalive` as a control channel)
 
 While the MCP `wait` tool sleeps, the transcript shows a live countdown and an
