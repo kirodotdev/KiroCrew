@@ -543,6 +543,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # The review proposal a refused vector write filed instead; the file store files none.
     proposal_id: int | None = None
     proposal_restores = False
+    # Rows the JSONL store's row cap dropped to make room; the vector store has none.
+    evicted: Any = []
     if vs:
         # Embed the rule once off the event loop and reuse it for both the
         # contradiction scan and write_lesson's own dedup pass — the store
@@ -805,6 +807,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # LessonWriteOutcome on the wire.
         replaced_rules: list[str] = []
         kept_rows: list[Lesson] = []
+        evicted_rules: list[str] = []
         if replaces is not None:
             # An edit rewrites its row in place, under the store lock, so the row
             # count never moves and the cap never evicts an unrelated lesson.
@@ -826,7 +829,11 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         else:
             outcome = await asyncio.to_thread(
                 functools.partial(
-                    store.save_or_enrich, lesson, superseded_out=replaced_rules, kept_out=kept_rows
+                    store.save_or_enrich,
+                    lesson,
+                    superseded_out=replaced_rules,
+                    kept_out=kept_rows,
+                    evicted_out=evicted_rules,
                 )
             )
         # This store has exactly THREE refusal paths this route can reach -- the
@@ -855,9 +862,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # ``unchanged``, so this store keeps both a general rule and the narrower
         # rule containing it, which the vector store does not. (It can still drop
         # the oldest record to the ``_MAX_LESSONS_TOTAL`` cap, but that is an
-        # eviction, not this write superseding a rule it overlaps.) Redacted on the
-        # same chain as the vector path.
+        # eviction, not this write superseding a rule it overlaps, so it is sent as
+        # ``evicted``.) Redacted on the same chain as the vector path.
         superseded = _redact_memory_field(replaced_rules) if replaced_rules else []
+        evicted = _redact_memory_field(evicted_rules) if evicted_rules else []
         # This store's one ``deduped``: a stored preference kept its NOT-clause over a
         # re-add with none, and is named like the vector path's winner.
         winner = winner_repo_scope = None
@@ -952,6 +960,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "reason": reason,
         "superseded": superseded,
     }
+    # Sent only when the row cap dropped an older lesson to make room: that row is
+    # gone from the file, so this response is the one place it is named.
+    if evicted:
+        response["evicted"] = evicted
     # The row the lesson landed on, or the one holding an exact repeat, for pinned memory.
     if stored and (saved_key or matched_key):
         response["key"] = saved_key or matched_key
