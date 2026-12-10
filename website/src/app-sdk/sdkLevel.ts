@@ -239,5 +239,8 @@
  * resolves to the install's own sandbox tier; a page gains nothing at that level.
  * Level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
  * the git the hook listing runs; a page gains nothing at that level.
+ * Level 71 adds the backend SDK's `hide_data_home` on its spawn names, which hides the
+ * whole data home from a sandboxed child but the governance ceilings and a working
+ * directory inside the app's own data directory; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 70
+export const APP_SDK_LEVEL = 71

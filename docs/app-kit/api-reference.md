@@ -4046,8 +4046,10 @@ async def build(ctx, worktree: str) -> int | None:
   `PATH`, or a path; a relative path (`./build.sh`) is taken from `cwd`, as
   `run_sandboxed_async` takes it. `mode` is `"standard"` (the default), `"strict"` or,
   from level 69, `INSTALL_SANDBOX_MODE`, the install's own tier; no option lifts a
-  mask. `extra_hidden_dirs` and `hide_data_home_secrets` hide more, as
-  for `run_sandboxed_async`. `env` is the environment the sandbox scrubs, and defaults to
+  mask. `extra_hidden_dirs`, `hide_data_home_secrets` and `hide_data_home` (level 71;
+  `True` or this `ctx`) hide more, as for `run_sandboxed_async`, and with
+  `hide_data_home` the program starts in its `cwd` as resolved. `env` is the
+  environment the sandbox scrubs, and defaults to
   `minimal_env()`, never your process's whole environment. `cwd` is the working folder.
   `input` (bytes) is written to the program's input, which is then closed; without it
   the input is empty.
@@ -4275,6 +4277,9 @@ and level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn `mode` that 
 your child at the install's own sandbox tier;
 and level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
 the git the hook listing runs;
+and level 71 adds `hide_data_home` on the backend SDK's spawn names, which hides the
+whole data home from a sandboxed child but the policy files and a working folder inside
+your own `data_dir`;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4346,8 +4351,8 @@ A name added after level 7 is feature-detected by name as well, since the level 
 does not say which batch member a host has: `getattr(sdk, "copy_file_pinned", None)`
 is `None` on a Gateway older than level 14. Keep your own refusal when it is. A keyword
 added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18),
-`hide_data_home_secrets` (level 21) or `parent_dir_fd` on `atomic_write` (level 27), is
-detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
+`hide_data_home_secrets` (level 21), `parent_dir_fd` on `atomic_write` (level 27) or
+`hide_data_home` (level 71), is detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
 older name raises `TypeError` for it.
 
 To copy a whole file a person named into a private file, `copy_file_nofollow(path,
@@ -4440,6 +4445,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `effective_sandbox_mode(mode)` | Level 22. The tier the Gateway really applies for `mode` on this host: `mode` raised to the governed minimum when there is one. Ask it when a refusal of yours depends on whether the agent is sandboxed, as `effective_sandbox_mode(configured_sandbox_mode())`. It raises when the policy of a governed host cannot be read: refuse then. Call it off the event loop. |
 | `extra_hidden_dirs=[...]` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 18. More files and folders to hide from the child, on top of everything the sandbox mode already hides; nothing the mode hides can be shown by it. A relative path is resolved against your process's working directory. A path that is, holds or sits in one of the Gateway's policy files or the other data-home files sandboxed code must read (`security_policy.json`, `profiles`, the data home itself) raises `ValueError`, because hiding a policy file switches it off rather than protecting it. When the host cannot apply the paths to this child (no sandbox, or your backend is itself already sandboxed) it raises `SandboxUnavailableError`. On every refusal nothing starts. |
 | `hide_data_home_secrets=True` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 21. Hides the Gateway's own secrets from the child: every path on the list the Gateway's file tools refuse to read or write (the credential folders such as `~/.aws` and `~/.ssh`, and the data home's secret files such as `.env`, `.local_secret` and `sel_hmac.key`), at the data home's default location and where it actually is, and every other data-home file sandboxed code reads, the ones holding a token among them. Only the four policy files (`security_policy.json`, `profiles`, `admission_policy.json`, `computer_use.json`) stay readable to the child, and are never writable. The list is the Gateway's, read when you spawn, so a path it adds later is hidden too. It only hides, and goes with `extra_hidden_dirs`. Pass a `bool`; anything else raises `TypeError`. When the host cannot apply the paths to this child it raises `SandboxUnavailableError`, as for `extra_hidden_dirs`. Use it for a child that reads files it did not choose, such as a compiler running a document from anywhere. |
+| `hide_data_home=True` (or `ctx`) on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async` and `start_sandboxed_child` | Level 71. Hides the Gateway's whole data home from the child, everywhere it is reached (where it actually is, its `apps` folder, and the default `~/.kiro/crew` and `~/.kirocrew`), and everything `hide_data_home_secrets=True` hides, which it implies: the chats, the memory, the other apps and every secret. Only the four policy files stay readable to the child, and are never writable; on Linux the child reads them as they were when it started, so a long-lived child from `start_sandboxed_child` sees a policy change once it is started again. On a name that takes `cwd` (every one but `sandboxed_argv` and `sandboxed_argv_async`), the working folder stays readable and writable when it is strictly inside your own `data_dir` (`ctx.data_dir / "scratch"`, say), and the child starts in it as resolved; the rest of `data_dir`, its parents and its other folders included, stays hidden. Pass `ctx` from an in-process backend, or `True` from a spawned one, so the Gateway knows whose `data_dir` it is; a `ctx` whose `data_dir` is not the one the Gateway keeps for that app raises `ValueError`. A `cwd` that is `data_dir` itself or anywhere else in the data home, holds `..`, leaves `data_dir` through a link, holds or sits in a path the Gateway hides or keeps read-only, or is not a folder raises `ValueError`, and so does a folder replaced between the check and the start. A `cwd` outside the data home is used as resolved. When the host cannot apply the mask (no sandbox backend, as on Windows, or a data home reached through a link the sandbox masks by name) it raises `SandboxUnavailableError`. Nothing starts on any refusal. Pass a `bool` or your `ctx`; anything else raises `TypeError`. Use it for a child that runs commands you did not write, in a scratch folder of your own. |
 | `kill_and_reap(proc, *, timeout=None)` | A coroutine. Kills a child and its descendants and waits for it, for a `communicate()` you abandoned on a timeout or a cancel. On POSIX the descendants are reached through the child's own process group, so start it with `start_new_session=True`; a descendant that outlives an already-reaped child is not reached. `run_sandboxed_async` covers that case itself. |
 | `is_link_or_junction(path)`, `first_linked_ancestor(path)` | A symlink (or Windows junction) at `path`, or the first linked ancestor above it. |
 | `rmtree_force(path)` | Removes a tree, read-only files included; `True` when it is gone. Never raises. |
@@ -4498,7 +4504,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
-writing (`extra_hidden_dirs` and `hide_data_home_secrets` only hide more), the URL check
+writing (`extra_hidden_dirs`, `hide_data_home_secrets` and `hide_data_home` only hide more,
+and the working folder `hide_data_home` keeps is one the child already reached), the URL check
 has no option to allow
 another port or a private address, and the verified download has no option to follow a
 redirect to another host or skip its digest: those choices are the Gateway's. None of these names needs a permission, because none
