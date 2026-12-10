@@ -341,10 +341,11 @@ describe('a position motion while the view still moves', () => {
     const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
-    window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'write', ids: ['cc'], ts: 1 } }))
+    window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'recall', ids: ['cc'], ts: 1 } }))
     for (let i = 0; i < 3; i++) await frame()
     const lit = () => [...g.activity].flatMap((v, i) => (v >= 0 ? [i] : []))
-    expect(lit()).toEqual([2])
+    // A read lights its memory's whole topic: all three marks.
+    expect(lit()).toEqual([0, 1, 2])
     // A re-read moves every memory: a morph.
     const moved = NODES.map(n => ({ ...n, x: n.x + 8 }))
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved, cursor: null } as never)
@@ -357,16 +358,16 @@ describe('a position motion while the view still moves', () => {
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: moved.slice(1), cursor: null } as never)
     await act(async () => { fireEvent.click(screen.getByTestId('memory-graph-refresh')) })
     for (let i = 0; i < 10; i++) await frame()
-    // Until the morph ends the canvas holds three marks, and the light stays on cc's, the third.
+    // Until the morph ends the canvas holds three marks, and the lights stay on them.
     expect(g.motion?.ms).toBe(MORPH_MS)
     expect(g.activity.length).toBe(g.drawn.length / 2)
-    expect(lit()).toEqual([2])
+    expect(lit()).toEqual([0, 1, 2])
     await finish(g, frame, MORPH_MS)
     for (let i = 0; i < 10; i++) await frame()
-    // Then the forget is drawn whole, and the light follows cc to its new index, the second.
+    // Then the forget is drawn whole, and the lights follow bb and cc to their new indices.
     expect([...g.drawn]).toEqual(moved.slice(1).flatMap(n => [n.x, n.y]))
     expect(g.activity.length).toBe(2)
-    expect(lit()).toEqual([1])
+    expect(lit()).toEqual([0, 1])
   })
 
   // The hold the timer belongs to is released before its morph starts, and a motion starts
@@ -375,10 +376,11 @@ describe('a position motion while the view still moves', () => {
     const { g, frame } = await open()
     await flyIn(g, frame)
     await finish(g, frame)
-    window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'write', ids: ['cc'], ts: 1 } }))
+    window.dispatchEvent(new CustomEvent(MEMORY_ACTIVITY_EVENT, { detail: { store: 's', kind: 'recall', ids: ['cc'], ts: 1 } }))
     for (let i = 0; i < 3; i++) await frame()
     const lit = () => [...g.activity].flatMap((v, i) => (v >= 0 ? [i] : []))
-    expect(lit()).toEqual([2])
+    // A read lights its memory's whole topic: all three marks.
+    expect(lit()).toEqual([0, 1, 2])
     // The view settles first (its names and links), so the morph is the only change in flight.
     for (let i = 0; i < 20; i++) await frame(50)
     const timers = vi.spyOn(window, 'setTimeout')
@@ -399,7 +401,7 @@ describe('a position motion while the view still moves', () => {
     expect(g.uploads.length).toBe(uploads)
     expect(g.commits).toBe(commits)
     expect([...g.drawn]).toEqual(moved.flatMap(n => [n.x, n.y]))
-    expect(lit()).toEqual([2])
+    expect(lit()).toEqual([0, 1, 2])
   })
 
   it('sizes and inks the memories for a zoom out that waits on a new pick during a motion', async () => {

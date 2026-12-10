@@ -71,8 +71,10 @@ def grant_answering(state: Any, slot: Any, turn: Any, *, per_request: bool = Tru
 
     ``"yolo"`` when a live YOLO reaches the chat, else ``"trust"`` when the chat's
     own "Trust all tools" is on, else ``""``. Always ``""`` off a chat the owner
-    drives from the dashboard, off a turn the owner did not send there, and on a
-    turn no auto-approve answers (a card's turn, a held Bot limit, a web ``ask``).
+    drives from the dashboard, off a turn the owner did not send there, on a turn
+    that reads the end of a workflow run channel content started or whose origin
+    was not kept (``_turn_run_from_channel``), and on a turn no auto-approve
+    answers (a card's turn, a held Bot limit, a web ``ask``).
     *per_request* is ``False`` for an ask that is not the current permission
     request, which then reads only the turn's card origin.
     """
@@ -81,6 +83,9 @@ def grant_answering(state: Any, slot: Any, turn: Any, *, per_request: bool = Tru
     if per_request and getattr(turn, "_no_auto_approve", False):
         return ""
     if not (slot_is_owners(slot) and turn_is_owners(slot)):
+        return ""
+    # Channel content reached this turn through the end of a workflow run it reads.
+    if getattr(slot, "_turn_run_from_channel", False) is True:
         return ""
     channel_origin = getattr(turn, "_directive_channel_origin", False) is True
     if state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=channel_origin):

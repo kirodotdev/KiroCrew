@@ -9,7 +9,7 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_files import is_kirocrew_default_agent
+from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
@@ -975,11 +975,13 @@ async def _notice_unread_steering(
     Only a custom agent: Crew's steering load serves the default agent alone. On
     Claude Code, Codex, OpenCode and Pi it sends the default agent's entries and steering trees
     itself, and elsewhere folder steering or member essentials can carry them, so
-    a row there could claim a loss that did not happen. Best-effort: a spec that
-    cannot be read renders no row rather than failing the turn.
+    a row there could claim a loss that did not happen. An agent Crew writes itself
+    (the team lead, the conductors) is not custom either: its spec is regenerated on
+    every boot, so the person reading the row could not act on it. Best-effort: a
+    spec that cannot be read renders no row rather than failing the turn.
     """
     agent = session_agent(client, agent)
-    if not agent or is_kirocrew_default_agent(agent):
+    if not agent or is_kirocrew_default_agent(agent) or is_owned_agent_name(agent):
         return
     project = spec_project_dir(client)
     try:

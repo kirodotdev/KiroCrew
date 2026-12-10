@@ -32,12 +32,11 @@ from kiro_crew.sandbox_argv import (
 )
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
-from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox, _macos_sandbox_state
+from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
-    _IN_SANDBOX_LEVEL_VAR,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
     _TIER_ORDINALS,
@@ -192,7 +191,7 @@ def credential_mask_applies(mode: str) -> bool:
     # was built for the tier's own hidden dirs -- which deliberately leave ~/.aws,
     # ~/.ssh and ~/.kube readable for kiro-cli's sake -- so it is NOT a substitute for
     # an adapter-specific credential mask.
-    if _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    if enclosing_sandbox_tier() is not None:
         return False
     if detect_backend(config_mode=effective) != "none":
         return True
@@ -251,12 +250,11 @@ def applied_sandbox_state(configured: str) -> dict[str, object]:
     tier = "off" if mode == "off" else _mode_to_level(mode)
     if mode == "off":
         state = "off"
-    elif _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    elif (outer := enclosing_sandbox_tier()) is not None:
         # The nested passthrough: no fresh wrap, the outer sandbox confines the
         # child at ITS tier. An outer tier the launcher did not export reads as
         # the weakest, so the display never claims more than is known.
         state = "enforced"
-        outer = os.environ.get(_IN_SANDBOX_LEVEL_VAR) or ""
         tier = outer if outer in _TIER_ORDINALS else "standard"
     elif detect_backend(config_mode=mode) != "none":
         state = "enforced"

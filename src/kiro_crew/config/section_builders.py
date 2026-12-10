@@ -85,6 +85,7 @@ from kiro_crew.config.memory_sections import (
     lesson_topic_index_mode_from,
     member_lesson_dedup_mode_from,
     pinned_memory_mode_from,
+    pref_kind_routing_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -418,6 +419,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         writes_enabled=section.read("writes_enabled", _safe_bool),
         lesson_extraction_enabled=section.read("lesson_extraction_enabled", _safe_bool),
         kind_routing=kind_routing_mode_from(section.get("kind_routing")),
+        pref_kind_routing=pref_kind_routing_mode_from(section.get("pref_kind_routing")),
         extraction_instructions=extraction_instructions_from(
             section.get("extraction_instructions")
         ),

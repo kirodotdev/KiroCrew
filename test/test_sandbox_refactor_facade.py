@@ -288,7 +288,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_parent_sequence _probe_unshare_once _PROBE_SHIM_CODE
         _PROBE_SPAWN_TIMEOUT_SECONDS _probe_spawn_unavailable_logged _probe_spawned_death
         _probe_unshare_via_spawn _probe_unshare_via_fork is_wsl is_docker_container
-        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state
+        _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state enclosing_sandbox_tier
         _inside_macos_sandbox _MAX_USER_NAMESPACES_PATH _read_max_user_namespaces
         REMEDY_USERNS_CAP_ZERO _last_sandbox_exec_failure _sandbox_exec_failed
         sandbox_exec_failure_reason
@@ -305,7 +305,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _warn_first_party_unconfined_once _first_party_no_backend_passthrough
         CRON_SCRIPT_CHILD_ENV UnauditedSpawnRefused refuse_unaudited_on_dead_fs
         SandboxUnavailableError LAUNCHER_EXIT_PREFIXES _LAUNCHER_REFUSAL_RE launcher_refusal
-        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE
+        _TRUSTED_LAUNCHER_TIMEOUT_SECS LAUNCHER_EXEC_FAILURE_RE launcher_exit_line
         """.split()),
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure

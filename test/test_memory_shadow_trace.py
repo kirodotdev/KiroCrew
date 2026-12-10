@@ -538,17 +538,30 @@ def _card(data: dict, stage: str) -> dict:
     return next(c for c in data["stages"] if c["stage"] == stage)
 
 
-def _bar_met(home: Path, drop_misses: int, control_misses: int, *, control: int = 100) -> None:
-    """14 days, 200 session starts, 200 fact-origin-gate drops and *control* control rows."""
+#: Each write stage that drops pref.* / user.* facts: its log prefix and one day's counters.
+_PERSON_FACT_STAGES = {
+    "fact_origin_gate": ("memory_fact_origin_log:", {"pref": {"facts": 20, "gated": 15}}),
+    "pref_kind_routing": ("memory_pref_kind_log:", {"pref": {"facts": 20, "state": 15}}),
+}
+
+
+def _bar_met(
+    home: Path,
+    drop_misses: int,
+    control_misses: int,
+    *,
+    control: int = 100,
+    stage: str = "fact_origin_gate",
+) -> None:
+    """14 days, 200 session starts, 200 drops of *stage* and *control* control rows."""
+    prefix, counts = _PERSON_FACT_STAGES[stage]
     lines = []
     meta: dict[str, object] = {}
     for d in range(1, 15):
         day = f"2026-10-{d:02d}"
-        meta[f"memory_fact_origin_log:counts:{day}"] = {
-            "shadow": {"pref": {"facts": 20, "gated": 15}}
-        }
-        meta[f"memory_fact_origin_log:ids:{day}"] = []
-        meta[f"memory_fact_origin_log:control:{day}"] = []
+        meta[f"{prefix}counts:{day}"] = {"shadow": counts}
+        meta[f"{prefix}ids:{day}"] = []
+        meta[f"{prefix}control:{day}"] = []
     for i in range(200):
         d = 1 + i % 14
         day = f"2026-10-{d:02d}"
@@ -556,11 +569,11 @@ def _bar_met(home: Path, drop_misses: int, control_misses: int, *, control: int 
         lines.append(_start(d, session))
         at = _at(d).replace("Z", "+00:00")
         drop, kept = f"lesson.d{i}", f"lesson.c{i}"
-        meta[f"memory_fact_origin_log:ids:{day}"].append(  # type: ignore[union-attr]
+        meta[f"{prefix}ids:{day}"].append(  # type: ignore[union-attr]
             {"key": drop, "path": "consolidation", "rules": 1, "at": at}
         )
         if i < control:
-            meta[f"memory_fact_origin_log:control:{day}"].append(  # type: ignore[union-attr]
+            meta[f"{prefix}control:{day}"].append(  # type: ignore[union-attr]
                 {"key": kept, "rules": 1, "at": at}
             )
         if i < drop_misses:
@@ -582,12 +595,13 @@ def _bar_met(home: Path, drop_misses: int, control_misses: int, *, control: int 
         (2, 0, msr.VERDICT_FAIL),  # 1/100 drops but worse than the control
     ],
 )
+@pytest.mark.parametrize("stage", sorted(_PERSON_FACT_STAGES))
 def test_the_verdict_needs_the_bar_and_a_miss_rate_within_both_limits(
-    home: Path, capsys, drop_misses, control_misses, verdict
+    home: Path, capsys, drop_misses, control_misses, verdict, stage
 ) -> None:
-    _config(home, fact_origin_gate="shadow")
-    _bar_met(home, drop_misses, control_misses)
-    card = _card(_report(capsys), "fact_origin_gate")
+    _config(home, **{stage: "shadow"})
+    _bar_met(home, drop_misses, control_misses, stage=stage)
+    card = _card(_report(capsys), stage)
     assert (card["days"], card["sessions"]) == (14, 200)
     assert card["miss"]["items"] == 200 and card["control"]["items"] == 100
     assert card["verdict"] == verdict, card

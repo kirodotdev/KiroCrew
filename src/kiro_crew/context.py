@@ -1054,7 +1054,9 @@ def _config_scoped_groups(
     describes per-spawn narrowing, not the operator's standing choice.
     """
     if cfg is None:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     withheld: set[str] = set()
     if not (cfg.memory.persistence_enabled and cfg.memory.inject_memory):
         withheld.add(CONTEXT_GROUP_MEMORY)
