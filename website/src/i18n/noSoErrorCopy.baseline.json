@@ -159,7 +159,6 @@
   "pages.sessionsTab.could_not_read_sessions_hint",
   "pages.sessionsTab.group_app_unavailable",
   "pages.settings.aboutPanel.arm_check_failed",
-  "pages.settings.aboutPanel.auto_download_refresh_failed",
   "pages.settings.aboutPanel.auto_update_refresh_failed",
   "pages.settings.aboutPanel.automatic_updates_unavailable_policy_channel",
   "pages.settings.browserPanel.config_unavailable",

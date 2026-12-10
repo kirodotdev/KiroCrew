@@ -2449,8 +2449,9 @@ number: a file written under a larger cap is ignored by a build with the smaller
 the slot then resumes from an older, staler savepoint. A bounded state can still encode
 past it (a busy board's `work` state is about 2.4 MB of JSON), and such a cell would
 have no loadable savepoint at all, so every restart would re-read its unit's tail since
-the last file that fit. So once the encoded state passes half the cap, `save_slot` stores it
-zlib-compressed and base64-encoded under `state_zlib` instead of `state_json`
+the last file that fit. So once the encoded state passes half the cap, counted as the kernel
+writes it (escaped to ASCII, where a Cyrillic or Greek letter takes six bytes), `save_slot`
+stores it zlib-compressed and base64-encoded under `state_zlib` instead of `state_json`
 (`crew_log/slot_state_codec.py`). The same JSON string is compressed, so its key order is
 kept. A read inflates at most `MAX_DECODED_BYTES` and refuses a stream that goes past it.
 A build that predates `state_zlib` refuses the file and falls back, which is slower and

@@ -7699,6 +7699,14 @@ The Codex spawn environment sets `DISABLE_MCP_CONFIG_FILTERING=true` so the
 adapter honors the session's MCP overrides even when a global configuration
 contains the same server name. This applies to both create and load; it changes
 configuration precedence, not authentication or the sandbox's credential mask.
+codex merges such an override into the `config.toml` entry key by key, so an
+element whose name the user's `config.toml` defines with the other transport
+(`command` against `url`) would fail the whole session start. Each create and
+load re-reads that file and leaves such an element out of the array with a
+warning naming it and both transports (`drop_config_transport_clashes`). A Kiro
+Crew server (`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`) is never left out, and a
+project's `.codex/config.toml` is not read, so a clash there still fails the
+start.
 
 The Codex spawn environment also sets `CODEX_SQLITE_HOME`, so concurrent
 `codex app-server` processes (Codex Desktop and each Crew runtime) do not share
