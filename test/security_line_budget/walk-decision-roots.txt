@@ -1,0 +1,6 @@
++43
+walk_decision_roots lets a bulk walk on a worker thread, such as the dashboard skill
+catalog walk, resolve the sensitive-path anchor roots once for all of its inline decisions
+instead of once per decision, which was most of that walk's filesystem calls.
+_decision_roots reads the block's roots, keyed on the variables they are resolved from,
+and the facades serve the new name.

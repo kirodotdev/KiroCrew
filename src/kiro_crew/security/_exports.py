@@ -603,6 +603,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "unquote_plus",
     "urlparse",
     "uuid",
+    "walk_decision_roots",
     "would_deny",
     "write_protected_home_paths",
     "write_protected_home_targets",

@@ -432,21 +432,33 @@ class TestSymlinkedSkillLeafContainment:
 
         ``Path.resolve`` answers a loop with ``RuntimeError`` — not ``OSError``
         — on CPython, and both of these surfaces answer an HTTP request, so the
-        entry is refused rather than propagated as a 500. The stub raises for
-        exactly one path and delegates every other resolve to the real one.
+        entry is refused rather than propagated as a 500. The stubs raise for
+        exactly one path and delegate every other resolve to the real one: the
+        resolver's ``Path.resolve``, and the catalog walk's ``_resolved_under``,
+        because the walk resolves a plain entry under its folder's answer and no
+        longer through ``Path.resolve``.
         """
+        from kiro_crew.dashboard.handlers import _shared
+
         skills_root = fake_home / ".kiro" / "crew" / "skills"
         _write_skill(skills_root, "real-skill")
         racing = _write_skill(skills_root, "racing-skill")
 
         real_resolve = Path.resolve
+        real_resolved_under = _shared._resolved_under
 
         def _loop_for_one(self: Path, *args, **kwargs):
             if self == racing:
                 raise RuntimeError(f"Symlink loop from {str(self)!r}")
             return real_resolve(self, *args, **kwargs)
 
+        def _walk_loop_for_one(path: Path, parent_resolved: Path) -> Path:
+            if path == racing:
+                raise RuntimeError(f"Symlink loop from {str(path)!r}")
+            return real_resolved_under(path, parent_resolved)
+
         monkeypatch.setattr(Path, "resolve", _loop_for_one)
+        monkeypatch.setattr(_shared, "_resolved_under", _walk_loop_for_one)
 
         state = MagicMock(_slots={})
         catalog = enumerate_skill_catalog(state)

@@ -276,9 +276,9 @@ def _matches_gate_rows(
     the static lists match.
 
     The anchor roots are resolved once here too (:func:`_decision_roots`) and shared
-    by every list, fresh for this decision. A caller that checks more lists after
-    this one (:func:`sensitive_write_path_refusal`) passes its own *candidates* and
-    *roots* so the whole decision still resolves each once.
+    by every list, fresh for this decision or its walk block. A caller that checks
+    more lists after this one (:func:`sensitive_write_path_refusal`) passes its own
+    *candidates* and *roots* so the whole decision still resolves each once.
     """
     if not path_str:
         return False
@@ -385,8 +385,9 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     Same decision and same targets, with NO ``mc-pathres`` submission on either
     half: the candidate is matched lexically, and the anchors (``$HOME``, the
     override roots, the keystone leaves) are resolved inline on the calling
-    thread (:func:`_home_dir_targets` with ``inline=True``), fresh on every call
-    and keying the same TTL cache the bounded path uses. *resolved* MUST be the
+    thread (:func:`_home_dir_targets` with ``inline=True``), fresh on every call, or
+    once per ``walk_decision_roots`` block, and keying the same TTL cache the bounded
+    path uses. *resolved* MUST be the
     output of ``os.path.realpath`` (or ``Path.resolve``) that the caller computed
     on its OWN worker thread: the only thing the bounded resolution would add for
     such an input is the same string back, since a canonical path has no link
@@ -1154,7 +1155,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolved_env_root,
         _resolved_root_key,
         _spelling_forms,
+        _walk_roots,
         caller_canonicalised,
+        walk_decision_roots,
     )
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.agent_sdk import (  # noqa: F401

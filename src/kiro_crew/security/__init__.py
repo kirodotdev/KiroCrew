@@ -479,6 +479,7 @@ _EXPORTS: dict[str, str] = {
     "sensitive_home_dirs": "paths",
     "sensitive_path_refusal": "paths",
     "sensitive_write_path_refusal": "paths",
+    "walk_decision_roots": "paths",
     "write_protected_home_paths": "paths",
     "write_protected_home_targets": "paths",
     # redaction
@@ -1166,6 +1167,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         sensitive_home_dirs,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
+        walk_decision_roots,
         write_protected_home_paths,
         write_protected_home_targets,
     )

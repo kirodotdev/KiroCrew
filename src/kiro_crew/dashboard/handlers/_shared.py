@@ -182,6 +182,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _collect_skills_under,
         _dir_mtime_ns,
         _resolved_path_is_sensitive,
+        _resolved_under,
         _skill_key_roots,
         _walk_package_roots,
         _walk_skill_root,
@@ -305,6 +306,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.security import is_sensitive_path  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
+    from kiro_crew.security import walk_decision_roots  # noqa: F401
     from kiro_crew.skill_package_key import _HEX  # noqa: F401
     from kiro_crew.skill_package_key import _PACKAGE_QUALIFIER_BYTES  # noqa: F401
     from kiro_crew.skill_package_key import split_package_key  # noqa: F401
