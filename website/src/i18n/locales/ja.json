@@ -8206,6 +8206,9 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 個のフィールド"
     }
   },
   "hooks": {

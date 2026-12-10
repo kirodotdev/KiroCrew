@@ -515,5 +515,6 @@
   "components.changeCards.send_undo_stopped_disk_full",
   "components.changeCards.send_undo_stopped_restored",
   "components.changeCards.send_undo_stopped_repeated_error",
-  "components.changeCards.send_undo_stopped_provider_active"
+  "components.changeCards.send_undo_stopped_provider_active",
+  "components.frontmatterCard.heading"
 ]

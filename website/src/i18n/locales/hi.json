@@ -8367,6 +8367,10 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "इस चैट की पिन की गई स्मृति लोड नहीं की जा सकी।"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} फ़ील्ड",
+      "heading_other": "Frontmatter · {{count}} फ़ील्ड"
     }
   },
   "hooks": {

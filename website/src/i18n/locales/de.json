@@ -8367,6 +8367,10 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} Feld",
+      "heading_other": "Frontmatter · {{count}} Felder"
     }
   },
   "hooks": {

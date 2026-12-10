@@ -8528,6 +8528,11 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Impossible de charger la mémoire épinglée de ce chat."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} champ",
+      "heading_many": "Frontmatter · {{count}} champs",
+      "heading_other": "Frontmatter · {{count}} champs"
     }
   },
   "hooks": {

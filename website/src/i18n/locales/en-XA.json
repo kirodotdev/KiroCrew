@@ -6029,6 +6029,10 @@
       "zoom_out": "[Žøøɱ øùţ ············]",
       "zoom_percent": "[{{percent}}% ··]"
     },
+    "frontmatterCard": {
+      "heading_one": "[Ƒŕøñţɱàţţèŕ · {{count}} ƒìèĺð ··················]",
+      "heading_other": "[Ƒŕøñţɱàţţèŕ · {{count}} ƒìèĺðş ···············]"
+    },
     "crewPrFacts": {
       "read": "[ŕèàð {{time}} ········]"
     },

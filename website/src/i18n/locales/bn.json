@@ -8367,6 +8367,10 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "এই চ্যাটের পিন করা স্মৃতি লোড করা যায়নি।"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}}টি ফিল্ড",
+      "heading_other": "Frontmatter · {{count}}টি ফিল্ড"
     }
   },
   "hooks": {

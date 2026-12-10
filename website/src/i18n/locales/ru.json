@@ -8689,6 +8689,12 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Не удалось загрузить закреплённую память этого чата."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} поле",
+      "heading_few": "Frontmatter · {{count}} поля",
+      "heading_many": "Frontmatter · {{count}} полей",
+      "heading_other": "Frontmatter · {{count}} поля"
     }
   },
   "hooks": {

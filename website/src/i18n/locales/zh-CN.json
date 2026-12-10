@@ -8206,6 +8206,9 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "无法加载此聊天的固定记忆。"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 个字段"
     }
   },
   "hooks": {
