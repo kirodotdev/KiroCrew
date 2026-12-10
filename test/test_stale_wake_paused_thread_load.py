@@ -50,7 +50,7 @@ def _setup(mp, tmp_path) -> tuple[FakeState, Any, list[str], list[str]]:
         lambda _s, _m: ([("headline", "2027-01-04T08:00:00+00:00")], "Out of date: headline."),
     )
     mp.setattr(goal_reminder, "_monitor_loop_drives", lambda _key: False)
-    mp.setattr(mate_welcome, "hidden_turn_language", lambda: "")
+    mp.setattr(mate_welcome, "hidden_turn_language", lambda *a: "")
     loads: list[str] = []
 
     async def from_transcript(st: Any, key: str, *, adopt_closed: bool = False, **_k: Any) -> Any:
