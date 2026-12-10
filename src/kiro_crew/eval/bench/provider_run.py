@@ -405,9 +405,18 @@ def prune() -> None:
     for run in list_runs()[RUNS_KEPT:]:
         if run.state in ACTIVE_STATES:
             continue
-        for suffix in (".json", ".ledger.jsonl", ".results.jsonl", ".report.json"):
+        # The side files go first and the ``.json`` last, only once every side file
+        # is gone: ``list_runs`` reads only the ``.json``, so a side file a Windows
+        # reader holds open keeps its run listed and the next prune retries it.
+        side_files_gone = True
+        for suffix in (".ledger.jsonl", ".results.jsonl", ".report.json"):
             try:
-                (_dir() / f"{run.id}{suffix}").unlink()
+                (_dir() / f"{run.id}{suffix}").unlink(missing_ok=True)
+            except OSError:
+                side_files_gone = False
+        if side_files_gone:
+            try:
+                (_dir() / f"{run.id}.json").unlink(missing_ok=True)
             except OSError:
                 pass
 

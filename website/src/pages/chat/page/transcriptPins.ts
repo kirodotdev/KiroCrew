@@ -105,8 +105,8 @@ interface TranscriptPinsOptions {
   rowsTrailList: boolean
   /** Merge text into this chat's composer after anything already typed; never sends. */
   insertIntoComposer: (text: string) => void
-  /** Set while the pinned card's jump is pending: the transcript's scroll events then leave an in-flight older page alone. */
-  cardJumpWalkingRef?: MutableRefObject<boolean>
+  /** Set while a jump to a message is pending: the transcript's scroll events then leave an in-flight older page alone. */
+  jumpWalkingRef?: MutableRefObject<boolean>
 }
 
 /**
@@ -119,7 +119,7 @@ interface TranscriptPinsOptions {
 export function useTranscriptPins({
   embedded, dispatch, isMobile, activeSlot, messages, messagesRef, slotRunning, splitMode, crewWindow, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, activeViewIsBoundedPage,
   isWelcomeState, activeSlotRemoteBound, scrollerRef, search, navToDisplayIndex, navToMessage, pinnedJumpChrome, scrollToPinnedPrompt, rowOfMessage, markStep, markJump, splitFeatureEnabled, regenerating, setEditLast, editSeqRef,
-  renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer, cardJumpWalkingRef,
+  renderedDisplayItems, renderedTranscript, rowsTrailList, insertIntoComposer, jumpWalkingRef,
 }: TranscriptPinsOptions) {
   // Who may edit which row, for the Cmd/Ctrl+Up target below.
   const editViewer = useEditRuleViewer()
@@ -299,12 +299,13 @@ export function useTranscriptPins({
   const handlePutPinInComposer = useCallback((messageTs: string, mid?: string): boolean => (
     handleJumpToPinnedMessage(messageTs, mid, { origin: 'pin', fill: true })
   ), [handleJumpToPinnedMessage])
-  const cardJumpPending = !!pendingPinnedJump?.landUnderCard
+  // Any pending jump pages its own history and writes the scroll position itself, so a scroll event must not abort the page in flight.
+  const jumpPending = !!pendingPinnedJump
   useEffect(() => {
-    if (!cardJumpWalkingRef) return
-    cardJumpWalkingRef.current = cardJumpPending
-    return () => { cardJumpWalkingRef.current = false }
-  }, [cardJumpPending, cardJumpWalkingRef])
+    if (!jumpWalkingRef) return
+    jumpWalkingRef.current = jumpPending
+    return () => { jumpWalkingRef.current = false }
+  }, [jumpPending, jumpWalkingRef])
   useEffect(() => {
     if (!pendingPinnedJump) return
     if (pendingPinnedJump.slotKey !== activeSlot) {
@@ -336,9 +337,9 @@ export function useTranscriptPins({
     // with it, has no rows yet. Nothing is decided until the rows catch up,
     // which runs this effect again (`rowsTrailList`). Read as gone here, a
     // message on the oldest page would be reported unavailable one commit
-    // before its row draws. The card's jump to a message that is not loaded yet
+    // before its row draws. A jump to a message that is not loaded yet
     // decides nothing from the rows: it needs the next older page either way.
-    if (rowsTrailList && (!pendingPinnedJump.landUnderCard || indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0)) return
+    if (rowsTrailList && indexOfMessage(messages, pendingPinnedJump.messageTs, pendingPinnedJump.mid) >= 0) return
     // The cursor still describes the chat we left; wait for the switch to settle
     // rather than read its has-more as this chat's.
     if (!cursorIsForActiveSlot) return

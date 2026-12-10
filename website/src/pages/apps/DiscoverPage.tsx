@@ -35,6 +35,7 @@ import { categoryCounts, categoryFor, categoryLabel, type Category } from '../..
 import { editorialCopy } from '../../components/appstore/editorialCopy'
 import { sourceKey, sourceRowKey, type RegistryApp } from '../../components/appstore/types'
 import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
+import { exploreSeed, rankByUsage } from '../../components/appstore/usageRank'
 import { api } from '../../api/client'
 import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
@@ -131,6 +132,8 @@ export default function DiscoverPage() {
 const UPDATES_PATH = '/apps/-/updates'
 
 type DiscoverTab = 'featured' | 'updates'
+/** All apps order: usage with explore picks (default), or an explicit sort. */
+type SortKey = 'recommended' | 'name' | 'category'
 
 /** URL → sub-tab. Anything that is not the Updates path is Featured — `/apps`
  *  is the default mount and stays the canonical Featured URL. */
@@ -145,7 +148,10 @@ function DiscoverPageBody() {
   const [category, setCategory] = useState<Category | 'all'>('all')
   const [source, setSource] = useState<string | null>(null)
   const [installedOnly, setInstalledOnly] = useState(false)
-  const [sort, setSort] = useState<'name' | 'category'>('name')
+  const [sort, setSort] = useState<SortKey>('recommended')
+  // One seed per page visit; it changes by UTC day, so the explore picks hold
+  // still across refreshes.
+  const [seed] = useState(() => exploreSeed())
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [successMsg, setSuccessMsg] = useState('')
   /* Whether the success notice carries the Library link. Only the
@@ -183,6 +189,7 @@ function DiscoverPageBody() {
     apps, appsError, registryError, loading,
     browseApps, featuredSections, categories, sources, updatables,
     announceAppsChanged, registriesUnknown, catalogUnavailable, catalogFetchSkipped, registryFetchFailures,
+    usageScores,
   } = useAppsData()
 
   // Each added Kiro Space store is one more source in the rail.
@@ -401,10 +408,13 @@ function DiscoverPageBody() {
 
   const filteredBrowse = useMemo(() => {
     const list = [...(installedOnly ? installedBrowse : categoryBrowse)]
+    // Recommended orders the browsing view only: a search lists its matches by
+    // name, as it did before, so what is typed decides what shows first.
+    if (sort === 'recommended' && !query.trim()) return rankByUsage(list, { seed, scores: usageScores, compare: compareText })
     return list.sort((a, b) => sort === 'category'
       ? compareText(categoryFor(a.tags), categoryFor(b.tags)) || compareText(a.displayName, b.displayName)
       : compareText(a.displayName, b.displayName))
-  }, [categoryBrowse, installedBrowse, installedOnly, sort])
+  }, [categoryBrowse, installedBrowse, installedOnly, sort, query, seed, usageScores])
 
   /* Editorial placements survive category picks, but not a search or source
      filter: unrelated featured apps would contradict the selected source. */
@@ -806,10 +816,13 @@ function DiscoverPageBody() {
                   <span className="flex items-center gap-1.5">
                     <span>{i18nT('pages.appsPage.sort')}</span>
                     <SimpleSelect
-                      options={['name', 'category']}
-                      optionLabels={[i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
+                      options={['recommended', 'name', 'category']}
+                      optionLabels={[i18nT('pages.appsPage.recommended'), i18nT('pages.appsPage.name'), i18nT('pages.appsPage.category')]}
                       value={sort}
-                      onChange={v => setSort(v as 'name' | 'category')}
+                      onChange={v => setSort(v as SortKey)}
+                      // The trigger hugs the picked label, so the list must not
+                      // take its width: "Name" would clip "Recommended".
+                      contentClassName="min-w-max"
                       aria-label={i18nT('pages.appsPage.sort_apps')}
                       style={{ flexShrink: 0 }}
                     />

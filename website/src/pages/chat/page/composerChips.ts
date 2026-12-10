@@ -1,4 +1,4 @@
-import { useMutation, useQuery, type QueryClient } from '@tanstack/react-query'
+import { useMutation, type QueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KiroCrewAgent } from '../../../components/AgentSelector'
@@ -6,6 +6,7 @@ import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
 import { useProjectGit } from '../../../hooks/useProjectGit'
 import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
+import { useSlotInheritedModel } from '../../../hooks/useSlotInheritedModel'
 import { i18nT } from '../../../i18n/t'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../../../lib/effort'
 import { displayModel, modelChipMarker } from '../../../lib/model'
@@ -60,18 +61,11 @@ export function useComposerChips({
   queryClient,
   showActionError,
 }: ComposerChipsOptions) {
-  // Resolve model for existing slots that don't have one stored. A slot an app
-  // owns also asks for that app's own model setting, which its session starts on.
-  // The name is resolved in the namespace the slot was stamped in, as its turn
-  // does, so a template chat named like a Bot shows the template's model.
+  // Resolve model for existing slots that don't have one stored (see
+  // useSlotInheritedModel, which the split pane reads too).
   const _slotAgentName = (currentSlot && !currentSlot.model) ? (currentSlot.agent || defaultAgent || 'default') : ''
-  const _slotApp = (_slotAgentName && currentSlot?.app) || ''
   const _slotKind = (_slotAgentName && currentSlot?.agent_kind) || ''
-  const { data: _slotResolvedModel } = useQuery({
-    queryKey: ['resolved-model', _slotAgentName, provider.id, _slotApp, _slotKind],
-    queryFn: () => provider.resolveModel(_slotAgentName, _slotApp || undefined, _slotKind || undefined),
-    enabled: !!_slotAgentName,
-  })
+  const _slotResolvedModel = useSlotInheritedModel(currentSlot, defaultAgent, provider)
   // The agent the composer's "set as default" row acts on: the active slot's
   // agent, else whichever agent a new session would open on.
   //
@@ -119,7 +113,7 @@ export function useComposerChips({
   // Derived, not mirrored into state via an effect: the effect form cost an extra
   // render pass every time the query settled, for a value that is a pure function
   // of the query result.
-  const resolvedModel = _slotResolvedModel || ''
+  const resolvedModel = _slotResolvedModel
   // The model to DISPLAY for this slot. A slot can stay pinned to a model the
   // account can no longer run (a plan downgrade leaves the pin behind): the
   // backend withholds it at spawn and runs the session on its own default, so

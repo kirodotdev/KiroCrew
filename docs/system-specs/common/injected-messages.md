@@ -417,7 +417,10 @@ reason, within `rejection_reason.REJECTION_REASON_MAX_CHARS`. It is sent only wh
 the event takes a reason (`AcpEvent.takes_rejection_reason`), never on another
 harness, and never as `_sent_reason`: a person's own typed reason, and what the
 dashboard does with it, are unchanged. The steered notice is still sent and still
-carries the whole reason. It is opt-in by positive capability
+carries the whole reason. Where the reject carries that reason, the notice says the
+tool result names the real cause after the engine's fixed words, instead of calling
+it generic (`build_refusal_steer_notice`'s `reason_sent`, from the same
+`host_reject_kwargs` result the reject sends). It is opt-in by positive capability
 (`supports_refusal_steer`, i.e. `ACP_BACKENDS_STEER`), so a harness without mid-turn
 steer is unchanged, and so is codex: its user steer rides `_session/steering`, but its
 approval answer cancels the turn and drops what was injected into it.

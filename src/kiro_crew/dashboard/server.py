@@ -165,6 +165,7 @@ from kiro_crew.dashboard.listener_guard import (  # noqa: F401
 from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog  # noqa: F401
 from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
     PAGING_GRACE_MAX_SECS_MACOS,
+    host_memory_stalled,
     read_loop_pageins_under_pressure,
 )
 from kiro_crew.dashboard.origin import (  # noqa: F401
@@ -502,6 +503,7 @@ from kiro_crew.skills import (  # noqa: F401
 )
 from kiro_crew.stall_attribution import attribute_dump, describe  # noqa: F401
 from kiro_crew.tunnel.setup import setup_tunnel  # noqa: F401
+from kiro_crew.update_boot_apply import hosted_by_desktop  # noqa: F401
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard._types import (  # noqa: F401

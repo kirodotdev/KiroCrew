@@ -515,7 +515,7 @@ def ensure(
     where it is). Raises :class:`WorktreeRefused` when the gateway will not make it (a
     checkout filter, an unlistable worktree table, something else at the place, a
     registration still locked ``initializing`` by an add that did not finish, one
-    still locked as unprepared (:data:`_UNPREPARED_LOCK_REASON`) that holds anything
+    still locked as unprepared (:data:`_UNPREPARED_LOCK_REASONS`) that holds anything
     (:func:`_unprepared_keep_reason`) or whose folder could not be removed to make it
     again, or the edition's ``prepare_worktree`` raising).
     One git already registers at the place is used as it is, whatever branch the
@@ -558,7 +558,7 @@ def ensure(
                 # A killed add whose tree could not be removed (Windows keeps a
                 # folder with content): git's own lock says the tree is partial.
                 raise WorktreeRefused(f"{dest} is from a worktree add that did not finish")
-            if lock == _UNPREPARED_LOCK_REASON:
+            if lock in _UNPREPARED_LOCK_REASONS:
                 if why := _unprepared_keep_reason(wt, repo, dest):
                     raise WorktreeRefused(f"{dest} was never prepared and is kept: {why}")
                 _discard_unprepared(wt, repo, dest, registered)
@@ -603,10 +603,12 @@ def _create(
 
     *dest* is the folder *parents* (relative to the workspace) holds. Once the add
     succeeds the edition's ``prepare_worktree`` runs, the registration locked with
-    :data:`_UNPREPARED_LOCK_REASON` until it returns; a raise undoes the add. On git
-    2.33 or later the add itself writes that lock, so no stop leaves the tree
-    unmarked. The Default's no-op ``prepare_worktree`` is not run
-    (:func:`_is_default_hook`), and its add carries no lock.
+    :data:`_UNPREPARED_LOCK_REASON` until it returns; a raise undoes the add. The add
+    itself writes that lock, so no stop leaves the tree unmarked: on git older than
+    2.33, which takes no ``--reason`` there, it writes git's own
+    :data:`_OLD_GIT_ADD_LOCK_REASON`, which counts as the same mark. The Default's
+    no-op ``prepare_worktree`` is not run (:func:`_is_default_hook`), and its add
+    carries no lock.
     """
     offending = wt._checkout_filter(repo)
     if offending:
@@ -614,8 +616,10 @@ def _create(
     prepare = _runtime_hook("prepare_worktree")
     if prepare is not None and _is_default_hook(prepare, "prepare_worktree"):
         prepare = None
-    locked_by_add = prepare is not None and _adds_locked(wt, repo)
-    lock_args = ("--lock", "--reason", _UNPREPARED_LOCK_REASON) if locked_by_add else ()
+    lock_args: tuple[str, ...] = ()
+    if prepare is not None:
+        reason = ("--reason", _UNPREPARED_LOCK_REASON) if _adds_locked(wt, repo) else ()
+        lock_args = ("--lock", *reason)
     claimed = False
     base_sha = ""
     if not wt._resolve_commit(repo, f"refs/heads/{branch}"):
@@ -633,8 +637,10 @@ def _create(
         raise
     try:
         # Under the C locale, as the route's own add: the lock a killed add leaves
-        # must read `initializing` for `_deregister_missing` to lift it. A killed
-        # add that locks leaves the unprepared reason instead, which `ensure` reads.
+        # must read `initializing` for `_deregister_missing` to lift it, and the
+        # bare `--lock` of a git older than 2.33 must write git's own English reason.
+        # A killed add that locks leaves an unprepared reason instead, which `ensure`
+        # reads.
         proc = wt._run_git(
             ["worktree", "add", *lock_args, dest, branch], repo, env=wt._c_locale_env()
         )
@@ -645,9 +651,6 @@ def _create(
         _unwind_add(wt, repo, dest, branch, made, claimed=claimed, base_sha=base_sha)
         raise WorktreeRefused(wt._git_error(proc) if proc.returncode else "worktree add failed")
     if prepare is not None:
-        # shortcut: below git 2.33 the lock follows the add, so a gateway stopped
-        # between the two leaves an unmarked tree; refuse such a git for an edition
-        # that prepares if a stop there is ever seen.
         _prepare(
             wt,
             repo,
@@ -657,17 +660,17 @@ def _create(
             prepare,
             claimed=claimed,
             base_sha=base_sha,
-            locked=locked_by_add,
         )
     logger.info("Bot worktree %s on %s from %s", dest, branch, repo)
 
 
-#: The first git whose ``worktree add --lock`` takes ``--reason``.
+#: The first git whose ``worktree add --lock`` takes ``--reason``; an older one writes
+#: :data:`_OLD_GIT_ADD_LOCK_REASON`.
 _ADD_LOCK_REASON_GIT = (2, 33)
 
 
 def _adds_locked(wt, repo: str) -> bool:
-    """Whether this git can add a worktree already locked with a reason (2.33 or later)."""
+    """Whether this git can add a worktree locked with a reason of its own (2.33 or later)."""
     version = wt.worktree_listing.git_version(wt._run_git(["version"], repo).stdout)
     return version is not None and version >= _ADD_LOCK_REASON_GIT
 
@@ -693,24 +696,18 @@ def _prepare(
     *,
     claimed: bool,
     base_sha: str,
-    locked: bool,
 ) -> None:
     """Run the edition's *prepare* on the new worktree *dest*, locked until it returns.
 
-    The registration carries :data:`_UNPREPARED_LOCK_REASON` from before *prepare*
-    runs until the unlock after it, so a gateway that stops in between leaves a
-    mark :func:`ensure` reads. *locked* says the add already wrote that lock;
-    otherwise it is written here. A lock that cannot be written, a *prepare* that
-    raises, and an unlock that fails all undo the add and refuse this lookup: a
-    tree handed to a worker while still locked would be taken for one never
-    prepared and removed under that worker.
+    The registration carries the lock its add wrote (:data:`_UNPREPARED_LOCK_REASONS`)
+    until the unlock after *prepare*, so a gateway that stops in between leaves a
+    mark :func:`ensure` reads. A *prepare* that raises and an unlock that fails
+    both undo the add and refuse this lookup: a tree handed to a worker while still
+    locked would be taken for one never prepared and removed under that worker.
     """
     try:
-        if not locked and not _mark_unprepared(wt, repo, dest):
-            failure = "it could not be locked while the edition prepares it"
-        else:
-            prepare(repo, dest)
-            failure = "" if _unlock_prepared(wt, repo, dest) else "its prepare lock stayed"
+        prepare(repo, dest)
+        failure = "" if _unlock_prepared(wt, repo, dest) else "its prepare lock stayed"
     except Exception as exc:  # noqa: BLE001 - any edition or git failure refuses this worktree
         logger.warning("Bot worktree %s: prepare_worktree failed", dest, exc_info=True)
         failure = f"the edition could not prepare it: {exc}"
@@ -719,13 +716,24 @@ def _prepare(
         raise WorktreeRefused(failure)
 
 
-#: The lock reason a Bot worktree carries from its ``git worktree add`` (just after
-#: it, below git 2.33) until the edition's ``prepare_worktree`` has returned and the gateway unlocks it.
+#: The lock reason a Bot worktree carries from its ``git worktree add`` until the
+#: edition's ``prepare_worktree`` has returned and the gateway unlocks it.
 #: A registration still locked with it was not handed to a worker by a lookup, but a
 #: project a person picked can still lead a turn into it. So it is removed only once
 #: it provably holds nothing (:func:`_unprepared_keep_reason`): :func:`ensure` then
 #: makes the worktree again, and a removal (worker close, Bot deletion) removes it.
 _UNPREPARED_LOCK_REASON = "kiro-crew: prepare_worktree has not finished"
+
+#: The reason git older than 2.33 writes for ``worktree add --lock``, which takes no
+#: ``--reason`` there; run under the C locale (``_c_locale_env``), as every add here
+#: is. On a Bot's worktree it is the unprepared mark too: only the gateway's own add
+#: locks a tree in a Bot's folder that way.
+_OLD_GIT_ADD_LOCK_REASON = "added with --lock"
+#: Every lock reason that marks a Bot worktree as not yet prepared.
+#: shortcut: a git older than 2.31 lists no lock in ``worktree list --porcelain``,
+#: so there a tree a stop left marked still reads as prepared; read the registration's
+#: ``locked`` file if such a git ever has to be supported.
+_UNPREPARED_LOCK_REASONS = (_UNPREPARED_LOCK_REASON, _OLD_GIT_ADD_LOCK_REASON)
 
 
 def _mark_unprepared(wt, repo: str, dest: str) -> bool:
@@ -747,8 +755,8 @@ def _unlock_prepared(wt, repo: str, dest: str) -> bool:
 
 
 def _lift_unprepared(wt, repo: str, dest: str) -> None:
-    """Unlock *dest* when :func:`_mark_unprepared` is what locked it; any other lock stays."""
-    if wt._lock_reason(repo, dest) == _UNPREPARED_LOCK_REASON:
+    """Unlock *dest* when it carries an unprepared mark (:data:`_UNPREPARED_LOCK_REASONS`); any other lock stays."""
+    if wt._lock_reason(repo, dest) in _UNPREPARED_LOCK_REASONS:
         _unlock_prepared(wt, repo, dest)
 
 
@@ -762,7 +770,7 @@ def _unprepared_keep_reason(wt, repo: str, dest: str) -> str:
     from kiro_crew.crewmate_worktree_disposable import is_provably_disposable
 
     _disposable, why = is_provably_disposable(
-        wt, repo, dest, None, own_lock=_UNPREPARED_LOCK_REASON
+        wt, repo, dest, None, own_locks=_UNPREPARED_LOCK_REASONS
     )
     return why
 
@@ -1395,7 +1403,7 @@ def _unless_disposable(own_branch: Callable[[str], str] | None) -> _KeepReason:
     def keep_reason(wt, repo: str, dest: str) -> str:
         branch = own_branch(repo) if own_branch is not None else None
         disposable, why = is_provably_disposable(
-            wt, repo, dest, branch, own_lock=_UNPREPARED_LOCK_REASON
+            wt, repo, dest, branch, own_locks=_UNPREPARED_LOCK_REASONS
         )
         return "" if disposable else why
 
@@ -1421,7 +1429,7 @@ def _remove_one_locked(
         repo = repo_root(dest) or ""
         if not repo or repo == os.path.realpath(dest):
             why = "it is not a worktree of a repository"
-        elif wt._lock_reason(repo, dest) == _UNPREPARED_LOCK_REASON:
+        elif wt._lock_reason(repo, dest) in _UNPREPARED_LOCK_REASONS:
             # Its own keep reasons (a live worker) and proof it holds nothing; git
             # then removes a locked worktree only when forced twice.
             why = keep_reason(wt, repo, dest) or _unprepared_keep_reason(wt, repo, dest)
@@ -1532,7 +1540,7 @@ def rebuild_worker_worktree(
     if os.path.lexists(os.path.join(dest, ".git")):
         # One still locked as unprepared goes through ensure(), which makes it again,
         # so a picked project in it never runs in a tree the edition did not prepare.
-        unprepared = _wt()._lock_reason(repo, dest) == _UNPREPARED_LOCK_REASON
+        unprepared = _wt()._lock_reason(repo, dest) in _UNPREPARED_LOCK_REASONS
         return ensure(slug, workspace_dir, repo, prefix, worker) if unprepared else None
     # A start in the missing folder (an agent process given it as its cwd) may have
     # made it again empty; only empty folders go, so anything holding a file stays
