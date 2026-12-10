@@ -453,6 +453,20 @@ def read_writer_buffered() -> Optional[int]:
     the accessor BUILDS the writer on first use, and a telemetry collection must
     never bring a subsystem into being (the rule ``inventory_gauges`` states for
     the knowledge database).
+
+    BUFFERED PLUS CLAIMED. A pass takes a unit's whole backlog out of the buffer
+    when it claims it, so ``buffered`` alone reads 0 while a hung write holds
+    every entry behind it unwritten -- the wedged disk this gauge exists to show.
+    ``claimed`` is that batch's not-yet-attempted entries, the figure the
+    writer's shutdown drain report adds for the same reason. For the instant a
+    failed batch is handed back, its rest shows in both counts, as it does in
+    that report; one reading is high once and the next one corrects it.
+
+    shortcut: a solo job's entry is in neither count while it is written (the
+    writer releases its claim just before running it; a group commit releases
+    only after it returns), so a lone hung append with nothing behind it still
+    reads 0. Closing that needs a count of entries being written now in
+    ``WriterStats``, which is the writer's code and this reader leaves alone.
     """
     try:
         emit_runtime = _loaded("kiro_crew.crew_log.emit_runtime")
@@ -461,7 +475,8 @@ def read_writer_buffered() -> Optional[int]:
         writer = emit_runtime._writer_instance
         if writer is None:
             return None
-        return int(writer.stats().buffered)
+        stats = writer.stats()
+        return int(stats.buffered) + int(stats.claimed)
     except Exception:  # noqa: BLE001 - a probe must never break the exporter
         logger.debug("crew log writer buffered unreadable", exc_info=True)
         return None
