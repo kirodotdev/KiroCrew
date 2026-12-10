@@ -511,6 +511,10 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                     hs = hooks_result["health_status"]
                     if "issues" in hs:
                         hs["issues"] = [_redact_warning(i) for i in hs["issues"]]
+                # A cron entry registration refused: the enable landed, so each is
+                # a warning the dashboard and the CLI show, not only a log line.
+                for line in hooks_result.pop("crons_refused", ()):
+                    resp.setdefault("warnings", []).append(_redact_warning(line))
                 resp["hooks"] = hooks_result
         except Exception as exc:
             logger.warning("Hook execution failed for %s: %s", name, exc)

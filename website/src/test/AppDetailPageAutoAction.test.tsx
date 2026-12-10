@@ -134,6 +134,19 @@ describe('AppDetailPage — auto-action deep links', () => {
     await waitFor(() => expect(installFromRegistryStream).toHaveBeenCalled())
   })
 
+  it('shows the cron entry a registry update could not schedule, not a clean update', async () => {
+    getApp.mockResolvedValue({
+      name: 'secretary', displayName: 'Secretary', version: '1.0.0', enabled: true,
+      origin: 'registry', resources: 'gateway', lifecycle: 'gateway', installedAt: '2026-07-01T00:00:00Z',
+      manifest: { displayName: 'Secretary', description: 'Slack inbox manager.', author: 'zezhexu' },
+    })
+    const warning = "cron 'secretary/tick' was not scheduled: Script file not found: scripts/tick.py"
+    installFromRegistryStream.mockResolvedValue({ ok: true, warnings: [warning] })
+    renderDetail({ state: { autoAction: 'update' } })
+    const notice = i18nT('pages.appsPage.action_warnings_updated', { name: 'Secretary', warnings: warning })
+    await waitFor(() => expect(document.body.textContent).toContain(notice))
+  })
+
   it('runs no request and overwrites no navigation that still waits to render', async () => {
     // BrowserRouter renders a navigation inside a transition, so a click away
     // can be in history while this page still renders the entry that asked.

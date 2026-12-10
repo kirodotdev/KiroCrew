@@ -8982,6 +8982,7 @@
       "action_warnings_disabled": "{{name}} বন্ধ হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
       "action_warnings_enabled": "{{name}} চালু হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} আনইনস্টল হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
+      "action_warnings_updated": "{{name}} আপডেট হয়েছে, কিন্তু সব ধাপ শেষ হয়নি। বিস্তারিত: {{warnings}}",
       "built_in_kirocrew": "বিল্ট-ইন · kirocrew",
       "cancel": "বাতিল",
       "category": "বিভাগ",

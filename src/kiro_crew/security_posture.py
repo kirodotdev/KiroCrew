@@ -551,6 +551,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # Partitions of the "App lifecycle output" sink beside the registered
         # apps/routes_uninstall.py.
         "apps/routes_enable.py",
+        "apps/routes_install.py",
         "apps/routes_lifecycle.py",
         "apps/routes_listing.py",
         "apps/routes_registry.py",

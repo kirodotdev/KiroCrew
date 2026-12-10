@@ -9154,6 +9154,7 @@
       "action_warnings_disabled": "{{name}} foi desativado, mas nem todas as etapas foram concluídas. Detalhes: {{warnings}}",
       "action_warnings_enabled": "{{name}} foi ativado, mas nem todas as etapas foram concluídas. Detalhes: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} foi desinstalado, mas nem todas as etapas foram concluídas. Detalhes: {{warnings}}",
+      "action_warnings_updated": "{{name}} foi atualizado, mas nem todas as etapas foram concluídas. Detalhes: {{warnings}}",
       "built_in_kirocrew": "Integrado · kirocrew",
       "cancel": "Cancelar",
       "category": "Categoria",

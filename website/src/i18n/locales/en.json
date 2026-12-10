@@ -3983,6 +3983,7 @@
       "action_warnings_disabled": "{{name}} is disabled, but not every step finished. Details: {{warnings}}",
       "action_warnings_enabled": "{{name}} is enabled, but not every step finished. Details: {{warnings}}",
       "action_warnings_uninstalled": "{{name}} is uninstalled, but not every step finished. Details: {{warnings}}",
+      "action_warnings_updated": "{{name}} is updated, but not every step finished. Details: {{warnings}}",
       "bot_chat_stop_incomplete": "{{slugs}} are still running {{name}}'s tools. Restart {{productName}} to stop these bot chats.",
       "uninstall_bot_chat_stop_failed": "{{name}} is uninstalled, but the bots \"{{slugs}}\" still have its tools. Remove them with the button below, or restart {{productName}}.",
       "uninstall_bot_chat_stop_failed_one": "{{name}} is uninstalled, but the bot \"{{slugs}}\" still has its tools. Remove them with the button below, or restart {{productName}}.",

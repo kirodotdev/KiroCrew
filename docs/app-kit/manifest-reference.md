@@ -374,6 +374,14 @@ and self-registration refuse a manifest without it, with an error that names the
 fix. An app installed before it declared the grant keeps loading and firing its
 crons; it meets the rule on its next update.
 
+**A cron entry that registration refuses is reported.** Some checks run only when a cron is
+registered: the `script` file must exist in the app and pass the script checks, a
+`command` must pass the command checks, and the scheduler must accept the job.
+An entry that fails one is not scheduled (or, for a job already registered, not
+updated). Enabling the app (the dashboard or `kirocrew app enable`) and updating
+it (Sync, Update or `kirocrew app update`) name each such entry and the reason in
+their warnings. Fix the entry, then Sync or update the app to register it.
+
 **Changing a cron after install.** Each registered job remembers, field by
 field, the manifest entry it was built from. When the app's crons are registered
 again -- an app update, a gateway start, an enable -- each field in the table
