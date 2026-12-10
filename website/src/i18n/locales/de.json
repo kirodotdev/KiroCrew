@@ -7430,6 +7430,7 @@
       "gate_terminal_enabled": "Das Terminal ist in dieser Installation ausgeschaltet. Sobald es eingeschaltet ist, geht die Anleitung von selbst weiter.",
       "gate_topbar_search_shown": "Die Suche ist in diesem Browser aus der oberen Leiste ausgeblendet. Sobald sie wieder angezeigt wird, geht die Anleitung von selbst weiter.",
       "title_ui_find": "„{{label}}“ finden",
+      "title_app_show": "„{{label}}“ in {{app}} zeigen",
       "step_ui_find_open": "Öffne das hervorgehobene Element: „{{target}}“ ist darin.",
       "find_not_found": "Öffne das Menü oder den Abschnitt mit „{{label}}“.",
       "find_nothing_yet": "„{{label}}“ erscheint, sobald es etwas zu bearbeiten gibt.",

@@ -146,7 +146,7 @@ from kiro_crew.apps.manifest_guide_targets import (  # noqa: F401
     MAX_GUIDE_TARGETS_PER_APP,
     GuideTarget,
     GuideTargetsConfig,
-    _page_ok,
+    normalize_page,
 )
 from kiro_crew.apps.manifest_memory_providers import (  # noqa: F401
     _MEMORY_PROVIDER_KEYS,

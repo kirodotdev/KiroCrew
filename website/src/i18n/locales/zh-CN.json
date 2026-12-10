@@ -7295,6 +7295,7 @@
       "gate_terminal_enabled": "这个安装上的终端已关闭。终端打开后引导会自动继续。",
       "gate_topbar_search_shown": "这个浏览器的顶栏已隐藏搜索。搜索重新显示后引导会自动继续。",
       "title_ui_find": "查找“{{label}}”",
+      "title_app_show": "在 {{app}} 里指给你看“{{label}}”",
       "step_ui_find_open": "打开高亮的控件：“{{target}}”就在里面。",
       "find_not_found": "打开包含“{{label}}”的菜单或区域。",
       "find_nothing_yet": "有内容可处理时，“{{label}}”才会出现。",

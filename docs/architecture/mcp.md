@@ -3460,21 +3460,26 @@ every guide_ref whose action that session may not start.
 An app's own session (its live slot carries the app's name, `slot._app`,
 and the app the transport derived from the calling session matches it) may use
 `guide_start`, `guide_status`, `guide_cancel`, `guide_list_actions` and the
-language read; it may start only `ui.show` and `ui.find`
-(`guide_app_show.check_app_session_actions`; any other action is 403
-`app_scoped_caller`). The same label and page refusals apply to it as to every
-caller: no `ui.find` of a control whose name widens what the agent may do, and no
-trust-root page. The `app.show` action, which points at a control the app declares
-in its manifest (`contributes.guideTargets`), is validated in full (another app's
-target is 403 `foreign_app`, an undeclared one `unknown_target`, a label that widens
-what the agent may do `sensitive_label`, and a session that is not the app's own
-403 `app_session_only`) and then refused as 409 `app_show_not_available` while
-`guide_app_show.APP_SHOW_AVAILABLE` is off: the dashboard cannot walk it yet, so
-`guide_list_actions` and the tool schema do not show it. For an app's own session
-the language read (`GET /api/guide/agent/language`) also returns `app` and
-`app_targets`; `find_ui` puts the matching ones first (none when the search
-names a `surface`: the app's page is not one), with their label and page
-and no guide_ref, and its `next` tells the agent to answer in words. A Slack or Discord conversation is mirrored into a
+language read; it may start only `ui.show`, `ui.find` and `app.show` for its own
+app (`guide_app_show.check_app_session_actions`; any other action is 403
+`app_scoped_caller`, another app's `app.show` 403 `foreign_app`). The same label
+and page refusals apply to it as to every caller: no `ui.find` of a control whose
+name widens what the agent may do, and no trust-root page. The `app.show` action
+points at a control an app declares in its manifest (`contributes.guideTargets`),
+checked against the named app's own declarations (an undeclared one, or one app's
+target named through another app's name, is `unknown_target`; a label that widens
+what the agent may do `sensitive_label`). The person's own dashboard session may
+start it for any enabled app. The language read
+(`GET /api/guide/agent/language`) and the observe answer carry the declared
+targets the caller may be offered (`app_targets`): an app session's own app's,
+the person's every enabled app's (at most 200, and `app_targets_truncated` says
+the cap cut them). `find_ui` puts an app session's matching ones first and
+the person's after the dashboard's own results (none when the search names a
+`surface`: an app's page is not one), each with an `app.show` guide_ref unless the
+catalog would refuse its label; such a row carries its label and page only,
+and its `next` tells the agent to answer in words. With no dashboard matches,
+matching controls from distinct apps are tied, so the agent asks which app the person means.
+A Slack or Discord conversation is mirrored into a
 dashboard slot, so a live slot alone is not enough: a message from the channel,
 whether the gateway runs it on the mirrored slot or on the channel's own session,
 is refused, while the user typing into that same slot in the dashboard is

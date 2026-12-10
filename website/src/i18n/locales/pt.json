@@ -7565,6 +7565,7 @@
       "gate_terminal_enabled": "O terminal está desativado nesta instalação. O guia continua sozinho assim que ele for ativado.",
       "gate_topbar_search_shown": "A busca está oculta na barra superior deste navegador. O guia continua sozinho assim que ela for mostrada de novo.",
       "title_ui_find": "Encontrar “{{label}}”",
+      "title_app_show": "Mostrar “{{label}}” em {{app}}",
       "step_ui_find_open": "Abra o controle destacado: “{{target}}” está dentro dele.",
       "find_not_found": "Abra o menu ou a seção que contém “{{label}}”.",
       "find_nothing_yet": "“{{label}}” aparece quando há algo para tratar.",

@@ -7295,41 +7295,67 @@ Writers: `website/src/app-sdk/FileTree.tsx`, `website/src/pierre/workspaceTreeCl
 
 An app declares the controls on its own page that a guide may point at
 (`apps/manifest_guide_targets.py`): `{id, label, page?}`, at most 50, with the
-grammar the manifest reference gives. A malformed block refuses the install
-(`Contributes.validate`).
+grammar the manifest reference gives. `page` is percent-decoded once and must then
+be a plain normalised path (`normalize_page`: no `%` left, so a double-encoded
+`%252e` stays refused, no `\`, `?`, `#`, `//`, `.` or `..` segment, no control
+character); the decoded path is stored. It only refuses input, and no released
+version carried `guideTargets`. A malformed
+block refuses the install (`Contributes.validate`).
 
 The `app.show` guide action (`guide_app_show.py`, registered in
 `guide_catalog.ACTIONS`) names one target by `{app, target}` and has one `ui`
 step: it points, and nothing is clicked or saved. At start the gateway reads the
-calling app's declared targets (`guide_app_show.declared_targets`: the app must
-be installed and enabled), and the catalog refuses an undeclared target
-(`unknown_target`), an app that is not installed and enabled (`unknown_app`), and
-a label that widens what the agent may do (`sensitive_label`, the same
+named app's declared targets (`guide_app_show.declared_targets`: the app must be
+installed and enabled), and the catalog refuses an undeclared target
+(`unknown_target`, which is also what one app's target named through another
+app's name gets), an app that is not installed and enabled (`unknown_app`), and a
+label that widens what the agent may do (`sensitive_label`, the same
 `CEILING_LABEL_RE` `ui.find` applies). A label that removes something carries
-`caution`. Only the app's own session may name its own app
-(`guide_app_show.check_app_session_actions`: another app is `foreign_app`, a
-session that is not an app's is `app_session_only`).
+`caution`. Who may name which app (`guide_app_show.check_app_session_actions`):
+an app's own session only its own app (another is `foreign_app`); the person's
+own dashboard session any enabled app, admitted by the route's existing caller
+check (`_resolve_agent_caller`), with no new one.
 
-The dashboard cannot walk `app.show` yet, so `guide_app_show.APP_SHOW_AVAILABLE`
-is off: a start that passes every check above is refused as 409
-`app_show_not_available`, `guide_list_actions` and the `guide_start` schema do not
-show the action, and `find_ui` returns a matching target with its label and page
-but no guide_ref. A person never sees a guide card that cannot start.
+The language and observe answers carry the declared targets the caller may be
+offered (`dashboard.handlers.guide._app_target_fields`): an app session its own
+app's, the person's session every enabled app's (`enabled_app_targets`, at most
+200 rows, with `app_targets_truncated` on the answer and on the `find_ui` result
+when the cap cut them; nothing when no enabled app declares one, so the answer
+reads as before). An enabled app whose `installed.json` is not an object is
+skipped with a warning. `find_ui` puts an app session's matches first and the
+person's after the dashboard's own results, each with an `app.show` guide_ref
+unless the catalog would refuse its label. With no dashboard result, matches from
+two or more apps are a tie (`ambiguous`, `tied`), so the agent asks which app is
+meant. `guide_list_actions` and the `guide_start` schema list `app.show`.
 
 An app's own session (its live slot's `_app` equals the app the transport derived
-for the calling session) may start `ui.show` and `ui.find` guides to dashboard
-pages, under the same label and page refusals as every caller. The admission is
+for the calling session) may start `ui.show`, `ui.find` and `app.show` guides,
+under the same label and page refusals as every caller. The admission is
 `dashboard.handlers.guide._resolve_agent_caller(app_session=True)`, passed only by
 the guide start, status, cancel, actions and language routes; `guide.observe` and
 every card route still refuse an app.
 
-The target `id` is the only thing that crosses between the guide and the app's
-page, so a page drawn inside a frame can resolve it there and report only the
-control's position to the dashboard.
+The dashboard's side: `AppHost` wraps an app's routed page (not a side-panel
+tab) in a root carrying `data-guide-untrusted` and `data-guide-app`, registered
+as `appRoot` under the app's name. The root is a `div` with `display: contents`,
+so it draws no box: the app's own elements lay out, take focus and scroll as
+they do without it. The page marks a declared control with the SDK's `useGuideTarget(id)` (seam
+level 80), which registers it as `appTarget` under the name the host provider
+gave the page. `guideActions.resolveAppShow` opens `/apps/<app>?guide_page=<page>`
+and points at `[app, target]`; `appTargets.findAppTarget` accepts only the one
+shown copy inside that app's root with no other untrusted content between, so the
+untrusted root keeps every other guide target (a `ui.find` by name included) off
+the page. This lookup is a correctness check; the gateway check above is the
+fence. The offer card and the pill name the app by its display name
+(`useGuideTitleVars`). A control the app draws inside its own frame
+(`ui.frameSources`) is not reached, and reads as a missing target.
 
 Code: `apps/manifest_guide_targets.py`, `apps/manifest_contributes.py`,
 `guide_app_show.py`, `guide_catalog.py`, `dashboard/handlers/guide.py`,
-`dashboard/guide_runs.py`, `mcp_guide.py`.
+`dashboard/guide_runs.py`, `mcp_guide.py`, `mcp_guide_tool_list.py`;
+`website/src/guide/appTargets.ts`, `website/src/guide/guideActions.ts`,
+`website/src/guide/useGuideTitleVars.ts`, `website/src/components/AppHost.tsx`,
+`website/src/app-sdk/index.ts`.
 
 ## 19. Spec Builder ships from its own repository
 
@@ -9294,7 +9320,9 @@ level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` a
 level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app does not
 trust, at the strict tier only (§40);
 level 78 adds `service` on `GET /api/gateway/live-target`, the gateway's service facts
-(§52).
+(§52);
+level 80 adds the page SDK's `useGuideTarget`, which marks a declared guide target
+for `app.show` (§18o).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72 and 75, and levels 48, 62, 68, 69 and 77 have one name each and levels 70 and 71 one keyword each, so an app that needs one

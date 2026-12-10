@@ -263,5 +263,7 @@
  * Level 78 adds `service` to the live-target pointer read, the gateway's service
  * manager, whether a restart is automatic, its start identity, why a restart is manual
  * and the command to run instead; a page gains no SDK export at that level.
+ * Level 80 adds `useGuideTarget`: the page marks a control its manifest declares in
+ * `contributes.guideTargets`, so an `app.show` guide can point at it.
  */
-export const APP_SDK_LEVEL = 78
+export const APP_SDK_LEVEL = 80

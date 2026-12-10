@@ -7295,6 +7295,7 @@
       "gate_terminal_enabled": "このインストールではターミナルがオフになっています。オンになるとガイドは自動で続きます。",
       "gate_topbar_search_shown": "このブラウザーでは上部バーの検索が非表示になっています。再び表示されるとガイドは自動で続きます。",
       "title_ui_find": "「{{label}}」を探す",
+      "title_app_show": "{{app}} で「{{label}}」を示す",
       "step_ui_find_open": "ハイライトされたコントロールを開いてください。「{{target}}」はその中にあります。",
       "find_not_found": "「{{label}}」があるメニューまたはセクションを開いてください。",
       "find_nothing_yet": "「{{label}}」は対象ができると表示されます。",

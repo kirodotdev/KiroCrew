@@ -101,6 +101,11 @@ until the person presses Start. An installed app's own session may start only
 with 409 `app_show_not_available`. Cards and `guide.observe` keep the rule
 above. A turn the person did not send cannot replace or cancel a guide the
 person started (409 `guide_in_progress`).)
+(Amended 2026-12-10, accepted by maintainer @buluoray in
+[#50689](https://github.com/kirodotdev/KiroCrew/pull/50689):
+an installed app's own session may also start an `app.show` guide for its own
+app, and the person's own dashboard session may start one for any enabled app,
+checked against that app's declared targets.)
 
 **Where the rules live.** The safety rules live in each tool's description and
 in the server's `next` hints, not in an agent prompt. They hold for every

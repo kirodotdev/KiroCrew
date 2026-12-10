@@ -4021,6 +4021,7 @@
       "gate_terminal_enabled": "The terminal is turned off on this installation. The guide goes on by itself once it’s on.",
       "gate_topbar_search_shown": "Search is hidden from the top bar in this browser. The guide goes on by itself once it’s shown again.",
       "title_ui_find": "Find “{{label}}”",
+      "title_app_show": "Show “{{label}}” in {{app}}",
       "step_ui_find_open": "Open the highlighted control: “{{target}}” is inside.",
       "find_not_found": "Open the menu or section that holds “{{label}}”.",
       "find_nothing_yet": "“{{label}}” appears once there is something for it to act on.",

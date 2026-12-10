@@ -7295,6 +7295,7 @@
       "gate_terminal_enabled": "이 설치에서는 터미널이 꺼져 있습니다. 켜지면 안내가 저절로 이어집니다.",
       "gate_topbar_search_shown": "이 브라우저에서는 상단 바의 검색이 숨겨져 있습니다. 다시 표시되면 안내가 저절로 이어집니다.",
       "title_ui_find": "‘{{label}}’ 찾기",
+      "title_app_show": "{{app}}에서 ‘{{label}}’ 보여 주기",
       "step_ui_find_open": "강조된 컨트롤을 여세요. ‘{{target}}’이(가) 그 안에 있어요.",
       "find_not_found": "‘{{label}}’이(가) 있는 메뉴나 섹션을 열어 주세요.",
       "find_nothing_yet": "‘{{label}}’은(는) 처리할 항목이 생기면 표시됩니다.",
