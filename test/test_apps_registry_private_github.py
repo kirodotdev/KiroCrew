@@ -383,7 +383,6 @@ def test_the_credential_env_refuses_a_relative_gh_path() -> None:
 # Trusted git for the gh-credentialed network step
 
 
-@pytest.mark.real_git_resolver
 @pytest.mark.parametrize("failure", ["", "untrusted", "unreadable", "discovery"])
 def test_gh_git_resolution_uses_the_shared_trust_policy_and_fails_closed(
     failure: str,

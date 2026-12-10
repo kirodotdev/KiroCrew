@@ -55,9 +55,10 @@ from kiro_crew.apps.registry_pipeline.sources import (
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_CLONE_LOCALE,
-    _git_network_env,
+    _GIT_NETWORK_ENV_KEYS,
     _git_network_step_env,
     _proxy_env_has_credentials,
+    _uses_http_proxy,
     _with_windows_longpaths,
     anonymous_git_env,
     minimal_env,
@@ -373,28 +374,19 @@ async def _clone_origin_url(dest: Path) -> str | None:
     return origin_out.decode(errors="replace").strip()
 
 
-#: Absolute git a registry/app-repo spawn runs, resolved once PER ``PATH`` value, so
-#: a test that points PATH at its own git resolves fresh and leaks into no other.
-_TRUSTED_GIT: dict[str, str] = {}
-
-
 def _trusted_git() -> str:
-    """The validated, ABSOLUTE git a registry/app-repo spawn runs.
+    """The ABSOLUTE git a registry/app-repo spawn runs, or ``""``.
 
-    One resolver, shared with the gh sign-in path (:func:`_resolve_gh_git`): it
-    walks the well-known install dirs then ``PATH``, runs each candidate through
-    :func:`validate_provider_executable`, and returns the first ABSOLUTE path that
-    validates. Never a bare ``git`` that execvp would re-resolve on ``PATH`` at
-    spawn time, and never a binary the provenance walk refused: when every
-    candidate is refused it returns ``""``, and the caller fails the spawn closed
-    rather than running an untrusted git. Cached keyed on the current ``PATH``
-    value, so a test that points ``PATH`` at its own git is resolved fresh and
-    leaks nothing to the next test.
+    :func:`kiro_crew.platform_compat.trusted_git_bin`: git from the fixed system
+    directories (plus Git for Windows' fixed install roots), never chosen through
+    ``PATH``, so a shim planted on ``PATH`` is not what runs, and never a bare
+    ``git`` that execvp would re-resolve at spawn time. It is the resolver the
+    update seam already uses, and it works on a root gateway. A miss returns ``""``
+    and the caller refuses the spawn. Uncached, so a git installed after boot is
+    found. The fetch that signs in through ``gh`` uses the stricter
+    :func:`_resolve_gh_git` instead (see :func:`_git_fetch_ref`).
     """
-    path_env = os.environ.get("PATH", "")
-    if path_env not in _TRUSTED_GIT:
-        _TRUSTED_GIT[path_env] = _resolve_gh_git()
-    return _TRUSTED_GIT[path_env]
+    return platform_compat.trusted_git_bin() or ""
 
 
 #: The exact scalar keys re-injected into an owner-designated transfer env so a
@@ -434,7 +426,8 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
     keeps the global config in scope), from a non-repository cwd so only
     system+global config is read, never some unrelated checkout's local config. The
     subset is deliberately narrow: the credential helpers an owner configured
-    (``credential.helper`` and per-URL ``credential.<url>.helper`` / ``.username``)
+    (``credential.helper`` and per-URL ``credential.<url>.helper`` / ``.username``,
+    plus ``credential.useHttpPath`` so a path-scoped helper still gets the path)
     and the host's system TLS (``http.sslCAInfo`` / ``sslCAPath`` / ``sslBackend``).
     NOTHING else -- no ``http.<url>.followRedirects``, ``url.<x>.insteadOf``,
     ``include`` / ``includeIf`` or git-config proxy -- so a redirect, an
@@ -490,7 +483,9 @@ def _read_owner_transfer_config(git_bin: str, clone_env: dict[str, str]) -> list
                 continue
             key, _, value = record.partition("\n")
             low = key.strip().lower()
-            if low == "credential.helper" or low.endswith(".helper") or low.endswith(".username"):
+            if low == "credential.helper" or low.endswith(
+                (".helper", ".username", ".usehttppath")
+            ):
                 pairs.append((key.strip(), value))
     return pairs
 
@@ -501,7 +496,7 @@ async def _transfer_env(
     credential_target: str,
     *,
     owner_designated: bool,
-    forward_applied: list[bool] | None = None,
+    forward_applied: list[bool],
 ) -> dict[str, str]:
     """Environment for a network TRANSFER (``clone --no-checkout`` / ``fetch``).
 
@@ -516,19 +511,21 @@ async def _transfer_env(
     ``forward_ssh_auth_sock_out`` for the same spawn: the transfer keeps (and
     repairs) the operator's ssh-agent socket only when the wrap actually applied
     the forward, and starts with neither ``SSH_AUTH_SOCK`` nor ``SSH_AGENT_PID``
-    otherwise. Pass ``None`` to DEFER that decision to the caller (the reused-update
-    temp fetch wraps its own spawn through :func:`_run_registry_git`, which applies
-    the keep/scrub there); the socket is then left as *clone_env* named it.
+    otherwise.
     """
-    base = _git_transport_env(credential_target, git_url, clone_env)
-    if forward_applied is None:
-        env = _git_network_env(base, git_url)
-    else:
-        env = await _git_network_step_env(base, git_url, forward_applied=forward_applied)
+    base = clone_env
     if owner_designated:
+        # The owner subset goes in FIRST, so the gateway's own transport settings
+        # below (an embedded-credential rewrite and its ``credential.helper=""``
+        # reset) come after it and win: an owner helper is never re-enabled for a
+        # transfer whose credential the gateway supplies.
         git_bin = await asyncio.to_thread(_trusted_git)
         pairs = await asyncio.to_thread(_read_owner_transfer_config, git_bin, clone_env)
-        env = _append_git_config_pairs(env, pairs)
+        if credential_target != git_url:
+            pairs = [(k, v) for k, v in pairs if not k.lower().startswith("credential.")]
+        base = _append_git_config_pairs(base, pairs)
+    base = _git_transport_env(credential_target, git_url, base)
+    env = await _git_network_step_env(base, git_url, forward_applied=forward_applied)
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     return env
 
@@ -566,6 +563,13 @@ async def _local_checkout(
     )
     sandboxed = cgroup_scope_argv(sandboxed)
     env = {**clone_env, "LC_ALL": _GIT_CLONE_LOCALE}
+    # The LFS smudge downloads objects, so it needs the operator's proxy and CA
+    # variables when the transfer had them. Only a password-free proxy: one that
+    # holds a credential stays off this step, as a filter driver inherits the env.
+    if _uses_http_proxy(git_url) and not _proxy_env_has_credentials(git_url):
+        for key, value in os.environ.items():
+            if platform_compat.env_key_allowed(key, _GIT_NETWORK_ENV_KEYS):
+                env.setdefault(key, value)
     proc = await create_subprocess_limited(
         *sandboxed,
         cwd=str(dest),
@@ -586,69 +590,6 @@ async def _local_checkout(
     return proc.returncode or 0, _loggable_git_transport_output(
         out.decode(errors="replace").strip(), credentialed=False
     )
-
-
-async def _run_registry_git(
-    git_bin: str,
-    argv: list[str],
-    *,
-    cwd: Path | None,
-    env: dict[str, str],
-    sandbox_mode: str,
-    timeout: int,
-    forward_ssh_auth_sock: bool = False,
-    isolate_home: bool = False,
-    git_url: str = "",
-    owner_designated: bool = False,
-) -> tuple[int, str]:
-    """Spawn one sandboxed git step ``[git_bin, <neutralizer>, *argv]`` under *env*.
-
-    ``isolate_home=True`` marks a network TRANSFER: the operator's ssh-agent socket
-    is kept and repaired only when the wrap actually applied the forward
-    (``_git_network_step_env`` on *git_url*), scrubbed otherwise, and the HOME/XDG
-    overlay follows :func:`transfer_home` -- empty for an index-originated transfer,
-    the real HOME for an owner-designated one (``owner_designated=True``) so its
-    ``credential.helper=store`` and ``.netrc`` still authenticate. A LOCAL step
-    omits both and runs under the normal *env*. Returns ``(exit_code,
-    stripped_output)``; the caller redacts credentialed output.
-    """
-    full = [git_bin, *_HOOKS_NEUTRALIZER_ARGV, *argv]
-    forward_applied: list[bool] = []
-    sandboxed, _cleanup = await wrap_argv_async(
-        full,
-        mode=sandbox_mode,
-        forward_ssh_auth_sock=forward_ssh_auth_sock,
-        forward_ssh_auth_sock_out=forward_applied if forward_ssh_auth_sock else None,
-        _prepare=wrap_argv,
-    )
-    sandboxed = cgroup_scope_argv(sandboxed)
-    with contextlib.ExitStack() as stack:
-        spawn_env = dict(env)
-        if isolate_home:
-            # A network transfer: apply the ssh-agent keep/scrub decision the wrap
-            # reported, then overlay HOME/XDG by credential posture.
-            spawn_env = await _git_network_step_env(
-                spawn_env, git_url, forward_applied=forward_applied
-            )
-            spawn_env.update(stack.enter_context(transfer_home(owner_designated)))
-        proc = await create_subprocess_limited(
-            *sandboxed,
-            cwd=str(cwd) if cwd else None,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            start_new_session=platform_compat.IS_POSIX,
-            creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
-            env=spawn_env,
-        )
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
-            await _kill_process_group(proc)
-            return 124, "timed out"
-        except asyncio.CancelledError:
-            await _kill_process_group(proc)
-            raise
-    return proc.returncode or 0, out.decode(errors="replace").strip()
 
 
 async def _clone_origin_matches(dest: Path, git_url: str) -> bool:
@@ -795,11 +736,12 @@ async def _git_fetch_ref(
         timeout: int,
         network: bool = False,
     ) -> tuple[int, str]:
-        # EVERY step runs the validated absolute git, never PATH git (init and
-        # checkout included): a git found on PATH could be a shim that writes
+        # EVERY step runs the trusted absolute git, never PATH git (init and
+        # checkout included; the gh-credentialed fetch runs the git
+        # ``_resolve_gh_git`` validated): a git found on PATH could be a shim that writes
         # `.git/config` (a URL rewrite to a remote helper, or a redirect-enabling
         # entry) the credentialed fetch would then honour.
-        git_bin = await asyncio.to_thread(_trusted_git)
+        git_bin = await asyncio.to_thread(_resolve_gh_git if gh_path else _trusted_git)
         if not git_bin:
             return 128, "no trusted git executable for the registry fetch"
         argv = [git_bin, *argv[1:]]

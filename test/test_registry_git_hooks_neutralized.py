@@ -276,6 +276,9 @@ async def _capture_fetch_branch_envs(
     monkeypatch.setattr(checkout, "wrap_argv_async", _wrap)
     monkeypatch.setattr(checkout, "cgroup_scope_argv", lambda argv: list(argv))
     monkeypatch.setattr(checkout, "create_subprocess_limited", _spawn)
+    # A test that sets ``IS_WINDOWS`` sends the real lookup to the Windows install
+    # roots; every spawn here is faked, so name a git directly.
+    monkeypatch.setattr(checkout, "_trusted_git", lambda: "/usr/bin/git")
     monkeypatch.setattr(
         checkout, "_git_transport_env", lambda target, safe, env: {**env, "NETWORK": "1"}
     )

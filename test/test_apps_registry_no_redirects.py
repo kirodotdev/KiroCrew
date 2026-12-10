@@ -548,7 +548,7 @@ def test_an_explicit_gh_config_dir_survives(monkeypatch):
 
 
 def test_the_trusted_git_is_absolute(monkeypatch):
-    checkout._TRUSTED_GIT.clear()
+
     resolved = _trusted_git()
     assert os.path.isabs(resolved) and os.path.basename(resolved) == "git"
 
@@ -577,3 +577,100 @@ def test_the_cli_install_argv_still_follows_a_redirect(redirecting, tmp_path):
     _ls_remote(config_argv, first_repo, tmp_path)
     assert first_paths
     assert second_paths
+
+
+# --- the owner subset never re-enables a helper for an embedded credential ---
+
+
+def _config_pairs(env):
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("embedded", [False, True])
+async def test_the_owner_subset_keeps_use_http_path_and_yields_to_an_embedded_credential(
+    monkeypatch, embedded
+):
+    """An owner-designated transfer keeps ``credential.useHttpPath`` beside the
+    helper. When the URL carries its own credential, no owner ``credential.*``
+    entry reaches the transfer, so the gateway's helper reset is the last word and
+    the embedded token is never handed to an owner helper such as ``store``."""
+    owner = [
+        ("credential.helper", "store"),
+        ("credential.usehttppath", "true"),
+        ("http.sslCAInfo", "/etc/ca.pem"),
+    ]
+    monkeypatch.setattr(checkout, "_read_owner_transfer_config", lambda git_bin, env: owner)
+    url = "https://example.com/o/r.git"
+    target = "https://user:tok@example.com/o/r.git" if embedded else url
+    env = await checkout._transfer_env(
+        minimal_env(), url, target, owner_designated=True, forward_applied=[]
+    )
+    pairs = _config_pairs(env)
+    assert ("http.sslCAInfo", "/etc/ca.pem") in pairs
+    if embedded:
+        assert ("credential.helper", "store") not in pairs
+        assert ("credential.usehttppath", "true") not in pairs
+        helpers = [v for k, v in pairs if k.lower() == "credential.helper"]
+        assert helpers and helpers[0] == ""
+    else:
+        assert ("credential.helper", "store") in pairs
+        assert ("credential.usehttppath", "true") in pairs
+
+
+def test_the_owner_config_read_keeps_use_http_path(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        "[credential]\n\thelper = store\n\tuseHttpPath = true\n"
+        '[http "https://example.com/"]\n\tfollowRedirects = true\n',
+        encoding="utf-8",
+    )
+    env = {**minimal_env(), "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+    env.pop("GIT_CONFIG_GLOBAL", None)
+    env.pop("GIT_CONFIG_NOSYSTEM", None)
+    keys = [k.lower() for k, _v in checkout._read_owner_transfer_config(_GIT, env)]
+    assert "credential.helper" in keys
+    assert "credential.usehttppath" in keys
+    assert not any("followredirects" in k for k in keys)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("proxy", "kept"),
+    [("http://proxy.example:3128", True), ("http://u:pw@proxy.example:3128", False)],
+)
+async def test_the_local_checkout_keeps_a_password_free_proxy_for_lfs(
+    monkeypatch, tmp_path, proxy, kept
+):
+    """The LFS smudge in the local checkout reaches the network, so it keeps a
+    password-free proxy and the CA bundle; a proxy holding a credential stays off
+    that step, since a filter driver inherits the environment."""
+    seen: dict = {}
+
+    class _Proc:
+        returncode = 0
+        pid = 1
+
+        async def communicate(self):
+            return b"", b""
+
+    async def _spawn(*argv, **kwargs):
+        seen["env"] = kwargs.get("env")
+        return _Proc()
+
+    async def _wrap(argv, **kwargs):
+        return list(argv), None
+
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ca.pem")
+    monkeypatch.setattr(checkout, "wrap_argv_async", _wrap)
+    monkeypatch.setattr(checkout, "cgroup_scope_argv", lambda argv: list(argv))
+    monkeypatch.setattr(checkout, "create_subprocess_limited", _spawn)
+    code, _out = await checkout._local_checkout(
+        "/usr/bin/git", "https://example.com/o/r.git", "main", tmp_path, "strict", {}, False
+    )
+    assert code == 0
+    assert (seen["env"].get("HTTPS_PROXY") == proxy) is kept
+    assert (seen["env"].get("SSL_CERT_FILE") == "/etc/ca.pem") is kept
