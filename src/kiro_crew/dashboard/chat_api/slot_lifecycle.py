@@ -281,8 +281,15 @@ async def _restore_slot_nudge_loop(
     """
     if loop is None:
         return
+    from kiro_crew.autonudge_service.model import MonitorUpdateConflict, is_structured_monitor_loop
+    from kiro_crew.probes import WORK_LEDGER
+
     monitor = getattr(loop, "monitor", None)
-    if monitor is not None:
+    # shortcut: a trust-record loop (self_armed, a default patrol, re-armed at its next bind) or an
+    # approval-held one keeps the old path: a re-add carries neither. A gated prompt loop has a
+    # monitor but was removed like a prompt loop, so only a structured monitor goes here.
+    as_before = loop.self_armed is True or loop.default_patrol is True or loop.approval_stalled
+    if monitor is not None and (as_before or is_structured_monitor_loop(loop)):
         if (
             not loop.active
             and monitor.outcome is not None
@@ -307,6 +314,14 @@ async def _restore_slot_nudge_loop(
         return
     if not loop.active:
         return
+    # Gate and watch are configuration, replayed whole like the banner below. Create-only:
+    # a row the slot holds now (a rolled-back removal, a newer arm) stands, by add()'s rules.
+    replay: dict = {}
+    if not as_before:
+        replay = {"gate": loop.gate, "judge": dict(loop.judge) or None, "replace_existing": False}
+        if monitor is not None:
+            replay["watch"] = WORK_LEDGER if monitor.kind == WORK_LEDGER else ""
+            replay["creation_surface"] = monitor.creation_surface
     try:
         from kiro_crew import autonudge  # circular: autonudge -> dashboard.chat -> chat_handlers
         from kiro_crew.autonudge_service.model import runtime_elapsed
@@ -344,7 +359,10 @@ async def _restore_slot_nudge_loop(
             # good.
             banner=loop.banner,
             admission_check=admission_check,
+            **replay,
         )
+    except MonitorUpdateConflict:
+        logger.info("autonudge loop restore skipped: slot %s holds a loop", loop.slot_key)
     except Exception:
         # Same wedged disk that failed the persist most likely fails this write
         # too. The 500 already tells the caller the close did not happen; the
