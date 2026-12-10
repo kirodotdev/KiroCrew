@@ -478,12 +478,13 @@ class TestExpectMissing:
         self, tmp_path: Path, suffix: str
     ) -> None:
         """A trailing separator or ``.`` makes the system follow the link, which the
-        spelled path alone would read as gone; its last name still holds the link."""
+        spelled path alone would read as gone; its last name still holds the link.
+        ``os.lstat`` on the string, since ``Path`` would drop the suffix."""
         link = tmp_path / "demo"
         link.symlink_to(tmp_path / "nowhere")
         spelled = str(link) + suffix
         with pytest.raises((FileNotFoundError, NotADirectoryError)):
-            Path(spelled).lstat()
+            os.lstat(spelled)
         assert cli_down.missing_refusal(spelled) == "the expected checkout is still on disk"
 
     @requires_symlinks
