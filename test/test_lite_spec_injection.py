@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -217,7 +218,10 @@ def _linked(path: Path) -> None:
     try:
         path.symlink_to(target)
     except OSError:
-        pytest.skip("this host cannot create a symlink")
+        # A host that cannot make a symlink (Windows without the privilege) still
+        # gets a link: a hard link needs no privilege, and the hardened spec reader
+        # refuses it too.
+        os.link(target, path)
 
 
 #: What the file can hold after another program, or the user, wrote it.
