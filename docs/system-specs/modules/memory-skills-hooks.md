@@ -2940,16 +2940,18 @@ whole: the stage's name (or the age) is cut with an ellipsis and the count is
 kept; the bar's name and the live region keep the full text.
 `Reading memories` stays the copy of a Refresh's tile read too: it names the
 step the read is in, the same words as the loading card's stage. While the fresh read after a failed gone
-check runs, nothing of the dropped picture takes input or is drawn (its names
-only fade out over `MOTION_MS`, 250 ms, hidden from screen readers), and nothing
-moves: the frame and the controls stay in place, off (`GraphControls`, a disabled
-fieldset, with the last kind counts), only the canvas is cleared, and the same
-stage shows inside it (`memory-graph-rereading`, in the tab's one main render),
-entering after 300 ms so a read that ends sooner shows only the cleared canvas.
-An opened detail stays mounted through it, with its edit box and typed text; when
+check runs, the picture stays drawn on the same canvas and camera, dots only (its
+names fade out over `MOTION_MS`, 250 ms), taking no tap, hover or key until the
+read swaps in place; the controls, search and filters stay usable. That read shows
+no bar or stage unless it carries on a person's Refresh. The kind counts stay the
+drawn picture's until the swap (a count, never a memory's text, as for a stored
+copy). A later check that cannot answer lets that fresh read run on, however long
+it takes; when it fails, the load error shows over the picture and no read starts
+until Retry. The loading view shows only when nothing is drawn yet.
+An opened detail stays mounted through a re-read (`untrusts` moves for it as a drop does), with its edit box and typed text; when
 the fresh picture lands it stays if that picture holds the memory, or while its
 edit box is open (saving a memory gone meanwhile meets the edit's own error), and
-closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
+closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
 on it (after a first read, under the unseen read) takes the age's place in the title
 row, with no bar: its words alone, the same on a phone and a desktop
 (`Placing N new memories`, `catch_up_placing`, or `Placing new memories`,
@@ -3080,14 +3082,20 @@ leaves through the same path as a forget on the page (`useGraphPicture`'s
 of it closes. A failed request (network, timeout, any reply that is not a
 success) is no answer: the picture stays as drawn, with no notice, and the next
 check (the page's poll, or the next picture) asks again; a refusal ends as any
-refused read does. When the server answers but cannot say what left, the check
-fails closed: an answer that is not a ready overview with a list of ids (a layout
-being rebuilt, a missing or malformed list), and `gone: null` (another build,
-process or redaction set, a token older than the kept removals) drop the picture,
-here and in the browser's store, and read it again; only
-when that read fails too, or the check on that fresh read's own picture fails
-too, does the load error show, with Retry, and no further read starts until
-Retry. An answer for a picture since replaced checks the new one at once, and
+refused read does. Only the token's build and removals counter decide whether the
+server can answer: the removals are the layout file's, and a graph id is keyed by
+the file's own salt, so a token from before a gateway restart or a change of the
+redaction set is answered (`_gone`). When the server answers but cannot say what
+left, the check fails closed without clearing the canvas: an answer that is not a
+ready overview with a list of ids (a layout being rebuilt, a missing or malformed
+list), and `gone: null` (another build, a token older than the kept removals)
+take the drawn picture back to what a stored copy is (`stopUntrusted`: dots only,
+no titles or topic names, no input, the forget count moved), drop the browser's
+stored copy, and start a fresh read nobody sees, which swaps in place. The page
+never replaces a drawn picture with the loading view. Only when that read fails
+too does the load error show over the picture, with Retry; when the check on that
+fresh read's own picture fails too, the picture goes with the load error, and no
+further read starts until Retry. An answer for a picture since replaced checks the new one at once, and
 every picture a read swaps in is checked at once (`checks`). A picture from the
 browser's store is drawn only until its first check answers: it takes no
 hover, tap or key input and names nothing on the canvas (`answering`). When the
@@ -3109,9 +3117,8 @@ after the mark settles it (`settleGone`): the server forgot the memory before th
 read began and answers only live memories, so an id it still returns was written
 again under the same key (a fact's graph id comes from its key) and is drawn. A
 gone list of many memories leaves the picture in one pass (`withoutDots`, one
-forget, one node-cache pass). Through a re-read the title row is the same element,
-the Card's first child in every state, with the dropped picture's age held unseen
-and Refresh off. The picture, names and titles are never changed in
+forget, one node-cache pass). The title row is the same element, the Card's first
+child in every state. The picture, names and titles are never changed in
 place (`Readonly` types; `memoryGraphPicture.test.tsx` also fails on a
 `pictures.set` or `pictures.delete` outside `commit` and `invalidate`). Every drop, and every swap to a picture of another build, runs the tab's
 one new-picture path (`useNewPicture`, keyed on the picture and a drop count, so

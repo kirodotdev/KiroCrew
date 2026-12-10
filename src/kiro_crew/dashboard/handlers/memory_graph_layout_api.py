@@ -129,20 +129,21 @@ def _gone(graph: Any, since: str | None) -> dict:
     """``gone_at``, the token a later overview names its removals from, and with
     *since* (an earlier ``gone_at``) ``gone``: the graph ids (:func:`_graph_id`)
     of every row that left the layout after it, or None when
-    that cannot be told (another build, process or redaction set, a token older
-    than the kept removals, or one this route did not write). The page drops a
-    gone row from every cached picture at once and reloads on None."""
+    that cannot be told (another build, a token older than the kept removals,
+    or one this route did not write). The page drops a gone row from every
+    cached picture at once and reads again on None.
+
+    Only the build and the removals counter decide: both are the layout file's,
+    which records every removal (``LayoutSidecar.removed_since``), and a graph id
+    is keyed by the file's own salt. A gateway restart or another redaction set
+    changes neither, so a token from before one is still answered. The last two
+    parts (this process, the redaction digest) only keep the token's shape."""
     exempt = _exempt_digest()
     parts = (since or "").rsplit(".", 3)
     # A counter this route wrote: ASCII digits, at most as long as a 64-bit count, so
     # ``int()`` takes it; any other token is answered ``gone: null``.
     counter = parts[1] if len(parts) == 4 else ""
-    mine = (
-        counter.isascii()
-        and counter.isdigit()
-        and len(counter) <= _COUNTER_DIGITS
-        and parts[2:] == [_PROCESS, exempt]
-    )
+    mine = counter.isascii() and counter.isdigit() and len(counter) <= _COUNTER_DIGITS
     built_at, removals, raws = graph.sidecar.removed_since(int(parts[1]) if mine else None)
     if mine and parts[0] != built_at:
         raws = None
