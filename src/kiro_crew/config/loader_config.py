@@ -1099,7 +1099,6 @@ class KiroCrewConfig:
                 model = data.get("model", "")
                 if model:
                     return model
-        # Bundled defaults.json
         bundled = config_package_dir() / "defaults.json"
         if bundled.is_file():
             try:

@@ -226,7 +226,6 @@ def host_spellings(copy_root: Path) -> dict[str, str]:
     if not path.is_file():
         return {}
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        # Only a plain or annotated assignment with a value can bind the table.
         if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
             continue
         targets: list[ast.expr] = (

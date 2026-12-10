@@ -951,9 +951,8 @@ async def api_crons_create(request: web.Request) -> web.Response:
     hide_in_chat = body.get("hide_in_chat", False)
     # A job created on a full context pays for memory, lessons, steering, skills
     # and prior history on every wake, whether or not the wake had anything to
-    # do. The store has carried this flag since the tool path gained it; only
-    # this handler dropped it, so a job created from the dashboard could not opt
-    # out of that cost without a later edit from chat or the CLI.
+    # do. The store and the tool path carry this flag, and this handler reads
+    # it too, so a job created from the dashboard can opt out of that cost.
     minimal_context = body.get("minimal_context", False)
     # Whether every run resumes one long-lived ``cron:<job_id>`` session (the
     # store's and the tool path's default) or gets a fresh one. Defaults to True

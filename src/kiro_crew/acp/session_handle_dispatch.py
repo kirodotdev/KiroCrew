@@ -717,7 +717,6 @@ async def _dispatch_events(
                 continue
 
             if msg is None:
-                # Runtime process died — sentinel
                 raise self._died("Runtime process died during prompt")
             if msg.method == STEERING_ANSWER_READ:
                 # Crew's own marker, queued where a claude steering answer was read:

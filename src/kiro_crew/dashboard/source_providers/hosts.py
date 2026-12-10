@@ -49,9 +49,10 @@ _gerrit_hosts_snapshot: frozenset[str] = frozenset()
 # would render no chips until the first refresh lands.
 _session_card_chips_snapshot: bool = True
 _gitlab_hosts_loaded_at = 0.0
-# Bumped whenever either snapshot's CONTENT changes. Consumers that memoize a
-# parse result (per-slot sidebar source links) fold this into their cache key so
-# a later allowlist load invalidates decisions made against the cold snapshot.
+# Bumped whenever any host allowlist snapshot or the chip switch changes.
+# Consumers that memoize a parse result (per-slot sidebar source links) fold this
+# into their cache key so a later allowlist load invalidates decisions made
+# against the cold snapshot.
 _gitlab_hosts_generation = 0
 _gitlab_hosts_lock = LoopBoundLock()
 

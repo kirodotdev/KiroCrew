@@ -651,7 +651,7 @@ async def _route_subagent_to_tab(
 
         # A hold the tab's binding overtook ends before this report arms anything.
         stop_report_hold.end_if_rebound(self.dashboard_state, _injection_slot)
-        # ── Fix 2 (B1): arm a one-shot post-fan-out synthesis turn ──
+        # ── Arm a one-shot post-fan-out synthesis turn ──
         # When this is the LAST outstanding sub-agent for the parent,
         # flag the slot so that once every completion has been
         # processed and the queue drains, _run_chat fires ONE

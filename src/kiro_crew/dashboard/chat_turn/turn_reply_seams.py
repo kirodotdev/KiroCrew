@@ -887,7 +887,6 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
-            # A chat that failed still interrupts under Do Not Disturb.
             dnd_exempt=True,
         )
         # One stacked bell row per session, not one per death.
