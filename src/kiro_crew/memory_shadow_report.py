@@ -1,8 +1,8 @@
 """``kirocrew memory shadow report``: what each memory stage's new policy would change.
 
 Read-only. It reads only what the stages already record and writes nothing:
-the write stages (tier policy, fact origin gate, private dedup,
-Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
+the write stages (tier policy, fact origin gate, preference kind
+routing, private dedup, Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
 and window keys (``rules_changed_at``, ``rules_version``), through a
 ``mode=ro`` connection, and the session-start and outcome lines of the
 injection receipts under ``<data home>/usage/injections``.
@@ -99,6 +99,16 @@ STAGES: Final[tuple[Stage, ...]] = (
         drop_paths=("consolidation",),
     ),
     Stage("fact_origin_gate", "memory_fact_origin_log:", _modes.fact_origin_gate_mode_from),
+    Stage(
+        "pref_kind_routing",
+        "memory_pref_kind_log:",
+        _modes.pref_kind_routing_mode_from,
+        bias=(
+            "seen = pref.* / user.* items labelled, changed = labelled state "
+            "(enforce would skip); miss = skipped keys a later recall or re-teach "
+            "named, ctrl = a hashed sample of the kept keys"
+        ),
+    ),
     Stage("member_lesson_dedup", "memory_dedup_log:", _modes.member_lesson_dedup_mode_from),
     Stage("dream", "memory_dream:", _modes.dream_mode_from),
     Stage(
@@ -558,6 +568,8 @@ def _base_and_changed(stage: Stage, total: dict[str, int]) -> tuple[int, int | N
         return total.get("lessons", 0), total.get("demoted", 0)
     if stage.name == "fact_origin_gate":
         return total.get("facts", 0), total.get("gated", 0)
+    if stage.name == "pref_kind_routing":
+        return total.get("facts", 0), total.get("state", 0)
     if stage.name == "member_lesson_dedup":
         return total.get("lessons", 0) + total.get("checked", 0), sum(
             n for k, n in total.items() if k.endswith("_folds")

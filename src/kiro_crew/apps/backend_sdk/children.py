@@ -10,7 +10,8 @@ output a line at a time, until it exits, its timeout passes or the app stops it.
 What the handle can do, and nothing else (the restricted handle the long-lived-child
 ruling allows):
 
-* **Same sandbox.** The ``standard`` or ``strict`` tier through
+* **Same sandbox.** The ``standard`` or ``strict`` tier, or the install's own tier
+  for ``INSTALL_SANDBOX_MODE`` (seam level 69), through
   ``sandbox.sandboxed_spawn_argv``, with ``extra_hidden_dirs`` and
   ``hide_data_home_secrets`` checked as ``run_sandboxed_async`` checks them, and no
   option that lifts a mask. The environment defaults to ``minimal_env()``, never this
@@ -840,9 +841,8 @@ async def start_child(
     # The hidden paths are arguments too: a ceiling among them is refused here, as a
     # host that cannot hide them is, before any grant is read or row written.
     await _platform.ensure_context_off_loop()
-    hidden = await spawn._hidden_dirs_off_loop(
-        extra_hidden_dirs, checked_mode, hide_data_home_secrets
-    )
+    tier = await spawn._resolved_mode_off_loop(checked_mode)
+    hidden = await spawn._hidden_dirs_off_loop(extra_hidden_dirs, tier, hide_data_home_secrets)
 
     # A disable, uninstall or trust revoke holds the app's stop fence from before its
     # teardown until the stopped state is on disk: a start refuses while it is held,
@@ -866,7 +866,7 @@ async def start_child(
             _launch(
                 app_name,
                 args,
-                mode=checked_mode,
+                mode=tier,
                 env=dict(checked_env) if checked_env is not None else spawn.minimal_env(),
                 strip_python_env=strip_python_env,
                 cwd=work_dir,
@@ -951,12 +951,14 @@ async def start_sandboxed_child(
     install) and the owner's enable must stand, both read on every start; a refusal
     raises :class:`SandboxedChildRefused` after writing one denial row.
 
-    *mode* is ``"standard"`` or ``"strict"``; *env* is the base environment the sandbox
-    scrubs (``minimal_env()`` when ``None``); *input* is written to stdin, which is then
-    closed (stdin is empty without it); *merge_stderr* sends stderr into stdout;
-    *timeout* is the seconds after which the handle stops the child (``None``: never);
-    *stop_grace* is the seconds from SIGTERM to SIGKILL on Linux, at most 30;
-    *max_line_chars*, *max_buffered_lines* and *max_output_bytes* bound the output;
+    *mode* is ``"standard"``, ``"strict"`` or ``INSTALL_SANDBOX_MODE`` (seam level 69:
+    the install's own tier, resolved by the gateway as for ``sandboxed_argv``); *env* is
+    the base environment the sandbox scrubs (``minimal_env()`` when ``None``); *input*
+    is written to stdin, which is then closed (stdin is empty without it);
+    *merge_stderr* sends stderr into stdout; *timeout* is the seconds after which the
+    handle stops the child (``None``: never); *stop_grace* is the seconds from SIGTERM
+    to SIGKILL on Linux, at most 30; *max_line_chars*, *max_buffered_lines* and
+    *max_output_bytes* bound the output;
     *extra_hidden_dirs* and *hide_data_home_secrets* are checked as for
     ``run_sandboxed_async``. Raises ``LookupError`` when the variable is unset or not
     an app name (an in-process backend uses ``ctx.start_sandboxed_child``),

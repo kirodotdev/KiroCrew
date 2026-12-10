@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import os
 import re
 import threading
 from concurrent.futures import Executor, ThreadPoolExecutor
@@ -93,7 +94,8 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
 
     Folds ONLY hook-relevant inputs so a metadata write that does not touch hook
     code never forces a reload: the app version, a digest of the declared hook
-    source files' (path, mtime, size), the stored app secret's mtime (a reinstall
+    source files' and every other ``.py`` file under their top-level package
+    (path, mtime, size), the stored app secret's mtime (a reinstall
     rotates it, and the live module must pick up the new secret), and the
     approved events in ``approvedGrants`` (approving them changes what the hook context's
     event bus may publish, and the bus is built once per load). Deliberately
@@ -122,21 +124,23 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
     name = app_info.get("name", "")
     manifest = app_info.get("manifest", {}) or {}
     hooks = manifest.get("backend", {}).get("hooks", {}) or {}
-    rels = sorted(
-        {
-            spec.split(":", 1)[0].replace(".", "/") + ".py"
-            for key in (
-                "on_startup",
-                "on_shutdown",
-                "routes",
-                "on_browser_media_ended",
-                "on_session_title_ready",
-            )
-            if (spec := hooks.get(key, ""))
-            if spec.split(":", 1)[0]
-        }
-    )
+    modules = {
+        spec.split(":", 1)[0]
+        for key in (
+            "on_startup",
+            "on_shutdown",
+            "routes",
+            "on_browser_media_ended",
+            "on_session_title_ready",
+        )
+        if (spec := hooks.get(key, ""))
+        if spec.split(":", 1)[0]
+    }
     root = app_dir(name)
+    rels = sorted(
+        {m.replace(".", "/") + ".py" for m in modules}
+        | _package_sources(root, {p for m in modules if "." in m if (p := m.split(".", 1)[0])})
+    )
     mask = (1 << 63) - 1
     digest = 0
     for rel in rels:
@@ -158,6 +162,30 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
         # change) must reload the hooks, or the bus keeps refusing them.
         _approved_events_marker(app_info),
     )
+
+
+def _package_sources(root: Path, packages: set[str]) -> set[str]:
+    """Every ``.py`` file under the app's hook packages, relative to ``root``.
+
+    A hook module imports its siblings (``backend/hooks.py`` importing
+    ``backend/jobs.py``), and an update copies files with their source mtimes, so
+    an edit to such a sibling alone must still change the signature. Skips dot
+    directories and vendored trees (:data:`_UNTRACKED_DIRS`), whose files are not
+    the app's own code and would make every reconcile tick walk them.
+    """
+    rels: set[str] = set()
+    for package in packages:
+        for dirpath, dirnames, filenames in os.walk(root / package):
+            dirnames[:] = [
+                d for d in dirnames if not d.startswith(".") and d not in _UNTRACKED_DIRS
+            ]
+            base = Path(dirpath).relative_to(root)
+            rels.update((base / f).as_posix() for f in filenames if f.endswith(".py"))
+    return rels
+
+
+#: Directory names under a hook package that hold no app-authored code.
+_UNTRACKED_DIRS = frozenset({"__pycache__", "node_modules", "site-packages"})
 
 
 def _approved_events_marker(app_info: dict[str, Any]) -> tuple[str, ...] | None:

@@ -36,6 +36,12 @@ def _forget_unpersisted_scratch_refusals():
         )
         if parents is not None:
             parents.clear()
+        # A mount admission a test left pending would be revoked or flagged by the next.
+        admissions = getattr(
+            sys.modules.get("kiro_crew.agent_scratch_trees"), "_MOUNT_ADMISSIONS", None
+        )
+        if admissions is not None:
+            admissions.clear()
 
     clear()
     try:

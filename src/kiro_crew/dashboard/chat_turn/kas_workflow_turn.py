@@ -84,8 +84,10 @@ async def _turn_kas_workflows(
             return _Flow.END
         if _run_from_channel:
             # The turn's own calls and a run its model starts keep the
-            # ``--approval yolo`` grant away, as the run's steps do; nothing else
-            # about the turn reads this mark.
+            # ``--approval yolo`` grant away, as the run's steps do, and neither
+            # YOLO nor the owner's Trust answers a deny-rules override or a
+            # confirm-only ask on it (``grant_answers.grant_answering``); nothing
+            # else about the turn reads this mark.
             slot._turn_run_from_channel = True
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.

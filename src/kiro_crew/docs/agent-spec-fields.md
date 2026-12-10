@@ -570,7 +570,10 @@ is the part worth knowing before you switch:
   `skill://` still arrives as Crew's injected skill directory, per the note above,
   so an agent whose skills come from its spec keeps them on a mirrored harness. A
   `file://` steering glob is not loaded from the spec; a custom agent's new
-  session gets a notice row saying so. The same file still arrives if folder
+  session gets a notice row saying so. An agent Crew writes itself (any name in
+  `agent_files.OWNED_KIRO_AGENT_NAMES`, the team lead and conductors included)
+  gets no row: its spec is regenerated on every boot. That exemption is the
+  notice's alone; which agents Crew's steering load serves is unchanged. The same file still arrives if folder
   steering or a crew member's essentials carry it. `prompt`
   survives as context text.
 - **`toolsSettings` reaches no mirror.** A shell or write allowlist is applied on

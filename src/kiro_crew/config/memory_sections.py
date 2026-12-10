@@ -29,6 +29,9 @@ HISTORY_IDLE_HOURS_MIN = 0.5
 #: Any other stored value, ``shadow`` included, reads as the default (``kind_routing_mode_from``).
 KIND_ROUTING_MODES = ("off", "enforce")
 
+#: ``memory.pref_kind_routing`` values; :mod:`kiro_crew.memory_pref_kind_routing` says what each does.
+PREF_KIND_ROUTING_MODES = ("off", "shadow", "enforce")
+
 #: Longest ``memory.extraction_instructions`` kept on load; the rest is dropped so one
 #: pasted page cannot crowd the transcript out of the consolidation prompt.
 EXTRACTION_INSTRUCTIONS_MAX_CHARS = 2000
@@ -605,6 +608,22 @@ class MemoryConfig:
             enum=list(KIND_ROUTING_MODES),
         ),
     )
+    pref_kind_routing: str = field(
+        default="off",
+        metadata=_meta(
+            "Preference Kind Routing",
+            "Whether consolidation's pref.* and user.* facts get the same state check "
+            "as project.* ones, so the status of tracked work is not stored as a fact "
+            "about you. 'off' (default) keeps today's prompt and writes. 'shadow' "
+            "writes every fact as before and, in one small extra model call after "
+            "the writes, only counts within fixed size caps which ones would be "
+            "skipped. 'enforce' tells consolidation that pref.* and user.* are only "
+            "for your own preferences and who you are, and skips a state item. Facts "
+            "you save yourself, the preferences file and stored facts are never "
+            "changed.",
+            enum=list(PREF_KIND_ROUTING_MODES),
+        ),
+    )
     extraction_instructions: str = field(
         default="",
         metadata=_meta(
@@ -891,6 +910,13 @@ def kind_routing_mode_from(raw: object) -> str:
     if isinstance(raw, str) and raw in KIND_ROUTING_MODES:
         return raw
     return str(field_default(MemoryConfig, "kind_routing"))
+
+
+def pref_kind_routing_mode_from(raw: object) -> str:
+    """A stored ``memory.pref_kind_routing``, or the field default for anything unknown."""
+    if isinstance(raw, str) and raw in PREF_KIND_ROUTING_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "pref_kind_routing"))
 
 
 def extraction_instructions_from(raw: object) -> str:
