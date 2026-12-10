@@ -4,6 +4,8 @@ import { PromptInstructionsEditor, type PromptInstructionsEditorProps } from './
 const DEFAULT_TEXT = '## Rules\n1. Keep the intent.'
 const FRAMING = 'FIXED FRAMING\n\n'
 const LABEL = 'Instructions'
+/** How long the editor keeps Saved up after a save. */
+const SAVED_NOTE_MS = 6000
 
 function editor(props: Pick<PromptInstructionsEditorProps, 'value' | 'onSave'> & { busy?: boolean }) {
   return (
@@ -24,7 +26,8 @@ function renderEditor(value = '', onSave = vi.fn((_: string) => Promise.resolve(
 }
 
 const saveButton = () => screen.getByRole('button', { name: 'Save' })
-const resetButton = () => screen.getByRole('button', { name: 'Reset to default' })
+const fillButton = () => screen.getByRole('button', { name: 'Fill with default text' })
+const savedMark = () => screen.queryByText('Saved')
 const preview = () => screen.getByText((_, el) => el?.tagName === 'PRE')
 
 describe('PromptInstructionsEditor', () => {
@@ -32,39 +35,39 @@ describe('PromptInstructionsEditor', () => {
     const { box } = renderEditor()
     expect(box.value).toBe(DEFAULT_TEXT)
     expect(saveButton()).toBeDisabled()
-    expect(resetButton()).toBeDisabled()
+    expect(fillButton()).toBeDisabled()
   })
 
-  it('saves edited text as written', () => {
+  it('saves edited text as written', async () => {
     const { box, onSave } = renderEditor()
     fireEvent.change(box, { target: { value: 'One short paragraph.' } })
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(onSave).toHaveBeenCalledWith('One short paragraph.')
   })
 
   it.each([
     ['the built-in text', DEFAULT_TEXT],
     ['blank text', '  \n'],
-  ])('saves %s as empty, so the built-in text keeps applying', (_, text) => {
+  ])('saves %s as empty, so the built-in text keeps applying', async (_, text) => {
     const { box, onSave } = renderEditor('Custom rules.')
     fireEvent.change(box, { target: { value: text } })
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(onSave).toHaveBeenCalledWith('')
   })
 
-  it('resets only the box, and Save then stores empty', () => {
+  it('fills the box with the built-in text without saving, and Save then stores empty', async () => {
     const { box, onSave } = renderEditor('Custom rules.')
-    fireEvent.click(resetButton())
+    fireEvent.click(fillButton())
     expect(box.value).toBe(DEFAULT_TEXT)
     expect(onSave).not.toHaveBeenCalled()
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(onSave).toHaveBeenCalledWith('')
   })
 
-  it('keeps Reset off while a save is in flight', () => {
+  it('keeps Fill with default text off while a save is in flight', () => {
     const { rerender } = renderEditor('Custom rules.')
     rerender('Custom rules.', true)
-    expect(resetButton()).toBeDisabled()
+    expect(fillButton()).toBeDisabled()
   })
 
   it('makes the box read-only while a save is in flight', () => {
@@ -92,6 +95,59 @@ describe('PromptInstructionsEditor', () => {
     expect(box.value).toBe('Draft rules.')
   })
 
+  describe('Saved', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+
+    const saveText = async (box: HTMLTextAreaElement, text: string) => {
+      fireEvent.change(box, { target: { value: text } })
+      await act(async () => { fireEvent.click(saveButton()) })
+    }
+    const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
+
+    it('confirms a successful save, then goes away after a few seconds', async () => {
+      const { box } = renderEditor('Old rules.')
+      expect(savedMark()).toBeNull()
+      await saveText(box, 'Saved rules.')
+      expect(savedMark()).toBeInTheDocument()
+      wait(SAVED_NOTE_MS - 1)
+      expect(savedMark()).toBeInTheDocument()
+      wait(1)
+      expect(savedMark()).toBeNull()
+    })
+
+    it('goes away at the next edit, before its time is up', async () => {
+      const { box } = renderEditor('Old rules.')
+      await saveText(box, 'Saved rules.')
+      fireEvent.change(box, { target: { value: 'More rules.' } })
+      expect(savedMark()).toBeNull()
+    })
+
+    it('stays its full time after a second save', async () => {
+      const { box } = renderEditor('Old rules.')
+      await saveText(box, 'Saved rules.')
+      wait(SAVED_NOTE_MS / 2)
+      await act(async () => { fireEvent.click(saveButton()) })
+      wait(SAVED_NOTE_MS - 1)
+      expect(savedMark()).toBeInTheDocument()
+      wait(1)
+      expect(savedMark()).toBeNull()
+    })
+
+    it('goes away when the box is filled with the built-in text', async () => {
+      const { box } = renderEditor('Old rules.')
+      await saveText(box, 'Saved rules.')
+      fireEvent.click(fillButton())
+      expect(savedMark()).toBeNull()
+    })
+
+    it('does not confirm a save that fails', async () => {
+      const { box } = renderEditor('Old rules.', vi.fn((_: string) => Promise.reject(new Error('refused'))))
+      await saveText(box, 'Draft rules.')
+      expect(savedMark()).toBeNull()
+    })
+  })
+
   it('saves trimmed text, so surrounding whitespace is no change', async () => {
     const { box, onSave, rerender } = renderEditor('Foo')
     fireEvent.change(box, { target: { value: 'Foo ' } })
@@ -103,10 +159,10 @@ describe('PromptInstructionsEditor', () => {
     expect(saveButton()).toBeDisabled()
   })
 
-  it('saves the built-in text with surrounding whitespace as empty', () => {
+  it('saves the built-in text with surrounding whitespace as empty', async () => {
     const { box, onSave } = renderEditor('Custom rules.')
     fireEvent.change(box, { target: { value: `\n${DEFAULT_TEXT}  ` } })
-    fireEvent.click(saveButton())
+    await act(async () => { fireEvent.click(saveButton()) })
     expect(onSave).toHaveBeenCalledWith('')
   })
 

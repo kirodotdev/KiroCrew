@@ -13,6 +13,7 @@ import { markdownToCleanHtml, rangeToCleanHtml } from '../../components/markdown
 import { stripKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { stripOptionActionTag } from '../../app-sdk/protocol/optionActionTag'
 import { copySessionLink } from '../../utils/shareUrl'
+import { propsEqualExceptRoster } from '../../utils/sessionRoster'
 import { ICON_ACTION_ROW_CLS } from '../../utils/touchActions'
 import { isTouchDevice } from '../../utils/isTouchDevice'
 import { stricterForkMemoryModes, type PrivateForkMemoryMode } from '../../utils/forkMemoryModes'
@@ -1037,6 +1038,8 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
         instead, and the user closes it when ready. */}
     {shareOpen && <LazyShareMessageModal onClose={() => setShareOpen(false)} messageText={steerCleaned} prevUserText={prevUserText} shareEnabled={shareEnabled} />}
   </div>
-})
+// The roster reaches only the markdown, which draws `content` or a browsed
+// variant, so a sidebar change that names neither leaves the reply as it was.
+}, (prev, next) => propsEqualExceptRoster(prev, next, [next.content, ...(next.variants ?? []).map(v => v.content)]))
 
 export default AssistantMessage

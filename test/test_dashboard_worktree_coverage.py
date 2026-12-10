@@ -184,7 +184,7 @@ class TestRunGit:
         so it runs under the same environment as the call."""
         seen: dict = {}
 
-        def scan(cwd, *, spawn_argv, mode, env=None):
+        def scan(cwd, *, spawn_argv, mode, env=None, git="git"):
             seen["scan"] = env
             return []
 

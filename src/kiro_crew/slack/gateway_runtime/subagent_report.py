@@ -305,6 +305,11 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         # Unrounded; the builder omits a key whose value is unknown.
         credits=info.credits,
         elapsed=info.elapsed,
+        cost_usd=info.cost_usd,
+        input_tokens=info.input_tokens,
+        output_tokens=info.output_tokens,
+        cached_read_tokens=info.cache_read_tokens,
+        cached_write_tokens=info.cache_creation_tokens,
     )
 
     if _flush_only:

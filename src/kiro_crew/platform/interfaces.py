@@ -246,7 +246,10 @@ class AgentRuntime(Protocol):
         branch ``<prefix><slug>/<worker>/<repo>``, removed when that worker's
         session is closed. The folders above the last name are made for it and
         belong to the edition's layout (a build workspace root, for example). Any
-        other answer is ``None`` with a warning. Asked off the event loop. Read
+        other answer is ``None`` with a warning. ``make_run_worktree``
+        (``spawn_run`` ``isolate: "worktree"``) asks it too and refuses a
+        repository it lays out, since the run's folder beside the checkout has no
+        such layout. Asked off the event loop. Read
         through ``safe_context_call``: a runtime without it, or one that raises,
         answers ``None``. v1 addition (no ``CONTRACT_VERSION`` bump).
         """

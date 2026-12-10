@@ -55,6 +55,7 @@ from kiro_crew.history import (  # noqa: F401
 # Bound on the facade for mcp_core_parts/history.py: unbound, the mirror would
 # serve these from outside its family (pinned by test_mcp_core_facade.py).
 from kiro_crew.history_search import (  # noqa: F401
+    find_spelling,
     fold_clusters,
     snippet_needle_tiers,
     tiered_first_hit,

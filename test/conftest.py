@@ -420,6 +420,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
     _forget_hook_load_backoff,
+    _forget_host_exec_grant_cards,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_vend_state,
@@ -509,10 +510,12 @@ from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for
 from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_refused_refresh_tokens,
 )
+from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
     _no_background_launcher_check,
 )
+from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
 )
@@ -567,6 +570,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+    _pin_scope_oom_policy_answer,
 )
 from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_git_config_walks,

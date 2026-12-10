@@ -70,9 +70,14 @@ FOLD_NOTICE: Final = "[Folded {count} near-duplicate rules; learn_list shows all
 def configured_mode() -> str:
     """``memory.lesson_fold`` from the live config; the default when unreadable."""
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        raw = getattr(KiroCrewConfig.load().memory, "lesson_fold", None)
+        raw = load_memo.memoized(
+            "memory.lesson_fold",
+            KiroCrewConfig.load,
+            lambda c: getattr(c.memory, "lesson_fold", None),
+        )
     except Exception:
         logger.debug("Could not read memory.lesson_fold; using the default", exc_info=True)
         raw = None

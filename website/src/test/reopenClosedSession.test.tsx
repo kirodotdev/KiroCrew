@@ -246,6 +246,13 @@ describe('useKeyboardShortcuts — reopen closed session', () => {
     await waitFor(() => expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard:chat-1', 'Chat 1'))
   })
 
+  it('⌘W offers Undo for the session it closed', async () => {
+    vi.mocked(api.deleteChatSlot).mockResolvedValue({ ok: true } as never)
+    const store = setup()
+    act(() => { press('KeyW') })
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.undoClose?.key).toBe('chat-1'))
+  })
+
   it('asks the chat page to leave Split View for the reopened session', async () => {
     vi.mocked(api.deleteChatSlot).mockResolvedValue({ ok: true } as never)
     vi.mocked(api.resumeChatSlot).mockResolvedValue({ ok: true, key: 'chat-1', messages: [] } as never)
@@ -569,6 +576,7 @@ describe('useSessionActions close — records for reopen', () => {
     appStore.dispatch(addSlotOptimistic({ key: 'slot-2', history_key: 'dashboard:slot-2', title: 'Chat 2', messages: 1, running: false }))
     const { result } = renderHookWithProviders(() => useSessionActions(), { store: appStore as unknown as ReturnType<typeof createTestStore> })
     act(() => { result.current.close('slot-2') })
+    expect(appStore.getState().chat.agentSwitchNotice?.undoClose?.key).toBe('slot-2')
     await waitFor(() => expect(takeRecentlyClosedSession(neverOpen)).toEqual({ key: 'slot-2', historyKey: 'dashboard:slot-2', title: 'Chat 2' }))
   })
 })

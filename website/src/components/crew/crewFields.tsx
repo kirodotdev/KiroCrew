@@ -1,6 +1,6 @@
 /** The crew-binding form fields every crew editor shares: the field frame
  *  (`Field`), workspace (with the nested create-workspace dialog), memory
- *  store, model, reasoning effort, display name, routing keywords and session
+ *  store, model, reasoning effort, display name, description, routing keywords and session
  *  color. The crew editor sheet, the Crewmates page's New crewmate dialog and
  *  the crew profile settings mount them, each importing this module directly.
  *  It imports no page, so a consumer never closes a module cycle through it.
@@ -121,6 +121,8 @@ function WorkspaceForm({
   // Auto-fill directory from workspace name (unless user manually edited it)
   const handleNameChange = (v: string) => {
     setWsName(v)
+    // The hint only ever says the name is required, so a name answers it.
+    if (v.trim()) setWsHint('')
     if (!dirTouched) {
       const slug = v.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
       setWsDir(slug ? `workspace-${slug}` : 'workspace')
@@ -458,6 +460,25 @@ export function DisplayNameField({ value, onChange, fallback }: { value: string;
         onChange={e => onChange(e.target.value)}
         aria-label={i18nT('pages.kiroCrewAgentsPage.display_name')}
         data-testid="display-name-input"
+      />
+    </Field>
+  )
+}
+
+/** The crew's description: the text the Profile card's About section shows,
+ *  whose empty state points at the pencil that opens this editor. Labelled
+ *  with that section's own name so the two read as one thing. */
+export function DescriptionField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const label = i18nT('pages.membersPage.profile_about')
+  return (
+    <Field label={label}>
+      <textarea
+        value={value}
+        rows={3}
+        onChange={e => onChange(e.target.value)}
+        aria-label={label}
+        className="w-full rounded-md border border-border bg-bg-elevated px-3 py-2 text-sm text-text font-body outline-hidden transition-colors focus-ring"
+        data-testid="description-input"
       />
     </Field>
   )

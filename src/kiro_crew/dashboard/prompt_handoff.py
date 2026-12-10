@@ -15,12 +15,22 @@ runtime. That returns at once when no turn of the slot is on its way to the mark
 (none was started, or the running one is past it), and when the turn's task ends
 without reaching it (refused, failed, stopped), so no helper is left waiting for
 a handoff that will not come.
+
+The engine marks the prompt active only some awaits after the handoff, so
+:func:`prompt_answered`, called on the stream's every event, records that it ran:
+a steer held for a starting turn (``chat_delivery_turn_probes``) reads it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import weakref
 from typing import Any
+
+#: Per slot, the ``_turn_generation`` of the turn whose stream last yielded an event.
+_ANSWERED: weakref.WeakKeyDictionary[Any, int] = (
+    weakref.WeakKeyDictionary()
+)  # process-cache-ok: keyed by the slot object, so an entry dies with its slot
 
 
 def _turn_before_handoff(slot: Any) -> asyncio.Task[Any] | None:
@@ -55,6 +65,22 @@ async def turn_handed_off(slot: Any) -> None:
             mark.set_result(None)
             if slot._handoff_mark is mark:
                 slot._handoff_mark = None
+
+
+def prompt_answered(slot: Any) -> None:
+    """The slot's running turn read an event from its stream: its prompt has run."""
+    try:
+        _ANSWERED[slot] = slot._turn_generation
+    except TypeError:  # a stand-in slot that takes no weak reference has no held steer
+        pass
+
+
+def prompt_has_run(slot: Any) -> bool:
+    """True once the slot's current turn has read an event from its stream."""
+    try:
+        return _ANSWERED.get(slot) == getattr(slot, "_turn_generation", None)
+    except TypeError:  # a stand-in slot that takes no weak reference has no turn
+        return False
 
 
 def prompt_handed_off(slot: Any) -> None:

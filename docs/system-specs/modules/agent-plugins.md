@@ -170,6 +170,13 @@ caller uses it yet; the install flow (RFC Phase 4) will. Tests:
   reject is listed in `skipped_servers` and not written. The output `mcp.json`
   is exactly the converted servers, or absent when none convert; a client file
   already at `mcp.json` is never kept, and its removal or replacement is noted.
+- **Hooks.** Not converted; a client manifest's `hooks` key is listed in
+  `not_converted`. A file or folder the package copy holds at the root as
+  `hooks.json` is left out of the output and noted: the output targets 1.0.0,
+  which has no hooks, and Agent Plugins 1.1.0 gives that name to hooks, so KAS
+  rejects a 1.0.0 plugin that holds one. A `hooks.json` in any subfolder, such
+  as the one Claude Code keeps under its `hooks` folder, is the client's own
+  file and is kept.
 
 ## 5. Side effects
 

@@ -656,9 +656,12 @@ their queued writes. The path resolver's `SubprocessPoolExecutor`
 its `submit` runs on the `-inline` pool (the app-rows listing submits there from the
 loop on a cache miss), and where `select` cannot watch a pipe (Windows) a request with
 a deadline is read on the `-read` pool while the caller, the loop for the path gate,
-waits on it. Its `shutdown()` shuts both down. Other stdlib pools outside
-`kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is checked for
-a loop-thread submit.
+waits on it. Its `shutdown()` shuts both down. The loop also submits to an in-process app's own
+pool: the backend SDK's `blocking_pool` (App Kit seam level 68,
+[app-kit-platform](../modules/app-kit-platform.md) §40) builds a new one of the class
+below on each call, which the app owns and shuts down. Other stdlib
+pools outside `kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until each is
+checked for a loop-thread submit.
 
 All of them are `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor`
 (`configure_default_executor` installs it as the default executor). Its `submit` takes
@@ -730,7 +733,9 @@ once; a dropped pool's threads stop; at a normal interpreter exit a running call
 queued call on a live pool, and a running call on a pool shut down without `wait` and
 dropped, all finish, a pool built while the hook runs and a `join_at_exit=False` pool
 both refuse their submit, and the process still exits while that pool holds a call
-that never returns; one child interpreter checks all of it).
+that never returns; one child interpreter checks all of it), and
+`test/test_app_backend_sdk_blocking_pool.py` (an app pool's `submit` returns while
+another thread holds the stdlib's lock, and starts no thread on the submitting thread).
 
 ## Windows session-tree teardown
 

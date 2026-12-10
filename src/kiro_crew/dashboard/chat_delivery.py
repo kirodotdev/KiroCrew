@@ -28,6 +28,7 @@ from kiro_crew.config import live
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
+    hold_until_prompt_in_flight,
 )
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
@@ -602,6 +603,10 @@ async def steer_into_running_turn(
     # one's teardown finishes before this resumes. A steer written then reaches no
     # turn, so it goes back to the caller's queue path instead.
     aimed_turn = _steer_target(slot)
+    # A turn still starting has no prompt yet: a person's steer waits for it rather
+    # than queueing. A peer or automation steer keeps its own hold or queue path.
+    if user_origin:
+        await hold_until_prompt_in_flight(slot)
     await steer_retract.wait_for_clear(slot)
     if _steer_target(slot) != aimed_turn:
         return STEER_UNAVAILABLE

@@ -636,6 +636,9 @@ def _shape_list_rows(payload: object, limit: int) -> "list[dict] | None":
                         item["messages"] = msgs
                 except OverflowError:
                     pass
+            size = row.get("size_bytes")
+            if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
+                item["size_bytes"] = size
             preview = row.get("preview")
             if isinstance(preview, str) and preview:
                 item["preview"] = _cap_field(preview)

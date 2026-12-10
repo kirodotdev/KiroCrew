@@ -1181,7 +1181,10 @@ without re-reading one whose clear has not landed yet.
 ## Journal mode and network filesystems
 
 WAL, `synchronous=NORMAL`, `busy_timeout` 2s. `detect_network_filesystem`
-reads `/proc/mounts` (Linux; longest mount-point prefix), `statfs`
+reads `/proc/mounts` (Linux; longest mount-point prefix, the table read as bytes,
+split only at LF and one space, and each mount point decoded with the launcher's
+`_unescape_mount_point`, as the kernel octal-escapes a space, tab, newline or
+backslash in it and writes every other byte as it is), `statfs`
 (`f_fstypename`, `MNT_LOCAL`; macOS) or — Windows having no mount table — the
 volume ROOT's drive type (`platform_compat.path_volume_is_remote`, which reports
 a UNC path and a mapped network drive alike as remote and asks about the root

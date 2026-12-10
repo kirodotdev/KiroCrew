@@ -5,6 +5,14 @@ child's scratch window (:func:`_drop_a_refused_shared_scratch`) and again once t
 process exists. A child started in the
 gap between the two is stopped here before the session uses it, and a respawn's
 work directory is moved out of the refused directory.
+
+The check before the spawn also admits the directory to it
+(``agent_scratch_trees.admit_mount``), and the admission stays pending until the
+spawn is recorded: once the check after the spawn has passed, or on Windows right
+before the suspended child is resumed (:func:`admitted_until_resume`). A refusal
+written while it is pending revokes it, and the child is stopped as if the check had
+seen the refusal; a lineage move makes the check weigh the owners again, up to
+``_LINEAGE_RECHECKS`` times.
 """
 
 from __future__ import annotations
@@ -62,6 +70,41 @@ async def _leave_a_refused_scratch_cwd(
     host._spawn_work_dir = str(default)
 
 
+#: How many lineage moves in a row the check after a spawn weighs again before it
+#: stops the child and fails the spawn transiently, keeping the directory for the
+#: next spawn to check, so a spawn never waits on a lineage that keeps moving.
+_LINEAGE_RECHECKS = 2
+
+
+def _hold_admission(host: Any, admission: int | None) -> None:
+    """Record the mount admission *host*'s spawn holds (None: it holds none)."""
+    host._scratch_admission = admission
+
+
+def _forget_admission(host: Any) -> None:
+    """Drop *host*'s pending admission of a shared directory, if it holds one. Blocking."""
+    admission = getattr(host, "_scratch_admission", None)
+    _hold_admission(host, None)
+    agent_scratch_trees.forget_admission(admission)
+
+
+def admitted_until_resume(host: Any) -> bool:
+    """End *host*'s pending admission right before its suspended child is resumed.
+
+    Windows only (``client_spawn_env.finish_suspended_spawn``): the child has not run
+    yet, so a directory refused since the check after the spawn is never exposed to
+    it. False when that admission was revoked, or when a lineage move landed, which
+    cannot be weighed here; the caller stops the child and the spawn fails
+    transiently. The next spawn checks the directory again before it mounts it.
+    """
+    admission = getattr(host, "_scratch_admission", None)
+    _hold_admission(host, None)
+    if agent_scratch_trees.end_admission(admission) == "released":
+        return True
+    agent_scratch_trees.forget_admission(admission)
+    return False
+
+
 def _is_a_respawn(host: LaunchHost) -> bool:
     """Whether a process of *host* already ran, with its windows mounted.
 
@@ -80,12 +123,20 @@ async def _drop_a_refused_shared_scratch(
     process that already ran in it included: the spawn starts in the fresh directory
     already allocated, and only a *respawn* moves its cwd out of the refused one.
     """
+    # An admission an earlier launch of this host left pending (one that failed
+    # before its child was recorded) is dropped: it names no running child.
+    await asyncio.to_thread(_forget_admission, host)
     shared = host._shared_scratch
     if shared is None:
         return
     settled = await agent_scratch_trees.resolve_open_ownership(shared)
     if settled and not await scratch_hop(agent_scratch_trees.refused_across_trees, shared):
-        return
+        # Admitted under the same lock as the refusal check, so a refusal written
+        # from here until the spawn is recorded revokes it.
+        admission = await asyncio.to_thread(agent_scratch_trees.admit_mount, shared)
+        if admission is not None:
+            _hold_admission(host, admission)
+            return
     log.warning("agent-scratch: %r is quarantined; spawning in a fresh directory", shared.name)
     host._shared_scratch = None
     if respawn:
@@ -173,8 +224,15 @@ async def _stop_a_child_that_mounted_a_refused_tree(
     the session uses it and the spawn fails; the next spawn mounts a fresh directory.
     Only a *respawn* moves its cwd out of the refused directory, as before the
     spawn: a first start keeps its explicit cwd, so its retry fails loudly instead
-    of running elsewhere. A mark that lands after this check finds a running
-    process, which no refusal stops.
+    of running elsewhere.
+
+    The check then ends the admission the check before the spawn took. A refusal
+    written after the check revoked it, and the child is stopped the same way; a
+    lineage move since the admission makes the check run again first. On Windows
+    the admission stays pending until the resume (:func:`admitted_until_resume`).
+    A lineage that keeps moving past the rechecks stops the child too, but leaves the
+    directory for the next spawn to check. A mark that lands after the admission
+    ends finds a running process, which no refusal stops.
     """
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 
@@ -193,21 +251,53 @@ async def _stop_a_child_that_mounted_a_refused_tree(
         finally:
             await host._discard_bound_workspace()
             host._discard_sandbox_cleanup()
+            await asyncio.to_thread(_forget_admission, host)
+
+    async def refused_now() -> bool:
+        if await scratch_hop(agent_scratch_trees.refused_across_trees, shared):
+            return True
+        # Ownership evidence written while the child spawned (a co-owner that
+        # moved to another tree) is weighed again, as the check before the spawn did.
+        try:
+            return not await agent_scratch_trees.resolve_open_ownership(shared)
+        except OSError:
+            return True
 
     try:
-        refused = await scratch_hop(agent_scratch_trees.refused_across_trees, shared)
-        if not refused:
-            # Ownership evidence written while the child spawned (a co-owner that
-            # moved to another tree) is weighed again, as the check before the spawn did.
-            try:
-                refused = not await agent_scratch_trees.resolve_open_ownership(shared)
-            except OSError:
-                refused = True
+        refused = await refused_now()
+        unsettled = False
+        rechecks = 0
+        while not refused:
+            ended = await asyncio.to_thread(
+                agent_scratch_trees.end_admission,
+                getattr(host, "_scratch_admission", None),
+                platform_compat.IS_WINDOWS,  # pending until the suspended child resumes
+            )
+            if ended != "moved":
+                refused = ended == "revoked"
+                break
+            rechecks += 1
+            if rechecks > _LINEAGE_RECHECKS:
+                unsettled = True
+                break
+            refused = await refused_now()
+        if not refused and not unsettled and not platform_compat.IS_WINDOWS:
+            _hold_admission(host, None)  # ended: the spawn is recorded
     except BaseException:
         # Cancelled or failed mid-check: the child is running, so it is stopped
         # here rather than leaked.
         await run_to_completion(teardown(False))
         raise
+    if unsettled:
+        # Nothing refused the directory, so it stays this host's: the next spawn
+        # checks it again instead of starting in a fresh one.
+        log.warning("agent-scratch: lineage kept moving while %r was admitted", shared.name)
+        await run_to_completion(teardown(False))
+        raise AcpError(
+            f"the session tree kept moving while {shared.name!r} was admitted; "
+            "the next spawn checks it again",
+            transient=True,
+        )
     if not refused:
         return
     log.warning("agent-scratch: %r was refused during the spawn; stopping the child", shared.name)

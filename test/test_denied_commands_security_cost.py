@@ -25,6 +25,7 @@ from denied_commands_security_helpers import (
     _linear_work,
     _rule_pattern,
 )
+from named_cases_helpers import named_cases
 
 from conftest import assert_rejected_without_backtracking
 from kiro_crew import security
@@ -1942,19 +1943,17 @@ class TestEscapedBacktickBodyIsReadLinearly:
         [
             'gh pr create --title t --body "\\`x\\` $(kirocrew restart)"',
             'gh pr create --title t --body "\\`x\\` ${a:-$(kirocrew restart)}"',
+            *named_cases(
+                "test_an_ssh_self_dial_beside_escaped_backticks_is_still_denied",
+                "cmd",
+                [
+                    'gh pr create --body "\\`x\\` $(ssh localhost)"',
+                    'git commit -m "\\`a\\` `ssh localhost`"',
+                ],
+            ),
         ],
     )
     def test_a_dollar_substitution_beside_escaped_backticks_is_still_denied(self, cmd):
-        assert _denied_by(cmd) is not None, cmd
-
-    @pytest.mark.parametrize(
-        "cmd",
-        [
-            'gh pr create --body "\\`x\\` $(ssh localhost)"',
-            'git commit -m "\\`a\\` `ssh localhost`"',
-        ],
-    )
-    def test_an_ssh_self_dial_beside_escaped_backticks_is_still_denied(self, cmd):
         assert _denied_by(cmd) is not None, cmd
 
     def test_the_body_of_a_message_flag_value_opens_no_substitution(self):

@@ -22,7 +22,8 @@ follow-up #39755; PR B (per-worker view, posture-change wake, host-health rule)
 shipped in #39289. Every code
 reference below was read at `6bd6d5b3ce` (origin/main, 2026-11-18T18:04Z),
 except §2.3, §4.1 point 4, the `fall` and shared-runtime parts of §4.2, the
-kernel kills in §4.4 and §4.7, read at `e894e08989` (origin/main, 2026-12-09).
+kernel kills in §4.4 and §4.7, read at `e894e08989` (origin/main, 2026-12-09),
+and §2.4 and tier 3 in §4.2, read at `3e1f710eff` (origin/main, 2026-12-10).
 Code paths without a leading directory are under `src/kiro_crew/`. Code is cited
 by symbol and file, as `scripts/docs_lint.py` requires; each was checked by grep
 at that commit.
@@ -175,6 +176,26 @@ Three gaps, each read in the code at `e894e08989`:
 3. **Nobody was told.** A kernel kill is not a guard stop, so neither the chat
    that ran `kas-rs` nor its conductor learned why the command died.
 
+### 2.4 What the guard missed on 2026-12-10
+
+Read from `dmesg -T` and `~/.kiro/crew/gateway.log.prev` on the same host. A
+test drove 32 parallel searches through a TS KAS engine. Each search ran
+ripgrep (`rg`), and each `rg` grew to 6-12 GB. Between 07:16 and 07:21 the
+kernel OOM killer ended about 15 `rg` processes and nothing else; the gateway
+log has no `Memory guard:` line, and the gateway exited on its loop watchdog.
+
+The guard had no tree to pick, read in the code at `3e1f710eff`:
+
+1. **An engine's own `rg` roots no tree.** KAS's `grep_search` runs `rg`
+   straight from the engine process, with no shell, so it is neither a tier-1
+   test runner nor a tier-2 shell.
+2. **A one-command tool call roots no tree.** A shell runs its last simple
+   command in its own process (`zsh -c 'python direct.py'` becomes `python`),
+   so the root of most tool calls is the command, not a shell, and tier 2
+   misses it.
+
+Tier 3 (§4.2) covers both.
+
 ## 3. Goals and non-goals
 
 Goals:
@@ -325,9 +346,37 @@ are exec'd directly (`npx`, `uvx`, `node`, `python`), never through a shell, so
 requiring a shell root keeps a user-configured MCP server that matches no
 marker out of reach.
 
+**Tier 3, other processes the agent process started.** When no tier-1 or
+tier-2 tree is at or over the floor, a sub-tree rooted at a child of a session
+host (the process the agent's tools run under, `hosts_tools` in `scan`) that
+is no test runner, shell, harness or session host itself, and outside every
+tier-1 and tier-2 tree (`TIER_ENGINE_CHILD`, `session_memory_guard.py`). Its
+root must be one of:
+
+- a process carrying the shell tool's launch marker (`SHELL_TOOL_MARKERS`): a
+  tool command the shell exec'd into, with everything it started; or a
+  detached leftover carrying it. The marker counts only when the process
+  above it (the session host, or the runtime for a leftover) does not carry it
+  too: a gateway started from an agent's shell passes it to every engine and
+  MCP server below it;
+- a search binary the engine runs itself, by basename
+  (`ENGINE_TOOL_BASENAMES`: `rg`, which KAS's `grep_search` and `file_search`
+  and Claude Code's Grep run). Each `rg` is its own tree, so the guard stops
+  the one that is largest or grew most, and the engine keeps running.
+
+Reason: an MCP server the agent starts is also a child of the session host,
+and one a user configures matches no MCP predicate (`builder-mcp` here). It
+carries no marker and is not `rg`, so it stays out of reach. The engine
+itself, the session host, is never a root and never in a tree. A harness's only
+child reads as its engine, unless it carries a marker the harness does not: a
+marked command that is the harness's only child is still a root.
+`shortcut: ripgrep only; add another engine-run binary to ENGINE_TOOL_BASENAMES
+when one is seen to grow.` Many small `rg`, each under the floor, stop
+nothing: on this host about 360 of them would be needed to exhaust memory.
+
 **Ranking.** Within a tier, by tree RSS
 (`_rss_tree_mb_for_pids`, `runtime_process_tree.py`). A tree under
-**512 MB** is never picked in either tier: stopping it frees too little to be
+**512 MB** is never picked in any tier: stopping it frees too little to be
 worth the lost work. `shortcut: one fixed floor; make it a fraction of RAM if
 small hosts show it never fires.`
 
@@ -703,6 +752,24 @@ PR B:
     repeat, none for a board with no active work-ledger patrol.
 14. Parity pin: the §5.4 rule text is identical in `spec_prompts.py`,
     `crewmate_prompts.json` and the goal-conductor skill.
+
+Tier 3 (§2.4, `test_session_memory_guard_engine_child.py`):
+
+- Each `rg` an engine runs is its own tier-3 candidate, and the engine is in
+  none; a user MCP server with no marker is never one; the largest `rg` is
+  picked at critical and the one that grew most on `fall`, the engine kept;
+  an `rg` that exits between the two scans is not picked.
+- A tool command the shell exec'd is one tree with the engine and `rg` it
+  started; so is a detached one.
+- With the marker inherited from the gateway, only `rg` is a root.
+- A marked command that is a harness's only child is picked, with or without
+  a sibling.
+- The engine (even one carrying a marker it inherited), the gateway, an MCP server's own
+  `rg` and a process outside every session tree are never candidates; a
+  recycled pid is never a target.
+- An `rg` inside a shell tree stays in that tier-2 tree, and a tier-2 tree is
+  picked before a larger tier-3 one; 32 `rg` each under the floor stop
+  nothing, and one large among them is picked.
 
 The fall watch, kernel kills and the watchdog hold (§2.3):
 

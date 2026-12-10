@@ -563,6 +563,11 @@ kirocrew config set tunnel.relay_lease_credential secret://<name>
 kirocrew config set tunnel.relay_lease_token_type API_KEY
 ```
 
+Without the token type the lease service takes the key for a person's sign-in and
+refuses it; the Tunnel tile then names `tunnel.relay_lease_token_type`. A running
+Kiro Crew picks up either setting only after a restart, and `kirocrew config set`
+says so.
+
 The key names no Region, so the Crew leases from us-east-1. A Crew registered
 outside us-east-1 needs one more line, naming its Region (`eu-central-1` or
 `eu-west-1`):

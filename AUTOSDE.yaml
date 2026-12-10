@@ -1133,6 +1133,71 @@ custom-rules:
       - Editing docs/decisions/README.md itself (index rows, rule wording).
       - A change to a label, placement or behaviour that no entry records.
 
+  - id: yolo-and-trust-stay-unbound
+    blocking: true
+    file-patterns:
+      - "src/kiro_crew/dashboard/grant_answers.py"
+      - "src/kiro_crew/dashboard/chat_turn/grant_override.py"
+      - "src/kiro_crew/dashboard/chat_turn/permission_prompt.py"
+      - "src/kiro_crew/dashboard/chat_turn/elicitation_prompt.py"
+      - "src/kiro_crew/dashboard/chat_turn/tool_approval.py"
+      - "src/kiro_crew/dashboard/deny_override.py"
+      - "src/kiro_crew/dashboard/chat_api/slot_approval.py"
+      - "src/kiro_crew/dashboard/state_parts/chat_slot.py"
+      - "src/kiro_crew/dashboard/state_parts/slot_turns.py"
+      - "src/kiro_crew/safety_override*.py"
+      - "src/kiro_crew/acp/elicitation.py"
+      - "src/kiro_crew/security/denied_rules*.py"
+      - "src/kiro_crew/security/deny_waiver.py"
+      - "src/kiro_crew/hook_runtime/denied_commands.py"
+    rule: |
+      What a live YOLO and an owner-set "Trust all tools" allow is a recorded
+      maintainer decision:
+      docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md
+      (#49727), restated in #50546. On an
+      owner-sent dashboard turn either grant answers a deny-rule override card
+      and an MCP confirm-only ask with no card, every time, with no limit; only
+      the maintainer's held set (`grant_answers.HELD_FOR_A_PERSON_RULE_IDS` and
+      `HELD_FOR_A_PERSON_PREFIXES`) keeps its card. This rule exists so that a
+      later session or review round cannot add the limits back one reasonable
+      sounding condition at a time.
+
+      - FLAG a change that adds a new condition, card, held-list entry, scope
+        check, rate or count limit, session cap or extra approval, beyond
+        what the 2026-12-08 decision names, to what a live YOLO or an
+        owner-set Trust allows: in
+        `grant_answers.held_for_a_person`, `grant_answering`,
+        `is_confirm_only`, `elicitation_answered_by` or
+        `override_answered_by`, in `chat_turn/grant_override.py`, on the
+        `_yolo_covers` path in `chat_turn/permission_prompt.py`, or on the
+        slot's Trust owner marker (`_trust_owner_set`), unless the SAME pull
+        request adds a new maintainer decision entry under docs/decisions/
+        whose `Supersedes:` line names the 2026-12-08 entry above. A safety
+        argument, a review finding or "defence in depth" is not that entry.
+      - Review lanes: do NOT raise a finding that ASKS for such a limit (a
+        cap, a held rule, a card, a narrower scope) on a change that keeps
+        within the decision. Asking for one is outside what review decides.
+
+      Still findings (flag these as usual; they are defects, not limits):
+      - A grant that reaches a caller the decision does not name: a
+        non-owner, a turn the owner did not send, a card turn
+        (`_no_auto_approve`), a sub-agent's request, an app-, cron-, channel-
+        or Slack-bound slot, or a Trust the owner did not set.
+      - A grant that skips the re-judge with only the offered key waived,
+        PreToolUse hooks, the transport floor, a self-guard key or the
+        `deny_exception` / `auto_approved` audit rows.
+      - A grant that answers a held rule, a form that asks for values or a
+        URL ask.
+
+      Allowed (do NOT flag): removing a YOLO or Trust limit that the decision
+      does not record and that the list above does not name, fixes that keep
+      the recorded behaviour, tests, and the existing `agent.yolo_duration`
+      lifetime. Two limits are within the decision and also allowed: a held
+      rule id in a category the decision already holds (a whole-disk or home
+      wipe, mkfs, dd onto a device, a push the protected-branch rules refuse,
+      a reverse shell), and a scope check that closes a leak to a caller the
+      decision does not name (the first item under "Still findings").
+
   - id: recurring-defect-patterns
     blocking: false
     file-patterns:
@@ -2050,3 +2115,26 @@ custom-rules:
       Allowed (do NOT flag): stdlib-only steps that install nothing from this
       project; installs of unrelated tools (`pip install zizmor`); comment-only
       edits.
+  - id: a-test-size-is-not-checked-against-the-real-host
+    blocking: false
+    file-patterns:
+      - "test/**"
+    rule: |
+      Product code that caps a value at a share of the host (the pod memory
+      cap is 80% of physical RAM, the pod CPU cap is one core per CPU, in
+      `src/kiro_crew/pod/limits.py`) refuses a fixed size on a small runner.
+      `test_pod_up_checkout.py` wrote `MEMORY=8G` and failed on every macOS
+      runner (about 7 GiB, cap 5734M), on six unrelated pull requests. See
+      "A size the product checks against the real host" in
+      docs/system-specs/common/testing-conventions.md.
+
+      - FLAG a new or edited test that writes a fixed memory size or CPU
+        quota and runs code that checks it against the host's RAM or CPU
+        count, when neither the test nor an autouse fixture it imports pins
+        that host size (`host_memory_cap_bytes`, `host_cpu_cap_percent`,
+        `platform_compat.host_total_mib`, `os.cpu_count`).
+
+      Allowed (do NOT flag): tests of the cap itself that set their own host
+      size; sizes below the floor a test expects to be refused; tests in
+      modules that already import `_isolate_pod_host_state` once it pins the
+      host size.

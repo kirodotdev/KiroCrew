@@ -709,14 +709,17 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Six past the base: ``charged`` joined the state, then each item's
+        # Eight past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
         # answered since the newer of the report and the ``ask``, then a full
         # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker,
-        # then a full board came to let its oldest closed task go for a new one;
+        # then a full board came to let its oldest closed task go for a new one,
+        # then an ``accept`` came to clear the task's ``verdict``,
+        # then a report ``mirror`` stopped minting a board;
         # an older savepoint lacks them, reads the old meaning, has refused a bound
-        # worker's charges or holds a full board's first tasks, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 6,
+        # worker's charges, holds a full board's first tasks, holds a verdict an
+        # earlier bar earned or holds a board a mirror minted, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 8,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),
@@ -830,9 +833,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
-        # The item map now keeps a window of the newest ids past its first ones, so a
-        # savepoint that refused them describes another map and refolds cold.
-        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        # Two past the base: the item map keeps a window of the newest ids past its
+        # first ones, then a board's ``items`` came to count only its own board's
+        # creates (a conductor's new generation starts it again, and an id leaving the
+        # window keeps it). An older savepoint refused those ids or holds another
+        # board's count under the current generation, which no later entry resets, so
+        # it refolds cold. A carried state is not retired by a version move, so one
+        # written by an older build keeps its counts until that slot's next board.
+        state_version=_FOLD_STATE_VERSION_BASE + 2,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "

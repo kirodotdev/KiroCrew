@@ -248,9 +248,15 @@ def workspace_dir_for(workspace: str | None = None) -> Path:
     ws = workspace or ""
     configured_default = ""
     try:
-        cfg = KiroCrewConfig.load()
-        mapping = cfg.workspaces
-        configured_default = cfg.default_workspace
+        from kiro_crew.config import load_memo
+
+        # The table and the default name are read from the memo while the config files
+        # are unchanged; the caller only reads the table and never keeps it.
+        mapping, configured_default = load_memo.memoized(
+            "config.workspace_table",
+            KiroCrewConfig.load,
+            lambda c: (c.workspaces, c.default_workspace),
+        )
         ws = workspace or configured_default
     except Exception:
         logger.warning(

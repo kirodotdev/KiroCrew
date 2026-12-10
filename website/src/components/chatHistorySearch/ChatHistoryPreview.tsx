@@ -110,8 +110,9 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
   // The chat find's own painting (utils/domHighlight): the rows are markdown, so
   // the result list's span wrapping cannot reach into them. No current match, so
   // nothing here moves a reader or takes the chat find's current range.
-  // shortcut: the query is marked as one phrase, not word by word as the result
-  // list marks it; split it if multi-word queries need each word marked.
+  // shortcut: each word of the query is marked as typed (`searchPattern`), not by the
+  // gateway's own spans as the result list does, so a folded match (`strasse` for
+  // `Straße`) is not marked here; carry the spans if that matters.
   const highlight = useMemo(() => ({ term: query, caseSensitive: false, currentMessageIdx: -1, currentOccurrenceIdx: -1 }), [query])
   const day = hit.ts ? fmtDate(hit.ts) : ''
 

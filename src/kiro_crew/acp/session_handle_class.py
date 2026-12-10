@@ -179,6 +179,7 @@ class AcpSessionHandle:
     advertised_commands = _sh_kas.advertised_commands
     _note_kas_advertised_commands = _sh_kas._note_kas_advertised_commands
     _handle_kas_session_info = _sh_kas._handle_kas_session_info
+    _observed_turn_boundary = _sh_kas._observed_turn_boundary
     _apply_kas_context_pct = _sh_kas._apply_kas_context_pct
     _apply_kas_turn_completion = _sh_kas._apply_kas_turn_completion
     # Harness-native child sessions: ``kiro_crew.acp.session_handle_native_children``.
@@ -319,6 +320,7 @@ class AcpSessionHandle:
     _forget_sent_images = _sh_turn._forget_sent_images
     stream_command = _sh_turn.stream_command
     command_is_native = _sh_turn.command_is_native
+    observe_turn = _sh_turn.observe_turn
     _run_turn = _sh_turn._run_turn
     _close_abandoned_turn = _sh_turn._close_abandoned_turn
     close_abandoned_turn = _sh_turn.close_abandoned_turn
@@ -1295,7 +1297,9 @@ class AcpSessionHandle:
         codex (``ACP_BACKENDS_STEERING_REQUEST``) drops injected text when a later
         approval in the turn is denied or the turn is cancelled, so an accepted
         steer is reported consumed only at a clean terminal and the caller must
-        keep and requeue it otherwise. Only the dashboard composer, whose pending
+        keep and requeue it otherwise. A claude steer is held to the same rule,
+        except that a stopped turn reports the ones a model cycle had started on,
+        which claude keeps. Only the dashboard composer, whose pending
         entry the turn's teardown requeues, steers such a session; the
         provider-wrapper surfaces (messaging channels, Side Chat, ``spawn_steer``)
         read this and queue instead.

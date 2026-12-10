@@ -23,12 +23,15 @@ from kiro_crew.platform.tool_names import canonical_kiro_cli_tool_name, expand_k
 from kiro_crew.platform.tools_settings_aliases import canonical_tools_settings
 
 __all__ = [
+    "CLAIM_ROW_LIMITS",
     "ENGINE_TAG_NAMES",
     "SPEC_NOT_BOUNDED_RULES",
     "SUBAGENT_PER_AGENT_PREFIXES",
     "SUBAGENT_TAGS",
     "SUBAGENT_TOOL_NAMES",
     "TOOL_SEARCH_TOOL_NAMES",
+    "claim_row_limits",
+    "mcp_tool_row",
     "spec_not_bounded_rules",
 ]
 
@@ -60,10 +63,12 @@ _PATTERN_CHARS = frozenset("*?[")
 #: set, never an MCP server of that name.
 ENGINE_TAG_NAMES: frozenset[str] = frozenset({"builtin", "subagent", "mcp", "powers"})
 
-#: The tool-search tool. Refused under ``TOOLS_ALLOWLIST`` (the RFC's open
-#: question 1, decided for Phase 1): a search tool that loads tools is refused
-#: until more captures show it finds nothing outside the bound.
-TOOL_SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"tool_search"})
+#: The tool-search tool, under kiro-cli's name and Claude Code's. Refused under
+#: ``TOOLS_ALLOWLIST`` (the RFC's open question 1, decided for Phase 1): a spec that
+#: grants a search tool is refused. A harness's own loader that every session is
+#: offered with no row (KAS's ``load_resource``, Claude Code's ``ToolSearch``) is
+#: judged by what it loads instead, in the claim's captures.
+TOOL_SEARCH_TOOL_NAMES: frozenset[str] = frozenset({"tool_search", "ToolSearch"})
 
 
 def _rows(spec: Mapping[str, Any]) -> list[str]:
@@ -214,6 +219,43 @@ SPEC_NOT_BOUNDED_RULES: tuple[tuple[str, Callable[[Mapping[str, Any]], bool]], .
     ("grants_subagent", grants_subagent),
     ("grants_tool_search", grants_tool_search),
 )
+
+
+def mcp_tool_row(spec: Mapping[str, Any]) -> bool:
+    """``tools`` holds an ``@server/<tool>`` row: one tool of an MCP server.
+
+    Not a ``spec_not_bounded`` rule: KAS bounds such a row to the one tool. A claim
+    whose harness mounts the whole server for it names this id in
+    ``GuaranteeClaim.refuses_rows``, and that harness is left out of the run's
+    candidates.
+    """
+    for row in _rows(spec):
+        if not row.startswith("@"):
+            continue
+        name, _, tool = row[1:].partition("/")
+        if tool and name not in ENGINE_TAG_NAMES:
+            return True
+    return False
+
+
+#: The spec shapes a claim may refuse on its own harness, by id
+#: (``GuaranteeClaim.refuses_rows``). A spec that shows one does not make the
+#: run ``spec_not_bounded``; it only leaves that claim's harness out.
+CLAIM_ROW_LIMITS: tuple[tuple[str, Callable[[Mapping[str, Any]], bool]], ...] = (
+    ("mcp_tool_row", mcp_tool_row),
+)
+
+
+def claim_row_limits(spec: Any, rule_ids: tuple[str, ...]) -> tuple[str, ...]:
+    """The ids among *rule_ids* (a claim's ``refuses_rows``) that *spec* shows.
+
+    A spec that is not a mapping shows every one: there is no list to read.
+    """
+    if not isinstance(spec, Mapping):
+        return tuple(rule_ids)
+    return tuple(
+        rule_id for rule_id, shows in CLAIM_ROW_LIMITS if rule_id in rule_ids and shows(spec)
+    )
 
 
 def spec_not_bounded_rules(spec: Any) -> tuple[str, ...]:

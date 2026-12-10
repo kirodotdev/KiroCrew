@@ -2,8 +2,9 @@
 
 This package provides a pluggable interface for searching and installing
 MCP servers from external registries. Each provider (official MCP registry,
-an edition capability backend, etc.) implements the ``McpProvider`` protocol and registers itself in
-the ``ProviderRegistry`` — the same shape as ``kiro_crew.skill_providers``.
+an edition capability backend, etc.) implements the ``McpProvider`` protocol,
+and the dashboard's MCP discover handler registers it in a ``ProviderRegistry``
+— the same shape as ``kiro_crew.skill_providers``.
 """
 
 from kiro_crew.mcp_providers.base import (

@@ -1021,7 +1021,18 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     # semaphore while ``slot.turn_running`` reads False, so the idle
                     # check above cannot see it -- an unconditional discard would
                     # tear down its provider mid-reply.
-                    state.sessions.discard_conversation(session_key, skip_if_busy=True)
+                    #
+                    # ``refuse_if``: a start still loading the saved conversation
+                    # (the tab's resume prefetch after a focus) has registered
+                    # nothing to pop, so the discard would only clear the pointer,
+                    # and the start would then register the old conversation and
+                    # map it again under the edited transcript. Read in the
+                    # discard's lock hold, where starts reserve the key.
+                    state.sessions.discard_conversation(
+                        session_key,
+                        skip_if_busy=True,
+                        refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key),
+                    )
                 )
                 try:
                     discarded = await asyncio.shield(discard_task)

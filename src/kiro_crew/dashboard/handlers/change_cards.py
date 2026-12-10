@@ -242,7 +242,6 @@ async def _publish(
     return public
 
 
-#: What the card says when its step ran but the result could not be saved.
 _UNRECORDED_MESSAGE = (
     "This step ran, but Kiro Crew could not save its result, so the card cannot "
     "continue or undo it. Check the change before asking for it again."
