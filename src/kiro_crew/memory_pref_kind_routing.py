@@ -265,6 +265,7 @@ def _add_ids(
     if _kinds._read(db, RULES_VERSION_KEY) != str(RULES_VERSION):
         _kinds._upsert(db, RULES_VERSION_KEY, str(RULES_VERSION), stamp)
         _kinds._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
+    _trace.open_window(db, _META_PREFIX, stamp)
     started = _kinds._parse_instant(_kinds._read(db, SHADOW_STARTED_KEY))
     if started is None:
         started = now

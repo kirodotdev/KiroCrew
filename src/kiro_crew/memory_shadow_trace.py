@@ -7,15 +7,16 @@ hurt. Three additive pieces make the join possible, all ids, hashes and counts:
 * a session tag (:func:`session_tag`, the first :data:`TAG_CHARS` hex characters of
   the SHA-256 of the session key) and a UTC timestamp on each id entry a write
   stage keeps (:func:`stamp`), so an entry can be ordered against what followed;
-* a control sample (:func:`control_keys`): a few rows the stage would KEEP, picked
-  by hashing the session tag with the key, so the miss rate of what a stage drops
-  can be compared with the miss rate of what it keeps. A write stage keeps them in
-  its own ``control:<day>`` rows (:func:`add_control`), a render stage on its
-  receipt field;
+* a control: rows the stage would KEEP, so the miss rate of what a stage drops
+  can be compared with the miss rate of what it keeps. A write stage keeps every
+  kept key in its own ``control:<day>`` rows (:func:`add_control`), up to
+  :data:`CONTROL_PER_DAY` a day; a render stage names a sample on its receipt
+  field (:func:`control_keys`, picked by hashing the session tag with the key);
 * outcome receipts (:mod:`kiro_crew.injection_receipts`, kinds ``recall`` and
-  ``learn_add``): the memory keys a ``memory_recall`` returned, and the stored
-  lessons within :data:`RETEACH_COSINE` of a ``learn_add`` (:func:`reteach_neighbours`).
-  Never the query, the rule or any row text.
+  ``learn_add``): the memory keys a ``memory_recall`` returned, in the order it
+  returned them (its lessons first, then its facts, with the count of lessons), and
+  the stored lessons within :data:`RETEACH_COSINE` of a ``learn_add``
+  (:func:`reteach_neighbours`). Never the query, the rule or any row text.
 
 Nothing here is written while every stage flag is ``off`` (:func:`observing`), and
 the callers write nothing for an incognito or temporary session. Readers accept an
@@ -41,18 +42,23 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TAG_CHARS: Final = 12
-#: One kept row in this many hundred joins the control sample.
+#: One kept row in this many hundred joins a render stage's control sample.
 CONTROL_PERCENT: Final = 10
-#: Most control keys one receipt field or one pass names.
+#: Most control keys one receipt field names.
 CONTROL_PER_ENTRY: Final = 20
-#: Most control entries one write stage keeps a day.
-CONTROL_PER_DAY: Final = 20
+#: Most control entries one write stage keeps a day: the stages' own id-row cap
+#: (``IDS_PER_DAY``), so a day's kept keys fit as its dropped keys do. Every kept
+#: key is recorded, not a sample: at a 10% sample the fact origin gate reached
+#: 27 controls in ten days, where even equal miss rates read 0 two times in three.
+CONTROL_PER_DAY: Final = 150
 #: Most memory keys one outcome receipt names.
 OUTCOME_IDS_CAP: Final = 20
 #: A ``learn_add`` this close to a stored lesson re-teaches it (the tier policy's bar).
 RETEACH_COSINE: Final = 0.85
-#: Bump when what a control or outcome entry means changes.
-TRACE_VERSION: Final = 1
+#: Bump when what a control or outcome entry means changes. 2: a recall line
+#: carries its lesson count, so the report can rank each key, and a write
+#: stage's control holds every kept key instead of a hashed sample.
+TRACE_VERSION: Final = 2
 
 
 def session_tag(session_key: object) -> str:
@@ -135,22 +141,36 @@ def observing(memory_config: object = None) -> bool:
     return on
 
 
-def recall_ids(payload: object, lessons: Iterable[object] = ()) -> list[str]:
-    """The memory keys a recall response delivered, at most :data:`OUTCOME_IDS_CAP`.
+def recall_ranks(
+    payload: object, lessons: Iterable[object] = ()
+) -> tuple[list[str], int, list[int]]:
+    """``(ids, lesson count, fact ranks)`` of a recall response, at most
+    :data:`OUTCOME_IDS_CAP` ids.
 
     *lessons* are the keys of the lesson block the recall rendered
     (``injection_receipts.RECALLED_LESSONS``), listed first since the stages
-    score lessons; then the keys of the delivered facts.
+    score lessons; then the keys of the delivered facts. Each fact id's rank is
+    its position in the delivered facts block, which also holds rows with no
+    memory key (a notebook hit), so a keyed fact keeps the rank the model saw.
 
     shortcut: a lesson block the payload bound later shortens still counts all
     its keys; bound per lesson if recall payloads start clipping lesson text.
     """
     retrieval = payload.get("retrieval") if isinstance(payload, dict) else None
     facts = retrieval.get("facts") if isinstance(retrieval, dict) else None
-    keys = list(lessons)
-    if isinstance(facts, list):
-        keys += [f.get("key") for f in facts if isinstance(f, dict)]
-    return list(dict.fromkeys(k for k in keys if isinstance(k, str) and k))[:OUTCOME_IDS_CAP]
+    ids = list(dict.fromkeys(k for k in lessons if isinstance(k, str) and k))
+    count = len(ids)
+    ranks: list[int] = []
+    seen = set(ids)
+    for rank, fact in enumerate(facts if isinstance(facts, list) else ()):
+        key = fact.get("key") if isinstance(fact, dict) else None
+        if isinstance(key, str) and key and key not in seen:
+            seen.add(key)
+            ids.append(key)
+            ranks.append(rank)
+    ids = ids[:OUTCOME_IDS_CAP]
+    count = min(count, len(ids))
+    return ids, count, ranks[: len(ids) - count]
 
 
 def reteach_neighbours(store: "VectorMemoryStore", rule_emb: list[float] | None) -> list[str]:
@@ -184,6 +204,22 @@ def reteach_neighbours(store: "VectorMemoryStore", rule_emb: list[float] | None)
     return [key for _, key in scored[:OUTCOME_IDS_CAP]]
 
 
+def open_window(db: "sqlite3.Connection", prefix: str, stamp: str) -> None:
+    """Restart *prefix*'s shadow sample window once per :data:`TRACE_VERSION`.
+
+    The report scores only entries written since the current trace version's
+    first outcome line, so a window that had closed under the older trace would
+    otherwise never record anything it can score. Writes ``<prefix>trace_version``,
+    ``<prefix>shadow_started_at`` and ``<prefix>trace_started_at`` (where the report
+    opens this stage's window); the caller holds the transaction.
+    """
+    if _caps._read(db, prefix + "trace_version") == str(TRACE_VERSION):
+        return
+    _caps._upsert(db, prefix + "trace_version", str(TRACE_VERSION), stamp)
+    _caps._upsert(db, prefix + "shadow_started_at", stamp, stamp)
+    _caps._upsert(db, prefix + "trace_started_at", stamp, stamp)
+
+
 def add_control(
     db: "sqlite3.Connection",
     prefix: str,
@@ -193,27 +229,33 @@ def add_control(
     rules: int,
     now: datetime,
 ) -> None:
-    """Append the control sample of *keys* to *prefix*'s ``control:<day>`` row.
+    """Append every kept key in *keys* to *prefix*'s ``control:<day>`` row.
 
-    Within :data:`CONTROL_PER_DAY` a day and the kind-routing totals for the
-    family (``SAMPLES_TOTAL`` entries, ``SAMPLE_BYTES_CAP`` bytes, oldest day
-    first), and only inside the stage's shadow window (``<prefix>shadow_started_at``).
-    It never writes the window key itself, so the stage's own id log is unchanged.
-    The caller holds the transaction.
+    A key already in today's row is not added again. Within :data:`CONTROL_PER_DAY`
+    a day and the kind-routing totals for the family (``SAMPLES_TOTAL`` entries,
+    ``SAMPLE_BYTES_CAP`` bytes, oldest day first), and only inside the stage's
+    shadow window (``<prefix>shadow_started_at``, reopened by :func:`open_window`). Each entry carries
+    ``trace`` (:data:`TRACE_VERSION`), so the report never counts an older sampled
+    entry beside these. The caller holds the transaction.
     """
-    picked = control_keys(session_key, keys)
-    if not picked:
+    kept = [k for k in dict.fromkeys(keys) if isinstance(k, str) and k]
+    if not kept:
         return
+    open_window(db, prefix, now.isoformat())
     started = _caps._parse_instant(_caps._read(db, prefix + "shadow_started_at"))
     if started is not None and (now - started).total_seconds() >= _caps.SHADOW_SAMPLE_WINDOW_SECS:
         return
     family = prefix + "control:"
     today_key = family + now.date().isoformat()
     today = _caps._loads_list(_caps._read(db, today_key))[:CONTROL_PER_DAY]
-    room = CONTROL_PER_DAY - len(today)
-    if room <= 0:
+    have = {e.get("key") for e in today if isinstance(e, dict)}
+    picked = [k for k in kept if k not in have][: CONTROL_PER_DAY - len(today)]
+    if not picked:
         return
-    today += [{"key": k, "rules": rules, **stamp(session_key, now)} for k in picked[:room]]
+    today += [
+        {"key": k, "rules": rules, "trace": TRACE_VERSION, **stamp(session_key, now)}
+        for k in picked
+    ]
     rows: dict[str, list[Any]] = {
         str(key): _caps._loads_list(raw)
         for key, raw in db.execute(

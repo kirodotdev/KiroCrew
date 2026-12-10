@@ -1567,7 +1567,9 @@ the memory keys a tool `memory_recall` delivered (the lessons its lesson block
 rendered, named through a private collection, then its facts), and `phase:
 "learn_add"` with the stored lessons within cosine 0.85 of a person's `learn_add`
 (read before the write). Each is `{ts, sk, phase, memory_store, <phase>: {mode:
-"trace", policy, ids}}`, at most 20 ids, `sk` the first 12 hex characters of
+"trace", policy, ids}}`, at most 20 ids, `policy` the trace version
+(`TRACE_VERSION`, 2 since a recall line names its rank); a `recall` field also
+carries `lessons`, how many leading ids are the lesson block, the rest its facts, `sk` the first 12 hex characters of
 SHA-256 over the session key; never the query, the rule or the session key. They
 take the stage-field per-day, total and byte caps, each kind its own budget,
 counted over a rolling 14 days rather than a window that closes, so a stage turned
