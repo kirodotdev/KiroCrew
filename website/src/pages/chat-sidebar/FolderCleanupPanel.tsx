@@ -6,6 +6,7 @@ import { api } from '../../api/client'
 import { cronJobsQuery } from '../../api/cronJobsQuery'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
 import ErrorNotice from '../../components/ErrorNotice'
+import Modal from '../../components/Modal'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import TruncatedText from '../../components/TruncatedText'
 import { Btn, PanelSectionHeader } from '../../components/ui'
@@ -56,18 +57,19 @@ export function folderPath(folders: ChatFolder[], id: string): string {
  * there, each with the live work its row ✕ would ask about (a running turn, an
  * armed loop, ...), and Delete first closes each one as that ✕ does (archived,
  * revivable). The server keeps the folder of a session that stayed open, and
- * every folder above it.
+ * every folder above it. The sessions are read off the full slot store, not
+ * the sidebar's list: the server counts a session the list leaves out (a live
+ * Bot thread's, a crew worker's), so one left open would keep its folders.
  *
  * With `root` and `closeOnly` it is the folder ⋮ → "Close all sessions" panel:
  * the same session list and per-session close, with no preview and no folder
  * delete, so every folder stays.
  */
-export default function FolderCleanupPanel({ folders, root, closeOnly = false, slots = [], onClose }: {
+export default function FolderCleanupPanel({ folders, root, closeOnly = false, onClose }: {
   folders: ChatFolder[]
   root?: ChatFolder
   /** With `root`: close the sessions under it and delete nothing (folder ⋮ → "Close all sessions"). */
   closeOnly?: boolean
-  slots?: Slot[]
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
@@ -76,6 +78,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
   const [includeTopLevel, setIncludeTopLevel] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [kept, setKept] = useState<string[]>([])
   // Busy lines make rows tall, so the capped list can hide a session it will
   // close: fade its bottom edge while more rows sit below.
   const [attachSessions, sessionEdges, , attachSessionsContent] = useScrollEdgesY<HTMLDivElement>()
@@ -91,6 +94,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
   const rootKept = root ? preview.data?.root_kept : undefined
   const previewIds = preview.data?.ids
   const rows = useMemo(() => (previewIds ?? []).map(id => ({ id, path: folderPath(folders, id) })), [previewIds, folders])
+  const slots: Slot[] = useAppSelector(s => s.dashboard.slots)
   const toClose = useMemo(() => {
     if (!root) return []
     const tree = collectFolderSubtreeIds(folders, root.id)
@@ -118,7 +122,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
   // query key moving. Close reads it again first and, when it moved, shows the new
   // count and asks for a second press instead of closing on the old one.
   const closeAfterRecount = async () => {
-    setError(''); setNotice('')
+    setError(''); setNotice(''); setKept([])
     if (conductors.length > 0) {
       const shown = workerCounts.data
       const fresh = (await workerCounts.refetch()).data
@@ -177,8 +181,11 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
       // The server keeps any previewed folder that gained a session or a new
       // subfolder after the preview. Closing then would look as if they went
       // too; stay open on the fresh preview and say why some stayed.
-      if ((res.deleted?.length ?? 0) < (previewIds?.length ?? 0)) {
-        setNotice(i18nT(root ? 'pages.chatSidebar.some_folders_stayed' : 'pages.chatSidebar.some_folders_kept'))
+      const deleted = res.deleted?.length ?? 0
+      if (deleted < (previewIds?.length ?? 0)) {
+        // Named under the notice by path; "some" would be wrong when the server kept every folder of the tree.
+        setKept((previewIds ?? []).filter(id => !res.deleted?.includes(id)))
+        setNotice(i18nT(!root ? 'pages.chatSidebar.some_folders_kept' : deleted > 0 ? 'pages.chatSidebar.some_folders_stayed' : 'pages.chatSidebar.no_folders_deleted'))
         return
       }
       onClose()
@@ -186,8 +193,15 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
     onError: (e) => setError(e instanceof Error ? e.message : i18nT('components.errorBoundary.something_went_wrong')),
   })
   return (
-    <div className="mx-2 mb-2 p-3 rounded-lg bg-bg border border-border shadow-md text-sm animate-rise" data-testid="folder-cleanup-panel">
-      <div className="font-medium text-text-strong mb-2">{closeOnly ? <XCircle size={14} className="lucide-inline" /> : <FolderX size={14} className="lucide-inline" />} {root ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name }) : i18nT('pages.chatSidebar.clean_up_empty_folders')}</div>
+    // A modal: a destructive confirm, and its Cancel and dismissal hold mid-run.
+    <Modal
+      open
+      onClose={onClose}
+      maxWidth={480}
+      dismissDisabled={cleanup.isPending}
+      title={<>{closeOnly ? <XCircle size={14} className="lucide-inline" /> : <FolderX size={14} className="lucide-inline" />} {root ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name }) : i18nT('pages.chatSidebar.clean_up_empty_folders')}</>}
+    >
+    <div className="text-sm" data-testid="folder-cleanup-panel">
       <div className="text-muted text-[12px] mb-2">{i18nT(root ? (closeOnly ? 'pages.chatSidebar.close_all_sessions_explainer' : rootKept ? 'pages.chatSidebar.close_sessions_explainer' : 'pages.chatSidebar.close_sessions_and_delete_explainer') : 'pages.chatSidebar.empty_folders_explainer')}</div>
       {root && rootKept && !closeOnly && (
         <div className="text-[12px] text-text mb-2" data-testid="folder-cleanup-root-kept">
@@ -255,6 +269,11 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
               </>)}
       </div>
       {notice && <div className="text-[12px] text-muted mb-2" role="status" data-testid="folder-cleanup-notice">{notice}</div>}
+      {kept.length > 0 && (
+        <ul className="mb-2 text-[12px] text-text" data-testid="folder-cleanup-kept">
+          {kept.map(id => <li key={id}><TruncatedText full={folderPath(folders, id)} className="block" /></li>)}
+        </ul>
+      )}
       <ErrorNotice message={error} askAgent className="mb-2" testId="folder-cleanup-error" />
       <div className="flex flex-wrap items-center gap-2 justify-end">
         {/* Disabled mid-run: closing the panel would not stop the run. */}
@@ -276,5 +295,6 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, s
         )}
       </div>
     </div>
+    </Modal>
   )
 }

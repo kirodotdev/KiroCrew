@@ -12460,6 +12460,7 @@
       "root_kept_channel": "{{name}} se queda: un canal guarda aquí sus chats.",
       "root_kept_other": "{{name}} se queda: la carpeta o una carpeta dentro de ella sigue en uso.",
       "some_folders_stayed": "Algunas carpetas se mantuvieron porque aún contienen algo que la limpieza conserva.",
+      "no_folders_deleted": "No se eliminó ninguna carpeta porque todas aún contienen algo que la limpieza conserva.",
       "nothing_to_close_or_delete": "No hay nada que cerrar ni eliminar en esta carpeta.",
       "delete_empty_folders_many": "Eliminar {{count}} carpetas vacías",
       "delete_empty_folders_one": "Eliminar {{count}} carpeta vacía",

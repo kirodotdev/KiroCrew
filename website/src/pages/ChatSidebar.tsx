@@ -1203,8 +1203,8 @@ function ChatSidebarBody({
       {/* Clean Up dialog */}
       {/* The full list: the server names folders this list may not draw, such as an empty folder inside a hidden Bot home. */}
       {folderCleanupOpen && <FolderCleanupPanel folders={allFolders} onClose={() => setFolderCleanupOpen(false)} />}
-      {folderCloseAllRoot && <FolderCleanupPanel key={`close-all-${folderCloseAllRoot.id}`} folders={allFolders} root={folderCloseAllRoot} closeOnly slots={localSlots} onClose={() => setFolderCloseAllRoot(null)} />}
-      {folderCleanupRoot && <FolderCleanupPanel key={folderCleanupRoot.id} folders={allFolders} root={folderCleanupRoot} slots={localSlots} onClose={() => setFolderCleanupRoot(null)} />}
+      {folderCloseAllRoot && <FolderCleanupPanel key={`close-all-${folderCloseAllRoot.id}`} folders={allFolders} root={folderCloseAllRoot} closeOnly onClose={() => setFolderCloseAllRoot(null)} />}
+      {folderCleanupRoot && <FolderCleanupPanel key={folderCleanupRoot.id} folders={allFolders} root={folderCleanupRoot} onClose={() => setFolderCleanupRoot(null)} />}
       {cleanupOpen && renderSessionCleanupPanel(scope)}
 
       {/* Switch-all-to-model dialog — mirrors the Clean Up panel. Picking a

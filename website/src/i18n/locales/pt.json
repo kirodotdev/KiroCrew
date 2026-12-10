@@ -12460,6 +12460,7 @@
       "root_kept_channel": "{{name}} fica: um canal guarda aqui os chats dele.",
       "root_kept_other": "{{name}} fica: a pasta, ou uma pasta dentro dela, ainda está em uso.",
       "some_folders_stayed": "Algumas pastas foram mantidas porque ainda contêm algo que a limpeza preserva.",
+      "no_folders_deleted": "Nenhuma pasta foi excluída porque cada uma ainda contém algo que a limpeza preserva.",
       "nothing_to_close_or_delete": "Nada a fechar ou excluir nesta pasta.",
       "delete_empty_folders_many": "Excluir {{count}} pastas vazias",
       "delete_empty_folders_one": "Excluir {{count}} pasta vazia",

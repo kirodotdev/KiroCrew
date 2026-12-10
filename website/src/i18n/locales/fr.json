@@ -12460,6 +12460,7 @@
       "root_kept_channel": "{{name}} reste : un canal y range ses chats.",
       "root_kept_other": "{{name}} reste : ce dossier, ou un dossier qu'il contient, est encore utilisé.",
       "some_folders_stayed": "Certains dossiers ont été conservés car ils contiennent encore quelque chose que le nettoyage conserve.",
+      "no_folders_deleted": "Aucun dossier n’a été supprimé car chacun contient encore quelque chose que le nettoyage conserve.",
       "nothing_to_close_or_delete": "Rien à fermer ni à supprimer dans ce dossier.",
       "delete_empty_folders_many": "Supprimer {{count}} dossiers vides",
       "delete_empty_folders_one": "Supprimer {{count}} dossier vide",

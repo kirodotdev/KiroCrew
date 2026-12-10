@@ -5397,6 +5397,7 @@
       "root_kept_channel": "{{name}} stays: a channel files its chats here.",
       "root_kept_other": "{{name}} stays: it, or a folder inside it, is still in use.",
       "some_folders_stayed": "Some folders were kept because they still hold something the cleanup keeps.",
+      "no_folders_deleted": "No folder was deleted because each one still holds something the cleanup keeps.",
       "nothing_to_close_or_delete": "Nothing to close or delete in this folder.",
       "deleting_folders": "Deleting…",
       "crew_status_disabled": "Off",

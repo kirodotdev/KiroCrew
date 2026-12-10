@@ -13,7 +13,8 @@
 // - on one folder's tree (folder ⋮ → "Close sessions and delete…") it lists the
 //   sessions to close with the live work their ✕ would ask about, closes each
 //   (the open chat last), then sends the previewed ids scoped to that root; a
-//   session that stays open says so
+//   session that stays open says so; the sessions come from the full slot
+//   store, so a live Bot thread's worker the sidebar leaves out closes too
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -33,13 +34,16 @@ const FOLDERS = [
   { id: 'c', name: 'kirocrew-worker', parent_id: 'b' },
 ] as unknown as ChatFolder[]
 
-function mount(onClose = vi.fn(), props: Partial<ComponentProps<typeof FolderCleanupPanel>> = {}, state: { activeSlot?: string; strict?: boolean; jobs?: CronJob[] } = {}) {
+/** The panel's props, plus `slots`: the live slot store the panel reads its sessions from. */
+type MountProps = Partial<ComponentProps<typeof FolderCleanupPanel>> & { slots?: Slot[] }
+
+function mount(onClose = vi.fn(), { slots = [], ...props }: MountProps = {}, state: { activeSlot?: string; strict?: boolean; jobs?: CronJob[] } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   // The job list the dashboard has cached; the panel never fetches it.
   if (state.jobs) client.setQueryData(['cron-jobs'], state.jobs)
   // A fresh store per mount: a close leaves holds behind that must not reach the next test.
   const store = createTestStore({
-    dashboard: { ...dashboardReducer(undefined, { type: '@@init' }), slots: (props.slots ?? []) as ChatSlot[] },
+    dashboard: { ...dashboardReducer(undefined, { type: '@@init' }), slots: slots as ChatSlot[] },
     chat: { ...chatReducer(undefined, { type: '@@init' }), activeSlot: state.activeSlot ?? null },
   })
   const tree = (
@@ -55,10 +59,10 @@ function mount(onClose = vi.fn(), props: Partial<ComponentProps<typeof FolderCle
 }
 
 /** `mount`, handing back the store so a test can change the live slot list. */
-function mountWithStore(props: Partial<ComponentProps<typeof FolderCleanupPanel>>) {
+function mountWithStore({ slots = [], ...props }: MountProps) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = createTestStore({
-    dashboard: { ...dashboardReducer(undefined, { type: '@@init' }), slots: (props.slots ?? []) as ChatSlot[] },
+    dashboard: { ...dashboardReducer(undefined, { type: '@@init' }), slots: slots as ChatSlot[] },
     chat: { ...chatReducer(undefined, { type: '@@init' }), activeSlot: null },
   })
   render(
@@ -171,6 +175,43 @@ describe('FolderCleanupPanel on one folder', () => {
     await waitFor(() => expect(spy).toHaveBeenCalledWith({ includeTopLevel: false, root: 'a', ids: ['a', 'b', 'c'] }))
     expect(closed).toEqual(['s1', 's2', 's3'])
     await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('lists and closes a live Bot thread\'s worker filed in the tree, which the sidebar list leaves out', async () => {
+    const closed: string[] = []
+    vi.spyOn(api, 'deleteChatSlot').mockImplementation(async (key: string) => { closed.push(key); return {} })
+    const spy = vi.spyOn(api, 'cleanupChatFolders').mockImplementation(async (opts) => (
+      opts.dryRun ? { ids: ['a', 'b', 'c'], archived: {} } : { deleted: ['a', 'b', 'c'] }
+    ) as Cleanup)
+    // The Bot's thread is live and filed elsewhere; its worker sits in the tree.
+    const slots = [
+      { key: 'bot', title: 'Bot', running: false, mode: 'member', folder_id: 'z' },
+      { key: 'mw', title: 'Worker', running: false, folder_id: 'c', mate_root: 'bot' },
+    ] as Slot[]
+    const onClose = mount(vi.fn(), { root: FOLDERS[0], slots })
+    expect(await screen.findByText('oss / ci-blockers / kirocrew-worker / Worker')).toBeTruthy()
+    expect(screen.getByTestId('folder-cleanup-sessions').textContent).not.toContain('Bot')
+    fireEvent.click(await screen.findByTestId('folder-cleanup-confirm'))
+    await waitFor(() => expect(spy).toHaveBeenCalledWith({ includeTopLevel: false, root: 'a', ids: ['a', 'b', 'c'] }))
+    expect(closed).toEqual(['mw'])
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('says no folder was deleted, not "some", when the server kept the whole tree', async () => {
+    vi.spyOn(api, 'deleteChatSlot').mockResolvedValue({})
+    vi.spyOn(api, 'cleanupChatFolders').mockImplementation(async (opts) => (
+      opts.dryRun ? { ids: ['a', 'b', 'c'], archived: {} } : { deleted: [] }
+    ) as Cleanup)
+    const onClose = mount(vi.fn(), { root: FOLDERS[0], slots: SLOTS })
+    fireEvent.click(await screen.findByTestId('folder-cleanup-confirm'))
+    expect((await screen.findByTestId('folder-cleanup-notice')).textContent)
+      .toBe('No folder was deleted because each one still holds something the cleanup keeps.')
+    // Each kept folder is named by its path under the notice.
+    expect([...screen.getByTestId('folder-cleanup-kept').querySelectorAll('li')].map(li => li.textContent))
+      .toEqual(['oss', 'oss / ci-blockers', 'oss / ci-blockers / kirocrew-worker'])
+    // A destructive confirm: rendered as a modal dialog.
+    expect(screen.getByRole('dialog')).toContainElement(screen.getByTestId('folder-cleanup-panel'))
+    expect(onClose).not.toHaveBeenCalled()
   })
 
   it('shows a cut-off session path in the tip on keyboard focus, never in a native title', async () => {

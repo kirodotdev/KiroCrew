@@ -11848,6 +11848,7 @@
       "root_kept_channel": "{{name}} 会保留：有频道把聊天归档到这里。",
       "root_kept_other": "{{name}} 会保留：它或其中的某个文件夹仍在使用。",
       "some_folders_stayed": "部分文件夹被保留，因为它们仍包含清理会保留的内容。",
+      "no_folders_deleted": "没有删除任何文件夹，因为每个文件夹仍包含清理会保留的内容。",
       "nothing_to_close_or_delete": "此文件夹中没有可关闭或删除的内容。",
       "delete_empty_folders_other": "删除 {{count}} 个空文件夹",
       "deleting_folders": "正在删除…",

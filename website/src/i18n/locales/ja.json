@@ -11848,6 +11848,7 @@
       "root_kept_channel": "{{name}} は残ります: チャンネルがチャットをここに保存します。",
       "root_kept_other": "{{name}} は残ります: このフォルダーか、その中のフォルダーがまだ使われています。",
       "some_folders_stayed": "一部のフォルダーは、クリーンアップが保持する何かをまだ含んでいるため保持されました。",
+      "no_folders_deleted": "どのフォルダーも、クリーンアップが保持する何かをまだ含んでいるため削除されませんでした。",
       "nothing_to_close_or_delete": "このフォルダーには閉じるまたは削除するものがありません。",
       "delete_empty_folders_other": "空のフォルダー {{count}} 件を削除",
       "deleting_folders": "削除中…",

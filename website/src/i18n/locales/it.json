@@ -12460,6 +12460,7 @@
       "root_kept_channel": "{{name}} resta: un canale archivia qui le sue chat.",
       "root_kept_other": "{{name}} resta: la cartella, o una cartella al suo interno, è ancora in uso.",
       "some_folders_stayed": "Alcune cartelle sono state mantenute perché contengono ancora qualcosa che la pulizia conserva.",
+      "no_folders_deleted": "Nessuna cartella è stata eliminata perché ognuna contiene ancora qualcosa che la pulizia conserva.",
       "nothing_to_close_or_delete": "Niente da chiudere o eliminare in questa cartella.",
       "delete_empty_folders_many": "Elimina {{count}} cartelle vuote",
       "delete_empty_folders_one": "Elimina {{count}} cartella vuota",

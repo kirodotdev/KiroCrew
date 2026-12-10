@@ -11848,6 +11848,7 @@
       "root_kept_channel": "{{name}}은(는) 유지됩니다: 채널이 채팅을 여기에 보관합니다.",
       "root_kept_other": "{{name}}은(는) 유지됩니다: 이 폴더나 그 안의 폴더가 아직 사용 중입니다.",
       "some_folders_stayed": "일부 폴더는 정리에서 유지하는 항목을 여전히 포함하고 있어 유지되었습니다.",
+      "no_folders_deleted": "모든 폴더가 정리에서 유지하는 항목을 여전히 포함하고 있어 어떤 폴더도 삭제되지 않았습니다.",
       "nothing_to_close_or_delete": "이 폴더에는 닫거나 삭제할 항목이 없습니다.",
       "delete_empty_folders_other": "빈 폴더 {{count}}개 삭제",
       "deleting_folders": "삭제 중…",
