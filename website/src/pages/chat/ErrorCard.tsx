@@ -659,11 +659,8 @@ function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = fa
             {restartHint('refused')}
           </div>
         ) : failure.next === 'terminal' ? (
-          installRemoved ? (
-            <div className="text-[13px] leading-5 text-text" data-testid="error-card-install-removed-quit">
-              {i18nT('pages.chat.gatewayNotice.install_removed_quit')}
-            </div>
-          ) : (
+          // A removed install's quit step is the red line itself (`prose`).
+          installRemoved ? null : (
             <div className="text-[13px] leading-5 text-text" data-testid="error-card-session-start-repeat-hint">
               {restartHint('terminal')}
             </div>
@@ -696,6 +693,15 @@ function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = fa
       </>
     )
   }
+  // A removed install's red line names the press; once a refusal drops the
+  // button it must not say "Press" any more. A restart that cannot run leaves
+  // quitting and opening the app again; a viewer the owner gate refused keeps
+  // only the cause, and the line below names who can restart.
+  const prose = installRemoved && failure?.next === 'terminal'
+    ? i18nT('pages.chat.gatewayNotice.install_removed_quit')
+    : installRemoved && failure?.next === 'owner'
+      ? i18nT('pages.chat.gatewayNotice.install_removed_cause')
+      : displayText
   return (
     <div
       className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
@@ -706,7 +712,7 @@ function RestartGatewayCard({ displayText, onRestartGateway, installRemoved = fa
       {/* Muted once the restart is accepted: the failure it reports is being
           fixed, and red text above the restarting line reads as still broken. */}
       <div className={`${restarting ? 'text-muted' : 'text-danger'} text-[13px] leading-5 min-w-0`} style={{ overflowWrap: 'anywhere' }} data-testid="error-card-session-start-prose">
-        {withOriginLink(displayText)}
+        {withOriginLink(prose)}
       </div>
       {body}
     </div>

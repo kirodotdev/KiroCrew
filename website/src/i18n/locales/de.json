@@ -10616,6 +10616,7 @@
         "kas_signed_out": "Nicht bei Kiro angemeldet. Melde dich unter Einstellungen → Kiro-Konto an und sende dann deine Nachricht erneut.",
         "windows_spawn_blocked": "Windows hat das Agent-Programm ({{binary}}) nicht gestartet. Wahrscheinlich hat AppLocker, ein EDR-Produkt oder eine Gruppenrichtlinie auf diesem Computer es blockiert. Bitte deinen IT-Administrator, die Datei zuzulassen, und starte dann einen neuen Chat.",
         "install_removed": "Die Dateien, aus denen {{productName}} läuft, wurden entfernt. Starte {{productName}} neu und sende deine Nachricht dann erneut.",
+        "install_removed_cause": "Die Dateien, aus denen {{productName}} läuft, wurden entfernt.",
         "install_removed_press": "Die Dateien, aus denen {{productName}} läuft, wurden entfernt. Drücke „{{button}}“ und sende deine Nachricht dann erneut.",
         "install_removed_quit": "Die Dateien, aus denen {{productName}} läuft, wurden entfernt. Beende {{productName}}, öffne es erneut und sende deine Nachricht dann noch einmal.",
         "install_removed_restart_cost": "Ein Neustart unterbricht alles, was auf dem Gateway läuft, auch deine anderen Chats. Eine vom Neustart unterbrochene Antwort kannst du danach fortsetzen.",

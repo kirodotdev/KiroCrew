@@ -109,7 +109,11 @@ describe('the install_removed card', () => {
     renderCard(() => Promise.reject(new ApiError(409, sentence, JSON.stringify({ ok: false, error: sentence, code: 'restart_interpreter_missing' }))))
     armAndConfirm()
     await screen.findByTestId('error-card-restart-failed')
-    expect(screen.getByTestId('error-card-install-removed-quit')).toHaveTextContent(QUIT_SENTENCE)
+    // The quit step becomes the red line itself, said once, and the card no
+    // longer tells the person to press a button it has removed.
+    expect(screen.getByTestId('error-card-session-start-prose')).toHaveTextContent(QUIT_SENTENCE)
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent(/Press/)
+    expect(screen.getByTestId('error-card').textContent?.split(QUIT_SENTENCE).length).toBe(2)
     expect(screen.queryByTestId('error-card-restart-gateway')).toBeNull()
     expect(screen.queryByTestId('error-card-session-start-repeat-hint')).toBeNull()
   })
@@ -128,6 +132,9 @@ describe('the install_removed card', () => {
     await screen.findByTestId('error-card-restart-failed')
     expect(screen.getByTestId('error-card-restart-refused-hint')).toBeInTheDocument()
     expect(screen.queryByTestId('error-card-restart-gateway')).toBeNull()
+    // Only the cause stays in the red line: the press it named is gone.
+    expect(screen.getByTestId('error-card-session-start-prose')).toHaveTextContent(new RegExp(`^${REMOVED.replace(/\./g, '\\.')}$`))
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent(/Press/)
   })
 
   it('a surface that cannot drive the gateway keeps the restart sentence, with no button', () => {

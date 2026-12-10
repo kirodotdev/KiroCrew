@@ -10377,6 +10377,7 @@
         "kas_signed_out": "Kiro にサインインしていません。「設定 → Kiro アカウント」でサインインしてから、メッセージをもう一度送信してください。",
         "windows_spawn_blocked": "Windows がエージェントプログラム（{{binary}}）を起動できませんでした。このコンピューターの AppLocker、EDR 製品、またはグループポリシーがブロックした可能性があります。IT 管理者にこのファイルの許可を依頼してから、新しいチャットを開始してください。",
         "install_removed": "{{productName}} の実行元のファイルが削除されました。{{productName}} を再起動してから、メッセージをもう一度送信してください。",
+        "install_removed_cause": "{{productName}} の実行元のファイルが削除されました。",
         "install_removed_press": "{{productName}} の実行元のファイルが削除されました。「{{button}}」を押してから、メッセージをもう一度送信してください。",
         "install_removed_quit": "{{productName}} の実行元のファイルが削除されました。{{productName}} を終了してもう一度開き、メッセージをもう一度送信してください。",
         "install_removed_restart_cost": "再起動すると、あなたのほかのチャットを含め、ゲートウェイで実行中のものはすべて中断されます。再起動で中断された返信はあとで再開できます。",

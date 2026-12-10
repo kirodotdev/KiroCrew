@@ -6788,7 +6788,10 @@ the button in the first and retry states (`install_removed_restart_cost`: the
 press stops other chats' running turns; the repeat card's line would repeat the
 red one) and no terminal line; a
 target that goes away before the press (a 409 cannot-run code) drops the button
-and shows the quit-and-open line (`install_removed_quit`). A `restart: 0` row,
+and the red line becomes the quit-and-open line (`install_removed_quit`), said
+once; an owner-gate 403 drops it too and the red line keeps only the cause
+(`install_removed_cause`) above the line that names who can restart, so a card
+without its button never says to press it. A `restart: 0` row,
 and any row on a surface that cannot drive the gateway, is text only. Pinned by
 `test/test_acp_install_removed.py` and `website/src/test/ErrorCard.installRemoved.test.tsx`.
 

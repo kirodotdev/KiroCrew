@@ -10855,6 +10855,7 @@
         "kas_signed_out": "No has iniciado sesión en Kiro. Inicia sesión en Ajustes → Cuenta de Kiro y luego envía tu mensaje de nuevo.",
         "windows_spawn_blocked": "Windows no pudo iniciar el programa del agente ({{binary}}). Probablemente lo bloqueó AppLocker, un producto EDR o una directiva de grupo en este equipo. Pide a tu administrador de TI que permita ese archivo y luego inicia un chat nuevo.",
         "install_removed": "Se eliminaron los archivos desde los que se ejecuta {{productName}}. Reinicia {{productName}} y vuelve a enviar tu mensaje.",
+        "install_removed_cause": "Se eliminaron los archivos desde los que se ejecuta {{productName}}.",
         "install_removed_press": "Se eliminaron los archivos desde los que se ejecuta {{productName}}. Pulsa «{{button}}» y vuelve a enviar tu mensaje.",
         "install_removed_quit": "Se eliminaron los archivos desde los que se ejecuta {{productName}}. Cierra {{productName}}, vuelve a abrirlo y envía tu mensaje de nuevo.",
         "install_removed_restart_cost": "Un reinicio interrumpe todo lo que se ejecuta en el gateway, incluidos tus otros chats. Después puedes reanudar una respuesta que el reinicio haya cortado.",

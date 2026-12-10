@@ -10377,6 +10377,7 @@
         "kas_signed_out": "尚未登录 Kiro。请在“设置 → Kiro 账户”中登录，然后重新发送你的消息。",
         "windows_spawn_blocked": "Windows 未能启动代理程序（{{binary}}）。很可能是这台电脑上的 AppLocker、EDR 产品或组策略拦截了它。请联系 IT 管理员放行该文件，然后开始新的对话。",
         "install_removed": "{{productName}} 正在运行的文件已被删除。重启 {{productName}}，然后重新发送消息。",
+        "install_removed_cause": "{{productName}} 正在运行的文件已被删除。",
         "install_removed_press": "{{productName}} 正在运行的文件已被删除。点击“{{button}}”，然后重新发送消息。",
         "install_removed_quit": "{{productName}} 正在运行的文件已被删除。退出 {{productName}} 并重新打开，然后重新发送消息。",
         "install_removed_restart_cost": "重启会中断网关上正在运行的所有内容，包括你的其他对话。被重启中断的回复之后可以继续。",

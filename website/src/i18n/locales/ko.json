@@ -10377,6 +10377,7 @@
         "kas_signed_out": "Kiro에 로그인되어 있지 않습니다. 설정 → Kiro 계정에서 로그인한 다음 메시지를 다시 보내세요.",
         "windows_spawn_blocked": "Windows에서 에이전트 프로그램({{binary}})을 시작하지 못했습니다. 이 컴퓨터의 AppLocker, EDR 제품 또는 그룹 정책이 차단했을 가능성이 높습니다. IT 관리자에게 이 파일을 허용해 달라고 요청한 다음 새 채팅을 시작하세요.",
         "install_removed": "{{productName}}이(가) 실행 중인 파일이 삭제되었습니다. {{productName}}을(를) 다시 시작한 뒤 메시지를 다시 보내세요.",
+        "install_removed_cause": "{{productName}}이(가) 실행 중인 파일이 삭제되었습니다.",
         "install_removed_press": "{{productName}}이(가) 실행 중인 파일이 삭제되었습니다. ‘{{button}}’ 버튼을 누른 뒤 메시지를 다시 보내세요.",
         "install_removed_quit": "{{productName}}이(가) 실행 중인 파일이 삭제되었습니다. {{productName}}을(를) 종료하고 다시 연 뒤 메시지를 다시 보내세요.",
         "install_removed_restart_cost": "재시작하면 내 다른 채팅을 포함해 게이트웨이에서 실행 중인 모든 것이 중단됩니다. 재시작으로 중단된 답변은 나중에 이어서 진행할 수 있습니다.",
