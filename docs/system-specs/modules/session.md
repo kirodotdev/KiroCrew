@@ -1094,8 +1094,42 @@ that cannot swap in place recycles here as before.
 
 ### Multiplexed _bg runtime
 
-`get_bg_session()` acquires a `_bg` handle, dispatching by `agent.acp_backend`
-and returning `AcpSessionHandle | _ProviderBgSession`. Dispatch is via
+`get_bg_session()` acquires a `_bg` handle, dispatching by the background
+backend (`_configured_bg_backend_raw()`) and returning
+`AcpSessionHandle | _ProviderBgSession`.
+
+**The background backend.** It is `agent.acp_backend` as loaded, the backend
+chats resolve to, unless an edition registered a background backend policy
+(`background_backend.register_background_backend_policy`, resolved by
+`background_backend_for`). The public core registers none, so here background
+turns always follow chats: a stored Kiro CLI pick moves both onto KAS together once
+kiro-cli's v3 engine started (`kiro_cli_pick_backend`). A policy is asked with the
+chats' backend and the `agent` section; the first that answers (or raises) decides.
+Its answer counts only when it is in `selectable_backends()` and on the same side of
+the shared-runtime set (`ACP_BACKENDS_ACP_RUNTIME & ACP_BACKENDS_SESSION_EVICTION`)
+as the chats' backend, so `_bg_backend_supports_runtime()` never changes: task-run
+steps (`session_allocation`), the boot start of the background session
+(`session_pool`) and the cold model probe keep their path. An unusable answer, or a
+policy that raises, keeps the chats' backend and is logged once per change. A policy
+is asked on every background acquire, some under `_bg_runtime_lock`, so it must be
+cheap and pure. Every reader of the background backend follows the answer: besides
+those below, the knowledge pool's KAS path (`knowledge/llm_pool._session_path_serves`,
+which reuses the shared runtime when it runs KAS), the cold model probe (it probes
+only the backend the shared runtime runs), the user rate-limit pause and the tier
+(`_configured_bg_tier`).
+`agent_sdk.backends.kiro_cli_kas_started()` is the read-only fact such a policy may
+decide on: the one v3 start the KAS floor recorded, read apart from
+`KIRO_SELECTION_BACKEND`. The shared `_bg` runtime, the pre-spawn spec read and the
+stale-backend retire read the background backend through
+`_configured_bg_backend_raw()`; a factory-built background session (`_consolidate`,
+a member consolidation key, the provider-backed `_bg` entry) gets it as
+`backend_override` (`_bg_backend_override()`, `None` when it equals the setting),
+which still crosses the one selection gate (harness parity H3). The zero-tool checks
+key on the backend the session actually got, so they are unchanged. Known limit: a factory-built background session keeps the `backend_override` it
+was created with for a successor the allocation builds from it (a sandbox-tier
+re-claim, a compaction restart, a rescued respawn), until the next
+`background_turn` creates the session afresh. The post-start zero-tool check runs
+on that successor as on any other. Dispatch is via
 `_bg_backend_supports_runtime()` — positive membership in
 `_bg_runtime_backends()` — the intersection of `ACP_BACKENDS_ACP_RUNTIME`,
 `ACP_BACKENDS_SESSION_EVICTION` and `selectable_backends()` — never an

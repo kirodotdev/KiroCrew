@@ -243,6 +243,61 @@ class TestABackgroundTurnOnKiroCli:
         assert sessions.calls == ["get_or_create", "reset", "release"]
 
 
+class _PickSessions(_Sessions):
+    """Sessions whose background backend and override come from a real manager."""
+
+    def __init__(self, on_spawn: Any = None) -> None:
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.session import SessionManager
+
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = ""
+        self.manager = SessionManager(cfg, provider_factory=lambda *_a, **_k: None)
+        super().__init__(None, None, on_spawn)
+        self.created_with: list[dict[str, Any]] = []
+
+    def _configured_bg_backend_raw(self) -> Any:
+        return self.manager._configured_bg_backend_raw()
+
+    def _bg_backend_override(self) -> Any:
+        return self.manager._bg_backend_override()
+
+    async def get_or_create(self, _key: str, **kw: Any):
+        self.created_with.append(dict(kw))
+        self.provider = _provider(kw.get("backend_override", ""))
+        return await super().get_or_create(_key, **kw)
+
+
+def _background_on_kas(configured: str, _agent: Any) -> str | None:
+    return ACP_BACKEND_KAS if configured == "" else None
+
+
+class TestABackgroundTurnMovedByAPolicy:
+    """A registered policy moves a Kiro CLI chat's background turn onto KAS."""
+
+    def test_a_registered_injection_runs_on_kas(self, monkeypatch, registered):
+        from kiro_crew import background_backend
+
+        background_backend.register_background_backend_policy("test", _background_on_kas)
+        path = _install(monkeypatch)
+        _inject(path)
+        injected = path.read_text()
+        sessions = _PickSessions(on_spawn=lambda: path.write_text(injected))
+
+        assert asyncio.run(_turn(sessions)) is True
+        assert sessions.created_with == [{"agent": _LITE, "backend_override": ACP_BACKEND_KAS}]
+        assert "reset" not in sessions.calls
+
+    def test_without_a_policy_it_stays_on_kiro_cli_and_refuses(self, monkeypatch, registered):
+        path = _install(monkeypatch)
+        sessions = _PickSessions(on_spawn=lambda: _inject(path))
+
+        with pytest.raises(RuntimeError, match="not acquired"):
+            asyncio.run(_turn(sessions))
+        assert sessions.created_with == [{"agent": _LITE}]
+        assert sessions.calls == ["get_or_create", "reset", "release"]
+
+
 class TestThePostStartCheckOnKas:
     @pytest.mark.parametrize("before", [True, False])
     def test_it_needs_the_pre_spawn_read_too(self, monkeypatch, registered, before):

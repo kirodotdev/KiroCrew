@@ -28,6 +28,7 @@ from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.background_backend import background_backend_for
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -146,6 +147,8 @@ class _BackgroundOwner(Protocol):
     def _dispatch_hard_kill(self, provider: LLMProvider) -> None: ...
 
     def _configured_bg_backend_raw(self) -> str | None: ...
+
+    def _bg_backend_override(self) -> str | None: ...
 
     def _configured_bg_backend(self) -> str: ...
 
@@ -468,7 +471,13 @@ class BackgroundSessionRuntime:
             # A reset of the key after this read makes the start below stale.
             generation = self._owner.session_generation(background_key)
             try:
-                provider = self._owner._provider_factory(background_key, agent=background_agent)
+                override = self._owner._bg_backend_override()
+                if override is None:
+                    provider = self._owner._provider_factory(background_key, agent=background_agent)
+                else:
+                    provider = self._owner._provider_factory(
+                        background_key, agent=background_agent, backend_override=override
+                    )
                 provider.start_priority = start_priority
                 pre_spawn = await pre_spawn_identity(
                     getattr(self._owner, "spawn_identity_reader", None)
@@ -558,17 +567,40 @@ class BackgroundSessionRuntime:
         return self._deps.acp_backend_kiro
 
     def _configured_bg_backend_raw(self) -> str | None:
-        """Return the configured background backend, or ``None`` if unreadable."""
+        """Return the background backend, or ``None`` if ``agent.acp_backend`` is unreadable.
+
+        ``agent.acp_backend`` as background turns run it: the same backend, unless a
+        registered background backend policy answers another (``background_backend_for``).
+        """
         logger = self._deps.logger
         try:
-            backend = getattr(self._owner._cfg.agent, "acp_backend", self._unreadable_backend())
+            agent = self._owner._cfg.agent
+            backend = getattr(agent, "acp_backend", self._unreadable_backend())
         except Exception:
             logger.warning(
                 "agent.acp_backend is unreadable; treating the _bg backend as unknown",
                 exc_info=True,
             )
             return None
-        return backend if isinstance(backend, str) else None
+        return background_backend_for(agent, backend) if isinstance(backend, str) else None
+
+    def _bg_backend_override(self) -> str | None:
+        """The ``backend_override`` a factory-built background session carries, or ``None``.
+
+        The background backend where it differs from ``agent.acp_backend`` (a
+        registered policy moved it), so the provider factory starts that session
+        there; ``None`` otherwise, and when the setting is unreadable, which
+        keeps the factory's own selection.
+        """
+        try:
+            agent = self._owner._cfg.agent
+            configured = agent.acp_backend
+        except Exception:
+            return None
+        if not isinstance(configured, str):
+            return None
+        backend = background_backend_for(agent, configured)
+        return backend if backend != configured else None
 
     def _configured_bg_backend(self) -> str:
         """Return the backend background runtimes must spawn under."""

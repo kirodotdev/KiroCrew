@@ -2066,6 +2066,17 @@ representative rather than exhaustive.
   filtered spec (`worker_agent.dashboard_author_ownership_digest`), so an injected
   identifier that changes per launch never enters the record. The public core
   registers none.
+- `background_backend.register_background_backend_policy(name, policy)` — lets an
+  edition run `kirocrew-lite` background turns (consolidation, titles, the `_bg`
+  one-liners) on another harness than its chats. A policy gets the chats' backend
+  and the `agent` section and answers a backend or `None`; the first answer wins,
+  and it counts only when `selectable_backends()` holds it and it serves background
+  work the same way as the chats' backend (both on a shared runtime, or neither), so
+  a policy never starts a harness the selection gate would refuse. A policy must be
+  cheap and pure: it is asked on every background acquire. A factory-built background
+  session carries the answer through that gate as its `backend_override`. The
+  public core registers none, so background turns follow chats
+  ([session](session.md), "The background backend").
 - `config.overlay_owners.register_overlay_owner(key_path, owner)`: claims a
   `config.local.json` key the edition enforces, such as an `overnight_update` value it
   writes back on every boot. When the overlay sets the key, `overlay_pin(*key_path)`
