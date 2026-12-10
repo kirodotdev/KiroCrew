@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Routes, Route } from 'react-router-dom'
 import ArtifactsPage from '../pages/ArtifactsPage'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
@@ -89,6 +89,7 @@ function seed(artifact: Artifact, providers: PublishProviderDescriptor[], defaul
     providers, kind: artifact.kind, ...(defaultProvider === 'omit' ? {} : { default_provider: defaultProvider }),
   })
   m.publishArtifactToCoreProvider = vi.fn()
+  m.overwriteRemote = vi.fn()
   return m
 }
 
@@ -124,14 +125,17 @@ describe('Artifacts library: Upload to the default store', () => {
     expect(screen.getByRole('menuitem', { name: 'Upload a new version to My Drive' })).toBeInTheDocument()
   })
 
-  it('keeps the copy\'s sharing when it uploads a new version', async () => {
+  it('uploads a new version as content only, leaving the copy\'s sharing to the destination', async () => {
     const m = seed(mk({ publication: mkPub({ visibility: 'SHARED', shared_with: ['teammate'] }) }), [mkProvider('drive')])
-    m.publishArtifactToCoreProvider.mockResolvedValue(mk({ publication: mkPub({ visibility: 'SHARED', shared_with: ['teammate'] }) }))
+    m.overwriteRemote.mockResolvedValue(mk({ publication: mkPub({ visibility: 'SHARED', shared_with: ['teammate'] }) }))
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
-    await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'SHARED', ['teammate']))
+    await waitFor(() => expect(m.overwriteRemote).toHaveBeenCalledWith('launch-notes'))
+    // A re-publish would send the recorded audience back and could restore a
+    // reader someone revoked at the destination.
+    expect(m.publishArtifactToCoreProvider).not.toHaveBeenCalled()
   })
 
   it('says why an upload failed, in the destination\'s own words', async () => {
@@ -148,12 +152,25 @@ describe('Artifacts library: Upload to the default store', () => {
   it('treats a new version the destination did not take as a failed upload', async () => {
     const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
     // A re-publish whose content push failed answers 200 with the reason on the publication.
-    m.publishArtifactToCoreProvider.mockResolvedValue(mk({ publication: mkPub({ last_error: 'The copy changed in My Drive since the last upload.' }) }))
+    m.overwriteRemote.mockResolvedValue(mk({ publication: mkPub({ last_error: 'The copy changed in My Drive since the last upload.' }) }))
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
     expect(await screen.findByTestId('upload-to-drive-error')).toHaveTextContent('The copy changed in My Drive since the last upload.')
+  })
+
+  it('says so when the destination list could not be read, and Retry reads it again', async () => {
+    const m = seed(mk(), [mkProvider('drive')])
+    m.getArtifactPublishProviders = vi.fn().mockRejectedValue(new Error('gateway unreachable'))
+    renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
+    const notice = await screen.findByTestId('upload-targets-error', {}, LIBRARY_MS)
+    expect(notice).toHaveTextContent('Could not check where artifacts can be uploaded')
+    const calls = m.getArtifactPublishProviders.mock.calls.length
+    m.getArtifactPublishProviders.mockResolvedValue({ providers: [mkProvider('drive')], kind: 'markdown', default_provider: 'drive' })
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByRole('button', { name: 'Upload to My Drive' }, LIBRARY_MS)).toBeInTheDocument()
+    expect(m.getArtifactPublishProviders.mock.calls.length).toBeGreaterThan(calls)
   })
 
   it.each([

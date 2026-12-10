@@ -149,7 +149,9 @@ class TestPickerDefaultProvider:
             return other
 
         monkeypatch.setattr(
-            pp, "_FACTORIES", {"other": other_factory, "drive": drive_factory, "default": drive_factory}
+            pp,
+            "_FACTORIES",
+            {"other": other_factory, "drive": drive_factory, "default": drive_factory},
         )
         monkeypatch.setattr(pp, "_INSTANCES", {})
 
@@ -176,7 +178,12 @@ class TestPickerDefaultProvider:
         req = make_mocked_request("GET", "/api/artifacts/publish-providers?kind=markdown")
         monkeypatch.setattr(pp, "_INSTANCES", {})
         monkeypatch.setattr(pp, "_FACTORIES", {})
-        assert json.loads((await handlers.api_artifact_publish_providers(req)).text)["default_provider"] is None
+        assert (
+            json.loads((await handlers.api_artifact_publish_providers(req)).text)[
+                "default_provider"
+            ]
+            is None
+        )
 
         # Not installed and not installable: the picker drops the row, so the
         # default is not named either.

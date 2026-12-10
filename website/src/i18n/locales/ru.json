@@ -9901,7 +9901,8 @@
       "uploading_to_provider": "Загрузка в {{provider}}…",
       "upload_to_provider_failed_title": "Не удалось загрузить в {{provider}}",
       "live_links_check_failed_detail": "Здесь могут отсутствовать ссылки на копии в публичном вебе. На странице Artifact Deploy видно, какой профиль AWS не удалось прочитать.",
-      "live_links_check_failed_prompt": "Страница Artifacts не смогла проверить, какие артефакты опубликованы в публичном вебе. Список сайтов сообщил: {{reasons}}. Выясни причину и скажи, как это исправить."
+      "live_links_check_failed_prompt": "Страница Artifacts не смогла проверить, какие артефакты опубликованы в публичном вебе. Список сайтов сообщил: {{reasons}}. Выясни причину и скажи, как это исправить.",
+      "upload_destinations_check_failed": "Не удалось проверить, куда можно загрузить артефакты"
     },
     "capabilitiesPage": {
       "agent_capabilities": "Кастомизация",

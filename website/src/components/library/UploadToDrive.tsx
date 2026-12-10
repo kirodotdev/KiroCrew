@@ -3,17 +3,17 @@
  * destination the gateway resolves the neutral default to, offered only when
  * that destination keeps the copy behind the reader's sign-in.
  *
- * It is the same publish the Publish panel runs, so a second upload pushes a new
- * version to the same copy instead of making another one, and it keeps the
- * copy's current sharing (a re-publish with a narrower audience would withdraw
- * a share made in the destination). A destination that serves links with no
+ * A first upload is the Publish panel's publish, PRIVATE. A later one pushes the
+ * content only (`overwrite-remote`), a new version of the same copy that leaves
+ * the copy's sharing exactly as the destination has it: re-sending the audience
+ * Kiro Crew last recorded would restore a reader someone revoked there. A destination that serves links with no
  * sign-in, or an artifact already published somewhere else, keeps the Publish
  * panel as its only route: that one asks before anything goes public, and
  * switching destination needs an unpublish first.
  */
 import { useEffect } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowUpRight, CloudUpload, ExternalLink, Loader2, MoreHorizontal } from 'lucide-react'
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ArrowUpRight, ExternalLink, HardDriveUpload, Loader2, MoreHorizontal } from 'lucide-react'
 import { api } from '../../api/client'
 import { readPublishOutcome } from '../../lib/publishHelpers'
 import { safeHttpUrl } from '../../lib/safeUrl'
@@ -21,7 +21,7 @@ import { openPopout } from '../../utils/artifactPopout'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../ErrorNotice'
-import { IconButton } from '../ui'
+import { Btn, IconButton } from '../ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
 import type { Artifact, PublishProviderDescriptor } from '../../types'
 
@@ -60,12 +60,9 @@ export function useUploadToDrive(a: Artifact): UploadToDrive | null {
   const mutation = useMutation({
     mutationFn: async () => {
       if (!target) throw new Error('no upload destination')
-      const r = await api.publishArtifactToCoreProvider(
-        a.slug,
-        target.name,
-        pub?.visibility ?? 'PRIVATE',
-        pub?.shared_with ?? [],
-      ) as Artifact & { error?: string }
+      const r = (pub
+        ? await api.overwriteRemote(a.slug)
+        : await api.publishArtifactToCoreProvider(a.slug, target.name, 'PRIVATE', [])) as Artifact & { error?: string }
       if (r?.error) throw new Error(r.error)
       // A re-publish whose content push failed still answers 200, with the
       // reason on the publication: that is a failed upload, not a done one.
@@ -107,7 +104,7 @@ export function UploadToDriveMenuItems({ u }: { u: UploadToDrive }) {
   return (
     <>
       <DropdownMenuItem onSelect={u.upload} disabled={u.pending}>
-        <CloudUpload size={13} className="shrink-0 text-muted" aria-hidden="true" />
+        <HardDriveUpload size={13} className="shrink-0 text-muted" aria-hidden="true" />
         <span>{uploadLabel(u)}</span>
       </DropdownMenuItem>
       {u.viewUrl && (
@@ -143,9 +140,20 @@ export function UploadToDriveError({ u, askAgent = true }: { u: UploadToDrive | 
 
 /** The one upload control of an entry with room for it: a press uploads; once
  *  a copy exists it opens a menu with a new version and the copy's link. */
-export function UploadToDriveControl({ u }: { u: UploadToDrive }) {
+export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive; labelled?: boolean }) {
   const label = uploadLabel(u)
-  const icon = u.pending ? <Loader2 size={13} className="animate-spin" /> : <CloudUpload size={13} />
+  const icon = u.pending ? <Loader2 size={13} className="animate-spin" /> : <HardDriveUpload size={13} />
+  // `labelled` shows the destination as text at the point of action, where the
+  // row has room; elsewhere the icon carries it in its tooltip.
+  if (labelled && !u.viewUrl) {
+    return (
+      <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+        <Btn aria-busy={u.pending || undefined} aria-disabled={u.pending || undefined} onClick={u.upload} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
+          {icon}<span>{label}</span>
+        </Btn>
+      </span>
+    )
+  }
   return (
     // `relative z-10` lifts the control above a card's or row's open button.
     <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -195,5 +203,35 @@ export function PopoutAndUploadMenu({ a, u }: { a: Artifact; u: UploadToDrive })
         </DropdownMenuContent>
       </DropdownMenu>
     </span>
+  )
+}
+
+/** One notice for the provider lists the upload offer reads, when any of them
+ *  failed: otherwise the offer would vanish with no word and no way back. */
+export function UploadTargetsError({ kinds, askAgent }: { kinds: string[]; askAgent: boolean }) {
+  const results = useQueries({
+    queries: kinds.map((kind) => ({
+      queryKey: ['publish-providers', kind],
+      queryFn: () => api.getArtifactPublishProviders(kind),
+      staleTime: 300_000,
+    })),
+  })
+  const failed = results.filter((r) => r.isError)
+  if (!failed.length) return null
+  return (
+    <div className="mb-4">
+      <ErrorNotice
+        impact="partial"
+        title={i18nT('pages.artifactsPage.upload_destinations_check_failed')}
+        message={errMessage(failed[0].error) || i18nT('components.errorBoundary.something_went_wrong')}
+        askAgent={askAgent}
+        actions={(
+          <Btn onClick={() => { for (const r of failed) void r.refetch() }}>
+            {i18nT('pages.artifactsPage.retry')}
+          </Btn>
+        )}
+        testId="upload-targets-error"
+      />
+    </div>
   )
 }

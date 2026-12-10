@@ -9340,7 +9340,8 @@
       "uploading_to_provider": "{{provider}} にアップロード中…",
       "upload_to_provider_failed_title": "{{provider}} へのアップロードに失敗しました",
       "live_links_check_failed_detail": "ここでは公開ウェブ上のコピーへのリンクが欠けている場合があります。どの AWS プロファイルを読み取れなかったかは Artifact Deploy ページで確認できます。",
-      "live_links_check_failed_prompt": "Artifacts ページで、どの artifact が公開ウェブにあるかを確認できませんでした。サイト一覧の報告: {{reasons}}。原因を調べて、直し方を教えてください。"
+      "live_links_check_failed_prompt": "Artifacts ページで、どの artifact が公開ウェブにあるかを確認できませんでした。サイト一覧の報告: {{reasons}}。原因を調べて、直し方を教えてください。",
+      "upload_destinations_check_failed": "artifact のアップロード先を確認できませんでした"
     },
     "capabilitiesPage": {
       "agent_capabilities": "カスタマイズ",

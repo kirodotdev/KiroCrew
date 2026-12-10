@@ -9714,7 +9714,8 @@
       "uploading_to_provider": "Subiendo a {{provider}}…",
       "upload_to_provider_failed_title": "No se pudo subir a {{provider}}",
       "live_links_check_failed_detail": "Puede que falten aquí los enlaces a las copias en la web pública. La página Artifact Deploy muestra qué perfil de AWS no se pudo leer.",
-      "live_links_check_failed_prompt": "La página Artifacts no pudo comprobar qué artefactos están en la web pública. La lista de sitios indicó: {{reasons}}. Averigua por qué y dime cómo arreglarlo."
+      "live_links_check_failed_prompt": "La página Artifacts no pudo comprobar qué artefactos están en la web pública. La lista de sitios indicó: {{reasons}}. Averigua por qué y dime cómo arreglarlo.",
+      "upload_destinations_check_failed": "No se pudo comprobar a dónde se pueden subir los artefactos"
     },
     "capabilitiesPage": {
       "agent_capabilities": "Personalizar",

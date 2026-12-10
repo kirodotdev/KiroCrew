@@ -273,7 +273,7 @@ function ArtifactRow({ a, meta, h }: { a: Artifact; meta: string; h: HomeHandler
         <UploadToDriveError u={upload} />
       </div>
       <span className="shrink-0 max-w-[30%] min-w-0"><LiveSiteLink slug={a.slug} /></span>
-      {upload && <UploadToDriveControl u={upload} />}
+      {upload && <UploadToDriveControl u={upload} labelled />}
       <KindPill kind={a.kind} />
       <span className="shrink-0 max-w-[45%] text-[11px] text-muted truncate">{meta}</span>
     </motion.li>

@@ -35,6 +35,7 @@ import { useConfirm } from '../components/ConfirmDialog'
 
 import { i18nT } from '../i18n/t'
 import { LiveSitesNotice } from '../components/library/LiveSiteLink'
+import { UploadTargetsError } from '../components/library/UploadToDrive'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuideSelection } from '../guide/guidePredicates'
 
@@ -627,6 +628,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     [providersData],
   )
 
+  const uploadKinds = useMemo(() => [...new Set(artifacts.map((a) => a.kind))].sort(), [artifacts])
   const visible = useMemo(() => {
     let list = artifacts
     if (pinnedOnly) list = list.filter((a) => a.pinned)
@@ -1039,6 +1041,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         ))}
         {/* The public-web links on the entries come from one site listing. */}
         <LiveSitesNotice askAgent={handoffSafe} />
+        {/* The upload offer on each entry reads one provider list per kind. */}
+        <UploadTargetsError kinds={uploadKinds} askAgent={handoffSafe} />
 
         {savedNotice && (
           <div className="mb-4 bg-ok-subtle border border-ok/20 rounded-lg p-3 flex items-center gap-3 animate-rise" role="status">

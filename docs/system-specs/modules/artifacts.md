@@ -1146,15 +1146,17 @@ also answers `default_provider`: the `name` of the listed row that the neutral
 `public_reachable: false`, supports private copies and can hold the artifact's kind,
 every library row, card and table row, and the detail page's More menu, offer
 "Upload to <destination>" (`components/library/UploadToDrive.tsx`). It is the same
-`POST /api/artifacts/{slug}/publish`: a first upload is PRIVATE, and a later one
-sends the publication's current visibility and shared list, so it pushes a new
-version of the same copy without narrowing a share made at the destination. Once a
+`POST /api/artifacts/{slug}/publish` on a first upload, PRIVATE. A later one is
+`POST /api/artifacts/{slug}/overwrite-remote`, content only: a new version of the
+same copy whose sharing stays as the destination has it, because re-sending the
+audience Kiro Crew last recorded could restore a reader revoked there. Once a
 copy exists the entry's one upload control opens a menu with a new version and an
 "Open in <destination>" link; where an entry already has a pop-out button (library
 table rows, phone gallery cards) a "More actions" menu takes the pop-out and the
 upload items, and the library grid card's existing menu takes them, so no entry
 gains a control. A 200 answer whose publication carries `last_error` is a failed
-upload, shown through `ErrorNotice`. An artifact
+upload, shown through `ErrorNotice`; a provider list that could not be read shows one
+`ErrorNotice` with Retry (`UploadTargetsError`) instead of the offer vanishing. An artifact
 published to another destination, or whose publication expired, is not offered the
 upload: switching destination needs an unpublish, and an expired one needs an expiry
 choice, both of which the Publish panel owns. A destination whose links are public
