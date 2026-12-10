@@ -601,7 +601,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!g) return
     const nodePx = dotPx(viewRef.current, sizeRef.current, boundsRef.current)
     // Each topic's dots ink a fixed share of its round on screen: light where they pile up, solid once zoomed in.
-    const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k)
+    const ink = viewInk(clustersRef.current, nodePx, viewRef.current.k, viewRef.current.k / zoomFromFit(viewRef.current, sizeRef.current, boundsRef.current), colorsRef.current?.dark ?? false)
     if (activityRef.current) activityRef.current.uniforms.ink = ink
     const opacity = patchedRef.current ? 1 : ink
     // cosmos.gl compares its whole config on each call: skip it when nothing changed.

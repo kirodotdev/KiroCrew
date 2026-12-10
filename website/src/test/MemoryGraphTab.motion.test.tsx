@@ -221,8 +221,9 @@ async function finish(g: FakeGraph, frame: (ms?: number) => Promise<void>, ms = 
  *  a store whose one topic holds `count` memories. The tab hands them over as pointSizeScale and, in this stand-in
  *  with no shader patch, pointOpacity; each memory's own size is its kind's factor. */
 const zoomScale = (g: FakeGraph, count: number) => {
-  const px = dotPxAt(zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, OVERVIEW.bounds as [number, number, number, number]))
-  return [px, viewInk([{ r: OVERVIEW.clusters[0].r, count }], px, g.view.k)]
+  const zoom = zoomFromFit({ cx: 0, cy: 0, k: g.view.k }, { width: 800, height: 420 }, OVERVIEW.bounds as [number, number, number, number])
+  const px = dotPxAt(zoom)
+  return [px, viewInk([{ r: OVERVIEW.clusters[0].r, count }], px, g.view.k, g.view.k / zoom)]
 }
 const scaleOf = (g: FakeGraph) => [g.config.pointSizeScale, g.config.pointOpacity]
 const kindSizes = (nodes: typeof NODES) => [...Float32Array.from(nodes, n => KIND_SIZE[n.kind as 'fact' | 'lesson'])]
