@@ -1,10 +1,4 @@
-"""``kirocrew usage models``: what each model's sub-agent runs ended as, per credit.
-
-``usage_model_outcomes.model_outcomes`` folds made-up usage rows into one row per
-model; ``cli_commands._usage_report`` prints it for the ``models`` view from shards
-seeded in this test's own data home. Every clock the window reads is frozen at one
-local wall time, and the shards are named for that day.
-"""
+"""``kirocrew usage models`` on made-up rows and a frozen clock, fold and CLI view."""
 
 from __future__ import annotations
 
@@ -95,6 +89,11 @@ def test_a_row_with_no_slot_is_a_run_of_its_own():
     assert [only[k] for k in ("runs", "clean", "error", "credits_per_clean")] == [2, 1, 1, 1.0]
 
 
+def test_a_dollar_billed_model_prints_no_credit_figure():
+    (only,) = _outcomes([_row("model-c", "subagent:c1", 1, "end_turn", cost=0.5)])
+    assert [only[k] for k in ("clean", "credits", "credits_per_clean")] == [1, None, None]
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     """A throwaway data home whose shard for the frozen day holds *ROWS*."""
@@ -122,7 +121,7 @@ def _run(capsys, *argv: str) -> str:
 
 
 def test_the_models_view_prints_the_table(home, capsys):
-    assert _run(capsys, "models", "--days", "3") == (
+    assert _run(capsys, "--days", "3", "models") == (
         "Sub-agent runs by model 2026-11-12 .. 2026-11-14 (3 days)\n"
         "Model           Runs  Clean  Partial  Error  Credits  Per clean  Median\n"
         "model-a            3      2        1      0     2.00       1.00    4.0s\n"
@@ -132,16 +131,21 @@ def test_the_models_view_prints_the_table(home, capsys):
 
 
 def test_the_models_view_prints_the_same_rows_as_json(home, capsys):
-    # --days given before the view name keeps its value.
     out = json.loads(_run(capsys, "--days", "1", "models", "--json"))
 
     assert out == {"from": "2026-11-14", "to": "2026-11-14", "days": 1, "rows": EXPECTED}
 
 
+def test_the_view_takes_no_second_window(home, capsys):
+    with pytest.raises(SystemExit) as stop:
+        _run(capsys, "--since", "2026-11-01", "models", "--days", "1")
+    assert stop.value.code == 2
+
+
 def test_the_models_view_says_so_when_the_window_holds_no_run(home, capsys):
     (home / f"{FROZEN_LOCAL.date().isoformat()}.jsonl").write_text("", encoding="utf-8")
 
-    assert _run(capsys, "models", "--days", "1") == (
+    assert _run(capsys, "--days", "1", "models") == (
         "Sub-agent runs by model 2026-11-14 .. 2026-11-14 (1 day)\n"
         "No sub-agent runs recorded in this window.\n"
     )

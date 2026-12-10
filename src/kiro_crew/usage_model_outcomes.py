@@ -13,11 +13,11 @@ says, through ``classify_stop_reason``: **clean** is class
 ``succeeded`` (``end_turn``); **partial** is ``stalled``, ``recovering`` or
 ``cancelled`` (cut before it finished); **error** is ``failed`` (a refusal, a limit
 stop, an ``error:`` reason, an unknown reason). A newest row whose ``stop_reason`` is
-missing, blank or not a string counts in ``runs`` only: older shards carry no such
-key, and the writer stores a blank when the completion named no reason.
+missing, blank or not a string counts in ``runs`` only.
 
-``credits`` sums the runs' credits; ``credits_per_clean`` is that sum divided by the
-clean runs (``None`` with no clean run). ``median_duration_ms`` is the median of the
+``credits`` sums the runs' credits, ``None`` when it is zero beside a positive cost
+(dollar billing reports no credits); ``credits_per_clean`` is that sum divided by the
+clean runs (``None`` with no clean run or no credits figure). ``median_duration_ms`` is the median of the
 runs' summed ``duration_ms`` over the runs that report one (``None`` with none).
 Rows come sorted by model id, the blank model (no model attributed) last.
 """
@@ -89,9 +89,10 @@ def model_outcomes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         )
         run = runs.setdefault(
             (model, _text(row, "slot") or index),
-            {"credits": [], "duration": 0.0, "order": None, "ending": None},
+            {"credits": [], "cost": 0.0, "duration": 0.0, "order": None, "ending": None},
         )
         run["credits"].append(_amount(row, "credits"))
+        run["cost"] += _amount(row, "cost")
         run["duration"] += _amount(row, "duration_ms")
         ts = _parse_row_ts(_text(row, "ts"))
         order = (-math.inf if ts is None else ts, index)
@@ -106,16 +107,18 @@ def model_outcomes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if run["ending"] is not None:
             cell[run["ending"]] += 1
         cell["credits"].append(math.fsum(run["credits"]))
+        cell["cost"] = cell.get("cost", 0.0) + run["cost"]
         if run["duration"] > 0:
             cell["ms"].append(run["duration"])
     result = []
     for model in sorted(cells, key=lambda name: (name == "", name)):
         cell = cells[model]
         credits = math.fsum(cell["credits"])
+        shown = round(credits, _CREDIT_DECIMALS) if credits or not cell["cost"] else None
         per_clean = round(credits / cell["clean"], _CREDIT_DECIMALS) if cell["clean"] else None
         result.append(
             {"model": model, **{k: cell[k] for k in ("runs", "clean", "partial", "error")}}
-            | {"credits": round(credits, _CREDIT_DECIMALS), "credits_per_clean": per_clean}
+            | {"credits": shown, "credits_per_clean": None if shown is None else per_clean}
             | {"median_duration_ms": statistics.median(cell["ms"]) if cell["ms"] else None}
         )
     return result
