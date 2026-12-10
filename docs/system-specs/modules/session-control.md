@@ -2524,6 +2524,60 @@ facts, and any it cannot establish answers **false**.
    on the slot's own effective key, for the reason clause 3 of the channel-born
    shape gives: `get_mirror_link` answers the `mirror` row alone when one exists.
 
+**A Slack thread the gateway opened in the owner's DM.** Slack has no
+`configured_targets` / `direct_peer_of` surface, so Slack stays out of
+`OWNER_DM_CONDUCTOR_SURFACES`. A dashboard-born tab whose mirror is its Slack
+thread is judged instead by `slack_owner_dm_clause.slack_owner_dm_refusal`, on the
+link row as it is at that call: the store's mirror row must be that thread (any
+other row beside it is a second audience), the tab's session key must be its
+transcript key (an unbound channel-origin slot is never exempt), a configured owner
+must be readable, and the row must carry the gateway's mark (`owner_dm_mark`, an
+HMAC under a purpose key derived from `token_signing.key`, over the session key,
+the channel, the thread and the owner). An owner that cannot be read refuses that
+call only; nothing on the row changes. The mark is minted in ONE place, the branch
+of `chat_slack.link_slot_to_slack` that posts a NEW anchor to `open_dm(owner_id)`
+(the `slack.auto_link_sessions` first-message hook and the default Connect to
+Slack), and it is stored in the same `set_slack_link` write as the link
+(`owner_dm_mark=`), so the link is never seen unmarked. Every other Slack write
+drops it, the rival eviction included:
+
+| Way a link is made, changed, restored or removed | Where | Mark |
+|---|---|---|
+| New anchor posted to the owner's DM (auto-link, Connect with no channel or `dm`) | `dashboard/chat_slack.py` `link_slot_to_slack` | set |
+| Connect to a named channel | same, `channel` given | none |
+| Link to an existing thread (the challenge redirect) | same, `existing_thread` given | none |
+| Already linked | same, early return | unchanged, no write |
+| `!link-to-dashboard` thread import | `slack/interactions_options.py` `ds.link_slack` | none |
+| `!sessions` resume | `slack/interactions.py` `set_slack_link` / `link_slack` | none |
+| `!bot` join | `slack/bot_chat.py` `link_slack` | none |
+| Channel Bot / Channel Conductor claim and rollback | `slack/channel_handler.py` `_link_slack_persisted` | none |
+| Code-channel binding | `slack/code_channels/binding.py` `_link_slack_persisted` | none |
+| Slack inbound thread registry, turn entry | `slack/handler_runtime/inbound.py`, `turn.py`, `slack/transport_dispatch.py`, `dashboard/chat_turn/turn_entry.py` `set_slack_link` | same thread: kept; another: dropped |
+| Thread handed to another session | `dashboard/state_parts/slot_directory.py` `_link_slack_persisted` | old row: dropped; new row: none |
+| An app links its own thread to its own chat (`ctx.slack.link_thread`) | `dashboard/state_parts/slot_directory.py` `alink_slack`, `session_map_links.stage_slack_link` / `commit_slack_link` | none; it only links a row that holds no link |
+| Unlink, compare-and-clear unlink | `dashboard/chat_slack.py`, `slack/channel_handler.py`, `slack/code_channels/binding.py`, `session_map_links.clear_slack_link(_if)` | dropped |
+| Restore after restart, slot hydration | `dashboard/state_parts/slot_directory.py` (reads only) | kept only if the row carries it |
+| Legacy key migration at load | `session_map_store.py` | none |
+
+The gates read the row on every call (`target_authorization.py` `create_session`'s
+and the caller gate's `judge_owner_dm`), so a turn that started exempt and is
+relinked anywhere else is refused at its next create. The row is writable by
+in-sandbox code, so a planted, moved or edited mark does not verify; the residual
+is the one `mirror_admission` states: a mark copied while the link stood can be
+written back by code that can write the map file. An owner change invalidates every
+mark. After an upgrade, a tab linked before this change carries no mark and is not
+exempt: start a new chat, or reconnect it in the owner's DM. The Slack code-channel
+exemption (`code_channel_exemption.judge_code_channel`) is a separate rule that the
+creator gate consults after this predicate; the mark does not change it.
+
+**Known limits, shared with every dashboard chat.** The predicate decides which
+conversation's words may DRIVE a create, judged on the current link. It does not
+track text the chat already took in: text a chat read through a tool (a Slack read,
+a fetched page), a worker's report that quotes such text, memory or lessons
+extracted from channel conversations, and text a chat received while it was linked
+somewhere else stay in its context after it is relinked to the owner's DM, exactly
+as they stay in any chat that is unlinked today, which is a plain dashboard tab.
+
 There is no origin clause for this shape because there is no origin: the slot was
 born in the dashboard, and the dashboard is where its words come from. The retarget
 the channel-born origin clause catches is caught here by the peer clause — a mirror
@@ -2575,7 +2629,7 @@ reach away for the price of linking a tab to their phone, including the
 member's worker), while a tab an agent created stays fenced by its `_created_by`
 mark whether or not it mirrors. Group and thread sessions on every channel stay
 refused by all three gates; every channel outside the set stays refused; every
-other mirror — a guild channel or thread, a Slack thread, a group, a DM with anyone
+other mirror — a guild channel or thread, a Slack thread the gateway did not open in the owner's DM, a group, a DM with anyone
 but the sole owner, a DM the transport cannot place — stays refused with today's
 codes; `channel.CHANNEL_AGENT_BLOCKED_TOOLS` (the multi-agent Channel feature's
 permission-request block) is untouched; the target-side refusals are untouched, so
@@ -2591,7 +2645,9 @@ peer as `user:{peer}` from configured state alone (Weixin and WeCom fold learned
 identities in, which is why `constants.CHANNEL_OWNER_DM_NAMESPACES` excludes them
 and this set is a subset of it), and the transport attests a DM conversation's peer
 from its own state (`direct_peer_of`: Discord from the pairing its client records,
-Telegram from the identity a positive-integer private `chat_id` carries). Slack, Webex, Teams,
+Telegram from the identity a positive-integer private `chat_id` carries). Slack has one
+dashboard-born exception, a tab whose one link is a thread the gateway opened in the owner's
+DM ("A Slack thread the gateway opened in the owner's DM" above). Slack, Webex, Teams,
 WhatsApp, iMessage, Feishu, WeCom, Weixin and `unified`-scope DMs: no relaxation —
 they read as contained exactly as before, in both shapes, and a mirror onto any of
 them fails the surface clause before a transport is consulted. A channel graduates
@@ -2630,7 +2686,10 @@ fail-closed edge of the shape (no transport, an unreadable roster, an unavailabl
 owner, a peer lookup that raises, an unreadable store); that the admitted tab keeps
 its reach while an agent-created child mirrored to the same DM stays fenced; gate
 agreement over a mirrored slot; that every surface in the set overrides
-`direct_peer_of`; and the two real transports' answers. The audience record: a
+`direct_peer_of`; and the two real transports' answers. The Slack mark is pinned by
+`test/test_session_control_slack_owner_dm_mark.py`: one test per row of the table above, a
+relink mid-turn, a restored row without the mark, and an owner lookup that misses. The
+audience record: a
 read under the owner-DM mirror is withheld from a retargeted or widened mirror at
 publication and published to an unchanged one; the same record for a plain tab
 that gains a mirror; every admission gate writing it, not only the transcript
@@ -3422,6 +3481,8 @@ goes to its owner, and the owners import each other lowest layer first, in this 
 - `src/kiro_crew/dashboard/session_control_parts/delivery_containment.py`: the
   channel-mirror probes, the containment stamps a queued entry carries, the drop and
   discard notices, and the audience-admission record.
+- `src/kiro_crew/dashboard/session_control_parts/slack_owner_dm_clause.py`: the owner-DM
+  predicate's Slack clause, the gateway's mark on a thread it opened in the owner's DM.
 - `src/kiro_crew/dashboard/session_control_parts/target_authorization.py`: the owner-DM
   judgement, a creator's eligibility, slot resolution, the refusal factories and
   `authorize_target`.
