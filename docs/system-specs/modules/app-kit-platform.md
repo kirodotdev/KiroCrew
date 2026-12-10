@@ -4476,7 +4476,9 @@ them reads the tier off a cached row:
   one bounded batch per fresh registry run together: the provenance gate below
   reads every sibling's cache, and a prewarm run inside the per-registry load
   would find the siblings' caches still unwritten on a first load and skip every
-  row as ambiguous. `refresh_registries` does the same after its per-registry
+  row as ambiguous. `refresh_registries` fetches its registries concurrently too
+  (bounded by `_gather_bounded`, so the request lasts about as long as the
+  slowest registry, not the sum) and does the same after its per-registry
   loop — it collects each refreshed registry's fresh rows and prewarms them only
   once every registry has been fetched and had its manifest caches expired, so a
   later sibling's index cache is already written when an earlier registry's
