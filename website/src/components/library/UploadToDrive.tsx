@@ -82,6 +82,8 @@ export function useUploadToDrive(a: Artifact): UploadToDrive | null {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['artifacts'] })
       void qc.invalidateQueries({ queryKey: ['artifact', a.slug] })
+      // The viewer's sync banner reads this, as after its own overwrite.
+      void qc.invalidateQueries({ queryKey: ['upstream-status', a.slug] })
     },
   })
   // A viewer reused for another artifact must not show this one's outcome.
@@ -249,13 +251,12 @@ export function UploadTargetsError({ kinds, askAgent }: { kinds: string[]; askAg
     })),
   })
   const failed = results.filter((r) => r.isError)
-  // Only a build that registers a default destination has this offer at all, so
-  // the notice waits until one read has named a default: a failed refetch keeps
-  // that data. shortcut: a failure before any read succeeded says nothing here
-  // (the Publish panel reports its own list failure); upgrade when the build's
-  // default reaches the client by another route.
-  const offered = results.some((r) => !!r.data?.default_provider)
-  if (!failed.length || !offered) return null
+  // Only a build that registers a default destination has this offer, so a
+  // failed list is reported unless a read already answered that there is no
+  // default (a failed refetch keeps that answer). A list never read is unknown,
+  // and says so rather than dropping the upload with no word.
+  const unknownOrOffered = failed.some((r) => !r.data || !!r.data.default_provider)
+  if (!unknownOrOffered) return null
   return (
     <div className="mb-4">
       <ErrorNotice

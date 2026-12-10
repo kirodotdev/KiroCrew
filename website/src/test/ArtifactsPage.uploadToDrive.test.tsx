@@ -258,6 +258,34 @@ describe('Artifact viewer: Upload to the default store', () => {
     expect(screen.getByRole('link', { name: 'Open in My Drive' })).toHaveAttribute('href', VIEW_URL)
   })
 
+  it('says so when the destination list was never read, rather than dropping the upload', async () => {
+    const m = seed(mk(), [mkProvider('drive')])
+    m.getArtifactPublishProviders.mockRejectedValue(new Error('gateway unreachable'))
+    renderWithProviders(
+      <Routes><Route path="/artifacts/:slug" element={<ArtifactDetailPage />} /></Routes>,
+      { route: '/artifacts/launch-notes' },
+    )
+    const notice = await screen.findByTestId('upload-targets-error', {}, LIBRARY_MS)
+    m.getArtifactPublishProviders.mockResolvedValue({ providers: [mkProvider('drive')], kind: 'markdown', default_provider: 'drive' })
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByTestId('upload-targets-error')).toBeNull(), LIBRARY_MS)
+    expect(await findMoreItem('Upload a private copy to My Drive')).toBeInTheDocument()
+  })
+
+  it('refreshes the viewer\'s sync status after a new version, so it stops offering the older remote', async () => {
+    const m = seed(mk({ publication: mkPub() }), [mkProvider('drive')])
+    m.overwriteRemote.mockResolvedValue(mk({ publication: mkPub() }))
+    const r = renderWithProviders(
+      <Routes><Route path="/artifacts/:slug" element={<ArtifactDetailPage />} /></Routes>,
+      { route: '/artifacts/launch-notes' },
+    )
+    await screen.findByText('Launch Notes', {}, LIBRARY_MS)
+    r.queryClient.setQueryData(['upstream-status', 'launch-notes'], { upstream_ahead: true })
+    fireEvent.click(await findMoreItem('Upload a new version to My Drive'))
+    await waitFor(() => expect(m.overwriteRemote).toHaveBeenCalledWith('launch-notes'))
+    await waitFor(() => expect(r.queryClient.getQueryState(['upstream-status', 'launch-notes'])?.isInvalidated).toBe(true))
+  })
+
   it('offers a new version and the copy\'s link once the artifact is uploaded', async () => {
     seed(mk({ publication: mkPub() }), [mkProvider('drive')])
     await opened()
