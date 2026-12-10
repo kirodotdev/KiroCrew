@@ -1340,8 +1340,10 @@ create already in flight. Revoking mid-call yields an untrusted child.
 
 Nothing about trust is persisted at birth. The birth metadata carries
 `tab_id`, `origin`, `created_at`, `workspace`, `agent`, `project`, `title`,
-`memory_mode`, and `folder_id` / `created_by` / `model` / `reasoning_effort` when
-set — no trust field — so a restart returns the child to interactive along with
+`memory_mode`, `model` (`""` when none was pinned, as every save writes it: a
+line with no `model` key restores as a legacy line, pinned to the agent spec's
+model), and `folder_id` / `created_by` / `reasoning_effort` when set — no trust
+field — so a restart returns the child to interactive along with
 its creator. A Bot's conductor chat and its workers are the exception: they
 are seeded again from the Bot's record at the start of their next turn
 (see crew-mode.md, "Conductor and worker").
