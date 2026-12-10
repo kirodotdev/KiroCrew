@@ -11,6 +11,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from datetime import datetime
 
+from kiro_crew.context_assembly.replay import RECALL_ROLES
 from kiro_crew.history import is_incognito_transcript
 from kiro_crew.history_search import fold_clusters, snippet_needle_tiers, tiered_first_hit
 from kiro_crew.platform import redact_via_context as redact
@@ -103,7 +104,10 @@ def _caller_workspace(cl: "object", session_key: str) -> str:
     return _ws_bucket(cl.get_metadata(session_key).get("workspace"))  # type: ignore[attr-defined]
 
 
-_HISTORY_SNIPPET_ROLES = frozenset({"user", "assistant"})
+#: The rows an excerpt comes from: the ones ``get_chat_session`` returns, so a hit's
+#: excerpt is text the caller can read in the thread (an ``inject`` row is a
+#: ``/note`` breadcrumb or a prompt delivered into the chat).
+_HISTORY_SNIPPET_ROLES = RECALL_ROLES
 
 
 def _casefold_match_span(text: str, needle_cf: str) -> tuple[int, int] | None:
@@ -133,7 +137,7 @@ def _casefold_match_span(text: str, needle_cf: str) -> tuple[int, int] | None:
 
 
 def _snippet_contents(messages: list[dict]) -> Iterator[str]:
-    """The non-empty user/assistant content strings of *messages*, in order.
+    """The non-empty content strings of *messages*' recall rows, in order.
 
     Only that content is surfaced (mirroring get_chat_session), so the snippet is
     the human-facing context, not a tool/system trace blob.
@@ -147,7 +151,7 @@ def _snippet_contents(messages: list[dict]) -> Iterator[str]:
 
 
 def _extract_history_snippet(messages: list[dict], needle: str) -> str:
-    """Return a bounded snippet around the best user/assistant match of query *needle*.
+    """Return a bounded snippet around the best recall-row match of query *needle*.
 
     The anchor is picked by :func:`~kiro_crew.history_search.tiered_first_hit`
     and the matched substring is delimited with ``<<<...>>>``. Text cut from
