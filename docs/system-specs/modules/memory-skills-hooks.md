@@ -3082,13 +3082,14 @@ leaves through the same path as a forget on the page (`useGraphPicture`'s
 of it closes. A failed request (network, timeout, any reply that is not a
 success) is no answer: the picture stays as drawn, with no notice, and the next
 check (the page's poll, or the next picture) asks again; a refusal ends as any
-refused read does. Only the token's build and removals counter decide whether the
-server can answer: the removals are the layout file's, and a graph id is keyed by
-the file's own salt, so a token from before a gateway restart or a change of the
-redaction set is answered (`_gone`). When the server answers but cannot say what
+refused read does. The token's process part does not decide whether the server can
+answer: the removals are the layout file's, and a graph id is keyed by the file's
+own salt, so a token from before a gateway restart is answered (`_gone`). Its
+redaction digest does, since the titles the page holds were redacted under it.
+When the server answers but cannot say what
 left, the check fails closed without clearing the canvas: an answer that is not a
 ready overview with a list of ids (a layout being rebuilt, a missing or malformed
-list), and `gone: null` (another build, a token older than the kept removals)
+list), and `gone: null` (another build or redaction set, a token older than the kept removals)
 take the drawn picture back to what a stored copy is (`stopUntrusted`: dots only,
 no titles or topic names, no input, the forget count moved), drop the browser's
 stored copy, and start a fresh read nobody sees, which swaps in place. The page

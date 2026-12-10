@@ -90,6 +90,7 @@ def _swap(token, **part):
         lambda t: "",
         lambda t: "not-a-token",
         lambda t: _swap(t, built="1.2"),
+        lambda t: _swap(t, exempt="00000000"),
         lambda t: _swap(t, removals=str(int(t.rsplit(".", 3)[1]) + 5)),
         lambda t: _swap(t, removals="\u00b2"),
         lambda t: _swap(t, removals="9" * 5000),
@@ -98,6 +99,7 @@ def _swap(token, **part):
         "empty",
         "malformed",
         "build",
+        "exemptions",
         "ahead",
         "non-ascii-digit",
         "too-long",
@@ -110,12 +112,13 @@ async def test_a_token_the_route_cannot_answer_gets_null(env, spoil):
     assert body["gone"] is None
 
 
-@pytest.mark.parametrize("part", ["process", "exempt"])
+@pytest.mark.parametrize("part", ["process"])
 @pytest.mark.asyncio
-async def test_a_token_from_another_gateway_process_or_redaction_set_is_answered(env, part):
+async def test_a_token_from_another_gateway_process_is_answered(env, part):
     # A page keeps its token across a gateway restart (its stored picture): the
     # removals are the layout file's, so the new process names them, and the
-    # page keeps its picture instead of reading the whole graph again.
+    # page keeps its picture instead of reading the whole graph again. Another
+    # redaction set still answers null (test_a_token_the_route_cannot_answer_gets_null).
     first = await _ready(env)
     ids = await _page_ids(env)
     from memory_graph_upkeep import after_upkeep
