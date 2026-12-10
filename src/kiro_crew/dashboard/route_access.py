@@ -434,7 +434,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "gateway.live_target.cutover", UNSTABLE
     ),
     # Only an app token whose app holds the route's exact permissions.api entry
-    # (handlers/gateway_cutover.py). Reads the pointer state; writes nothing.
+    # (handlers/gateway_cutover.py). Reads the pointer state and the gateway's service
+    # facts; writes nothing.
     ("GET", "/api/gateway/live-target"): RouteAccess("gateway.live_target.read", UNSTABLE),
     # The same gate: take, renew and release a removal lease, which holds a cutover off
     # while it lives.

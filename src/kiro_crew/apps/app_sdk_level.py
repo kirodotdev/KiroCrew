@@ -532,6 +532,16 @@ environment git starts from, the caller's ``env`` or the process's own, loses th
 ``GIT_CONFIG_*`` command-line config, ``GIT_TERMINAL_PROMPT`` and every ``KIROCREW_``
 name before the scrub, so none of what the gateway sets can be outranked. It adds no reach: an app could already run git at ``strict`` through
 ``run_sandboxed`` with the hook names.
+
+Level 78 adds ``service`` to the pointer read (``GET /api/gateway/live-target``): the
+gateway as a service, ``{manager, active, start_id, reason, manual_restart_command}``.
+``manager`` names the backend a restart from the gateway runs through (``systemd``,
+``launchd`` or ``foreground``) while one is automatic, else ``null``, and ``active`` says
+whether one is; ``start_id`` is the digits-only identity that changes when a replacement
+gateway starts, or ``null``; ``reason`` words why a restart is manual, ``null`` while it is
+automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, which names
+no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
+nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
 """
 
-APP_SDK_LEVEL = 77
+APP_SDK_LEVEL = 78

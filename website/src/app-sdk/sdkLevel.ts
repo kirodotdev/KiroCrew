@@ -260,5 +260,8 @@
  * Level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app does
  * not trust at the strict tier only, refused where it cannot run strictly sandboxed; a
  * page gains nothing at that level.
+ * Level 78 adds `service` to the live-target pointer read, the gateway's service
+ * manager, whether a restart is automatic, its start identity, why a restart is manual
+ * and the command to run instead; a page gains no SDK export at that level.
  */
-export const APP_SDK_LEVEL = 77
+export const APP_SDK_LEVEL = 78
