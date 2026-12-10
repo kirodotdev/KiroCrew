@@ -254,6 +254,20 @@ class PendingApproval:
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
+    def _card_grant(self, option: Mapping[str, str]) -> dict[str, Any] | None:
+        """What picking *option* grants, as its card states it; None on a plan's card.
+
+        ``once`` for every option of a request whose command is unreadable, and
+        for an "always" allow with no :attr:`grant_key` to match on; otherwise
+        :func:`_option_grant`.
+        """
+        if self.is_plan:
+            return None
+        kind = option.get("kind")
+        if self.command_unreadable or (self.grant_key is None and kind == "allow_always"):
+            return {"scope": "once", "match": None}
+        return _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+
     def to_payload(self) -> dict[str, Any]:
         return {
             "key": self.key,
@@ -261,24 +275,7 @@ class PendingApproval:
             "nodeId": self.node_id,
             "title": self.title,
             "command": self.command,
-            "options": [
-                {
-                    **dict(o),
-                    "grant": (
-                        None
-                        if self.is_plan
-                        else (
-                            {"scope": "once", "match": None}
-                            if self.command_unreadable
-                            or (self.grant_key is None and o.get("kind") == "allow_always")
-                            else _option_grant(
-                                o.get("kind"), (self.grant_key or "").startswith("cmd:")
-                            )
-                        )
-                    ),
-                }
-                for o in self.options
-            ],
+            "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,

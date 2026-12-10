@@ -15,6 +15,7 @@
   "overrides": {
     "cross-spawn": "7.1.2",
     "undici": "8.12.2",
+    "ws": "8.23.2",
     "pi-acp": {
       "zod": "4.6.7"
     },

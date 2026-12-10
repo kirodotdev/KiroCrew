@@ -3124,6 +3124,36 @@
       "defaultValue": "steer"
     },
     {
+      "path": "cron",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron",
+      "help": "Scheduled job notices.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "sign_in_notice": true
+      }
+    },
+    {
+      "path": "cron.sign_in_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sign-in notice for held runs",
+      "help": "Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. Only an edition whose tools sign in with the host's credential holds a run.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
       "path": "cron_history",
       "kind": "core",
       "type": "object",

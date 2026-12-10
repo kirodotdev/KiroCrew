@@ -2478,6 +2478,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.title-instructions",
     "label": "Title Instructions",
     "labelKey": "pages.settings.chatPanel.title_instructions",
+    "description": "A title is not used when it is a sentence or runs past 12 words (24 characters in Chinese, Japanese or Thai, or 40 in Slack and Telegram), and it is cut at 80 characters.",
     "hint": "How an auto title should read, for example “Start with the repo name, then a verb”.",
     "tab": "chat",
     "type": "input",

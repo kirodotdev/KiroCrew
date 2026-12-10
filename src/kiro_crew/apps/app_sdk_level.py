@@ -543,6 +543,16 @@ automatic; and ``manual_restart_command`` is the generic ``kirocrew restart``, w
 no file. The verdict is the cutover's own restart check, reused for 30 seconds. It grants
 nothing: the read's exact-entry gate, action, tier and audit row are unchanged.
 
+Level 79 adds ``permissions.pods`` (shown at install, held on an update that adds it) and
+``ctx.pods``, gateway-only: ``api(name, method, path, body=None, *, expected_checkout)``
+sends one read (``GET`` or ``HEAD``) to a running pod's API, minting, spending and
+dropping the pod's credential in the gateway so the answer carries none of it, and
+``mint_token(name, *, expected_checkout, request)`` hands a pod's sign-in token to the
+machine owner's own dashboard request alone. Each acts only on a pod pinned to
+``expected_checkout``, compared under the pod's lock in the hold the call runs in, is
+checked against the grant on every call and writes one audit row. It adds no backend SDK
+name.
+
 Level 80 adds the page's ``useGuideTarget``: a page marks a control its manifest
 declares in ``contributes.guideTargets``, and an ``app.show`` guide opens the app's
 page and points at it. It adds no backend SDK name

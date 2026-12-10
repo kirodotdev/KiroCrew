@@ -174,6 +174,11 @@ export function SlackStaged() {
   return <div className="text-[13px]" data-testid="slack-staged">{i18nT('pages.appDetailPage.grants_reconsent_slack')}</div>
 }
 
+/** The reconsent line for a held-back `permissions.pods`. */
+export function PodsStaged() {
+  return <div className="text-[13px]" data-testid="pods-staged">{i18nT('pages.appDetailPage.grants_reconsent_pods')}</div>
+}
+
 /**
  * What `permissions.desktopCapabilities` lets the app's desktop windows do. Each
  * capability an update holds back carries its own "not approved" tag.

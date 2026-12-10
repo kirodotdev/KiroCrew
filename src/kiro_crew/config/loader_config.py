@@ -91,6 +91,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     ComputerUseConfig,
+    CronConfig,
     CronHistoryConfig,
     DashboardConfig,
     DecisionsConfig,
@@ -172,6 +173,10 @@ class KiroCrewConfig:
     messaging: MessagingConfig = field(
         default_factory=MessagingConfig,
         metadata=_meta("Messaging", "Channel-neutral messaging transport settings."),
+    )
+    cron: CronConfig = field(
+        default_factory=CronConfig,
+        metadata=_meta("Cron", "Scheduled job notices."),
     )
     cron_history: CronHistoryConfig = field(
         default_factory=CronHistoryConfig,
@@ -831,6 +836,7 @@ class KiroCrewConfig:
             "power": asdict(self.power),
             "resource_limits": asdict(self.resource_limits),
             "messaging": asdict(self.messaging),
+            "cron": asdict(self.cron),
             "cron_history": asdict(self.cron_history),
             "knowledge": asdict(self.knowledge),
             "heartbeat": asdict(self.heartbeat),
