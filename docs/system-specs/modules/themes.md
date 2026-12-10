@@ -331,7 +331,12 @@ unchanged. The option is set at construction and a theme change only swaps
    serialized so staging never clobbers a live pack. **Re-install overwrites**
    (the update path); a `409` is returned only when a slug collides with an
    editor-created custom record.
-5. **Record** — under the same per-slug lock, right after the swap, the install
+5. **Record** — under the same per-slug lock, right before the swap, the install
+   removes the slug's older record (it names the previous source); if that
+   record is there and cannot be removed (for example `.sources/` will not open
+   under `EMFILE`), the install is refused with `503 theme_source_record_stuck`
+   and the old pack and record are left as they were. A missing `.sources/`, or
+   a link or file in its place, counts as no record. Right after the swap it
    writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
    (`dashboard/theme_sources.py`; file `0600`, directory owner-only): schema `1`, the `type` (`github`, `local` or `zip`),
    the `url` exactly as accepted or the resolved local `path`, the commit the
@@ -345,10 +350,18 @@ unchanged. The option is set at construction and a theme change only swaps
    through a descriptor for `.sources/` opened as a real directory (no link
    followed; the leaf is reached relative to it on POSIX), so a link or file in
    its place means "no record" and nothing is written or removed through it. A
-   record that cannot be written leaves the install in place, removes any older
-   record for the slug (it would name the previous source), and adds
+   record that cannot be written leaves the install in place with no record
+   for the slug (the older one was removed before the swap), and adds
    `"source_recorded": false` to the response; the pack then reads as not
-   recorded until it is installed again.
+   recorded until it is installed again. A swap that fails after the removal
+   leaves the old pack without a record too: it can lose Refresh, but no record
+   ever names a source other than the installed pack's. A record whose fields
+   have the wrong JSON type (a list as `type`, `true` as `schema`) reads as no
+   record. `GET /api/themes` gives every installed row `refreshable` and
+   `install_source.type`; the recorded `url` or `path` is added only for the
+   owner or a teammate (`is_owner_dashboard_request`, the same predicate the
+   theme write gate asks), so another dashboard session, an app token or an
+   internal caller does not learn a folder path on the owner's machine.
    `DELETE` removes the record with the pack. A pack installed before records
    existed has none until it is installed again; nothing is migrated.
 
@@ -375,8 +388,9 @@ install, not a second path:
   theme_source_not_recorded` for a pack with no record, `409
   theme_source_not_refreshable` for a zip upload. Every install error passes
   through with its own status, and with its own code where it has one, else
-  `theme_refresh_failed`. Every refusal happens before the swap, so the old pack
-  and its old record stay.
+  `theme_refresh_failed` (an old record that cannot be cleared is `503
+  theme_source_record_stuck`). Every refusal happens before the swap, so the
+  old pack and its old record stay.
 - Success answers as install does, plus `refresh: {type, url | path,
   previous_commit, commit, changed}`. `changed` compares commits when both are
   known, else the snapshot digests; an unchanged source still re-installs.

@@ -36,6 +36,18 @@ from kiro_crew.dashboard.token_auth import internal_path_matches
 _SHA_A = "a" * 40
 _SHA_B = "b" * 40
 
+# Records whose fields hold the wrong JSON type. An unhashable ``type`` raised a
+# TypeError on set membership; a boolean or float ``schema`` compared equal to 1.
+_WRONGLY_TYPED_RECORDS = [
+    json.dumps({"schema": 1, "slug": "lcars", "type": [], "path": "/x"}),
+    json.dumps({"schema": 1, "slug": "lcars", "type": {}, "path": "/x"}),
+    json.dumps({"schema": True, "slug": "lcars", "type": "local", "path": "/x"}),
+    json.dumps({"schema": 1.0, "slug": "lcars", "type": "local", "path": "/x"}),
+    json.dumps({"schema": 1, "slug": ["lcars"], "type": "local", "path": "/x"}),
+    json.dumps({"schema": 1, "slug": "lcars", "type": "local", "path": ["/x"]}),
+    json.dumps({"schema": 1, "slug": "lcars", "type": "github", "url": {"u": 1}}),
+]
+
 
 def _pack(root: Path, *, slug: str = "lcars", name: str = "LCARS", accent: str = "#3366ff") -> Path:
     """A valid Level-0 pack at ``root`` whose dark accent is ``accent``."""
@@ -286,6 +298,112 @@ class TestSourceRecord:
         assert status == 409 and out["code"] == "theme_source_not_recorded"
         assert _accent(themes_dir) == "#bbbbbb"
 
+    @pytest.mark.asyncio
+    async def test_a_record_dir_that_will_not_open_at_write_time_leaves_no_old_record(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The write's own pin of ``.sources/`` fails (``EMFILE``), so it can neither
+        write the record nor remove one. The record naming A was already cleared
+        before the swap, so Refresh cannot restore A over B."""
+        await _install({"type": "local", "path": str(_pack(tmp_path / "a", accent="#aaaaaa"))})
+        assert _record_file(themes_dir).is_file()
+        real_pin = theme_sources._pin_sources_dir
+
+        def _pin(*, create: bool) -> int | None:
+            return None if create else real_pin(create=create)
+
+        monkeypatch.setattr(theme_sources, "_pin_sources_dir", _pin)
+        body = await _install(
+            {"type": "local", "path": str(_pack(tmp_path / "b", accent="#bbbbbb"))}
+        )
+        assert body["source_recorded"] is False and _accent(themes_dir) == "#bbbbbb"
+        assert not _record_file(themes_dir).exists()
+        status, out = await _refresh()
+        assert status == 409 and out["code"] == "theme_source_not_recorded"
+        assert _accent(themes_dir) == "#bbbbbb"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("route", "failure"),
+        [
+            ("install", "no-descriptor"),
+            ("install", "unlink-refused"),
+            ("refresh", "unlink-refused"),
+        ],
+    )
+    async def test_an_old_record_that_cannot_be_cleared_refuses_and_changes_nothing(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        route: str,
+        failure: str,
+    ) -> None:
+        """A's record cannot be cleared before the swap: no descriptor for the real
+        ``.sources/`` that holds it, or its removal refused. The install (or
+        refresh) is refused before the swap, so pack A and the record naming A stay
+        together. (A refresh with no descriptor at all never gets this far: its
+        own read of the record answers "not recorded".)"""
+        src = _pack(tmp_path / "a", accent="#aaaaaa")
+        await _install({"type": "local", "path": str(src)})
+        before = _record_file(themes_dir).read_bytes()
+        if failure == "no-descriptor":
+            monkeypatch.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
+        else:
+            real_unlink = os.unlink
+
+            def _unlink(path: Any, *a: Any, **k: Any) -> None:
+                if os.fspath(path).endswith("lcars.json"):
+                    raise PermissionError(13, "Permission denied")
+                real_unlink(path, *a, **k)
+
+            monkeypatch.setattr(os, "unlink", _unlink)
+        if route == "install":
+            target = _pack(tmp_path / "b", accent="#bbbbbb")
+            status, out = await _call(
+                "POST",
+                "/api/themes/install",
+                body={"source": {"type": "local", "path": str(target)}},
+            )
+        else:
+            _pack(src, accent="#cccccc")
+            status, out = await _refresh()
+        assert status == 503 and out["code"] == "theme_source_record_stuck", out
+        assert _accent(themes_dir) == "#aaaaaa"
+        assert _record_file(themes_dir).read_bytes() == before
+        assert not [p for p in themes_dir.iterdir() if p.name not in {"lcars", ".sources"}]
+
+    def test_clearing_reads_a_missing_linked_or_replaced_records_dir_as_cleared(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        d = themes_dir / ".sources"
+        assert theme_sources.clear_record_before_swap("lcars") is True  # no .sources/
+        d.write_text("not a directory", encoding="utf-8")
+        assert theme_sources.clear_record_before_swap("lcars") is True  # a file
+        d.unlink()
+        d.mkdir()
+        with monkeypatch.context() as m:
+            m.setattr(theme_sources, "_pin_sources_dir", lambda *, create: None)
+            # A real directory that would not open: cleared only when it holds no
+            # record for the slug.
+            assert theme_sources.clear_record_before_swap("lcars") is True
+            (d / "lcars.json").write_text("{}", encoding="utf-8")
+            assert theme_sources.clear_record_before_swap("lcars") is False
+            assert theme_sources.clear_record_before_swap("other") is True
+        assert theme_sources.clear_record_before_swap("lcars") is True
+        assert not (d / "lcars.json").exists()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "lcars.json").write_text("{}", encoding="utf-8")
+        d.rmdir()
+        try:
+            os.symlink(elsewhere, d, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return  # the link case needs symlinks; the rest ran
+        assert theme_sources.clear_record_before_swap("lcars") is True
+        assert (elsewhere / "lcars.json").is_file()  # nothing removed through the link
+
     def test_a_link_in_place_of_the_records_directory_is_never_followed(
         self, themes_dir: Path, tmp_path: Path
     ) -> None:
@@ -331,12 +449,32 @@ class TestSourceRecord:
             json.dumps({"schema": 1, "slug": "lcars", "type": "github"}),
             json.dumps({"schema": 1, "slug": "lcars", "type": "local", "path": ""}),
             json.dumps({"schema": 1, "slug": "lcars", "type": "zip", "commit": 7}),
+            *_WRONGLY_TYPED_RECORDS,
         ],
     )
     def test_malformed_record_reads_as_none(self, themes_dir: Path, content: str) -> None:
         _record_file(themes_dir).parent.mkdir()
         _record_file(themes_dir).write_text(content, encoding="utf-8")
         assert theme_sources.read_record("lcars") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", _WRONGLY_TYPED_RECORDS)
+    async def test_a_wrongly_typed_record_lists_and_refuses_like_no_record(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, content: str
+    ) -> None:
+        """A hand-edited record whose fields have the wrong JSON type does not fail the
+        list (it was a TypeError, a 500, for an unhashable ``type``): the pack lists as
+        not refreshable and Refresh answers "not recorded"."""
+        shutil.copytree(_pack(tmp_path / "pack"), themes_dir / "lcars")
+        _record_file(themes_dir).parent.mkdir()
+        _record_file(themes_dir).write_text(content, encoding="utf-8")
+
+        status, body = await _call("GET", "/api/themes")
+        assert status == 200, body
+        row = _installed_row(body["themes"])
+        assert row["refreshable"] is False and row["install_source"] is None
+        status, body = await _refresh()
+        assert status == 409 and body["code"] == "theme_source_not_recorded"
 
     @pytest.mark.asyncio
     async def test_delete_removes_the_record(

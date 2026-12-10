@@ -106,11 +106,15 @@ _THEME_REFRESH_SLUG_CHANGED = (
     "the source now holds a differently named theme; install it as a new theme instead"
 )
 _THEME_REFRESH_CONFLICT = "the theme was changed or removed while it was refreshing"
+_THEME_SOURCE_RECORD_STUCK = (
+    "the installed theme's source record could not be cleared; nothing was changed, try again"
+)
 # An install/refresh error message -> its machine-readable code.
 _THEME_INSTALL_ERROR_CODES = {
     _THEME_GIT_SANDBOX_UNAVAILABLE: "theme_install_sandbox_unavailable",
     _THEME_REFRESH_SLUG_CHANGED: "theme_refresh_slug_changed",
     _THEME_REFRESH_CONFLICT: "theme_refresh_conflict",
+    _THEME_SOURCE_RECORD_STUCK: "theme_source_record_stuck",
 }
 # Full SHA-1 or SHA-256 object name, lower-case hex, as `git rev-parse` prints it.
 _GIT_OBJECT_NAME_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -929,6 +933,9 @@ def _do_install(
                     if refusal is not None:
                         shutil.rmtree(stage, ignore_errors=True)
                         return None, refusal, 409
+                    if not theme_sources.clear_record_before_swap(_THEME_LEGACY_SLUG):
+                        shutil.rmtree(stage, ignore_errors=True)
+                        return None, _THEME_SOURCE_RECORD_STUCK, 503
                     if not _swap_onto(_THEME_LEGACY_SLUG):
                         return None, _source_displaced, 400
                     slug = _THEME_LEGACY_SLUG
@@ -975,6 +982,12 @@ def _do_install(
                 if refusal is not None:
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, refusal, 409
+                # The old record names the old source: drop it while the old pack
+                # is still in place, or refuse. Otherwise a failed record write
+                # below would leave it naming a source this pack did not come from.
+                if not theme_sources.clear_record_before_swap(slug):
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, _THEME_SOURCE_RECORD_STUCK, 503
                 if not _swap_onto(slug):
                     return None, _source_displaced, 400
                 recorded = _record_source(slug)
@@ -1077,9 +1090,9 @@ def _install_payload(theme: dict[str, Any]) -> dict[str, Any]:
     public = {k: v for k, v in theme.items() if not k.startswith("_")}
     payload: dict[str, Any] = {"ok": True, "slug": public["slug"], "theme": public}
     if theme.get("_source_recorded") is False:
-        # The pack is installed, but its source is not recorded: the failed
-        # write also removed any older record (it named the previous source),
-        # so Refresh is not offered until the next install writes one.
+        # The pack is installed, but its source is not recorded: any older
+        # record (it named the previous source) was cleared before the swap, so
+        # Refresh is not offered until the next install writes one.
         payload["source_recorded"] = False
     return payload
 

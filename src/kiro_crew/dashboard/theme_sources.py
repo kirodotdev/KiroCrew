@@ -42,7 +42,7 @@ from kiro_crew.atomic_write import atomic_write, atomic_write_at
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.dashboard.theme_validate import _safe_theme_slug, _themes_dir
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.platform_compat import IS_POSIX, IS_WINDOWS, pin_directory
+from kiro_crew.platform_compat import IS_POSIX, IS_WINDOWS, is_link_or_junction, pin_directory
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -175,15 +175,70 @@ def _remove_at(dir_fd: int, slug: str) -> None:
         logger.warning("could not remove the source record of theme %r: %s", slug, exc)
 
 
+def clear_record_before_swap(slug: str) -> bool:
+    """Drop *slug*'s record before a new pack is swapped in; ``False`` if one may survive.
+
+    The caller holds the per-slug install lock and calls this right before the
+    swap. An older record names the PREVIOUS source; if it outlived the swap and
+    the new record then failed to write, Refresh would fetch that source over
+    the new pack. Removing it while the old pack is still in place, and refusing
+    the install when that cannot be done, means no record ever names a source
+    other than the installed pack's.
+
+    ``True`` when no record can be read afterwards: it was removed, there was
+    none, there is no ``.sources/``, or a link or file stands in its place (which
+    ``read_record`` never follows). ``False`` when the record is there and could
+    not be removed, including a real ``.sources/`` that would not open: that can
+    be a transient failure (``EMFILE``), after which the old record reads again.
+    """
+    safe = _safe_theme_slug(slug)
+    if safe is None:
+        return True  # read_record answers None for it
+    name = f"{safe}.json"
+    fd = _pin_sources_dir(create=False)
+    if fd is None:
+        d = sources_dir()
+        try:
+            st = os.lstat(d)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if is_link_or_junction(d) or not stat.S_ISDIR(st.st_mode):
+            return True  # read as "no record" for as long as it stands there
+        # A real directory that did not open may open next time, with the old
+        # record still in it: clear only if it holds no record for this slug.
+        try:
+            os.lstat(d / name)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+    try:
+        if IS_POSIX:
+            os.unlink(name, dir_fd=fd)
+        else:
+            (sources_dir() / name).unlink()
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        logger.warning("could not clear the source record of theme %r: %s", slug, exc)
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
 def write_record(slug: str, record: dict[str, Any]) -> bool:
     """Write *slug*'s record, owner-only. ``False`` (and a warning) on failure.
 
     The caller holds the per-slug install lock, so the record and the pack it
-    describes change in one critical section. When the write fails, any older
-    record for *slug* is removed in the same section (best effort): it names
-    the PREVIOUS source, and leaving it would make Refresh fetch that source
-    over a pack installed from another one. The pack then reads as "not
-    recorded" until its next install.
+    describes change in one critical section. The install already removed any
+    older record before its swap (:func:`clear_record_before_swap`), so a failed
+    write leaves no record and the pack reads as "not recorded" until its next
+    install. The failure path still removes the leaf (best effort), in case the
+    write failed after its rename put the file in place.
     """
     safe = _safe_theme_slug(slug)
     fd = None if safe is None else _pin_sources_dir(create=True)
@@ -210,12 +265,19 @@ def write_record(slug: str, record: dict[str, Any]) -> bool:
 
 
 def _well_formed(data: object, slug: str) -> bool:
+    # Every field is type-checked before it is compared or looked up: a hand-edited
+    # record of the wrong JSON type reads as "no record", never as an exception.
     if not isinstance(data, dict):
         return False
-    if data.get("schema") != SOURCE_SCHEMA or data.get("slug") != slug:
+    schema = data.get("schema")
+    # ``type(...) is int``: JSON ``true`` and ``1.0`` compare equal to 1.
+    if type(schema) is not int or schema != SOURCE_SCHEMA:
+        return False
+    if not isinstance(data.get("slug"), str) or data["slug"] != slug:
         return False
     stype = data.get("type")
-    if stype not in _KNOWN_TYPES:
+    # str first: an unhashable value (a list or object) raises on set membership.
+    if not isinstance(stype, str) or stype not in _KNOWN_TYPES:
         return False
     if stype == "github" and not (isinstance(data.get("url"), str) and data["url"]):
         return False
