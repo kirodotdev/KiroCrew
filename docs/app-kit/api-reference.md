@@ -2054,6 +2054,23 @@ between the end of its run and its delivery is in it; and the rows are read befo
 `running` and `activity`, so read once more when a read first looks finished, in
 case the last reply landed in between. An older Gateway omits `activity`.
 
+A turn whose retries run out on a throttle (the model provider's, or Kiro's per-user
+request limit) ends on an `error` row reading `Error: …` whose `meta.error_kind` is
+`throttle`, so an app that resumes throttled turns does not need to match the row's
+text. The Gateway sets it only from the throttle tag of the backend's error, so a
+missing `error_kind` does not prove the turn failed for another reason: a row with a
+`kind` of its own (a sign-in, a refused model), a turn a Stop ended, a turn the
+agent started on its own, and an older Gateway carry none. When a fallback model
+(`agent.fallback_model`, `auto` by default) also failed, the row reads that model's
+error. A throttle retry cut short (a Stop during the wait, for example) can end
+instead on a row whose `meta.notice` is `transient_throttle_give_up`, or on no error
+row of its own. Look for the row between the row that opened the turn you are
+resuming and the row that opens the next turn: a later turn leaves it in place,
+where it can still be the last `error` row. It is not always the last row either:
+rows that report on the ended turn can follow it, such as a `notice` row or, when
+the turn recorded file changes and wrote no reply row to carry them, an `assistant`
+row with empty `content` and `meta.file_changes`.
+
 While a turn of the session runs, the read also carries `thinking`, the turn's
 reasoning so far (level 65). It is accumulated from the text the full chat
 receives as `chat_thinking` events, but is always redacted before every reader
