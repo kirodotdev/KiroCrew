@@ -134,7 +134,8 @@ describe('ArtifactsPage remote-browse gating', () => {
     })
     vi.mocked(api).browseRemoteArtifacts = vi.fn().mockResolvedValue({ artifacts: [mkRemote('ext-1')] })
     renderWithProviders(<ArtifactsPage />)
-    const heading = await screen.findByRole('button', { name: 'On Companion Provider' })
+    // The heading waits on the provider-list read, then the section's browse read.
+    const heading = await screen.findByRole('button', { name: 'On Companion Provider' }, { timeout: SCOPE_CHAIN_TIMEOUT_MS })
     expect(heading).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('Remote ext-1')).not.toBeInTheDocument()
     expect(screen.queryByPlaceholderText(/Filter Companion Provider artifacts/i)).not.toBeInTheDocument()

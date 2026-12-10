@@ -121,14 +121,14 @@ describe('Artifacts library: Upload to the default store', () => {
     await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'PRIVATE', []))
     // Still one control on the row: it now opens a menu with a new version of
     // the same copy (not a second copy) and the copy's link.
-    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' })
+    const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     // The same text button: it still names the destination, not a bare icon.
     expect(control).toHaveTextContent('My Drive')
     expect(within(control).getByText('My Drive')).toHaveClass('hidden', 'sm:inline')
     // The keyboard user who pressed it is still on it, not dropped to the page.
     await waitFor(() => expect(control).toHaveFocus())
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    const link = await screen.findByRole('menuitem', { name: 'Open in My Drive' })
+    const link = await screen.findByRole('menuitem', { name: 'Open in My Drive' }, LIBRARY_MS)
     expect(link).toHaveAttribute('href', VIEW_URL)
     expect(link).toHaveAttribute('target', '_blank')
     expect(screen.getByRole('menuitem', { name: 'Upload a new version to My Drive' })).toBeInTheDocument()
@@ -140,7 +140,7 @@ describe('Artifacts library: Upload to the default store', () => {
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }, LIBRARY_MS))
     await waitFor(() => expect(m.overwriteRemote).toHaveBeenCalledWith('launch-notes'))
     // A re-publish would send the recorded audience back and could restore a
     // reader someone revoked at the destination.
@@ -152,7 +152,7 @@ describe('Artifacts library: Upload to the default store', () => {
     m.publishArtifactToCoreProvider.mockResolvedValue({ error: 'Sign-in is missing or expired. Sign in, then try again.' })
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     fireEvent.click(await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS))
-    const notice = await screen.findByTestId('upload-to-drive-error')
+    const notice = await screen.findByTestId('upload-to-drive-error', {}, LIBRARY_MS)
     expect(notice).toHaveTextContent('Upload to My Drive failed')
     expect(notice).toHaveTextContent('Sign-in is missing or expired. Sign in, then try again.')
     expect(screen.getByRole('button', { name: 'Upload a private copy to My Drive' })).toBeInTheDocument()
@@ -165,8 +165,8 @@ describe('Artifacts library: Upload to the default store', () => {
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
-    expect(await screen.findByTestId('upload-to-drive-error')).toHaveTextContent('The copy changed in My Drive since the last upload.')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }, LIBRARY_MS))
+    expect(await screen.findByTestId('upload-to-drive-error', {}, LIBRARY_MS)).toHaveTextContent('The copy changed in My Drive since the last upload.')
   })
 
   it('treats a new version that pushed nothing as a failed upload', async () => {
@@ -176,8 +176,8 @@ describe('Artifacts library: Upload to the default store', () => {
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' }, LIBRARY_MS)
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }))
-    expect(await screen.findByTestId('upload-to-drive-error')).toHaveTextContent('provider unavailable')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Upload a new version to My Drive' }, LIBRARY_MS))
+    expect(await screen.findByTestId('upload-to-drive-error', {}, LIBRARY_MS)).toHaveTextContent('provider unavailable')
   })
 
   it('says so when the destination list could not be read again, and Retry reads it again', async () => {
@@ -253,7 +253,7 @@ describe('Artifact viewer: Upload to the default store', () => {
     await opened()
     fireEvent.click(await findMoreItem('Upload a private copy to My Drive'))
     await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'PRIVATE', []))
-    const status = await screen.findByTestId('upload-to-drive-status')
+    const status = await screen.findByTestId('upload-to-drive-status', {}, LIBRARY_MS)
     await waitFor(() => expect(status).toHaveTextContent('Uploaded to My Drive.'))
     expect(screen.getByRole('link', { name: 'Open in My Drive' })).toHaveAttribute('href', VIEW_URL)
   })
@@ -308,7 +308,7 @@ describe('Artifact viewer: Upload to the default store', () => {
     seed(mk(), [mkProvider('drive', { public_reachable: true })])
     await opened()
     openMore()
-    await screen.findByRole('menu')
+    await screen.findByRole('menu', {}, LIBRARY_MS)
     expect(screen.getByRole('menuitem', { name: 'Download' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: /My Drive/ })).toBeNull()
   })
