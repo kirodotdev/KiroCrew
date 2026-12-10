@@ -175,7 +175,7 @@ export interface KasRunNode {
    *  before the first poll. Gap 23. */
   watchOutcome?: { outcome: 'idle' | 'new-activity' | 'terminal-state'; at: string | null } | null
   /** This instance has an open wait in `attention`: a tool/plan approval, or a
-   *  question/reply. Drives "Needs approval" / "Waiting for you". Gap 23. */
+   *  question/reply. Drives "Needs approval" / "Needs you". Gap 23. */
   waitingFor?: 'approval' | 'input' | null
   /** Top-level not-yet-started node the queued plan (`queuedSteps`) will replace
    *  ("Will be replaced"). False below the top level and when nothing is queued. Gap 11. */

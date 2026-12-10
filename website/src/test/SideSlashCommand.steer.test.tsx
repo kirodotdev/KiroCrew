@@ -11,13 +11,15 @@
  * ChatPage suites, which mock it) because the bug is the routing decision
  * between onSend and onSteer — mocking the composer would hide it.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ApiError } from '../api/apiError'
+import { queryClient } from '../api/queryClient'
+import { KAS_ENGINE_KEY } from '../components/workflows/kas/useKasWorkflows'
 import { syncSlotRunningFromServer } from '../store/chatSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import { loadDrafts } from '../utils/chatDrafts'
@@ -349,5 +351,51 @@ describe('/side while a turn is running', () => {
     await waitFor(() =>
       expect((input as HTMLTextAreaElement).value).toBe('fresh thought\n\n/side my question'),
     )
+  })
+})
+
+describe('the composer notice after a /workflow-* command goes through', () => {
+  /** Kiro Workflows on for the composer's intercept (the engine probe's answer). */
+  function kasWorkflowsOn() {
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    onTestFinished(() => queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY }))
+  }
+
+  it('takes down the refusal an earlier command left, from an idle composer', async () => {
+    // Given: Kiro Workflows on, and a /workflow-resume refused because the chat has no live run
+    kasWorkflowsOn()
+    const store = renderRunningChatPage()
+    const input = await screen.findByLabelText('Message input') as HTMLTextAreaElement
+    await waitFor(() => expect(screen.queryByTestId('busy-send-button')).toBeNull())
+    fireEvent.change(input, { target: { value: '/workflow-resume ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByTestId('refused-press-error')).toHaveTextContent('Workflow request failed')
+    // When: the person sends /workflow-status, which goes through
+    fireEvent.change(input, { target: { value: '/workflow-status ' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(store.getState().chat.activityTab).toBe('workflows'))
+    // Then: the refusal no longer stands above the composer
+    await waitFor(() => expect(screen.queryByTestId('refused-press-error')).toBeNull())
+  })
+
+  it('takes down the refusal an earlier command left, during a running turn', async () => {
+    // Given: Kiro Workflows on, a running turn, and a /workflow-resume refused during it
+    kasWorkflowsOn()
+    const store = renderRunningChatPage()
+    const input = await screen.findByLabelText('Message input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '/workflow-resume ' } })
+    await armRunning(store)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByTestId('refused-press-error')).toHaveTextContent('Workflow request failed')
+    await waitFor(() => expect(input.value).toBe('/workflow-resume'))
+    fireEvent.change(input, { target: { value: '/workflow-status ' } })
+    await armRunning(store)
+    expect(screen.getByTestId('refused-press-error')).toBeInTheDocument()
+    // When: the person sends /workflow-status, which goes through
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(store.getState().chat.activityTab).toBe('workflows'))
+    // Then: the refusal no longer stands above the composer
+    await waitFor(() => expect(screen.queryByTestId('refused-press-error')).toBeNull())
+    expect(mockSendChat).not.toHaveBeenCalled()
   })
 })

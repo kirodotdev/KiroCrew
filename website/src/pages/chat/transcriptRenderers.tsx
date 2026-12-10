@@ -52,6 +52,10 @@ import CrewPausedNoticeCard from './CrewPausedNoticeCard'
 import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
+import {
+  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, parseKasTurnMarker, KasEventMarkerRow, parseKasEventMarker,
+  KasWorkflowToolLine, kasWorkflowToolKind,
+} from '../../components/workflows/kas/kasChatParts'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
@@ -452,9 +456,9 @@ function lastErrorIndex(messages: readonly ChatMessage[]): number {
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
-  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
+  const toolLineContent = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
-    return ctx.row(
+    return (
       <ToolCallLine
         message={m}
         slot={o.slot}
@@ -465,10 +469,10 @@ export function createTranscriptRenderers(
         appInPanel={o.appInPanel}
         onOpenApp={o.onOpenApp}
         transcriptHot={o.transcriptHot}
-      />,
-      true,
+      />
     )
   }
+  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => ctx.row(toolLineContent(m, ctx), true)
   // Narrowed once here so the crewmate entry below can close over a definite
   // identity instead of re-asserting `o.crewmate` inside its render.
   const crewmate = o.crewmate
@@ -581,6 +585,45 @@ export function createTranscriptRenderers(
     //    grouping logic uses, so a launch card and TurnBlock can never
     //    disagree about whether a row is a launch. ──
     {
+      // The gateway's KAS workflow turn markers (launch / reconnect / observe):
+      // machinery rows, drawn as one quiet notice instead of a user bubble.
+      // It is a `user` row, so a crewmate's chat draws its time line as the
+      // `user` entry below does.
+      id: 'kas_turn_marker',
+      roles: ['user'],
+      match: m => parseKasTurnMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasTurnMarker(m)
+        return marker ? (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true)) : null
+      },
+    },
+    {
+      // The gateway's KAS run-end / step-note rows (role 'notice', carrying
+      // meta.kas_event): drawn as one localized notice line (gap 10).
+      id: 'kas_event_marker',
+      roles: ['*'],
+      match: m => parseKasEventMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasEventMarker(m)
+        return marker ? ctx.row(<KasEventMarkerRow key={ctx.key} marker={marker} />, true) : null
+      },
+    },
+    {
+      // KAS's own run_workflow (agent.kas_workflows): the run's live card,
+      // with its steps, controls and approvals, where the launch happened.
+      id: 'kas_run_workflow_tool',
+      roles: ['tool'],
+      match: m => isKasRunWorkflowTool(m),
+      render: (m, ctx) => {
+        const workflowId = extractKasWorkflowId(m)
+        if (!workflowId) return toolLine(m, ctx)
+        return ctx.row(
+          <KasInlineRunCard key={ctx.key} workflowId={workflowId} fallback={toolLineContent(m, ctx)} />,
+          true,
+        )
+      },
+    },
+    {
       id: 'workflow_run_tool',
       roles: ['tool'],
       match: m => isToolCallRow(m.content) && isWorkflowRunTool(m),
@@ -600,6 +643,32 @@ export function createTranscriptRenderers(
         const launch = extractSpawnRunLaunch(m)
         if (!launch) return toolLine(m, ctx)
         return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)
+      },
+    },
+    {
+      // KAS's other workflow tools (validate / inspect / update / save / send):
+      // a compact line with a verdict badge and an Open-run link, instead of the
+      // generic tool pill (gap 26). run_workflow is handled above and wins.
+      id: 'kas_workflow_tool_line',
+      roles: ['tool'],
+      match: m => isToolCallRow(m.content) && kasWorkflowToolKind(m) !== null,
+      render: (m, ctx) => {
+        const kind = kasWorkflowToolKind(m)
+        if (!kind) return toolLine(m, ctx)
+        // The same key as the generic line's: either draws this one tool row.
+        const dKey = toolDisclosureKey(m, ctx.key)
+        return ctx.row(
+          <KasWorkflowToolLine
+            key={ctx.key}
+            message={m}
+            kind={kind}
+            fallback={toolLineContent(m, ctx)}
+            disclosure={o.toolDisclosure?.[dKey]}
+            disclosureKey={dKey}
+            onDisclosureChange={o.onToolDisclosureChange}
+          />,
+          true,
+        )
       },
     },
     {

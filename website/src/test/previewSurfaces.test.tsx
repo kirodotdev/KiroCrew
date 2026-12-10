@@ -360,6 +360,8 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
     })
+    // The Kiro Workflows switch reads the engine probe; a backend without Kiro Agent.
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'crew', backend: 'builtin', kas_backend: false, kas_workflows: false })
   })
   afterEach(() => {
     vi.restoreAllMocks()

@@ -20,6 +20,7 @@ import { PANE_DICTATION_SCOPE, clearDictated, markDictated, takeDictated, wantsD
 import { revealComposer } from '../pages/chat/composerFocus'
 import { drainPendingChunks } from '../lib/pendingChunkDrain'
 import { agentSwitchTarget, interceptSlashCommand, isInterceptedSlashCommand, isSideCommand } from '../pages/chat/ChatInput'
+import { REFUSED_PRESS_TITLE_KEYS, slashRefusal } from '../pages/chat/refusedPressTitles'
 import { extractKnowledgeQuery } from '../pages/chat/useKnowledgeFetch'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
 import { resolveAskAfterSend } from '../lib/resolveAskAfterSend'
@@ -38,9 +39,10 @@ import type { useChatPaneDraft } from './useChatPaneDraft'
  * was typed into, through the draft's `restoreIntoComposer`.
  */
 
-/** Client-only commands the pane never runs: it has no knowledge picker, and
- *  `/fork` opens its fork in the main chat. */
-const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork']
+/** Client-only commands the pane never runs: it has no knowledge picker,
+ *  `/fork` opens its fork in the main chat, and a run `/workflow-run` starts
+ *  shows its card only in the main chat's dock, which a pane does not draw. */
+const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork', '/workflow-run']
 
 /** Delay before the post-send bottom pin, so the optimistic bubble's commit has
  *  landed in the tail window the pin mounts (ChatPage uses the same figure). */
@@ -127,7 +129,7 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   const project = paneSlot?.project
   // In-pane report of a client-only slash command that did not run, keyed by
   // the slot it was typed in so a rebind does not carry it to another thread.
-  const [slashError, setSlashError] = useState<{ slot: string; message: string; elsewhere?: boolean } | null>(null)
+  const [slashError, setSlashError] = useState<{ slot: string; message: string; title?: string; elsewhere?: boolean } | null>(null)
   // A whole message staged as the quote of the next send (one at a time, dropped
   // on a slot switch). Both send paths consume it; a failed send restages it.
   const messageQuote = useMessageQuote({ slot: slotKey, revealComposer, assistantName: crewmate ? (crewmate.label || crewmate.name) : undefined })
@@ -170,7 +172,8 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   // `/onboarding`) and the knowledge-fetch prefixes (`/kb`, `@kb`): the same
   // matchers and the same `interceptSlashCommand` ChatPage.send runs, so the
   // pane never posts them to the agent as text. The pane has no knowledge
-  // picker, `/fork` opens its fork in the main chat, and a host may give it no
+  // picker, `/fork` opens its fork in the main chat, `/workflow-run` would start
+  // a run whose card only the main chat's dock draws, and a host may give it no
   // Side Chat (`openSideChat` omitted); those commands are refused here with
   // the composer kept. Returns true when
   // the composer text was a command (handled or refused), so the caller must
@@ -217,9 +220,13 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
       if (res.failed) {
         const fallback = res.stage === 'agent' ? 'pages.chatPage.agent_command_not_run' : 'pages.chatPage.side_command_not_run'
         const message = res.error || i18nT(fallback)
+        // A refused /workflow-* command carries the title the chat page's
+        // notice gives it.
+        const workflow = res.stage === 'workflow' || res.stage === 'workflow_control'
+        const title = workflow ? i18nT(REFUSED_PRESS_TITLE_KEYS[slashRefusal(res).action]) : undefined
         // Off screen (the pane was rebound or is gone): the refusal goes to
         // the sending slot's transcript.
-        if (live) setSlashError({ slot: sentSlot, message })
+        if (live) setSlashError({ slot: sentSlot, message, title })
         else dispatch(appendSlotMessage({ slot: sentSlot, message: { role: 'error', content: message, cls: '' } }))
         return
       }

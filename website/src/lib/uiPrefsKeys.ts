@@ -169,6 +169,11 @@ export const DURABLE_PREF_KEYS: readonly string[] = [
   'mc-cloud-profile',
   'mc-cloud-region',
   'mc-cloud-size',
+  // How several live Kiro Workflows runs in one chat gather above the
+  // composer, stacked or combined (components/workflows/kas/useKasWorkflows.ts).
+  // Written only by the Customize > Workflows setting, through
+  // savePrefExplicitly; read as stacked when absent.
+  'mc-kas-workflow-dock',
   // Per-app preferences.
   'kc-cron-folders-collapsed',
   'kc:file-explorer:state:v2',

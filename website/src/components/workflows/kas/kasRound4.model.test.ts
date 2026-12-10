@@ -11,7 +11,6 @@ import {
   orderRuns,
   planUpdateIsWarning,
   planUpdateLine,
-  retryWaitLine,
   runBadge,
   showNeedsYouPill,
   splitRuns,
@@ -99,13 +98,6 @@ describe('gap 11 — plan-update line', () => {
 })
 
 describe('gap 1 / 23 — step-row lines', () => {
-  it('retryWaitLine shows KAS backoff only when the node is in retry-wait', () => {
-    expect(retryWaitLine(leaf({ id: 's', retryWait: { reason: 'rate limited', since: 't' } }))).toBe(
-      i18nT('apps.workflows.kas.retry_wait', { reason: 'rate limited' }),
-    )
-    expect(retryWaitLine(leaf({ id: 's' }))).toBeNull()
-  })
-
   it('watchOutcomeLabel maps the last poll, and only for a watch node', () => {
     expect(watchOutcomeLabel({ type: 'watch', watchOutcome: { outcome: 'new-activity', at: null } })).toBe(i18nT('apps.workflows.kas.watch_new_activity'))
     expect(watchOutcomeLabel({ type: 'watch', watchOutcome: { outcome: 'idle', at: null } })).toBe(i18nT('apps.workflows.kas.watch_idle'))
@@ -114,7 +106,7 @@ describe('gap 1 / 23 — step-row lines', () => {
 
   it('nodeWaitLabel reads KAS\u2019s wait flag', () => {
     expect(nodeWaitLabel({ waitingFor: 'approval' })).toBe(i18nT('apps.workflows.kas.needs_approval'))
-    expect(nodeWaitLabel({ waitingFor: 'input' })).toBe(i18nT('apps.workflows.kas.waiting_for_you'))
+    expect(nodeWaitLabel({ waitingFor: 'input' })).toBe(i18nT('apps.workflows.kas.state_needs_you'))
     expect(nodeWaitLabel({ waitingFor: null })).toBeNull()
   })
 

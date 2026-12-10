@@ -57,6 +57,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
 import { useAppSelector } from '../../store'
 import { selectSlotSubagents, selectSlotToolLog } from '../../store/chatSlice'
+import { useKasChatHasRuns, useKasSidebarActivity } from '../../components/workflows/kas/useKasWorkflows'
 import type { ExtractedLink } from '../../utils/extractChatLinks'
 import type { PullRequestLink } from '../../utils/pullRequestLinks'
 import type { ChatPin } from '../../api/pins'
@@ -100,8 +101,10 @@ function countRunningSubagents(subagents: Record<string, SubagentActivity>): num
 
 /** A launcher view's live count: a quiet accent pill when non-zero, nothing
  *  otherwise. It selects its own string, so a streamed frame re-renders this
- *  pill alone and only when the string changes. */
-function LauncherBadge({ kind, slot }: { kind: AddMenuKind; slot: string }) {
+ *  pill alone and only when the string changes. The Workflows view's text is
+ *  the panel's own (`workflowsText`, from the Kiro Agent workflow read the tab
+ *  chip also draws). */
+function LauncherBadge({ kind, slot, workflowsText = null }: { kind: AddMenuKind; slot: string; workflowsText?: string | null }) {
   const badge = useAppSelector(s => {
     if (kind === 'subagents') {
       const n = countRunningSubagents(selectSlotSubagents(s, slot))
@@ -113,7 +116,8 @@ function LauncherBadge({ kind, slot }: { kind: AddMenuKind; slot: string }) {
     }
     return null
   })
-  return badge ? <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0">{badge}</span> : null
+  const text = kind === 'workflows' ? workflowsText : badge
+  return text ? <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0" data-testid={kind === 'workflows' ? 'side-grid-workflow-badge' : undefined}>{text}</span> : null
 }
 
 /** Whether two sub-agent maps hold the same agents, equal apart from the text a
@@ -420,6 +424,32 @@ export default function SidePanel({
   const terminalEnabled = useTerminalEnabled() && remoteEnvironment !== undefined
   const placementRef = useRef(remoteEnvironment)
   placementRef.current = remoteEnvironment
+  // Gap 8: this chat's Kiro Agent workflow activity, from the shared KAS state
+  // read narrowed to this slot (inert unless the KAS preview is on and the
+  // backend is KAS). Drives the Workflows tab chip's needs-you / live-run badge
+  // and the pick-a-panel grid badge — the chat chrome never showed either.
+  const kasWf = useKasSidebarActivity(slot)
+  const workflowsBadge = kasWf
+    ? kasWf.attention
+      ? (
+        <span
+          className="inline-flex items-center justify-center w-2 h-2 rounded-full bg-warn shrink-0"
+          role="img"
+          aria-label={i18nT('pages.chat.sidePanel.workflow_needs_you')}
+          title={i18nT('pages.chat.sidePanel.workflow_needs_you')}
+          data-testid="side-tab-workflow-needs-you"
+        />
+      )
+      : kasWf.count > 0
+        ? <span className="tabular-nums" data-testid="side-tab-workflow-count">{kasWf.count}</span>
+        : null
+    : null
+  // The grid's text for the same read: needs-you outranks a plain run count.
+  const workflowsGridBadge = kasWf
+    ? kasWf.attention
+      ? i18nT('pages.chat.sidePanel.workflow_needs_you')
+      : kasWf.count > 0 ? i18nT('pages.chat.sidePanel.workflows_running', { count: kasWf.count }) : null
+    : null
   // Whether to offer the Summary row at all. Read from the panel's OWN endpoint
   // and under the SAME query key the Summary tab uses, so this is one cheap
   // request per slot that doubles as that tab's prefetch rather than a second
@@ -439,15 +469,17 @@ export default function SidePanel({
   })
   const summaryEnabled = summaryMeta?.enabled !== false
   // Whether to offer the Workflows row: once this chat has a run, listed (the
-  // command center's entry, which the socket refreshes) or live. Fails OPEN like
-  // Summary. No query-level options here: they would apply to that entry's reads.
+  // command center's entry, which the socket refreshes) or live, or a Kiro
+  // Workflows run in the shared state. Fails OPEN like Summary. No query-level
+  // options here: they would apply to that entry's reads.
   const { data: workflowRunList, isSuccess: workflowRunsRead } = useQuery({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
   const linkedSessionKey = useAppSelector(st => slotRowByKey(st.dashboard.slots, slot)?.linked_session_key || '')
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
     Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot, linkedSessionKey))
-  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
+  const hasKasRuns = useKasChatHasRuns(slot)
+  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun || hasKasRuns
     || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot, linkedSessionKey)
 
   // The + menu / empty-state launcher hide Terminal when the feature is
@@ -931,6 +963,7 @@ export default function SidePanel({
               onCloseOthers={() => handleCloseTabs(dynamicTabs.filter(tab => tab.id !== t.id))}
               onCloseRight={() => handleCloseTabs(dynamicTabs.slice(i + 1))}
               onCloseAll={() => handleCloseTabs(dynamicTabs)}
+              badge={t.kind === 'workflows' ? workflowsBadge : undefined}
             />
           ))}
         </Reorder.Group>
@@ -1126,7 +1159,7 @@ export default function SidePanel({
                     <div className="flex items-center gap-2.5 w-full text-text">
                       <span className="shrink-0 opacity-80">{item.icon}</span>
                       <span className="text-[13px] font-medium">{i18nT(NEW_MENU_LABEL_KEY[item.kind])}</span>
-                      <LauncherBadge kind={item.kind} slot={slot} />
+                      <LauncherBadge kind={item.kind} slot={slot} workflowsText={workflowsGridBadge} />
                     </div>
                     {descKey && (
                       <div className="text-[11px] text-muted leading-snug">{i18nT(descKey)}</div>
