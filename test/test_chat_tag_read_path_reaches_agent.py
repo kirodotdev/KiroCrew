@@ -84,3 +84,12 @@ def test_sibling_directive_texts_do_not_promise_an_outcome_in_the_result(tool, a
     agent_reads = session_directive.strip_marker(getattr(control, tool)(tool, dict(args)))
     assert claim not in description
     assert claim not in agent_reads
+
+
+def test_the_texts_do_not_deny_a_slot_bound_thread_its_board_line() -> None:
+    """A linked Slack thread's turn runs on the slot, whose tags fill its [BOARD] line."""
+    agent_reads = session_directive.strip_marker(control.chat_tag("chat_tag", {"add": ["review"]}))
+    for where, text in (("description", _description()), ("result", agent_reads)):
+        flat = " ".join(text.split())
+        assert "messaging thread gets no [BOARD]" not in flat, where
+        assert "standalone channel session with no slot gets no [BOARD] line" in flat, where

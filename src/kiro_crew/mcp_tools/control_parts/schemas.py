@@ -58,9 +58,8 @@ _WATCH_WORK_LEDGER = "work-ledger"
 #: ``test_directive_tool_size_limits.py`` fails if a message this long stops fitting.
 _MONITOR_MESSAGE_BUDGET_CHARS = 1500
 
-#: The card size ``suggest_followup`` advertises for all items' text, counted as
-#: ``session_directive.encode`` escapes it; the card must fit ``MAX_DIRECTIVE_CHARS``.
-#: ``test_suggest_followup_card_budget.py`` fails if a card this long stops fitting.
+#: The card size ``suggest_followup`` advertises, counted as ``session_directive.encode``
+#: escapes it; ``test_suggest_followup_card_budget.py`` pins it within ``MAX_DIRECTIVE_CHARS``.
 _FOLLOWUP_CARD_BUDGET_CHARS = 2000
 
 #: The sentences in the two monitoring descriptors that decide WHICH SIDE has to
@@ -1124,10 +1123,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "the request: the board outcome (the resulting tags, or one of these "
                 "refusals) is applied after this tool returns and never comes back to "
                 "you; a dashboard chat shows it to the person on this call's row. To "
-                "read your current tags, use the [BOARD] line of a dashboard chat's "
+                "read your current tags, use the [BOARD] line of a slot-backed session's "
                 "turn context: it lists the tags with a permission record and which are "
-                "agent-writable; no line means none, or that the grants store could not "
-                "be read. A messaging thread gets no [BOARD] line."
+                "agent-writable; no line means none, or that the tags could not be read. "
+                "A standalone channel session with no slot gets no [BOARD] line."
                 "\n\n"
                 "Restrictions: slot-backed sessions only (a dashboard chat, or a "
                 "messaging thread bound to a dashboard slot) — a standalone channel "

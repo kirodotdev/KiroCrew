@@ -1,13 +1,9 @@
-"""A folder whose NAME is twelve hex characters (``123456789012``) is found by its path.
-
-Only a reference matching no folder id and no folder path fails, and is never created.
-"""
+"""A folder named like an id (``123456789012``) is found by its path; an id still wins."""
 
 from __future__ import annotations
 
 from mcp_dashboard_folders_helpers import (
     _CALLER,
-    _call,
     _minting_post,
     _slots_with_caller,
     _writes,
@@ -56,7 +52,6 @@ def test_a_folder_the_tool_created_by_an_id_shaped_name_is_found_by_that_name() 
 
     moved = gw.call("chat_folder_move_session", {"session": "chat-2-200", "folder": ACCOUNT})
     patches = [w for w in _writes(gw.dash) if w.method == "PATCH"]
-    # One filing write, into the folder the tree lists under that path.
     assert len(patches) == 1, moved
     assert patches[0].body == {"folder_id": new_id}
     assert moved.startswith("Moved session"), moved
@@ -72,7 +67,9 @@ def test_the_read_only_resolver_finds_an_existing_id_shaped_name() -> None:
     assert _resolve_chat_folder_id(ACCOUNT, folders) == ("f00000000001", None)
 
 
-def test_an_id_shaped_reference_that_names_nothing_is_still_not_created() -> None:
-    out, dash = _call("chat_folder_create", {"name": "x", "parent": "0123456789ab"})
-    assert out.startswith("Error:") and "folder not found" in out
-    assert _writes(dash) == []
+def test_an_existing_id_wins_over_a_folder_named_like_it() -> None:
+    folders = [
+        {"id": "f00000000001", "name": "Accounts", "parent_id": ""},
+        {"id": "f00000000002", "name": "f00000000001", "parent_id": ""},
+    ]
+    assert _resolve_chat_folder_id("f00000000001", folders) == ("f00000000001", None)

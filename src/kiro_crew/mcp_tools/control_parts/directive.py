@@ -218,10 +218,10 @@ def chat_tag(name: str, args: dict[str, Any]) -> str:
         "Board tag change requested for this session; on a turn a person sent, "
         "if the tags are agent-writable it takes effect when this turn's result "
         "is processed. This result never lists the resulting tags: in a dashboard "
-        "chat the person sees them on this call's row and your next turn's "
-        "[BOARD] line lists those with a permission record (no line means none "
-        "has one, or the grants store could not be read); a messaging thread "
-        "gets no [BOARD] line. A "
+        "chat the person sees them on this call's row, and in any slot-backed "
+        "session your next turn's [BOARD] line lists those with a permission "
+        "record (no line means none has one, or the tags could not be read); a "
+        "standalone channel session with no slot gets no [BOARD] line. A "
         f"human-only tag or an unknown tag is refused. {_REFUSED_TURNS}.",
     )
 

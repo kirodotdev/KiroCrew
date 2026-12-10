@@ -808,8 +808,8 @@ async def _suggest_followup(state: Any, slot: Any, args: dict[str, Any]) -> str:
     if not project:
         # With no project directory the card has no repository to branch, so
         # its first button is "Start in new chat" (FollowUpCard.tsx gates on
-        # projectDir): a plain new chat with no worktree. This confirmation is
-        # the model's only window into that, so it can describe the card the
+        # projectDir): a plain new chat with no worktree. This text lands on
+        # the dashboard's tool row only, so it names the card the
         # user actually sees — an app's worker slots, for one, may be created
         # unscoped.
         return (
