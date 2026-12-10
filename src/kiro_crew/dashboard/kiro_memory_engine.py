@@ -188,7 +188,12 @@ async def send(borrowed: Borrowed, method: str, params: dict[str, Any]) -> dict[
             # its answer resolves by id before any session routing, so a chat turn
             # streaming on the same runtime keeps every one of its frames.
             future = await runtime.send_request_for_answer(method, params)
-            answer = await asyncio.wait_for(future, timeout=CALL_TIMEOUT_SECS)
+            try:
+                answer = await asyncio.wait_for(future, timeout=CALL_TIMEOUT_SECS)
+            finally:
+                # A timeout or a cancel leaves the request registered on the
+                # runtime; forgetting it on every exit means nothing is held.
+                runtime.forget_request(future)
         except (AcpRequestTimeout, TimeoutError):
             raise EngineUnavailable("engine_timeout") from None
         except AcpRuntimeDead:

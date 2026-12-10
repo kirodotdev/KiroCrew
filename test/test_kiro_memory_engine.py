@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from kiro_crew.acp import runtime_wire
 from kiro_crew.acp.runtime_wire import AcpRuntimeStdinStalled
 from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
@@ -42,9 +43,18 @@ class FakeRuntime:
         self.error = error
         self.sent: list[tuple[str, dict]] = []
         self.killed: list[str] = []
+        # The runtime's own registry of off-queue requests waiting for an answer.
+        self._pending_requests: dict[int, Any] = {}
+
+    # The real method, so a test sees what the runtime itself would drop.
+    forget_request = runtime_wire.forget_request
 
     def is_alive(self) -> bool:
         return self._alive
+
+    def register(self, future: Any) -> Any:
+        self._pending_requests[len(self._pending_requests) + 1] = future
+        return future
 
     async def send_request_for_answer(self, method: str, params: dict) -> Any:
         import asyncio
@@ -55,7 +65,7 @@ class FakeRuntime:
             future.set_exception(self.error)
         else:
             future.set_result(self.answer)
-        return future
+        return self.register(future)
 
     async def kill(self, expected: bool = False, reason: str = "") -> None:
         self.killed.append(reason)
@@ -236,6 +246,7 @@ async def test_send_sends_the_read_and_holds_a_claim(monkeypatch) -> None:
     assert answer == {"memories": [{"id": "m1"}], "total": 1}
     assert runtime.sent == [("_kiro/memory/list", {"limit": 100})]
     assert claims == ["memory.kiro", "released:h1"]
+    assert runtime._pending_requests == {}
 
 
 @pytest.mark.asyncio
@@ -283,14 +294,16 @@ async def test_an_engine_failure_answers_a_fixed_reason_and_releases(
         "release_runtime_tenancy",
         lambda handle: released.append(handle) and None,
     )
+    runtime = FakeRuntime(error=error)
     with pytest.raises(engine.EngineUnavailable) as raised:
         await engine.send(
-            engine.Borrowed(FakeRuntime(error=error), engine.SOURCE_CHAT),
+            engine.Borrowed(runtime, engine.SOURCE_CHAT),
             "_kiro/memory/get",
             {"id": "m1"},
         )
     assert raised.value.reason == reason
     assert released == ["h1"]
+    assert runtime._pending_requests == {}
 
 
 @pytest.mark.asyncio
@@ -353,21 +366,23 @@ async def test_a_cancelled_read_still_releases_its_claim(monkeypatch) -> None:
         lambda handle: released.append(handle) and None,
     )
     entered = asyncio.Event()
-    never = asyncio.Event()
 
     class Hanging(FakeRuntime):
         async def send_request_for_answer(self, method, params):
+            # Registered, never answered: the read is cancelled while it waits.
             entered.set()
-            await never.wait()
+            return self.register(asyncio.get_running_loop().create_future())
 
+    runtime = Hanging()
     task = asyncio.ensure_future(
-        engine.send(engine.Borrowed(Hanging(), engine.SOURCE_CHAT), "_kiro/memory/list", {})
+        engine.send(engine.Borrowed(runtime, engine.SOURCE_CHAT), "_kiro/memory/list", {})
     )
     await asyncio.wait_for(entered.wait(), timeout=10)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=10)
     assert released == ["h1"]
+    assert runtime._pending_requests == {}
 
 
 @pytest.mark.asyncio
@@ -393,9 +408,11 @@ async def test_an_engine_that_never_answers_ends_as_a_timeout_and_releases(monke
         async def send_request_for_answer(self, method, params):
             future = asyncio.get_running_loop().create_future()
             pending.append(future)
-            return future
+            return self.register(future)
 
+    runtime = Silent()
     with pytest.raises(engine.EngineUnavailable) as raised:
-        await engine.send(engine.Borrowed(Silent(), engine.SOURCE_CHAT), "_kiro/memory/list", {})
+        await engine.send(engine.Borrowed(runtime, engine.SOURCE_CHAT), "_kiro/memory/list", {})
     assert raised.value.reason == "engine_timeout"
     assert released == ["h1"] and pending[0].cancelled()
+    assert runtime._pending_requests == {}
