@@ -32,11 +32,12 @@ import { dropSelection, reportSelection, useGuideGate, useGuidePredicate, useGui
 import GuideLayer, { openModalDialog, pickAlternativeRects, coveredByModal, onlyPickName, namedPickShown } from './GuideLayer'
 import GuideOfferCard from './GuideOfferCard'
 import { alreadyAt, resolveGuideAction } from './guideActions'
-import { factVerdict, GUIDE_EARLIER_STEP_WAIT_MS, GUIDE_FOUND_MAX_ATTEMPTS, GUIDE_FOUND_RETRY_MS, GUIDE_TARGET_WAIT_MS, GUIDE_TRACK_TICK_MS, pageStillLoading, pickMade, resolveGuideTarget, resolveStepTarget, stepBoundHolds } from './useGuideStepTracker'
+import { factVerdict, offStepRoute, GUIDE_EARLIER_STEP_WAIT_MS, GUIDE_FOUND_MAX_ATTEMPTS, GUIDE_FOUND_RETRY_MS, GUIDE_TARGET_WAIT_MS, GUIDE_TRACK_TICK_MS, pageStillLoading, pickMade, resolveGuideTarget, resolveStepTarget, stepBoundHolds } from './useGuideStepTracker'
 import { liveTarget } from './liveRegistry'
 import { GUIDE_BUILD_DIGEST, GUIDE_PLANS } from '../uiLocations/guidePlans.gen'
 import { UI_LOCATIONS } from '../uiLocations/descriptors'
 import { marks } from '../test/guideTargets'
+import SidePanelLayout from '../components/SidePanelLayout'
 import {
   tickTracker,
   waitFor,
@@ -534,19 +535,78 @@ describe('ui.show: point at an indexed location, never click it', () => {
     if (!r.ok) throw new Error(r.reason)
     const [open, here] = r.action.steps
     expect(open.target).toMatchObject({ kind: 'find', query: { label: 'Hooks', role: 'tab', location: 'tab.capabilities.hooks' } })
-    expect(open.complete).toEqual({ kind: 'arrive', route: '/capabilities?tab=hooks' })
-    expect(here).toMatchObject({ target: { kind: 'none' }, complete: { kind: 'ack', at: '/capabilities?tab=hooks' }, textKey: 'components.guideLayer.step_page_here' })
+    expect(open.complete).toEqual({ kind: 'arrive', route: '/capabilities?tab=hooks', tab: 'hooks' })
+    expect(here).toMatchObject({ target: { kind: 'none' }, complete: { kind: 'ack', at: '/capabilities?tab=hooks', tab: 'hooks' }, textKey: 'components.guideLayer.step_page_here' })
     // Start opens the tab's page, as a find with a route does, and keeps it when already there.
     if (r.action.enter?.kind !== 'navigate') throw new Error('expected navigate')
     expect(r.action.enter.to({ pathname: '/chat', search: '?s=1' })).toBe('/capabilities?tab=hooks')
     expect(r.action.enter.to({ pathname: '/capabilities', search: '?tab=hooks' })).toBe('/capabilities?tab=hooks')
     window.history.pushState({}, '', '/capabilities?tab=hooks')
+    const pane = render(<div {...marks({ anchor: 'open-tab:hooks' })} />)
     expect(factVerdict(open)).toBe('done')
     window.history.pushState({}, '', '/capabilities?tab=skills')
     expect(factVerdict(open)).toBeNull()
+    pane.unmount()
     window.history.pushState({}, '', '/chat')
     // An opener is never part of one.
     expect(resolveGuideAction({ id: 'ui.find', params: { ...params, opener: 'shell.notifications' } })).toEqual({ ok: false, reason: 'invalid_params' })
+  })
+
+  describe('a page tab is arrived at only with its pane open, on its route or a sub-page', () => {
+    const steps = (label: string, route: string, location_id: string) => {
+      const r = resolveGuideAction({ id: 'ui.find', params: { label, role: 'tab', route, location_id, page: true } })
+      if (!r.ok) throw new Error(r.reason)
+      return r.action.steps
+    }
+    // The real layout, so the pane's mark is the one the guide reads.
+    const settings = (at: string) => {
+      window.history.pushState({}, '', at)
+      return render(
+        <MemoryRouter initialEntries={[at]}>
+          <NavigationLeaveGuardProvider>
+            <SidePanelLayout title="Settings" basePath="/settings" tabs={[{ key: 'overview', label: 'Overview' }, { key: 'chat', label: 'Chat' }]}>
+              {tab => <p>{tab}</p>}
+            </SidePanelLayout>
+          </NavigationLeaveGuardProvider>
+        </MemoryRouter>,
+      )
+    }
+    afterEach(() => { cleanup(); window.history.pushState({}, '', '/chat') })
+
+    it('a Settings tab with sub-pages, which opens on its first sub-page', () => {
+      const [open, here] = steps('Chat', '/settings/chat', 'settings.tab.chat')
+      settings('/settings/chat/models')
+      expect(factVerdict(open)).toBe('done')
+      expect(offStepRoute(here)).toBe(false)
+    })
+
+    it('a sub-page tab, drawn in its tab\'s pane', () => {
+      const [open, here] = steps('Models', '/settings/chat/models', 'settings.sub.chat.models')
+      settings('/settings/chat/models')
+      expect(factVerdict(open)).toBe('done')
+      expect(offStepRoute(here)).toBe(false)
+    })
+
+    it('a tab the page leaves out keeps its address while another pane shows: not arrived', () => {
+      const [open, here] = steps('People', '/settings/people', 'settings.tab.people')
+      settings('/settings/people')
+      expect(screen.getByText('overview')).toBeTruthy()
+      expect(factVerdict(open)).toBeNull()
+      expect(offStepRoute(here)).toBe(true)
+    })
+
+    it('another tab\'s page, or a different `tab` query value, is not arrived', () => {
+      const [open] = steps('Chat', '/settings/chat', 'settings.tab.chat')
+      settings('/settings/overview')
+      expect(factVerdict(open)).toBeNull()
+      cleanup()
+      const [hooks] = steps('Hooks', '/capabilities?tab=hooks', 'tab.capabilities.hooks')
+      window.history.pushState({}, '', '/capabilities?tab=hooks-x')
+      render(<div {...marks({ anchor: 'open-tab:hooks' })} />)
+      expect(factVerdict(hooks)).toBeNull()
+      // A location that is not a page tab is never one.
+      expect(resolveGuideAction({ id: 'ui.find', params: { label: 'Servers', role: 'tab', route: '/capabilities?tab=mcp-servers', location_id: 'mcp.servers-view', page: true } })).toEqual({ ok: false, reason: 'invalid_params' })
+    })
   })
 
   it('a page find completes only on that exact page, never a sub-route or another tab', () => {

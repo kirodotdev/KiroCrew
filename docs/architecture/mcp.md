@@ -3613,7 +3613,11 @@ page tab instead (`ui_find_tab_page`): a Customize or Settings tab
 comes with the tab's own indexed route. Its first step points at the tab and
 Start opens that route; being on the page is the tab found, at every width,
 because a phone draws an open tab's page with a back bar and its heading and no
-tab list. A
+tab list. Being on the page means the tab's route or any sub-page of it (a
+Settings tab with sub-pages opens on its first one), with the same `tab` query
+value, while `SidePanelLayout` draws that tab's pane (its `open-tab:<key>`
+anchor): a tab the page leaves out, such as a gated one, keeps its address
+while another pane shows, so it is not arrived at. A
 `ui.find` for a control the index plans a `ui.show` walk to
 (another page, behind a pick or an editor section) is replaced by that walk
 before the guide is offered. Settings

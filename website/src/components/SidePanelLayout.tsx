@@ -16,6 +16,7 @@ import { safeGetSessionItem, safeSetSessionItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { Glass } from './Glass'
+import { guideAnchor } from '../uiLocations/targetRegistry'
 export interface SidePanelTab {
   key: string
   label: string
@@ -717,7 +718,8 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
             * page using either does NOT also stamp headerRight in this row. */}
           {headerRightDock === 'header' && headerRight}
         </div>}
-        <div data-testid="side-panel-pane" className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
+        {/* The open tab's pane, which a guide to a page tab waits for: the address can name a tab this page leaves out. */}
+        <div data-testid="side-panel-pane" {...guideAnchor(`open-tab:${tab}`)} className={`${isMobile ? 'px-4 pt-1' : 'px-6'} ${fixed ? 'flex-1 min-h-0 flex flex-col' : 'flex-1 pb-8'}`}>
           {renderPane()}
         </div>
       </div>

@@ -76,7 +76,7 @@ export type GuideCompletion =
   /** `at`: the page the step says the person is on (a page guide's "you're
    *  here"). Away from it the step is missing, so Done cannot end a guide
    *  whose page the person has left; see `atPage`. */
-  | { kind: 'ack'; at?: string }
+  | { kind: 'ack'; at?: string; tab?: string }
   /** `scope`: a reveal scope (`<GuideRevealScope>`) whose owner reporting it
    *  open completes the step too, before any later target is measured. */
   | { kind: 'reach'; targets: readonly GuideTarget[]; scope?: string }
@@ -91,8 +91,9 @@ export type GuideCompletion =
   | { kind: 'gate'; gate: string; settingId?: string }
   /** Done once the person is on exactly the page `route` opens (a `ui.find`
    *  that names the page its route opens: there is no control named like it
-   *  there). See `atPage`: a sub-route or another tab is a different page. */
-  | { kind: 'arrive'; route: string }
+   *  there). See `atPage`: a sub-route or another tab is a different page.
+   *  `tab` (a page tab's pane key, on `ack` too): see `onPageTab`. */
+  | { kind: 'arrive'; route: string; tab?: string }
 
 export interface GuideStepPlan {
   target: GuideTarget
@@ -412,6 +413,28 @@ export function atPage(route: string, here: { pathname: string; search: string }
   return PAGE_IDENTITY_PARAMS.every(k => !want.searchParams.has(k) || have.get(k) === want.searchParams.get(k))
 }
 
+/** The pane key a page tab's location names: `hooks` for
+ *  `tab.capabilities.hooks` and `chat` for `settings.tab.chat` and for
+ *  `settings.sub.chat.models` (a sub-page is drawn in its tab's pane). */
+const PAGE_TAB_LOCATION_RE = /^(?:tab\.[a-z0-9_-]+|settings\.tab|settings\.sub)\.([a-z0-9_-]+)(?:\.[a-z0-9_-]+)?$/
+
+/** Whether *here* is on page tab *route*, or any sub-page of it, with the
+ *  tab's pane *tab* drawn open. A Settings tab with sub-pages replaces its
+ *  route with its first sub-page at once (`/settings/chat` becomes
+ *  `/settings/chat/models`), and a tab the page leaves out (a gated one)
+ *  keeps its address while another pane shows, so neither the exact path nor
+ *  the address alone says the tab is open. The `tab` query value must match
+ *  exactly, as in `atPage`. */
+export function onPageTab(route: string, tab: string, here: { pathname: string; search: string } = window.location): boolean {
+  const want = new URL(route, 'http://guide.invalid')
+  const base = want.pathname.replace(/\/+$/, '')
+  const path = here.pathname.replace(/\/+$/, '')
+  if (path !== base && !path.startsWith(`${base}/`)) return false
+  const have = new URLSearchParams(here.search)
+  if (!PAGE_IDENTITY_PARAMS.every(k => !want.searchParams.has(k) || have.get(k) === want.searchParams.get(k))) return false
+  return registeredCopies('anchor', `open-tab:${tab}`).some(el => el.isConnected)
+}
+
 /**
  * Pickers whose rows carry their entity's name as `data-guide-pick`, so a
  * `ui.show` `pick` can be bound to the entity the person named. Mirrors
@@ -582,9 +605,13 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
   // its `location_id`) is one too: the route is its own page, and a phone
   // draws that page with a back bar and its heading, no tab list, so being
   // there is the tab found at every width. Its first step points at the tab,
-  // and Start opens its page as any find with a route does.
+  // and Start opens its page as any find with a route does. It is arrived at
+  // only with its pane drawn open (`onPageTab`), on its route or a sub-page.
   if (params.page === true) {
     if (route === undefined || opener !== undefined) return { ok: false, reason: 'invalid_params' }
+    const tab = location === undefined ? undefined : PAGE_TAB_LOCATION_RE.exec(location)?.[1]
+    if (location !== undefined && tab === undefined) return { ok: false, reason: 'invalid_params' }
+    const on = tab === undefined ? {} : { tab }
     const query: FindQuery = location === undefined ? { label, role: 'link' } : { label, role: 'tab', location }
     return {
       ok: true,
@@ -593,8 +620,8 @@ function resolveUiFind(params: Record<string, unknown>, _action: GuideAction, gu
         titleKey: 'components.guideLayer.title_ui_find',
         titleVars: { label },
         steps: [
-          { target: { kind: 'find', query, key: findKey(guideId, actionIndex, query) }, complete: { kind: 'arrive', route }, textKey: 'components.guideLayer.step_page_open', textVars: { target: label } },
-          { target: { kind: 'none' }, complete: { kind: 'ack', at: route }, textKey: 'components.guideLayer.step_page_here', textVars: { label } },
+          { target: { kind: 'find', query, key: findKey(guideId, actionIndex, query) }, complete: { kind: 'arrive', route, ...on }, textKey: 'components.guideLayer.step_page_open', textVars: { target: label } },
+          { target: { kind: 'none' }, complete: { kind: 'ack', at: route, ...on }, textKey: 'components.guideLayer.step_page_here', textVars: { label } },
         ],
         enter: { kind: 'navigate', to: (here) => (location === undefined || alreadyAt(route, here) ? `${here.pathname}${here.search}` : route) },
       },

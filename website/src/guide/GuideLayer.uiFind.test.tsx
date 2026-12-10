@@ -299,7 +299,7 @@ describe('ui.find: point at a control by its name', () => {
     walk(g)
     window.history.pushState({}, '', '/capabilities?tab=hooks')
     try {
-      renderGuide('/capabilities?tab=hooks', <><button>‹ Customize</button><h2>Hooks</h2></>)
+      renderGuide('/capabilities?tab=hooks', <><button>‹ Customize</button><h2>Hooks</h2><div {...marks({ anchor: 'open-tab:hooks' })} /></>)
       fireEvent.click(await screen.findByTestId('guide-start'))
       expect(await screen.findByText(L('step_page_here', { label: 'Hooks' }), {}, { timeout: 3000 })).toBeTruthy()
       expect(screen.queryByTestId('guide-find-not-found')).toBeNull()
