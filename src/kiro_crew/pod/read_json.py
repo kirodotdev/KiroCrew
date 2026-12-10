@@ -5,18 +5,24 @@ pods through it, parses a fixed shape instead of reading the pod runtime's inter
 Each builder only names or reads what its verb already shows; none starts, stops or
 mints anything. ``ls``, ``status``, ``prune`` and ``scenarios`` already printed JSON,
 and their shapes are unchanged but for the fields :func:`identity` adds to ``status``
-and to each ``ls`` row, and the ones :func:`pin` and :func:`build` add to ``status``.
+and to each ``ls`` row, the ones :func:`pin`, :func:`build` and :func:`backend_present`
+add to ``status``, and the ``{pods, orphans}`` document ``ls --json --orphans`` prints
+with :func:`orphans`, which leaves the plain ``ls --json`` array as it was. The pin
+compares the verbs that act on a pod's checkout make, :func:`pin_refusal` and
+:func:`repin_refusal`, read the pin here too.
 """
 
 from __future__ import annotations
 
 import os
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.pod import home_liveness
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import PodConfig
@@ -139,7 +145,27 @@ def pin_refusal(cfg: PodConfig, name: str, expected: str) -> str | None:
     """
     if not expected:
         return "no checkout was named to expect"
+    return _pin_mismatch(pin(cfg, name), expected)
+
+
+def repin_refusal(cfg: PodConfig, name: str, checkout: str) -> str | None:
+    """Why ``pod up --checkout`` must not pin *checkout* for pod *name*, or ``None``.
+
+    Called under the pod's lock, before the pin is written: a pod with no env file, or
+    one that pins no checkout, takes *checkout*, and so does one already pinned to the
+    same directory (by :func:`pin_refusal`'s identity compare). A pin that names another
+    checkout refuses, so an explicit checkout never takes over another clone's pod and
+    its home, and so does a pin that cannot be read, since the checkout it names is
+    unknown. ``pod down`` clears the pin when the pod is to be booted elsewhere.
+    """
     pinned = pin(cfg, name)
+    if pinned["pin"] in (PIN_ABSENT, PIN_UNSET):
+        return None
+    return _pin_mismatch(pinned, checkout)
+
+
+def _pin_mismatch(pinned: dict[str, str | None], expected: str) -> str | None:
+    """Why the *pinned* read of :func:`pin` does not name *expected*, or ``None``."""
     if pinned["pin"] != PIN_PINNED or not pinned["checkout"]:
         return f"the pod's checkout pin is {pinned['pin']}"
     try:
@@ -152,6 +178,108 @@ def pin_refusal(cfg: PodConfig, name: str, expected: str) -> str | None:
     except (OSError, RuntimeError, ValueError):
         return "the pinned checkout cannot be compared"
     return None if same else "the pod is pinned to another checkout"
+
+
+def backend_present() -> bool:
+    """``backend_present`` on ``pod status --json``: whether this host's pod service manager is there.
+
+    The answer of :func:`rt.require_backend`, the gate every service-manager verb runs:
+    ``True`` when it passes, ``False`` only for :class:`rt.PodBackendAbsent`, its proof
+    that no pod can be started here (no ``systemd --user`` session, or Task Scheduler
+    refuses to create this user's task). Any other refusal of the gate, a probe that
+    could not run or did not answer, is raised as it is for every other verb, so "could
+    not ask" is never read as "absent". On Windows the gate creates and deletes one
+    throwaway scheduled task, as ``pod logs`` and ``pod up`` do.
+    """
+    try:
+        rt.require_backend()
+    except rt.PodBackendAbsent:
+        return False
+    return True
+
+
+def running(cfg: PodConfig, name: str) -> bool:
+    """Whether pod *name* runs, as ``pod status`` reports it, with the backend absent too.
+
+    An absent backend means no pod can be started, not that none runs: Task Scheduler
+    can refuse this user a new task while a pod's supervised process lives on, and the
+    Windows liveness read is that process. Only a read that itself needs the absent
+    backend raises :class:`rt.PodBackendAbsent` (systemd's user bus), and with no user
+    manager to reach, none of its units runs.
+    """
+    try:
+        return rt.is_active(cfg, name)
+    except rt.PodBackendAbsent:
+        return False
+
+
+def last_alive(cfg: PodConfig, name: str) -> float:
+    """Best-effort "last alive" timestamp for the pod HOME *name* left behind.
+
+    The HOME directory's own mtime freezes once the top-level layout exists (a
+    gateway writes into ``logs/``, ``sessions/``, ``workspace/``), so it measures
+    creation, not activity, and would age a freshly-crashed pod as its boot date
+    (making the crash being debugged the first thing ``--older-than`` reclaims).
+    Scan two levels down and take the newest mtime: log appends and db writes land
+    on level-1/2 files, so this tracks real activity without an unbounded walk.
+    Raises OSError only when the HOME itself cannot be statted; unreadable children
+    are skipped.
+    """
+    home = cfg.pod_root / name
+    newest = home.stat().st_mtime
+    try:
+        for child in home.iterdir():
+            try:
+                newest = max(newest, child.stat().st_mtime)
+                if child.is_dir() and not child.is_symlink():
+                    for grand in child.iterdir():
+                        try:
+                            newest = max(newest, grand.stat().st_mtime)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return newest
+
+
+def orphans(cfg: PodConfig, live: set[str]) -> list[dict[str, Any]]:
+    """``orphans`` in ``pod ls --json --orphans``: every pod home left with no running pod.
+
+    One row per :func:`rt.left_behind_homes` entry, sorted by name, judged against the
+    *live* names the same listing printed: ``name``; ``home``, as ``pod status --json``
+    names it; ``age``, whole seconds since :func:`last_alive` (never negative), or
+    ``None`` when the home cannot be statted; and ``unused``, ``True`` when nothing is
+    seen using it (:func:`home_liveness.unused`, one process scan for them all). The
+    ``unused`` rows are the homes ``pod ls`` lists and ``pod prune`` reclaims; a ``False``
+    one is a home something still uses, such as a gateway started outside its unit,
+    which ``pod down`` refuses to delete. A pod root that exists but cannot be listed
+    raises :class:`rt.PodError`, so "none" and "could not look" differ.
+    """
+    try:
+        left = rt.left_behind_homes(cfg, live=live, strict=True)
+    except OSError as exc:
+        raise rt.PodError(
+            f"cannot list the pod homes under {cfg.pod_root} ({exc.strerror or exc})"
+        ) from exc
+    unused = home_liveness.unused(left)
+    now = time.time()
+    rows: list[dict[str, Any]] = []
+    for home in sorted(left, key=lambda p: p.name):
+        try:
+            age: int | None = max(0, int(now - last_alive(cfg, home.name)))
+        except OSError:
+            age = None
+        rows.append(
+            {
+                "name": home.name,
+                "home": str(rt.pod_home(cfg, home.name)),
+                "age": age,
+                "unused": home in unused,
+            }
+        )
+    return rows
 
 
 def build(cfg: PodConfig, name: str, pinned: dict[str, str | None]) -> dict[str, Any] | None:

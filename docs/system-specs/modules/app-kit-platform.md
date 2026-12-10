@@ -9269,7 +9269,9 @@ strictly inside the app's own `data_dir` (§40);
 level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
 `refresh=` on its `node_bin_dirs`, for an app that drives the install it runs under: the
 argv of a locked frontend build, the running package's directory, and a Node search walked
-again after a Node install (§40).
+again after a Node install (§40);
+level 73 adds `backend_present` on `pod status --json`, `pod ls --json --orphans` and
+`--checkout` on `pod up` (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61 and 72, and levels 48, 62, 68 and 69 have one name each and levels 70 and 71 one keyword each, so an app that needs one
@@ -13420,7 +13422,7 @@ gated by a permission, since it only refuses, and it has no backend SDK name: a 
 backend holds the reverse proxy's request, not the one the middleware judged. Pinned by
 `test/test_app_local_internal_caller.py`.
 
-**Pod CLI read JSON** (levels 31 and 49, ruling D9 A on #26967: drive the public
+**Pod CLI read JSON** (levels 31, 49, 56 and 73, ruling D9 A on #26967: drive the public
 `kirocrew pod` CLI with a JSON mode on its read verbs, and no pod SDK). An app that runs pods
 spawns the CLI (`python -m kiro_crew pod ...`) and parses one JSON document per read, built
 in `pod/read_json.py`, instead of importing `pod.runtime`, `pod.provision` or `pod.config`.
@@ -13451,8 +13453,9 @@ directory and otherwise resolves the name with `resolve_checkout(..., use_pin=Fa
 the fail-open `read_env_file` never stands in for it; no checkout, or any probe that raises
 (a pinned path the CLI cannot search or stat included), is `null`, so the document is
 always printed. The text form of `pod status` is unchanged and reads no pin. Orphaned pod homes
-stay `pod prune --dry-run --json`'s, and every lifecycle verb (`up`, `down`, `restart`,
-`token`, `api`, `provision`) keeps its own checks.
+reach JSON through `pod ls --json --orphans` (level 73) and `pod prune --dry-run --json`, and
+every lifecycle verb (`up`, `down`, `restart`, `token`, `api`, `provision`) keeps its own
+checks.
 
 Level 56 adds the compare-and-act form an app needs to stop a pod only when it is the one
 it means: `pod down <name> --expect-checkout <path>`. Inside `pod down`'s own hold of
@@ -13473,8 +13476,54 @@ pins a checkout under, a concurrent `up` cannot re-pin the name between the chec
 stop, and the app needs no lock of its own across processes. Without the flag `pod down`
 is unchanged. Pinned by `test/test_pod_down_expect_checkout.py`.
 
-*Security.* Nothing here starts, stops, mints or writes, and no verb gains reach: each
-field is a fact the CLI already read for its own verbs, now printed. The pin read is the
+Level 73 adds the last three facts such an app read privately: whether the host can start a
+pod at all, which pod homes were left behind, and a boot of the exact checkout it vetted.
+`pod status --json` names `backend_present` (`read_json.backend_present`). The JSON form
+runs the backend gate `require_backend` on every host, and `false` is only the gate's
+`PodBackendAbsent`, its proof that no pod can be started here (no `systemd --user`
+session, or Task Scheduler refusing this user's task). The status is still read
+(`read_json.running`): an absence stops no pod already running, so a Windows pod whose
+supervised process lives on reads `up` with its health, and only a liveness read that
+itself needs the absent backend (systemd's unit query over the user bus) reads `down`.
+Any other refusal of the gate, a probe that did not answer, still refuses the verb, so
+"could not ask" never reads as absent. On Windows the gate
+creates and deletes one throwaway scheduled task per call, as `pod up` and `pod logs` do.
+The text form is unchanged: it gates on Linux only and refuses there.
+`pod ls --json --orphans` prints `{"pods": [...], "orphans": [...]}`. `pods` is exactly
+the array bare `pod ls --json` prints, which stays as it is for the callers that parse
+it, and `orphans` (`read_json.orphans`) has one row per pod home left with no running pod
+and no installed definition (`runtime_home.left_behind_homes`, judged against the same
+live set as `pods` and never a link or junction under the pod root), sorted by name:
+`name`; `home`; `age`, whole seconds since the newest mtime two levels down
+(`read_json.last_alive`, the age `pod ls` prints and `pod prune --older-than` measures),
+or `null` when the home cannot be statted; and `unused` (`home_liveness.unused`), `true`
+for the homes `pod ls` lists and `pod prune` reclaims and `false` for one something is
+still seen using, which `pod down` refuses to delete. A missing pod root has no orphans;
+one that exists but cannot be listed refuses with `PodError`, so "none" and "could not
+look" differ. `pod up <name> --checkout <path>` boots `<path>` instead of the checkout the
+name resolves to. `<path>` is expanded (`~`) and resolved once with
+`os.path.realpath(..., strict=True)`, every link on the way followed, and that one real
+path is the one provisioned, compared, pinned, booted and named as the handle's
+`checkout`, so a link swapped after an app checked the path cannot change which checkout
+runs. A path that does not resolve, or resolves to something other than a directory,
+refuses before anything is written. `read_json.repin_refusal` lets an `absent` or `unset`
+pin, or one naming the same directory (`pin_refusal`'s identity compare), take the
+checkout; a pin naming another checkout, or an `unreadable` one, refuses with one SEL row
+(operation `pod.up`, outcome `denied`, resources `name=<pod>`, error the reason) and exits
+1 with `pod: <name>: <reason>; nothing was started`, the env file left as it was. It runs
+once before any provisioning, so a refused `up` builds nothing, and again inside `pod up`'s
+own hold of `pod_name_mutex`, before the pin is written; that second compare decides, so
+a pin another process wrote during the build still refuses. `pod down`
+clears the pin when the name is to boot another checkout. Without the flag `pod up` is
+unchanged. Pinned by `test/test_pod_read_json.py`, `test/test_pod_orphans.py` and
+`test/test_pod_up_checkout.py`.
+
+*Security.* Apart from `pod up --checkout`, nothing here starts, stops, mints or writes,
+and no verb gains reach: each field is a fact the CLI already read for its own verbs, now
+printed. `--checkout` writes the same `CHECKOUT` pin `pod up` writes for the checkout it
+resolves, into the agent-writable pods directory whose pin `pod up` already boots, so it
+adds no checkout a caller could not already boot; what it adds is the one real-path
+resolution and the refusal of a pod pinned elsewhere. The pin read is the
 one fail-closed part, and it is there because the pods directory is agent-writable: an app
 that refuses to act on a pod pinned to another checkout reads `pinned` with the checkout it
 means as the only yes, so a planted link (to a file anywhere, another pod's env file
