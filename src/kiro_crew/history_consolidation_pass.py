@@ -1115,7 +1115,7 @@ async def _consolidate(
                         exc,
                     )
                     if not kinds_labelled:
-                        result = _kinds.without_routed(result)
+                        result = _kinds.without_routed(result, fenced)
                     if pref_mode == _pref_kinds.MODE_ENFORCE:
                         result = _pref_kinds.without_routed(result, fenced)
                 else:

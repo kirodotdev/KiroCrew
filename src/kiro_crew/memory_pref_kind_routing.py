@@ -214,20 +214,8 @@ async def label_pref_kinds(result: dict, fenced: dict, ask: LabelCall, mode: str
 
 
 def without_routed(result: dict, fenced: dict) -> dict:
-    """Leave out routed items and overflow when a pass cannot label its write window.
-
-    *fenced* is the same answer after ``_withhold_unseen_deletes``. Exclude its
-    overflow by identity so filtering cannot promote an unlabelled item into the
-    writers' window.
-    """
-    items = result.get("semantic")
-    if not isinstance(items, list):
-        return result
-    overflow = {id(item) for item in fenced["semantic"][_MAX_SEMANTIC_PER_CONSOLIDATION:]}
-    return {
-        **result,
-        "semantic": [item for item in items if id(item) not in overflow and not _routed_kind(item)],
-    }
+    """Kind routing's :func:`~kiro_crew.memory_kind_routing.without_routed` for ``pref.*``/``user.*``."""
+    return _kinds.without_routed(result, fenced, _routed_kind)
 
 
 # ── The bounded log ─────────────────────────────────────────────────────────
