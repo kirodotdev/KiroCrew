@@ -32,6 +32,7 @@ from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.handlers import themes as th
 from kiro_crew.dashboard.server import _MIXED_INTERNAL_API_PATHS, _STRICT_INTERNAL_API_PATHS
 from kiro_crew.dashboard.token_auth import internal_path_matches
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SHA_A = "a" * 40
 _SHA_B = "b" * 40
@@ -632,6 +633,7 @@ def _git(*args: str, cwd: Path) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return out.stdout.strip()
 
