@@ -490,6 +490,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _cut_data_bodies,
         _dequote,
         _fold_outside_quoted_heredocs,
+        _folded_as_written,
         _folded_scanner_reaches_self,
         _frame_may_write,
         _frame_output_may_run,

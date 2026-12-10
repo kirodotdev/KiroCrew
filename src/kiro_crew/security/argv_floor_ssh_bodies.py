@@ -1261,6 +1261,13 @@ def _with_backslash_path_separators(text: str) -> str:
     return "".join(out)
 
 
+def _folded_as_written(script: str, written: "str | None") -> "tuple[str, str | None]":
+    """*script* folded, and its words as written folded alike (None when they fold apart)."""
+    folded = _fold_outside_quoted_heredocs(script)
+    raw = None if written is None else _fold_outside_quoted_heredocs(written)
+    return folded, raw if raw is not None and raw.lower() == folded else None
+
+
 def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bool:
     """:func:`_is_ssh_to_self` on *text_lower*, on each quoted assignment script in it,
     read whole (the separator mask would turn a script's own separators into data),
@@ -1370,9 +1377,11 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
     # line), and the caller judged the script only unfolded, so a verb split by a ``\``-newline
     # on a later line of the script -- behind a leading assignment that made the payload
     # resolver hand the script over as its own frame -- is read whole here.
+    # The folded script keeps its words as written where they fold alike (``sudo -H``).
+    folded_pairs = ((s, *_folded_as_written(s, w)) for s, w in (() if printed_only else pairs))
     if _folded_scanner_reaches_self(text_lower, raw_text) or any(
-        _folded_scanner_reaches_self(s) or _is_ssh_to_self(_fold_outside_quoted_heredocs(s))
-        for s in (() if printed_only else scripts)
+        _folded_scanner_reaches_self(s) or _is_ssh_to_self(f, raw_text=fw)
+        for s, f, fw in folded_pairs
     ):
         return True
     token = _MAIN_READING.set(True)
