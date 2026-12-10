@@ -220,7 +220,8 @@ def chat_tag(name: str, args: dict[str, Any]) -> str:
         "is processed. This result never lists the resulting tags: in a dashboard "
         "chat the person sees them on this call's row and your next turn's "
         "[BOARD] line lists those with a permission record (no line means none "
-        "has one); a messaging thread gets no [BOARD] line. A "
+        "has one, or the grants store could not be read); a messaging thread "
+        "gets no [BOARD] line. A "
         f"human-only tag or an unknown tag is refused. {_REFUSED_TURNS}.",
     )
 

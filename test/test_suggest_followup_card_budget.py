@@ -14,6 +14,7 @@ import pytest
 from kiro_crew import session_directive
 from kiro_crew.mcp_tools import control
 from kiro_crew.mcp_tools.control_parts import schemas as schemas_module
+from kiro_crew.session_directive import MAX_DIRECTIVE_CHARS
 from kiro_crew.validation import SUGGEST_FOLLOWUP_SCHEMA, validate_tool_args
 
 _PLAIN = "Run the upload test and fix the failing step. "
@@ -23,6 +24,8 @@ _CJK = "如果上传测试失败，请阅读日志并修复失败的步骤。"
 _GREEK = "Αν αποτύχει ο έλεγχος, διάβασε το αρχείο και διόρθωσε το βήμα. "
 _EMOJI = "\U0001f600\U0001f680\u2705"
 _MIXED = "Fix the upload test 修复上传测试 and read its log 阅读日志. "
+_TABS = "Step\tone\r\nfails. "
+_FAMILY = "\U0001f468\u200d\U0001f469\u200d\U0001f467 "
 
 
 def _items_description() -> str:
@@ -49,14 +52,15 @@ def _text(filler: str, size: int) -> str:
 
 
 def _card(filler: str, total: int) -> list[dict[str, str]]:
-    """Three items whose title, description and prompt count to at most *total*."""
+    """Three items whose title, description, branch and prompt count to at most *total*."""
     per = total // 3
-    title, description = per // 10, per // 4
+    title, description, branch = per // 10, per // 4, min(80, per // 10)
     return [
         {
             "title": _text(filler, title),
             "description": _text(filler, description),
-            "prompt": _text(filler, per - title - description),
+            "branch": "fix/" + "b" * (branch - 4),
+            "prompt": _text(filler, per - title - description - branch),
         }
         for _ in range(3)
     ]
@@ -87,6 +91,8 @@ def _delivered(items: list[dict[str, str]]) -> str:
         pytest.param(_GREEK, id="greek"),
         pytest.param(_EMOJI, id="emoji"),
         pytest.param(_MIXED, id="mixed-script"),
+        pytest.param(_TABS, id="tabs-and-carriage-returns"),
+        pytest.param(_FAMILY, id="combined-emoji"),
     ],
 )
 def test_a_three_item_card_of_the_stated_size_is_delivered(filler: str) -> None:
@@ -101,10 +107,10 @@ def test_a_three_item_card_of_the_stated_size_is_delivered(filler: str) -> None:
 
 
 def test_the_stated_size_is_below_a_card_the_result_refuses() -> None:
-    """Three 1,000-character prompts, an eighth of the validator's per-prompt bound."""
+    """Three prompts that pass the cap on their own, whatever the confirmation's length."""
+    long = _text(_PLAIN, MAX_DIRECTIVE_CHARS // 3 + 1)
     items = [
-        {"title": "Next step", "description": "Why it matters.", "prompt": _text(_PLAIN, 1000)}
-        for _ in range(3)
+        {"title": "Next step", "description": "Why it matters.", "prompt": long} for _ in range(3)
     ]
     assert not session_directive.has_marker(_delivered(items))
     card_size = sum(len(v) for item in items for v in item.values())
