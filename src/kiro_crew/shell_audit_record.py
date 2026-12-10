@@ -65,9 +65,9 @@ def _bundled_audit_entries() -> tuple[tuple[str, int, dict], ...]:
     two steps the spec build applies (:func:`platform_spec_hooks` over the kiro-cli
     event keys), so the entry compares equal to what a built spec holds.
     """
-    # circular import: agent_materialization imports the agent module, which imports
-    # shell_audit_log; resolved at call time.
-    from kiro_crew.agent_materialization.kiro_hooks import _kiro_hooks_only
+    # circular import: kiro_crew.agent imports shell_audit_log, and its owners load
+    # after it; resolved at call time, through the facade every src caller uses.
+    from kiro_crew.agent import _kiro_hooks_only
 
     path = Path(__file__).resolve().parent / "config" / "defaults.json"
     try:
