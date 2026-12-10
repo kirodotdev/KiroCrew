@@ -19,7 +19,7 @@ import { ContentSkeleton } from '../../ui'
 import { KasEngineGate } from './KasEngineGate'
 import { servedByMcp } from './kasModel'
 import { useKasSelection } from './kasSelection'
-import { useKasChatHasRuns, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
+import { useKasChatHasRuns, useKasChatRuns, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
 
 const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
 /** The opening of Kiro Agent's `run_workflow` result (`startedSummary` in kiro-agent
@@ -212,10 +212,13 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
 /** The side panel's Kiro Workflows runs above the Crew runs `children` draws (`KasChatRuns.tsx`). */
 export function KasChatRuns({ slotKey, children }: { slotKey: string; children: (hasKasRuns: boolean) => ReactNode }) {
   const hasRuns = useKasChatHasRuns(slotKey)
+  const { enabled } = useKasWorkflowsEnabled()
+  // The page's cached run listing, the only source of earlier gateway lives' runs.
+  const listed = useKasChatRuns(slotKey, enabled)
   const [selection] = useKasSelection(slotKey)
   // A chat with runs to show loads under the panel's skeleton, never under an
   // empty state or a list that the loaded runs would replace.
-  const loading = hasRuns || selection ? <ContentSkeleton rows={6} /> : children(false)
+  const loading = hasRuns || selection || (listed.data?.runs ?? []).length > 0 ? <ContentSkeleton rows={6} /> : children(false)
   return (
     <KasEngineGate fallback={children(false)}>
       <Runs slotKey={slotKey} loading={loading} keepOnFailure={children(true)}>{children}</Runs>
