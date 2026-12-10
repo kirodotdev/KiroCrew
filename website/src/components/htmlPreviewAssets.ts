@@ -102,7 +102,11 @@ function relativeBase(doc: Document): string | null {
   const href = doc.querySelector('base[href]')?.getAttribute('href')?.trim() ?? ''
   if (!href || href.startsWith('#') || href.startsWith('?')) return ''
   if (!isRelativeImageSrc(href)) return null
-  return href.replace(/[?#].*$/, '').replace(/[^/]*$/, '')
+  const bare = href.replace(/[?#].*$/, '')
+  // A last segment of `.` or `..` (also spelled `%2e`) names a folder, as in
+  // URL resolution, so `<base href="..">` is the parent folder.
+  if (/(^|\/)(\.|%2e){1,2}$/i.test(bare)) return bare + '/'
+  return bare.replace(/[^/]*$/, '')
 }
 
 /** Bytes the document has retained or has in flight, against its budget.

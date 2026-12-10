@@ -182,6 +182,20 @@ describe('inlineRelativeImages', () => {
     expect(srcsOf(out)[0]).toMatch(/^data:/)
   })
 
+  it('treats a <base href> ending in . or .. as a folder, not a file name', async () => {
+    for (const [href, want] of [
+      ['..', '/w/html/../a.png'],
+      ['images/..', '/w/html/images/../a.png'],
+      ['../..?v=1', '/w/html/../../a.png'],
+      ['%2E%2E', '/w/html/../a.png'],
+    ]) {
+      const { f, calls } = fakeFetch({ [want]: { type: 'image/png' } })
+      const { html: out } = await inlineRelativeImages(`<base href="${href}"><img src="a.png">`, '/w/html/page.html', { fetchImpl: f })
+      expect(calls, href).toEqual([want])
+      expect(srcsOf(out)[0], href).toMatch(/^data:/)
+    }
+  })
+
   it('leaves everything alone under a remote <base href>', async () => {
     const { f, calls } = fakeFetch({})
     const html = '<base href="https://cdn.example/"><img src="a.png">'
