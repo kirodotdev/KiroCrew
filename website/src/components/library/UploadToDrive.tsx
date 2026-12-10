@@ -11,7 +11,7 @@
  * panel as its only route: that one asks before anything goes public, and
  * switching destination needs an unpublish first.
  */
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, ChevronDown, ExternalLink, HardDriveUpload, Loader2, MoreHorizontal } from 'lucide-react'
 import { api } from '../../api/client'
@@ -151,22 +151,35 @@ export function UploadToDriveError({ u, askAgent = true }: { u: UploadToDrive | 
  *  a copy exists it opens a menu with a new version and the copy's link. */
 export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive; labelled?: boolean }) {
   const label = uploadLabel(u)
+  // A first upload swaps the plain button for the menu trigger, and React drops
+  // the focus the person had on it; give it to the new trigger, unless they
+  // have moved on while the upload ran.
+  const wrapRef = useRef<HTMLSpanElement>(null)
+  const pressed = useRef(false)
+  const hasCopy = Boolean(u.viewUrl)
+  useLayoutEffect(() => {
+    if (!hasCopy || !pressed.current) return
+    pressed.current = false
+    const active = document.activeElement
+    if (!active || active === document.body) wrapRef.current?.querySelector('button')?.focus()
+  }, [hasCopy])
+  const press = () => { pressed.current = true; u.upload() }
   const icon = u.pending ? <Loader2 size={13} className="animate-spin" /> : <HardDriveUpload size={13} />
   // `labelled` shows the destination as text at the point of action, where the
   // row has room, before and after the first upload; elsewhere the icon carries
   // it in its tooltip.
   if (labelled && !u.viewUrl) {
     return (
-      <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
-        <Btn aria-busy={u.pending || undefined} aria-disabled={u.pending || undefined} onClick={u.upload} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
-          {icon}<span>{label}</span>
+      <span ref={wrapRef} role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+        <Btn aria-label={label} aria-busy={u.pending || undefined} aria-disabled={u.pending || undefined} onClick={press} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
+          {icon}<span className="hidden sm:inline">{label}</span>
         </Btn>
       </span>
     )
   }
   return (
     // `relative z-10` lifts the control above a card's or row's open button.
-    <span role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+    <span ref={wrapRef} role="presentation" className="relative z-10 inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
       {u.viewUrl ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -175,7 +188,7 @@ export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive
               // destination and opening the menu, so it still reads as the
               // control just pressed.
               <Btn aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive" className="inline-flex items-center gap-1 text-[12px]">
-                {icon}<span>{u.target.display_name}</span><ChevronDown size={12} aria-hidden="true" />
+                {icon}<span className="hidden sm:inline">{u.target.display_name}</span><ChevronDown size={12} aria-hidden="true" />
               </Btn>
             ) : (
               <IconButton aria-label={label} aria-busy={u.pending || undefined} data-testid="upload-to-drive">
@@ -192,7 +205,7 @@ export function UploadToDriveControl({ u, labelled = false }: { u: UploadToDrive
           aria-label={label}
           aria-busy={u.pending || undefined}
           aria-disabled={u.pending || undefined}
-          onClick={u.upload}
+          onClick={press}
           data-testid="upload-to-drive"
         >
           {icon}

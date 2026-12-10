@@ -112,7 +112,11 @@ describe('Artifacts library: Upload to the default store', () => {
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts' })
     const upload = await screen.findByRole('button', { name: 'Upload a private copy to My Drive' }, LIBRARY_MS)
     expect(screen.queryByRole('link', { name: 'Open in My Drive' })).toBeNull()
+    // On a narrow screen the text gives way to the icon, so the row keeps room
+    // for the artifact's name; the button keeps its name for screen readers.
+    expect(within(upload).getByText('Upload a private copy to My Drive')).toHaveClass('hidden', 'sm:inline')
 
+    upload.focus()
     fireEvent.click(upload)
     await waitFor(() => expect(m.publishArtifactToCoreProvider).toHaveBeenCalledWith('launch-notes', 'drive', 'PRIVATE', []))
     // Still one control on the row: it now opens a menu with a new version of
@@ -120,6 +124,9 @@ describe('Artifacts library: Upload to the default store', () => {
     const control = await screen.findByRole('button', { name: 'Upload a new version to My Drive' })
     // The same text button: it still names the destination, not a bare icon.
     expect(control).toHaveTextContent('My Drive')
+    expect(within(control).getByText('My Drive')).toHaveClass('hidden', 'sm:inline')
+    // The keyboard user who pressed it is still on it, not dropped to the page.
+    await waitFor(() => expect(control).toHaveFocus())
     fireEvent.pointerDown(control, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     const link = await screen.findByRole('menuitem', { name: 'Open in My Drive' })
     expect(link).toHaveAttribute('href', VIEW_URL)
